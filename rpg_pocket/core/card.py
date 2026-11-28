@@ -178,3 +178,141 @@ def find_cards(search_roots: Optional[Iterable[Path]] = None) -> list[Card]:
         except (OSError, CardError):
             continue
     return out
+
+
+# ---- Linux: drives that are plugged in but not opened (mounted) yet ---------------------------
+# Desktops without an automounter (tiling window managers, minimal installs) leave a freshly plugged
+# card unmounted, so it has no folder to look in. udisks (udisksctl) mounts it as the logged-in user
+# without a password on a normal desktop session.
+
+CARD_FILESYSTEMS = {"vfat", "exfat", "msdos"}
+
+
+@dataclass
+class UnmountedDrive:
+    device: str          # e.g. /dev/sdb1
+    label: str
+    size_bytes: int
+    fstype: str
+
+    @property
+    def title(self) -> str:
+        return self.label or "Memory stick or USB drive"
+
+
+def _run_quiet(cmd: list[str], timeout: float = 20) -> "subprocess.CompletedProcess[str]":
+    import subprocess
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def _lsblk_devices(lsblk_json: Optional[str] = None) -> list[dict]:
+    import json
+    if lsblk_json is None:
+        try:
+            r = _run_quiet(["lsblk", "-J", "-b", "-o", "PATH,TYPE,FSTYPE,LABEL,SIZE,RM,HOTPLUG,MOUNTPOINTS"], 10)
+        except (OSError, Exception):  # noqa: BLE001 - lsblk missing or hung
+            return []
+        if r.returncode != 0:
+            return []
+        lsblk_json = r.stdout
+    try:
+        tree = json.loads(lsblk_json).get("blockdevices") or []
+    except ValueError:
+        return []
+    flat: list[dict] = []
+
+    def walk(nodes: list[dict], removable_parent: bool) -> None:
+        for n in nodes:
+            removable = removable_parent or bool(n.get("rm")) or bool(n.get("hotplug"))
+            flat.append({**n, "_removable": removable})
+            walk(n.get("children") or [], removable)
+    walk(tree, False)
+    return flat
+
+
+def find_unmounted_drives(lsblk_json: Optional[str] = None) -> list[UnmountedDrive]:
+    """Linux only: removable FAT/exFAT volumes that are connected but not mounted."""
+    if sys.platform != "linux" and lsblk_json is None:
+        return []
+    out = []
+    for n in _lsblk_devices(lsblk_json):
+        fstype = (n.get("fstype") or "").lower()
+        mounts = [m for m in (n.get("mountpoints") or []) if m]
+        if fstype in CARD_FILESYSTEMS and n.get("_removable") and not mounts and n.get("path"):
+            out.append(UnmountedDrive(n["path"], (n.get("label") or "").strip(), int(n.get("size") or 0), fstype))
+    return out
+
+
+def can_mount() -> bool:
+    return sys.platform == "linux" and shutil.which("udisksctl") is not None
+
+
+def mount_drive(device: str) -> Path:
+    """Mount with udisks as the current user; returns the folder it was opened at."""
+    import re
+    if not can_mount():
+        raise CardError("RPG Pocket can't open drives on this system (the udisks service is missing). "
+                        "Open the memory stick in your file manager, then come back.")
+    try:
+        r = _run_quiet(["udisksctl", "mount", "--no-user-interaction", "-b", device], 60)
+    except Exception as e:  # noqa: BLE001
+        raise CardError("Opening the memory stick took too long. Unplug it, plug it in again and retry.") from e
+    text = (r.stdout + r.stderr).strip()
+    m = re.search(r" at (/.+?)\.?\s*$", r.stdout.strip())
+    if r.returncode == 0 and m:
+        return Path(m.group(1))
+    if "AlreadyMounted" in text or "already mounted" in text.lower():
+        m = re.search(r"mounted at [`'\"]?(/[^`'\"]+)", text)
+        if m:
+            return Path(m.group(1))
+    if "NotAuthorized" in text or "not authorized" in text.lower():
+        raise CardError("Your system didn't allow RPG Pocket to open the memory stick. "
+                        "Open it once in your file manager, then come back.")
+    raise CardError("The memory stick couldn't be opened. It may need checking: put it in the PSP and "
+                    "use Settings › System Settings › Format only if it is really broken.\n\n" + text)
+
+
+def _device_of(root: Path) -> Optional[str]:
+    try:
+        r = _run_quiet(["findmnt", "-n", "-o", "SOURCE", "--target", str(root)], 10)
+    except Exception:  # noqa: BLE001
+        return None
+    dev = r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else ""
+    return dev if dev.startswith("/dev/") else None
+
+
+def can_eject(card: Card) -> bool:
+    return can_mount() and _is_drive_top(card.root)
+
+
+def eject_card(card: Card) -> None:
+    """Linux: flush and unmount the card so it can be unplugged safely (then power the reader off)."""
+    dev = _device_of(card.root)
+    if dev is None:
+        raise CardError("RPG Pocket can't find which drive this is. Use your file manager to eject it.")
+    try:
+        os.sync()
+    except Exception:  # noqa: BLE001
+        pass
+    r = _run_quiet(["udisksctl", "unmount", "--no-user-interaction", "-b", dev], 120)
+    if r.returncode != 0:
+        text = (r.stdout + r.stderr)
+        if "busy" in text.lower():
+            raise CardError("The memory stick is still in use (maybe a file manager window has it open). "
+                            "Close it and try again.")
+        raise CardError("The memory stick couldn't be ejected.\n\n" + text.strip())
+    # Power off the whole reader/USB device when we can; harmless if it refuses.
+    try:
+        _run_quiet(["udisksctl", "power-off", "--no-user-interaction", "-b", dev], 30)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def scan_drives() -> tuple[list[Card], list[UnmountedDrive]]:
+    """One poll: mounted PSP cards plus plugged-in drives that still need opening."""
+    cards = find_cards()
+    try:
+        unmounted = find_unmounted_drives() if can_mount() else []
+    except Exception:  # noqa: BLE001
+        unmounted = []
+    return cards, unmounted

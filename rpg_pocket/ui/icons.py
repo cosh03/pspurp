@@ -153,6 +153,14 @@ def _draw(name: str, p: QPainter, c: QColor, s: float) -> None:
         p.drawLine(QPointF(12, 11), QPointF(12, 16.5))
         p.setBrush(c)
         p.drawEllipse(QPointF(12, 8), 1.1, 1.1)
+    elif name == "eject":
+        tri = QPainterPath()
+        tri.moveTo(12, 5)
+        tri.lineTo(19, 13)
+        tri.lineTo(5, 13)
+        tri.closeSubpath()
+        p.drawPath(tri)
+        p.drawLine(QPointF(5, 18), QPointF(19, 18))
     elif name == "download":
         p.drawLine(QPointF(12, 4), QPointF(12, 15))
         p.drawLine(QPointF(8, 11), QPointF(12, 15))

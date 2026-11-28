@@ -121,7 +121,7 @@ def test_psp_page_picks_manual_card(ctx, qtbot, tmp_path):
     win.show()
     qtbot.waitUntil(lambda: ctx.card is not None, timeout=10000)
     assert Path(ctx.card.root) == card_root
-    assert win.psp.stack.currentIndex() == 1
+    assert win.psp.stack.currentWidget() is win.psp.body
 
 
 def test_choose_location_warns_when_not_a_memory_stick(ctx, qtbot, tmp_path, monkeypatch):
@@ -143,3 +143,22 @@ def test_choose_location_warns_when_not_a_memory_stick(ctx, qtbot, tmp_path, mon
     assert asked == ["This doesn't look like a PSP memory stick", "Create the PSP folder?"]
     assert (plain / "PSP" / "GAME").is_dir() and Path(page.manual.root) == plain
     assert Path(ctx.card.root) == plain
+
+
+def test_psp_page_offers_to_open_unmounted_stick(ctx, qtbot, monkeypatch):
+    from rpg_pocket.core.card import UnmountedDrive
+    import rpg_pocket.ui.psp_page as P
+    monkeypatch.setattr(P, "scan_drives", lambda: ([], []))
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    drive = UnmountedDrive("/dev/sdz1", "PSP", 4_000_000_000, "vfat")
+    win.psp._scan_done(([], [drive]))
+    assert win.psp.stack.currentWidget() is win.psp.found
+    assert win.psp.found.button.isEnabled()
+    mounted = []
+    monkeypatch.setattr(P, "mount_drive", lambda dev: mounted.append(dev) or Path("/nonexistent"))
+    monkeypatch.setattr(P, "show_error", lambda *a, **k: None)
+    win.psp._mount_first()
+    qtbot.waitUntil(lambda: win.psp.mount_job is None, timeout=5000)
+    assert mounted == ["/dev/sdz1"]

@@ -5,18 +5,20 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from rpg_pocket.core import (Card, CardError, CardStatus, RPGPocketError, SyncState, card_from_path, card_status,
-                             find_cards, human_size, looks_like_memory_stick, plan_sync)
-from rpg_pocket.core.card import find_psp_dir
+                             human_size, looks_like_memory_stick, plan_sync)
+from rpg_pocket.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_dir, mount_drive,
+                                  scan_drives)
 
 from .context import AppContext
 from .jobs import Job
 from .sync_dialog import SyncDialog
 from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, button, confirm, muted_label, pixmap_from_file,
-                      primary_button, section_label, show_error, subtitle_label, sync_chip, title_label)
+                      primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
 
 POLL_MS = 3000
 
@@ -61,6 +63,10 @@ class PspPage(QWidget):
         self.status: Optional[CardStatus] = None
         self.poll_job: Job | None = None
         self.status_job: Job | None = None
+        self.unmounted: list[UnmountedDrive] = []
+        self._mounting = ""
+        self.mount_job: Job | None = None
+        self.eject_job: Job | None = None
         self.rows: dict[str, GameRow] = {}
         self.remove_checks: dict[str, QCheckBox] = {}
 
@@ -88,12 +94,32 @@ class PspPage(QWidget):
         pick.addStretch(1)
         lay.addLayout(pick)
 
+        # A drive is plugged in but not opened yet (Linux desktops without automount)
+        self.mount_banner = CardFrame(margin=12)
+        mrow = QHBoxLayout()
+        self.mount_text = QLabel()
+        self.mount_text.setWordWrap(True)
+        mrow.addWidget(self.mount_text, 1)
+        self.mount_btn = primary_button("Open memory stick", "card")
+        self.mount_btn.clicked.connect(self._mount_first)
+        mrow.addWidget(self.mount_btn)
+        self.mount_banner.body.addLayout(mrow)
+        self.mount_banner.hide()
+        lay.addWidget(self.mount_banner)
+
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
         self.empty = EmptyState("card", "No memory stick found",
                                 "RPG Pocket looks for a connected PSP every few seconds. If yours doesn't show up, "
                                 "use “Choose location…” and pick the top folder of the memory stick.")
         self.stack.addWidget(self.empty)
+        self.found = EmptyState("card", "Memory stick plugged in",
+                                "It's connected but not opened yet. Open it so RPG Pocket can see your games.",
+                                "Open memory stick")
+        if self.found.button is not None:
+            self.found.button.setIcon(QIcon())
+            self.found.button.clicked.connect(self._mount_first)
+        self.stack.addWidget(self.found)
 
         body = QWidget()
         bl = QVBoxLayout(body)
@@ -104,6 +130,10 @@ class PspPage(QWidget):
         self.card_name = QLabel()
         self.card_name.setObjectName("SectionTitle")
         trow.addWidget(self.card_name, 1)
+        self.eject_btn = button("Eject", "eject")
+        self.eject_btn.setToolTip("Finish writing and unmount the memory stick so it can be unplugged safely")
+        self.eject_btn.clicked.connect(self._eject)
+        trow.addWidget(self.eject_btn)
         self.sync_btn = primary_button("Sync", "sync")
         self.sync_btn.clicked.connect(self._sync)
         trow.addWidget(self.sync_btn)
@@ -122,6 +152,7 @@ class PspPage(QWidget):
         scroll.setWidget(self.list_host)
         bl.addWidget(scroll, 1)
         self.stack.addWidget(body)
+        self.body = body
 
         self.timer = QTimer(self)
         self.timer.setInterval(POLL_MS)
@@ -142,10 +173,90 @@ class PspPage(QWidget):
     def poll(self) -> None:
         if self.poll_job is not None:
             return
-        self.poll_job = Job(find_cards, with_progress=False)
-        self.poll_job.finished_ok.connect(self._cards_found)
-        self.poll_job.failed.connect(lambda *_: self._cards_found([]))
+        self.poll_job = Job(scan_drives, with_progress=False)
+        self.poll_job.finished_ok.connect(self._scan_done)
+        self.poll_job.failed.connect(lambda *_: self._scan_done(([], [])))
         self.poll_job.start()
+
+    def _scan_done(self, result) -> None:
+        cards, unmounted = result
+        self.unmounted = list(unmounted)
+        self._cards_found(cards)
+        self._update_mount_ui()
+
+    def _update_mount_ui(self) -> None:
+        busy = self.mount_job is not None
+        n = len(self.unmounted)
+        has_cards = bool(self.cards)
+        if n and has_cards:
+            d = self.unmounted[0]
+            more = f" (and {n - 1} more)" if n > 1 else ""
+            self.mount_text.setText(f"Another drive is plugged in but not opened: <b>{d.title}</b>, "
+                                    f"{human_size(d.size_bytes)}{more}.")
+            self.mount_banner.show()
+        else:
+            self.mount_banner.hide()
+        self.mount_btn.setEnabled(not busy)
+        if self.found.button is not None:
+            self.found.button.setEnabled(not busy)
+            self.found.button.setText("Opening…" if busy else "Open memory stick")
+        if not has_cards:
+            self.stack.setCurrentWidget(self.found if n else self.empty)
+        if self.ctx.card is not None:
+            self.eject_btn.setVisible(can_eject(self.ctx.card))
+
+    def _mount_first(self) -> None:
+        if not self.unmounted or self.mount_job is not None:
+            return
+        drive = self.unmounted[0]
+        self._mounting = drive.device
+        self.mount_job = Job(mount_drive, drive.device, with_progress=False)
+        self.mount_job.finished_ok.connect(self._mounted)
+        self.mount_job.failed.connect(self._mount_failed)
+        self.mount_job.start()
+        self._update_mount_ui()
+
+    def _mounted(self, root) -> None:
+        self.mount_job = None
+        if find_psp_dir(Path(root)) is None:
+            show_error(self, "This drive opened, but it has no PSP folder, so it doesn't look like a PSP memory "
+                             f"stick:\n{root}\n\nIf it is a freshly formatted card, use “Choose location…” to set it up.",
+                       title="Not a PSP memory stick")
+        self.unmounted = [d for d in self.unmounted if d.device != self._mounting]
+        self._update_mount_ui()
+        self.poll()
+
+    def _mount_failed(self, msg: str, details: str) -> None:
+        self.mount_job = None
+        self._update_mount_ui()
+        show_error(self, msg, details, title="Couldn't open the memory stick")
+
+    def _eject(self) -> None:
+        card = self.ctx.card
+        if card is None or self.eject_job is not None:
+            return
+        self.eject_btn.setEnabled(False)
+        self.eject_btn.setText("Ejecting…")
+        self.eject_job = Job(eject_card, card, with_progress=False)
+        self.eject_job.finished_ok.connect(self._ejected)
+        self.eject_job.failed.connect(self._eject_failed)
+        self.eject_job.start()
+
+    def _eject_done_ui(self) -> None:
+        self.eject_job = None
+        self.eject_btn.setEnabled(True)
+        self.eject_btn.setText("Eject")
+
+    def _ejected(self, _res) -> None:
+        self._eject_done_ui()
+        if self.manual is not None and self.ctx.card is not None and Path(self.manual.root) == Path(self.ctx.card.root):
+            self.manual = None
+        self.poll()
+        show_info(self, "Safe to unplug", "The memory stick is ejected. You can unplug it now.")
+
+    def _eject_failed(self, msg: str, details: str) -> None:
+        self._eject_done_ui()
+        show_error(self, msg, details, title="Couldn't eject")
 
     def _cards_found(self, cards: list[Card]) -> None:
         self.poll_job = None
@@ -226,10 +337,11 @@ class PspPage(QWidget):
     # --- status -----------------------------------------------------------
     def _show_card(self, card: Optional[Card]) -> None:
         if card is None:
-            self.stack.setCurrentWidget(self.empty)
+            self.stack.setCurrentWidget(self.found if self.unmounted else self.empty)
             self.states_changed.emit(None)
             return
-        self.stack.setCurrentIndex(1)
+        self.stack.setCurrentWidget(self.body)
+        self.eject_btn.setVisible(can_eject(card))
         self.card_name.setText(f"{card.label}  ·  {card.root}")
         self.space.set_space(card.free_bytes, card.total_bytes)
 
