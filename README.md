@@ -42,6 +42,25 @@ Get the latest version from the [Releases page](https://github.com/cosh03/rpg-po
 No PSP at hand? Use **Export for PSP…** to save a folder or a .zip. Copy the `PSP` folder from it to the
 root of the memory stick later.
 
+## Discover: games from itch.io
+
+The **Discover** page lists RPG Maker 2000/2003 games published on [itch.io](https://itch.io): three lists
+(*Made with EasyRPG*, *RPG Maker 2003*, *RPG Maker 2000*), with covers, prices and a search box. Click a
+game to read about it and open its itch.io page. Tick **Show all platforms** to also see games without a
+Windows download (greyed out: those can't go on a PSP).
+
+Sign in with your itch.io account (**Sign in to itch.io** on the Discover page or in Settings — it opens
+your browser, nothing is typed into RPG Pocket) and you also get:
+
+- **Download & add** on free games and on games you own: the game is downloaded from itch.io and prepared
+  for the PSP in one go, landing in your library.
+- **Your itch games**: everything you bought or claimed on itch.io, with the ones already in your library marked.
+- Paid games you don't own yet show **Buy on itch.io**; free games have a **Support the developer** link.
+
+RPG Pocket only asks itch.io for permission to see your profile and your games, and uses itch.io's official
+app interface and public game lists — it never reads the website itself. Your sign-in is stored only on this
+computer; **Sign out** removes it and tells itch.io to forget it.
+
 ## Supported game formats
 
 You can add a game as:

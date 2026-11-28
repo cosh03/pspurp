@@ -9,7 +9,7 @@ progress callbacks arrive on that worker thread.
 ## Settings — `settings.py`
 - `Settings.load() / .save()` — JSON in the app data dir (`paths.app_data_dir()`; env `RPG_POCKET_HOME` overrides).
   Fields: `layout: Layout` (`Layout.PER_GAME` default / `Layout.LAUNCHER`), `library_dir`, `rtp_dir`,
-  `check_updates`, `last_card`. Helpers: `.library_path`, `.rtp_path`.
+  `check_updates`, `last_card`. The itch.io token lives in its own file (`itch.token_file()`), not here. Helpers: `.library_path`, `.rtp_path`.
 - `rtp.looks_like_rtp(folder)` — validate a picked RTP folder.
 
 ## Library — `library.py`
@@ -64,6 +64,28 @@ progress callbacks arrive on that worker thread.
 - `check_for_updates() -> UpdateCheck` (never raises; `.error` when offline): `.app` / `.engine` are `Release`
   (`tag, name, notes, page_url, assets`), `.app_download` is the asset for this OS (open in browser, no auto-install).
 - `download_engine_update(release, progress=, cancel=)` — stores the EBOOT in app data; games then show Outdated.
+
+## itch.io — `itch.py`
+Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wrapper; tests pass fakes with
+`get / post_form / stream`). Errors are `ItchError` (plain message, `.details`), `ItchAuthError` = sign in again.
+- Browse: `SOURCES` (`FeedSource.key/label/url(page, all_platforms)`), `fetch_feed(source, page, all_platforms, http)
+  -> [ItchGame]` (36 per page, empty = no more), `parse_feed(xml)`. `ItchGame`: `url, title, cover_url, description,
+  price_text, platforms, tags, game_id?, download_key_id?, owned`; props `.author, .is_free, .price_label,
+  .has_windows, .browser_only, .availability` ("Plays in browser only" / "No Windows download").
+- Covers: `cached_cover(url, http) -> Path | None` (disk cache in `paths.app_cache_dir()/itch-covers`); keep
+  `COVER_WORKERS` (4) downloads at a time.
+- Game id without sign-in: `resolve_game_id(game_url, http)` (public `<page>/data.json`).
+- Sign in: `login_available()` (`ITCH_CLIENT_ID` / env `RPGP_ITCH_CLIENT_ID`). UI thread: `srv = CallbackServer()`,
+  `req = new_auth_request(srv.port)`, open `req.url` in the system browser; worker: `finish_login(srv, req, http,
+  progress, cancel) -> ItchUser` (waits for `/callback`, checks state, exchanges the code with PKCE, saves the
+  token 0600 via `save_token`). `load_token() / delete_token()`, `revoke_token(token)` on sign-out.
+- `ItchClient(token, http)`: `.me() -> ItchUser(.name)`, `.owned_games() -> [ItchGame]` (owned-keys, paged),
+  `.uploads(game_id, download_key_id) -> [Upload]`, `.download_url(upload, game_id, download_key_id)`.
+  `pick_uploads(uploads)` = suitable Windows archives, best first (zip, 7z, rar, lzh, exe; no soundtracks/docs).
+- Download & add (jobs): `prepare_download(client, game) -> DownloadPlan(.uploads)` (resolves the id; refuses
+  unowned paid games), then `download_and_import(client, game, upload, lib, rtp_dir, progress, cancel) -> GameRecord`
+  (download 0..0.45, then the normal import pipeline; sets `rec.itch_url` + a "From itch.io" note).
+  `library_game_for(lib, game)` finds the record already added from that itch page.
 
 ## Misc
 - `report.human_size(bytes)`, `version.APP_VERSION`, `paths.engine_eboot()`, `audio.find_ffmpeg()` (None → tell user).

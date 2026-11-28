@@ -62,6 +62,7 @@ class GameRecord:
     report: dict = field(default_factory=dict)
     audio_failed: dict = field(default_factory=dict)
     rtp_added: list = field(default_factory=list)
+    itch_url: str = ""          # itch.io page the game was downloaded from ("" = added by hand)
 
     @property
     def compat(self) -> CompatReport:

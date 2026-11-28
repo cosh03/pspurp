@@ -147,7 +147,9 @@ class GameDetailDialog(QDialog):
         self.status_chip.set(label, status_chip_kind(self.rec.status))
         added = self.rec.added[:10] if self.rec.added else ""
         self.meta.setText(f"{self.rec.kind} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
-                          + (f" · from “{self.rec.source}”" if self.rec.source else ""))
+                          + (f" · from “{self.rec.source}”" if self.rec.source else "")
+                          + (f' · <a href="{self.rec.itch_url}">Open on itch.io</a>' if self.rec.itch_url else ""))
+        self.meta.setOpenExternalLinks(True)
         self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
         self._fill_compat()
 

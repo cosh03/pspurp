@@ -32,6 +32,20 @@ def app_data_dir() -> Path:
     return Path(base) / "rpg-pocket"
 
 
+def app_cache_dir() -> Path:
+    """Per-user cache (cover pictures etc.). Safe to delete. RPG_POCKET_HOME puts it next to the data."""
+    env = os.environ.get("RPG_POCKET_HOME")
+    if env:
+        return Path(env) / "cache"
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / APP_DIR_NAME / "cache"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / APP_DIR_NAME
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "rpg-pocket"
+
+
 def settings_file() -> Path:
     return app_data_dir() / "settings.json"
 

@@ -123,6 +123,12 @@ def stylesheet(t: Tokens) -> str:
     QPushButton#Primary:disabled {{ background: {t.border}; color: {t.text_muted}; border-color: {t.border}; }}
     QPushButton#Danger {{ color: {t.danger}; }}
     QPushButton#Danger:hover {{ background: {t.danger_soft}; }}
+    QPushButton#Segment {{
+        background: transparent; border: 1px solid transparent; border-radius: 16px; padding: 5px 14px;
+        color: {t.text_muted}; font-weight: 600;
+    }}
+    QPushButton#Segment:hover {{ background: {t.surface_alt}; color: {t.text}; }}
+    QPushButton#Segment:checked {{ background: {t.accent_soft}; color: {t.accent}; }}
     QPushButton#Flat {{ border: none; background: transparent; }}
     QPushButton#Flat:hover {{ background: {t.surface_alt}; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox {{

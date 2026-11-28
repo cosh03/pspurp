@@ -15,6 +15,7 @@ from rpg_pocket.core import rtp as rtpmod
 from rpg_pocket.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
 
 from .context import AppContext
+from .discover_page import ItchAccountBar
 from .jobs import Job
 from .widgets import (Card, ProgressPanel, button, confirm, muted_label, primary_button, section_label, show_error,
                       show_info, subtitle_label, title_label)
@@ -119,6 +120,19 @@ class SettingsPage(QWidget):
         chk = button("Check now")
         chk.clicked.connect(self.check_updates_requested)
         card.body.addWidget(chk, 0, Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(card)
+
+        # --- itch.io ---
+        card = Card()
+        card.body.addWidget(section_label("itch.io account"))
+        card.body.addWidget(muted_label("Sign in to see the games you own on itch.io and download free or owned games "
+                                        "straight into your library from the Discover page. RPG Pocket only asks to see "
+                                        "your profile and your games; it never posts anything. Browsing works without "
+                                        "signing in."))
+        self.itch_account = ItchAccountBar(ctx, compact=False)
+        card.body.addWidget(self.itch_account)
+        card.body.addWidget(muted_label("Your sign-in is kept only on this computer. “Sign out” removes it here and "
+                                        "tells itch.io to forget it."))
         lay.addWidget(card)
 
         # --- controls ---

@@ -8,6 +8,7 @@ from .errors import (ArchiveError, Cancelled, CardError, NoGameFoundError, RPGPo
                      ToolMissingError, UnsupportedGameError)
 from .export import export_for_psp
 from .importer import fill_rtp_for, import_game
+from .itch import ItchAuthError, ItchClient, ItchError, ItchGame
 from .jobs import CancelToken, ProgressFn
 from .library import GameRecord, GameStatus, Library
 from .report import CompatReport, Issue, Severity, build_report, human_size

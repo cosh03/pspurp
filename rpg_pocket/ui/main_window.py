@@ -12,6 +12,7 @@ from rpg_pocket.core import APP_NAME, APP_VERSION, check_for_updates
 from . import icons, theme
 from .add_game import AddGameDialog
 from .context import AppContext
+from .discover_page import DiscoverPage
 from .export_dialog import ExportDialog
 from .game_detail import GameDetailDialog
 from .jobs import Job
@@ -78,11 +79,13 @@ class MainWindow(QMainWindow):
         self.nav: list[NavButton] = []
         self.stack = QStackedWidget()
         self.library = LibraryPage(ctx)
+        self.discover = DiscoverPage(ctx)
         self.psp = PspPage(ctx)
         self.saves = SavesPage(ctx)
         self.settings = SettingsPage(ctx)
-        for text, icon_name, page in (("Library", "library", self.library), ("Memory Stick", "card", self.psp),
-                                      ("Saves", "save", self.saves), ("Settings", "gear", self.settings)):
+        for text, icon_name, page in (("Library", "library", self.library), ("Discover", "compass", self.discover),
+                                      ("Memory Stick", "card", self.psp), ("Saves", "save", self.saves),
+                                      ("Settings", "gear", self.settings)):
             b = NavButton(text, icon_name)
             idx = self.stack.addWidget(page)
             b.clicked.connect(lambda _c=False, i=idx: self.show_page(i))

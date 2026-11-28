@@ -31,7 +31,10 @@ def ctx(tmp_path, qapp, monkeypatch):
     s.library_dir = str(tmp_path / "lib")
     s.check_updates = False
     s.save()
-    return AppContext(s, Library(tmp_path / "lib"))
+    from test_itch import FakeHttp
+    c = AppContext(s, Library(tmp_path / "lib"))
+    c.itch_http = FakeHttp()   # no network from the UI tests; every itch call answers 404
+    return c
 
 
 def test_main_window_empty_state(ctx, qtbot):
@@ -143,3 +146,97 @@ def test_choose_location_warns_when_not_a_memory_stick(ctx, qtbot, tmp_path, mon
     assert asked == ["This doesn't look like a PSP memory stick", "Create the PSP folder?"]
     assert (plain / "PSP" / "GAME").is_dir() and Path(page.manual.root) == plain
     assert Path(ctx.card.root) == plain
+
+
+# ---------------------------------------------------------------- Discover (itch.io), no network
+def _feed_http():
+    from test_itch import FakeHttp
+    from rpg_pocket.core import itch
+    fix = Path(__file__).parent / "fixtures"
+    win = (fix / "itch_easyrpg_windows.xml").read_bytes()
+    allp = (fix / "itch_rm2003_all.xml").read_bytes()
+    return FakeHttp({
+        ("GET", itch.SOURCES[0].url()): (200, win),
+        ("GET", itch.SOURCES[1].url(1, True)): (200, allp),
+    })
+
+
+def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
+    from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
+    monkeypatch.delenv("RPGP_ITCH_CLIENT_ID", raising=False)
+    ctx.itch_http = _feed_http()
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.waitUntil(lambda: page.model.rowCount() == 36, timeout=10000)
+    assert page.stack.currentWidget() is page.view
+    assert "36 games" in page.status.text() and page.more_btn.isVisible()   # a full page: more may follow
+    # select the first game: details show, not signed in → the primary button asks to sign in
+    idx = page.proxy.index(0, 0)
+    page.view.setCurrentIndex(idx)
+    g = idx.data(ROLE_GAME)
+    assert page.details.isVisible() and page.details.title.text() == g.title
+    assert page.details.primary.text() == "Sign in to download"
+    assert page.details.price_chip.text() == "Free" and page.details.support_btn.isVisible()
+    # search narrows the loaded list
+    page.search.setText("yandere")
+    assert 0 < page.proxy.rowCount() < 36 and "match" in page.status.text()
+    page.search.setText("zzzz-nothing")
+    assert page.stack.currentWidget() is page.nothing
+    page.search.setText("")
+    # "All platforms" on the RPG Maker 2003 list greys browser-only games
+    page.all_platforms.setChecked(True)
+    page.select_source("rm2003")
+    qtbot.waitUntil(lambda: page.model.rowCount() == 36, timeout=10000)
+    browser_only = [x for x in page.model.games if x.browser_only]
+    assert browser_only
+    page.view.setCurrentIndex(page.proxy.index(page.model.games.index(browser_only[0]), 0))
+    assert not page.details.primary.isVisible() and page.details.state_chip.text() == "Plays in browser only"
+    # a list that fails to load shows the friendly error state
+    page.all_platforms.setChecked(False)
+    page.select_source("rm2000")
+    qtbot.waitUntil(lambda: page.stack.currentWidget() is page.error, timeout=10000)
+    # "Your itch games" without a sign-in → prompt; sign-in not set up → explains, stays signed out
+    page.select_source("owned")
+    assert page.stack.currentWidget() is page.sign_in_prompt
+    assert not ctx.itch_signed_in
+
+
+def test_discover_marks_library_games_and_owned_list(ctx, qtbot, tmp_path):
+    from test_itch import FakeHttp, OWNED_P1
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage
+    src = make_game(tmp_path / "src", "Owned Quest")
+    from rpg_pocket.core import import_game
+    rec = import_game(src, ctx.library)
+    rec.itch_url = "https://dev.itch.io/paid-one"
+    ctx.library.save()
+    http = _feed_http()
+    http.routes[("GET", itch.API_BASE + "/profile/owned-keys")] = (200, OWNED_P1)
+    http.routes[("GET", itch.API_BASE + "/profile")] = (200, {"user": {"id": 1, "username": "lead", "display_name": "Lead"}})
+    ctx.itch_http = http
+    ctx.itch_token = "TOK"
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.waitUntil(lambda: ctx.itch_user is not None, timeout=10000)
+    assert "Signed in as Lead" in page.account.who.text()
+    page.select_source("owned")
+    qtbot.waitUntil(lambda: page.model.rowCount() == 2, timeout=10000)
+    assert not page.more_btn.isVisible() and "2 games" in page.status.text()
+    paid = page.model.games[0]
+    assert page.model.library_record(paid) is not None and page.model.library_record(page.model.games[1]) is None
+    page.view.setCurrentIndex(page.proxy.index(0, 0))
+    assert page.details.primary.text() == "Already in your library" and not page.details.primary.isEnabled()
+    # signing out clears the list and shows the prompt again
+    http.routes[("POST", itch.REVOKE_URL)] = (200, b"")
+    page.account.logout()
+    assert not ctx.itch_signed_in and page.stack.currentWidget() is page.sign_in_prompt
+    assert itch.load_token() is None
+
+
+def test_settings_has_itch_account_card(ctx, qtbot):
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    assert win.settings.itch_account.sign_in.isVisibleTo(win.settings)
+    assert [b.text().strip() for b in win.nav][1] == "Discover"

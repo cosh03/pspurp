@@ -1,0 +1,426 @@
+"""itch.io integration: feed parsing, PKCE, callback server, API client, upload selection, download + import.
+
+No network: every HTTP call goes through FakeHttp. The callback server test talks to 127.0.0.1 only.
+"""
+import base64
+import hashlib
+import io
+import json
+import os
+import sys
+import threading
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from rpg_pocket.core import Library, itch
+from rpg_pocket.core.errors import Cancelled
+from rpg_pocket.core.jobs import CancelToken
+
+from conftest import make_game  # noqa: E402
+
+FIX = Path(__file__).parent / "fixtures"
+EASYRPG_WIN = (FIX / "itch_easyrpg_windows.xml").read_bytes()
+RM2003_ALL = (FIX / "itch_rm2003_all.xml").read_bytes()
+
+
+# ------------------------------------------------------------------ fakes
+class FakeStream:
+    def __init__(self, data: bytes, length=None, url="https://cdn.example/file.zip"):
+        self.buf = io.BytesIO(data)
+        self.length = len(data) if length is None else length
+        self.url = url
+        self.headers = {}
+
+    def read(self, n):
+        return self.buf.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+class FakeHttp:
+    """routes: {(method, url-without-query): (status, body, headers) | callable(url, params, data)}"""
+
+    def __init__(self, routes=None, offline=False):
+        self.routes = routes or {}
+        self.calls = []
+        self.offline = offline
+        self.streams = {}
+
+    def _route(self, method, url, params=None, data=None):
+        if self.offline:
+            raise itch.ItchError(itch.OFFLINE_MSG)
+        base = url.split("?")[0]
+        self.calls.append((method, url, params, data))
+        r = self.routes.get((method, base))
+        if r is None:
+            return itch.Response(404, b'{"errors":["not found"]}', {}, url)
+        if callable(r):
+            r = r(url, params, data)
+        status, body, *rest = r
+        headers = rest[0] if rest else {}
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+            headers = {"content-type": "application/json", **headers}
+        return itch.Response(status, body, headers, url)
+
+    def get(self, url, headers=None, params=None):
+        return self._route("GET", url, params)
+
+    def post_form(self, url, data, headers=None):
+        return self._route("POST", url, None, data)
+
+    def stream(self, url, headers=None, timeout=30.0):
+        self.calls.append(("STREAM", url, None, headers))
+        s = self.streams.get(url)
+        if s is None:
+            raise itch.ItchError("itch.io refused the download.", url)
+        return s() if callable(s) else s
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
+# ------------------------------------------------------------------ feeds
+def test_parse_easyrpg_windows_feed():
+    games = itch.parse_feed(EASYRPG_WIN)
+    assert len(games) == 36
+    g = games[0]
+    assert g.url == "https://akogamedev.itch.io/ako-a-yandere-love-story"
+    assert g.title == "Ako: A Yandere Love Story"
+    assert g.cover_url.startswith("https://img.itch.zone/")
+    assert g.is_free and g.price_label == "Free"
+    assert g.author == "akogamedev" and g.slug == "ako-a-yandere-love-story"
+    # [Windows] tag in the title counts even when <platforms> only lists html
+    assert g.has_windows and not g.browser_only and g.availability == ""
+    assert "Yandere" in g.description and "<img" not in g.description
+    assert "Free" in g.tags and "Windows" in g.tags
+    assert all(x.has_windows for x in games)
+
+
+def test_parse_all_platforms_feed_flags_browser_only_and_sales():
+    games = itch.parse_feed(RM2003_ALL)
+    assert len(games) == 36
+    browser = [g for g in games if g.browser_only]
+    assert browser and all(g.availability == "Plays in browser only" for g in browser)
+    none = [g for g in games if not g.has_windows and not g.browser_only]
+    assert none and all(g.availability == "No Windows download" for g in none)
+    sale = next(g for g in games if g.discount_percent)
+    assert sale.full_price_text == "$2.00" and sale.is_free
+    paid = next(g for g in games if not g.is_free)
+    assert paid.price_cents == 100 and paid.price_label == "$1.00"
+    multi = next(g for g in games if "osx" in g.platforms)
+    assert "windows" in multi.platforms and "android" in multi.platforms
+
+
+def test_parse_feed_bad_xml():
+    with pytest.raises(itch.ItchError):
+        itch.parse_feed(b"<rss><channel><item>")
+
+
+def test_feed_urls_and_fetch():
+    src = itch.SOURCES[1]
+    assert src.url() == "https://itch.io/games/tag-rpg-maker-2003/platform-windows.xml"
+    assert src.url(2) == "https://itch.io/games/tag-rpg-maker-2003/platform-windows.xml?page=2"
+    assert src.url(1, all_platforms=True) == "https://itch.io/games/tag-rpg-maker-2003.xml"
+    http = FakeHttp({("GET", src.url(1, True)): (200, RM2003_ALL)})
+    assert len(itch.fetch_feed(src, 1, True, http)) == 36
+    with pytest.raises(itch.ItchError):
+        itch.fetch_feed(itch.SOURCES[0], 1, True, http)   # 404 → friendly error
+    with pytest.raises(itch.ItchError) as ei:
+        itch.fetch_feed(src, 1, True, FakeHttp(offline=True))
+    assert "internet" in str(ei.value)
+
+
+# ------------------------------------------------------------------ covers + game id
+def test_cover_cache(home):
+    url = "https://img.itch.zone/abc/315x250%23c/x.png"
+    http = FakeHttp({("GET", url): (200, b"\x89PNGdata")})
+    p = itch.cached_cover(url, http)
+    assert p and p.read_bytes() == b"\x89PNGdata" and p.suffix == ".png"
+    assert str(p).startswith(str(home / "cache"))
+    assert itch.cached_cover(url, FakeHttp(offline=True)) == p   # served from cache, no network needed
+    assert itch.cached_cover("https://img.itch.zone/missing.png", http) is None
+    assert itch.cached_cover("", http) is None
+
+
+def test_resolve_game_id():
+    http = FakeHttp({("GET", "https://a.itch.io/g/data.json"): (200, {"id": 3694202, "title": "G"})})
+    assert itch.resolve_game_id("https://a.itch.io/g/", http) == 3694202
+    with pytest.raises(itch.ItchError):
+        itch.resolve_game_id("https://a.itch.io/nope", http)
+
+
+# ------------------------------------------------------------------ sign in
+def test_pkce_pair():
+    v, c = itch.pkce_pair()
+    assert 43 <= len(v) <= 128 and set(v) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+    assert c == base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).rstrip(b"=").decode()
+
+
+def test_auth_request_url_and_client_id(monkeypatch):
+    monkeypatch.delenv("RPGP_ITCH_CLIENT_ID", raising=False)
+    monkeypatch.setattr(itch, "ITCH_CLIENT_ID", "")
+    assert not itch.login_available()
+    with pytest.raises(itch.ItchError) as ei:
+        itch.new_auth_request(1234)
+    assert "isn't set up" in str(ei.value)
+    monkeypatch.setenv("RPGP_ITCH_CLIENT_ID", "abc123")
+    assert itch.login_available()
+    req = itch.new_auth_request(34567)
+    assert req.redirect_uri == "http://127.0.0.1:34567/callback"
+    assert req.url.startswith("https://itch.io/user/oauth?client_id=abc123&")
+    assert "scope=profile%3Ame%20profile%3Aowned%20game%3Aview%3Auploads" in req.url
+    assert "code_challenge_method=S256" in req.url and f"state={req.state}" in req.url
+    assert "response_type=code" in req.url and "redirect_uri=http%3A%2F%2F127.0.0.1%3A34567%2Fcallback" in req.url
+
+
+def test_handle_callback():
+    assert itch.handle_callback({"code": "C", "state": "S"}, "S") == ("C", "")
+    code, err = itch.handle_callback({"code": "C", "state": "other"}, "S")
+    assert code is None and "match" in err
+    code, err = itch.handle_callback({"error": "access_denied", "state": "S"}, "S")
+    assert code is None and "didn't allow" in err
+    code, err = itch.handle_callback({"error": "server_error", "error_description": "boom"}, "S")
+    assert "boom" in err
+    code, err = itch.handle_callback({"state": "S"}, "S")
+    assert code is None and err
+
+
+def test_callback_server_roundtrip():
+    srv = itch.CallbackServer()
+    req = itch.AuthRequest("v", "c", "STATE1", f"http://127.0.0.1:{srv.port}/callback", "cid")
+    pages = {}
+
+    def browser():
+        with urllib.request.urlopen(f"http://127.0.0.1:{srv.port}/favicon.ico") as _:  # noqa: S310
+            pass
+
+    # unrelated path → 404, server keeps waiting
+    with pytest.raises(urllib.error.HTTPError):
+        browser()
+
+    def browser_ok():
+        with urllib.request.urlopen(f"http://127.0.0.1:{srv.port}/callback?code=THE-CODE&state=STATE1") as r:  # noqa: S310
+            pages["body"] = r.read().decode()
+
+    t = threading.Thread(target=browser_ok)
+    t.start()
+    assert srv.wait(req, timeout=10) == "THE-CODE"
+    t.join(5)
+    assert "RPG Pocket" in pages["body"] and "close this tab" in pages["body"]
+
+
+def test_callback_server_state_mismatch_and_cancel():
+    srv = itch.CallbackServer()
+    req = itch.AuthRequest("v", "c", "GOOD", f"http://127.0.0.1:{srv.port}/callback", "cid")
+    threading.Thread(target=lambda: urllib.request.urlopen(  # noqa: S310
+        f"http://127.0.0.1:{srv.port}/callback?code=X&state=BAD").read()).start()
+    with pytest.raises(itch.ItchError):
+        srv.wait(req, timeout=10)
+    srv2 = itch.CallbackServer()
+    tok = CancelToken()
+    tok.cancel()
+    with pytest.raises(Cancelled):
+        srv2.wait(req, cancel=tok, timeout=10)
+
+
+def test_exchange_code_and_finish_login(home, monkeypatch):
+    monkeypatch.setenv("RPGP_ITCH_CLIENT_ID", "cid1")
+
+    def token_ep(url, params, data):
+        assert data == {"grant_type": "authorization_code", "code": "CODE", "code_verifier": "VER",
+                        "redirect_uri": "http://127.0.0.1:5/callback", "client_id": "cid1"}
+        return 200, {"access_token": "TOK", "token_type": "bearer"}
+
+    http = FakeHttp({("POST", itch.TOKEN_URL): token_ep,
+                     ("GET", itch.API_BASE + "/profile"): (200, {"user": {"id": 7, "username": "lead", "display_name": "The Lead"}})})
+    req = itch.AuthRequest("VER", "c", "S", "http://127.0.0.1:5/callback", "cid1")
+    assert itch.exchange_code("CODE", req, http) == "TOK"
+    bad = FakeHttp({("POST", itch.TOKEN_URL): (400, {"errors": ["invalid_grant"]})})
+    with pytest.raises(itch.ItchError):
+        itch.exchange_code("CODE", req, bad)
+
+    class Srv:  # stands in for CallbackServer
+        def wait(self, request, cancel=None):
+            return "CODE"
+
+    user = itch.finish_login(Srv(), req, http)
+    assert user.name == "The Lead" and user.username == "lead"
+    assert itch.load_token() == "TOK"
+    if sys.platform != "win32":
+        assert oct(itch.token_file().stat().st_mode & 0o777) == "0o600"
+    itch.delete_token()
+    assert itch.load_token() is None
+
+
+def test_revoke_token():
+    http = FakeHttp({("POST", itch.REVOKE_URL): (200, b"")})
+    assert itch.revoke_token("TOK", "cid", http) is True
+    assert http.calls[0][3] == {"token": "TOK", "client_id": "cid"}
+    assert itch.revoke_token("TOK", "cid", FakeHttp(offline=True)) is False
+
+
+# ------------------------------------------------------------------ API client
+OWNED_P1 = {"owned_keys": [
+    {"id": 11, "game_id": 100, "game": {"id": 100, "title": "Paid One", "url": "https://dev.itch.io/paid-one",
+                                        "cover_url": "https://img.itch.zone/p.png", "min_price": 499, "p_windows": True,
+                                        "short_text": "A <b>paid</b> game"}},
+    {"id": 12, "game_id": 101, "game": {"id": 101, "title": "Web One", "url": "https://dev.itch.io/web-one",
+                                        "min_price": 0, "traits": ["p_linux"], "type": "html"}},
+]}
+
+
+def test_owned_games_paging_and_shapes():
+    def owned(url, params, data):
+        return (200, OWNED_P1) if params["page"] == 1 else (200, {"owned_keys": []})
+
+    http = FakeHttp({("GET", itch.API_BASE + "/profile/owned-keys"): owned})
+    games = itch.ItchClient("T", http).owned_games(per_page=2)
+    assert [g.title for g in games] == ["Paid One", "Web One"]
+    g = games[0]
+    assert g.owned and g.download_key_id == 11 and g.game_id == 100 and g.price_label == "$4.99" and not g.is_free
+    assert g.has_windows and g.description == "A paid game"
+    assert games[1].platforms == ["linux", "html"] and games[1].is_free
+    assert len([c for c in http.calls if "owned-keys" in c[1]]) == 2
+
+
+def test_client_errors():
+    http = FakeHttp({("GET", itch.API_BASE + "/profile"): (401, {"errors": ["authentication required"]}),
+                     ("GET", itch.API_BASE + "/games/5/uploads"): (500, b"oops")})
+    c = itch.ItchClient("T", http)
+    with pytest.raises(itch.ItchAuthError):
+        c.me()
+    with pytest.raises(itch.ItchError) as ei:
+        c.uploads(5)
+    assert "couldn't" in str(ei.value)
+
+
+UPLOADS = {"uploads": [
+    {"id": 1, "filename": "Game-Soundtrack.zip", "size": 50, "type": "soundtrack", "p_windows": True},
+    {"id": 2, "filename": "Game-win.zip", "size": 1000, "type": "default", "p_windows": True},
+    {"id": 3, "filename": "Game-mac.zip", "size": 1000, "type": "default", "traits": ["p_osx"]},
+    {"id": 4, "filename": "Game-setup.exe", "size": 2000, "type": "default", "p_windows": True},
+    {"id": 5, "filename": "Game.7z", "size": 900, "type": "default"},
+    {"id": 6, "filename": "readme.pdf", "size": 10, "type": "default", "p_windows": True},
+    {"id": 7, "filename": "Game-demo.zip", "size": 300, "type": "default", "p_windows": True, "demo": True},
+    {"id": 8, "filename": "external.zip", "size": 1, "type": "default", "storage": "external"},
+]}
+
+
+def test_uploads_parse_and_pick():
+    http = FakeHttp({("GET", itch.API_BASE + "/games/100/uploads"): (200, UPLOADS)})
+    ups = itch.ItchClient("T", http).uploads(100, download_key_id=11)
+    assert http.calls[0][2] == {"download_key_id": 11}
+    assert len(ups) == 8 and ups[2].platforms == ["osx"]
+    picked = itch.pick_uploads(ups)
+    assert [u.id for u in picked] == [2, 7, 5, 4]   # zip (full before demo), 7z, exe; mac/pdf/soundtrack/external skipped
+    assert picked[0].label == "Game-win.zip"
+
+
+def test_download_url_variants():
+    base = itch.API_BASE
+    http = FakeHttp({
+        ("POST", base + "/games/100/download-sessions"): (200, {"uuid": "sess-1"}),
+        ("GET", base + "/uploads/2/download"): lambda u, p, d: (200, {"url": "https://cdn.example/a.zip?sig=1"}),
+        ("GET", base + "/uploads/3/download"): (302, b"", {"location": "https://cdn.example/b.zip"}),
+        ("GET", base + "/uploads/4/download"): (403, {"errors": ["invalid download key"]}),
+    })
+    c = itch.ItchClient("T", http)
+    up = itch.Upload(2, "a.zip")
+    assert c.download_url(up, 100, 11) == "https://cdn.example/a.zip?sig=1"
+    get = [x for x in http.calls if x[0] == "GET"][-1]
+    assert get[2] == {"download_key_id": 11, "uuid": "sess-1"}
+    assert c.download_url(itch.Upload(3, "b.zip")) == "https://cdn.example/b.zip"
+    with pytest.raises(itch.ItchAuthError):
+        c.download_url(itch.Upload(4, "c.zip"))
+
+
+def _game_zip(tmp_path, title="Pocket Quest") -> bytes:
+    src = make_game(tmp_path / "src", title)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in src.rglob("*"):
+            if p.is_file():
+                z.write(p, f"{title}/{p.relative_to(src).as_posix()}")
+    return buf.getvalue()
+
+
+def _download_http(tmp_path, data, length=None):
+    base = itch.API_BASE
+    http = FakeHttp({
+        ("GET", "https://dev.itch.io/pocket-quest/data.json"): (200, {"id": 100}),
+        ("GET", base + "/games/100/uploads"): (200, {"uploads": [
+            {"id": 2, "filename": "PocketQuest.zip", "size": len(data), "type": "default", "p_windows": True}]}),
+        ("GET", base + "/uploads/2/download"): (200, {"url": "https://cdn.example/PocketQuest.zip"}),
+    })
+    http.streams["https://cdn.example/PocketQuest.zip"] = lambda: FakeStream(data, length)
+    return http
+
+
+def test_prepare_download_resolves_id_and_refuses_unowned_paid(tmp_path):
+    http = _download_http(tmp_path, b"x")
+    c = itch.ItchClient("T", http)
+    g = itch.ItchGame("https://dev.itch.io/pocket-quest", "Pocket Quest", price_text="$0.00")
+    plan = itch.prepare_download(c, g)
+    assert g.game_id == 100 and len(plan.uploads) == 1 and plan.uploads[0].filename == "PocketQuest.zip"
+    paid = itch.ItchGame("https://dev.itch.io/pocket-quest", "Pocket Quest", price_text="$3.00")
+    with pytest.raises(itch.ItchError) as ei:
+        itch.prepare_download(c, paid)
+    assert "Buy it on itch.io" in str(ei.value)
+
+
+def test_download_upload_progress_cancel_and_short_read(tmp_path):
+    data = bytes(range(256)) * 4000   # ~1 MB
+    http = _download_http(tmp_path, data)
+    c = itch.ItchClient("T", http)
+    g = itch.ItchGame("https://dev.itch.io/pocket-quest", "Pocket Quest", game_id=100)
+    up = itch.Upload(2, "PocketQuest.zip", size=len(data))
+    seen = []
+    out = itch.download_upload(c, g, up, tmp_path / "dl", progress=lambda f, m: seen.append((f, m)), chunk=100_000)
+    assert out.read_bytes() == data and out.name == "PocketQuest.zip"
+    assert seen[-1][0] == 1.0 and "MB" in seen[-1][1]
+    # auth header only goes to api.itch.io, never to the CDN
+    stream_call = [x for x in http.calls if x[0] == "STREAM"][-1]
+    assert stream_call[3] is None
+    # cancel mid-way
+    tok = CancelToken()
+    http.streams["https://cdn.example/PocketQuest.zip"] = lambda: FakeStream(data)
+    with pytest.raises(Cancelled):
+        itch.download_upload(c, g, up, tmp_path / "dl2", progress=lambda f, m: tok.cancel(), cancel=tok, chunk=1000)
+    assert not (tmp_path / "dl2" / "PocketQuest.zip").exists()
+    # truncated transfer
+    http.streams["https://cdn.example/PocketQuest.zip"] = lambda: FakeStream(data[:1000], length=len(data))
+    with pytest.raises(itch.ItchError) as ei:
+        itch.download_upload(c, g, up, tmp_path / "dl3")
+    assert "stopped" in str(ei.value)
+
+
+def test_download_and_import_end_to_end(tmp_path, home):
+    data = _game_zip(tmp_path)
+    http = _download_http(tmp_path, data)
+    c = itch.ItchClient("T", http)
+    lib = Library(tmp_path / "lib")
+    g = itch.ItchGame("https://dev.itch.io/pocket-quest", "Pocket Quest", price_text="$0.00")
+    plan = itch.prepare_download(c, g)
+    steps = []
+    rec = itch.download_and_import(c, g, plan.uploads[0], lib, progress=lambda f, m: steps.append((f, m)))
+    assert rec.title == "Pocket Quest" and rec.itch_url == "https://dev.itch.io/pocket-quest"
+    assert "From itch.io: https://dev.itch.io/pocket-quest" in rec.notes
+    assert rec.source.startswith("itch.io:")
+    fr = [f for f, _ in steps if f >= 0]
+    assert fr == sorted(fr) and fr[-1] == 1.0 and any("Downloading" in m for _, m in steps)
+    assert not list(lib.tmp_dir.iterdir())   # download scratch cleaned up
+    lib2 = Library(tmp_path / "lib")
+    assert lib2.get(rec.id).itch_url == g.url
+    assert itch.library_game_for(lib2, g).id == rec.id
+    assert itch.library_game_for(lib2, itch.ItchGame("https://dev.itch.io/other", "Other")) is None

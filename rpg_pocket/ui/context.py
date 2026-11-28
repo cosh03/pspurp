@@ -6,7 +6,8 @@ from typing import Optional
 
 from PySide6.QtCore import QObject, Signal
 
-from rpg_pocket.core import Card, Library, Settings
+from rpg_pocket.core import Card, ItchClient, Library, Settings
+from rpg_pocket.core import itch
 
 
 class AppContext(QObject):
@@ -16,6 +17,7 @@ class AppContext(QObject):
     card_contents_changed = Signal()      # after a sync / restore: recompute per-game states
     settings_changed = Signal()
     engine_changed = Signal()             # engine EBOOT updated
+    itch_changed = Signal()               # signed in / out of itch.io
 
     def __init__(self, settings: Optional[Settings] = None, library: Optional[Library] = None) -> None:
         super().__init__()
@@ -23,6 +25,10 @@ class AppContext(QObject):
         self.library = library or Library(self.settings.library_path)
         self.card: Optional[Card] = None
         self.busy: set[str] = set()
+        self.itch_http = itch.Http()                     # tests swap in a fake
+        self.itch_token: Optional[str] = itch.load_token()
+        self.itch_user: Optional[itch.ItchUser] = None   # filled in once the Discover page checks the token
+        self.itch_login_job = None                       # the running sign-in Job, if any
 
     # --- settings ---------------------------------------------------------
     def save_settings(self) -> None:
@@ -53,6 +59,25 @@ class AppContext(QObject):
                 self.card_changed.emit(None)
                 return
         self.card_contents_changed.emit()
+
+    # --- itch.io ------------------------------------------------------------
+    @property
+    def itch_signed_in(self) -> bool:
+        return bool(self.itch_token)
+
+    def itch_client(self) -> Optional[ItchClient]:
+        return ItchClient(self.itch_token, self.itch_http) if self.itch_token else None
+
+    def itch_signed_in_as(self, token: str, user: Optional[itch.ItchUser]) -> None:
+        self.itch_token = token
+        self.itch_user = user
+        self.itch_changed.emit()
+
+    def itch_signed_out(self) -> None:
+        itch.delete_token()
+        self.itch_token = None
+        self.itch_user = None
+        self.itch_changed.emit()
 
     # --- library ----------------------------------------------------------
     def set_busy(self, game_id: str, busy: bool) -> None:
