@@ -160,7 +160,10 @@ class EmptyState(QWidget):
         lay.addWidget(h)
         t = subtitle_label(text)
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        t.setMaximumWidth(420)
+        # A centred layout sizes children by sizeHint, which ignores word wrap: fix the width so the
+        # wrapped height is computed for the width the text really gets
+        t.setFixedWidth(400)
+        t.setMinimumHeight(t.heightForWidth(400))
         lay.addWidget(t, 0, Qt.AlignmentFlag.AlignHCenter)
         self.button: QPushButton | None = None
         if action:
