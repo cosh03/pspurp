@@ -63,6 +63,7 @@ class GameRecord:
     audio_failed: dict = field(default_factory=dict)
     rtp_added: list = field(default_factory=list)
     itch_url: str = ""          # itch.io page the game was downloaded from ("" = added by hand)
+    ext_checked: bool = False   # deep-colour images checked (EasyRPG extensions switched on if needed)
 
     @property
     def compat(self) -> CompatReport:
@@ -185,6 +186,35 @@ class Library:
             rec = GameRecord.from_dict(g)
             if (self.game_dir(rec.id)).is_dir():
                 self._games[rec.id] = rec
+        self._upgrade_extensions()
+
+    def _upgrade_extensions(self) -> None:
+        """One-time check for games added before RPG Pocket knew about deep-colour images: switch EasyRPG's
+        extensions on where needed (the game then shows as needing an update on the PSP, so a sync fixes it)."""
+        from . import extensions
+        changed, touched = [], False
+        for rec in self._games.values():
+            if rec.ext_checked:
+                continue
+            touched = True
+            try:
+                gdir = self.game_dir(rec.id)
+                was_on = extensions.extensions_enabled(gdir)
+                if extensions.ensure_extensions(gdir) and not was_on:
+                    changed.append(rec.id)
+            except OSError:
+                continue
+            rec.ext_checked = True
+        for gid in changed:
+            try:
+                self.refresh(gid)
+            except Exception:  # noqa: BLE001 - never block opening the library
+                pass
+        if touched:
+            try:
+                self.save()
+            except OSError:
+                pass
 
     def save(self) -> None:
         with self._lock:

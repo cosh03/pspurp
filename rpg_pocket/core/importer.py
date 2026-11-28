@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from . import archives, audio, detect, names, pbp, rtp
+from . import extensions, archives, audio, detect, names, pbp, rtp
 from .errors import ArchiveError, Cancelled, NoGameFoundError, RPGPocketError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, now_iso, rmtree_force
@@ -127,6 +127,9 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         check(cancel)
 
         rep(0.92, "Checking the game…")
+        # 24/32-bit images (e.g. soft-edged overlays from the Steam RPG Maker 2003) need the engine's
+        # extensions, or the PSP shows a grey checkerboard instead of them
+        extensions.ensure_extensions(gdir)
         check(cancel)
         folder, lfolder = library.unique_folders(found.title)
         taken = {g.disc_id for g in library.games()}

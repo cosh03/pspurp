@@ -110,7 +110,8 @@ def test_sync_takes_over_hand_copied_folder(lib, card, tmp_path):
     act = plan.actions[0]
     assert act.dest == d and act.delete == []
     # identical hand-copied files are kept, only differing ones (the EBOOT) are rewritten
-    assert set(act.copy) == {"EBOOT.PBP"}
+    # EasyRPG.ini comes along when the fixture's full-colour images switched the engine extensions on
+    assert set(act.copy) - {"EasyRPG.ini"} == {"EBOOT.PBP"}
     res = sync.run_sync(plan)
     assert not res.failed
     assert sync.read_manifest(d)["game_id"] == a.id
