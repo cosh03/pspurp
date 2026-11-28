@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+.pytest_cache/
+rpg_pocket/bin/*
+!rpg_pocket/bin/README.txt
+.pytest-tmp/

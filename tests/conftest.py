@@ -1,0 +1,144 @@
+import io
+import math
+import shutil
+import struct
+import sys
+import wave
+import zlib
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from rpg_pocket.core import lcf, pbp  # noqa: E402
+
+PSP_EASYRPG = Path.home() / "psp-easyrpg"
+HAS_FFMPEG = shutil.which("ffmpeg") is not None
+needs_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg not installed")
+
+
+def lcf_str(s: str, enc: str = "cp1252") -> bytes:
+    b = s.encode(enc)
+    return lcf.write_ber(len(b)) + b
+
+
+def chunk(cid: int, payload: bytes) -> bytes:
+    return lcf.write_ber(cid) + lcf.write_ber(len(payload)) + payload
+
+
+def make_ldb(title_name: str = "TitleScr", is_2003: bool = False, refs: tuple = ()) -> bytes:
+    system = chunk(0x11, title_name.encode()) + chunk(0x13, b"System1")
+    if is_2003:
+        system += chunk(0x14, b"System2a")
+    for r in refs:
+        system += chunk(0x1F, chunk(0x01, r.encode()) + b"\x00")
+    system += b"\x00"
+    body = chunk(0x0B, b"\x00") + chunk(0x16, system)
+    if is_2003:
+        body += chunk(0x1E, b"\x01\x00")
+    return lcf_str("LcfDataBase") + body
+
+
+def write_wav(path: Path, rate: int = 44100, seconds: float = 0.2, channels: int = 1) -> None:
+    n = int(rate * seconds)
+    frames = b"".join(struct.pack("<h", int(8000 * math.sin(i / 10))) * channels for i in range(n))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(frames)
+
+
+def make_game(dest: Path, title: str = "Tiny Quest", is_2003: bool = False, refs: tuple = ("Hero1", "Battle1"),
+              full_package: bool = False, title_ext: str = ".png") -> Path:
+    """A tiny but structurally real RPG Maker 2000/2003 game."""
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "RPG_RT.ldb").write_bytes(make_ldb("TitleScr", is_2003))
+    (dest / "RPG_RT.lmt").write_bytes(lcf_str("LcfMapTree") + b"\x00")
+    # map with event command strings referencing resources (length-prefixed like real LMU data)
+    lmu = lcf_str("LcfMapUnit") + chunk(0x01, b"\x01") + b"".join(b"\x0b\x00" + lcf_str(r) for r in refs)
+    (dest / "Map0001.lmu").write_bytes(lmu)
+    ini = f"[RPG_RT]\r\nGameTitle={title}\r\n"
+    if full_package:
+        ini += "FullPackageFlag=1\r\n"
+    (dest / "RPG_RT.ini").write_bytes(ini.encode("cp1252"))
+    (dest / "RPG_RT.exe").write_bytes(b"MZ" + b"\x00" * 100)
+    for d in ("Title", "CharSet", "Music", "Sound", "System"):
+        (dest / d).mkdir(exist_ok=True)
+    img = Image.new("RGB", (320, 240), (200, 30, 30))
+    img.paste((20, 20, 200), (100, 60, 220, 180))
+    if title_ext == ".xyz":
+        from rpg_pocket.core.images import encode_xyz
+        (dest / "Title" / "TitleScr.xyz").write_bytes(encode_xyz(img.convert("P")))
+    else:
+        img.save(dest / "Title" / f"TitleScr{title_ext}")
+    Image.new("RGB", (96, 128), (0, 255, 0)).save(dest / "CharSet" / "Own.png")
+    Image.new("RGB", (160, 80)).save(dest / "System" / "System1.png")
+    write_wav(dest / "Sound" / "Beep.wav", 22050)
+    (dest / "Music" / "Theme.mid").write_bytes(b"MThd\x00\x00\x00\x06\x00\x00\x00\x01\x00\x60")
+    return dest
+
+
+def make_rtp(dest: Path) -> Path:
+    for d in ("CharSet", "ChipSet", "Music", "Sound", "System", "Title"):
+        (dest / d).mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (288, 256), (1, 2, 3)).save(dest / "CharSet" / "Hero1.png")
+    Image.new("RGB", (288, 256), (1, 2, 3)).save(dest / "CharSet" / "Unused.png")
+    write_wav(dest / "Music" / "Battle1.wav", 44100)
+    write_wav(dest / "Sound" / "Cursor1.wav", 22050)
+    return dest
+
+
+def make_fake_engine(path: Path) -> Path:
+    p = pbp.Pbp()
+    p.sections["PARAM.SFO"] = pbp.make_sfo("EasyRPG Player", "UCJS10041", "").build()
+    p.sections["DATA.PSP"] = b"~PSP" + b"\x01" * 2000
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(p.build())
+    return path
+
+
+@pytest.fixture
+def app_home(tmp_path, monkeypatch):
+    home = tmp_path / "apphome"
+    monkeypatch.setenv("RPG_POCKET_HOME", str(home))
+    make_fake_engine(home / "engine" / "EBOOT.PBP")
+    return home
+
+
+@pytest.fixture
+def lib(app_home, tmp_path):
+    from rpg_pocket.core.library import Library
+    return Library(tmp_path / "Library")
+
+
+@pytest.fixture
+def game_dir(tmp_path):
+    return make_game(tmp_path / "src" / "Tiny Quest")
+
+
+@pytest.fixture
+def card(tmp_path):
+    root = tmp_path / "card"
+    (root / "PSP" / "GAME").mkdir(parents=True)
+    (root / "PSP" / "SAVEDATA").mkdir()
+    return root
+
+
+def rar4_stored(files: dict) -> bytes:
+    """Minimal RAR 4 archive with stored (uncompressed) files."""
+    def block(htype, flags, body):
+        size = 7 + len(body)
+        hdr = struct.pack("<BHH", htype, flags, size) + body
+        return struct.pack("<H", zlib.crc32(hdr) & 0xFFFF) + hdr
+    out = b"Rar!\x1a\x07\x00" + block(0x73, 0, b"\x00" * 6)
+    for name, data in files.items():
+        nb = name.replace("/", "\\").encode()
+        body = struct.pack("<IIBIIBBHI", len(data), len(data), 2, zlib.crc32(data), 0x5A000000 >> 0 & 0xFFFFFFFF,
+                           20, 0x30, len(nb), 0x20) + nb
+        out += block(0x74, 0x8000, body) + data
+    out += block(0x7B, 0x4000, b"")
+    return out

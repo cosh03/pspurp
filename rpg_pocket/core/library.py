@@ -1,0 +1,366 @@
+"""The game library: PSP-ready game folders + metadata in ``<library>/library.json``.
+
+Layout on disk::
+
+    <library>/library.json
+    <library>/games/<id>/game/        PSP-ready game files (no saves)
+    <library>/games/<id>/icon0.png    144x80
+    <library>/games/<id>/pic1.png     480x272
+    <library>/games/<id>/files.json   file index {rel: [size, sha256]}
+    <library>/games/<id>/EBOOT.PBP    branded engine (cache, rebuilt when title/icons/engine change)
+    <library>/games/<id>/saves/<stamp>/Save01.lsd ...
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import threading
+import uuid
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Iterator, Optional
+
+from . import images, names, pbp, paths
+from .errors import RPGPocketError
+from .jobs import CancelToken, ProgressFn, Reporter, check
+from .report import CompatReport, build_report
+
+LIBRARY_FILE = "library.json"
+
+
+class GameStatus(str, Enum):
+    READY = "Ready"
+    NEEDS_RTP = "Needs RTP"
+    WARNINGS = "Warnings"
+
+
+@dataclass
+class GameRecord:
+    id: str
+    title: str
+    folder: str                 # per-game layout: PSP/GAME/<folder>  (short ASCII)
+    launcher_folder: str        # launcher layout: PSP/GAME/RPGPocket/<launcher_folder> (readable)
+    kind: str = "RPG Maker 2000"
+    source: str = ""
+    added: str = ""
+    notes: str = ""
+    disc_id: str = ""
+    content_hash: str = ""
+    size_bytes: int = 0
+    full_package: bool = False
+    needs_rtp: bool = False
+    title_name: str = ""
+    icon_source: str = ""       # path of the picture the icon was cut from ("" = generated)
+    icon_box: Optional[list[int]] = None
+    background_source: str = ""
+    report: dict = field(default_factory=dict)
+    audio_failed: dict = field(default_factory=dict)
+    rtp_added: list = field(default_factory=list)
+
+    @property
+    def compat(self) -> CompatReport:
+        return CompatReport.from_dict(self.report) if self.report else CompatReport()
+
+    @property
+    def status(self) -> GameStatus:
+        if self.needs_rtp:
+            return GameStatus.NEEDS_RTP
+        if self.compat.warnings or self.audio_failed:
+            return GameStatus.WARNINGS
+        return GameStatus.READY
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "GameRecord":
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+
+def file_sha256(path: Path, bufsize: int = 1 << 20) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(bufsize)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def index_dir(root: Path, cancel: Optional[CancelToken] = None) -> dict[str, list]:
+    """{posix rel path: [size, sha256]} for every file under root."""
+    out: dict[str, list] = {}
+    for p in sorted(Path(root).rglob("*")):
+        if p.is_file():
+            check(cancel)
+            out[p.relative_to(root).as_posix()] = [p.stat().st_size, file_sha256(p)]
+    return out
+
+
+def hash_index(idx: dict[str, list]) -> str:
+    h = hashlib.sha256()
+    for rel in sorted(idx):
+        size, sha = idx[rel]
+        h.update(f"{rel}\0{size}\0{sha}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+class Library:
+    """Thread-safe-ish (one lock around metadata writes) store of imported games."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self._lock = threading.RLock()
+        self._games: dict[str, GameRecord] = {}
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "games").mkdir(exist_ok=True)
+        self._load()
+
+    # ---- persistence -------------------------------------------------
+    def _load(self) -> None:
+        f = self.root / LIBRARY_FILE
+        if not f.exists():
+            return
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise RPGPocketError("The game library file is damaged and can't be read.") from e
+        for g in data.get("games", []):
+            rec = GameRecord.from_dict(g)
+            if (self.game_dir(rec.id)).is_dir():
+                self._games[rec.id] = rec
+
+    def save(self) -> None:
+        with self._lock:
+            data = {"version": 1, "games": [asdict(g) for g in self._games.values()]}
+            f = self.root / LIBRARY_FILE
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, f)
+
+    # ---- queries -----------------------------------------------------
+    def games(self) -> list[GameRecord]:
+        return sorted(self._games.values(), key=lambda g: g.title.lower())
+
+    def get(self, game_id: str) -> GameRecord:
+        try:
+            return self._games[game_id]
+        except KeyError:
+            raise RPGPocketError("That game is no longer in the library.") from None
+
+    def __contains__(self, game_id: str) -> bool:
+        return game_id in self._games
+
+    def __iter__(self) -> Iterator[GameRecord]:
+        return iter(self.games())
+
+    def entry_dir(self, game_id: str) -> Path:
+        return self.root / "games" / game_id
+
+    def game_dir(self, game_id: str) -> Path:
+        return self.entry_dir(game_id) / "game"
+
+    def icon0_path(self, game_id: str) -> Path:
+        return self.entry_dir(game_id) / "icon0.png"
+
+    def pic1_path(self, game_id: str) -> Path:
+        return self.entry_dir(game_id) / "pic1.png"
+
+    def saves_dir(self, game_id: str) -> Path:
+        return self.entry_dir(game_id) / "saves"
+
+    @property
+    def tmp_dir(self) -> Path:
+        d = self.root / "tmp"
+        d.mkdir(exist_ok=True)
+        return d
+
+    # ---- adding ------------------------------------------------------
+    def new_id(self) -> str:
+        while True:
+            gid = uuid.uuid4().hex[:12]
+            if gid not in self._games and not self.entry_dir(gid).exists():
+                return gid
+
+    def unique_folders(self, title: str, exclude: str = "") -> tuple[str, str]:
+        others = [g for g in self._games.values() if g.id != exclude]
+        a = names.dedupe(names.ascii_folder_name(title), [g.folder for g in others] + ["RPGPocket", "EasyRPG"], 24)
+        r = names.dedupe(names.readable_folder_name(title), [g.launcher_folder for g in others], 40)
+        return a, r
+
+    def add_record(self, rec: GameRecord) -> None:
+        with self._lock:
+            self._games[rec.id] = rec
+            self.save()
+
+    # ---- editing -----------------------------------------------------
+    def file_index(self, game_id: str, refresh: bool = False) -> dict[str, list]:
+        f = self.entry_dir(game_id) / "files.json"
+        if not refresh and f.exists():
+            try:
+                return json.loads(f.read_text(encoding="utf-8"))
+            except ValueError:
+                pass
+        idx = index_dir(self.game_dir(game_id))
+        f.write_text(json.dumps(idx), encoding="utf-8")
+        return idx
+
+    def refresh(self, game_id: str, rtp_configured: bool = False) -> GameRecord:
+        """Re-hash files and rebuild the compatibility report (after edits or an RTP fill)."""
+        rec = self.get(game_id)
+        idx = self.file_index(game_id, refresh=True)
+        rec.content_hash = hash_index(idx)
+        rec.size_bytes = sum(v[0] for v in idx.values())
+        rec.report = build_report(self.game_dir(game_id)).to_dict()
+        if rtp_configured:
+            rec.needs_rtp = False
+        self.save()
+        return rec
+
+    def set_title(self, game_id: str, title: str) -> GameRecord:
+        """Change the title shown on the PSP. Folder names stay the same (keeps saves where they are)."""
+        title = title.strip()
+        if not title:
+            raise RPGPocketError("The title can't be empty.")
+        rec = self.get(game_id)
+        rec.title = title
+        if not rec.icon_source and not self._title_screen(rec):
+            self._write_generated_images(rec)
+        self.save()
+        return rec
+
+    def set_notes(self, game_id: str, notes: str) -> None:
+        self.get(game_id).notes = notes
+        self.save()
+
+    def _title_screen(self, rec: GameRecord) -> Optional[Path]:
+        return images.find_title_screen(self.game_dir(rec.id), rec.title_name)
+
+    def _write_generated_images(self, rec: GameRecord) -> None:
+        images.text_card(rec.title, images.ICON0_SIZE).save(self.icon0_path(rec.id))
+        images.text_card(rec.title, images.PIC1_SIZE).save(self.pic1_path(rec.id))
+
+    def make_default_images(self, game_id: str) -> None:
+        """ICON0 + PIC1 from the title screen (or a plain title card when there is none)."""
+        rec = self.get(game_id)
+        ts = self._title_screen(rec)
+        if ts is not None:
+            try:
+                img = images.load_image(ts)
+                images.make_icon0(img).save(self.icon0_path(rec.id))
+                images.make_pic1(img).save(self.pic1_path(rec.id))
+                rec.icon_source = rec.background_source = str(ts.relative_to(self.game_dir(rec.id)).as_posix())
+                rec.icon_box = None
+                return
+            except (OSError, ValueError):
+                pass
+        rec.icon_source = rec.background_source = ""
+        self._write_generated_images(rec)
+
+    def _resolve_image(self, game_id: str, source: str | Path) -> Path:
+        p = Path(source)
+        if not p.is_absolute():
+            p = self.game_dir(game_id) / p
+        return p
+
+    def set_icon(self, game_id: str, source: str | Path, box: Optional[images.Box] = None) -> None:
+        """Cut the XMB icon from a picture (game-relative path or any file) with an optional crop box."""
+        rec = self.get(game_id)
+        p = self._resolve_image(game_id, source)
+        try:
+            img = images.load_image(p)
+        except (OSError, ValueError) as e:
+            raise RPGPocketError("That picture can't be opened.") from e
+        images.make_icon0(img, box).save(self.icon0_path(game_id))
+        rec.icon_source = str(source)
+        rec.icon_box = list(box) if box else None
+        self.save()
+
+    def set_background(self, game_id: str, source: str | Path) -> None:
+        rec = self.get(game_id)
+        try:
+            img = images.load_image(self._resolve_image(game_id, source))
+        except (OSError, ValueError) as e:
+            raise RPGPocketError("That picture can't be opened.") from e
+        images.make_pic1(img).save(self.pic1_path(game_id))
+        rec.background_source = str(source)
+        self.save()
+
+    # ---- EBOOT -------------------------------------------------------
+    def branding_hash(self, game_id: str, engine: Optional[Path] = None) -> str:
+        rec = self.get(game_id)
+        h = hashlib.sha256()
+        h.update(rec.title.encode())
+        h.update(rec.disc_id.encode())
+        for p in (self.icon0_path(game_id), self.pic1_path(game_id)):
+            h.update(p.read_bytes() if p.exists() else b"")
+        h.update(pbp.engine_version(engine or paths.engine_eboot()).encode())
+        return h.hexdigest()[:16]
+
+    def eboot_path(self, game_id: str, engine: Optional[Path] = None) -> Path:
+        """Branded EBOOT for the per-game layout (built on demand, cached)."""
+        engine = Path(engine or paths.engine_eboot())
+        rec = self.get(game_id)
+        out = self.entry_dir(game_id) / "EBOOT.PBP"
+        stamp = self.entry_dir(game_id) / "EBOOT.stamp"
+        bh = self.branding_hash(game_id, engine)
+        if out.exists() and stamp.exists() and stamp.read_text() == bh:
+            return out
+        icon = self.icon0_path(game_id)
+        pic = self.pic1_path(game_id)
+        data = pbp.brand_eboot(engine, rec.title, rec.disc_id or pbp.disc_id_for(rec.id),
+                               icon.read_bytes() if icon.exists() else None,
+                               pic.read_bytes() if pic.exists() else None)
+        tmp = out.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, out)
+        stamp.write_text(bh)
+        return out
+
+    # ---- removal / moving --------------------------------------------
+    def remove(self, game_id: str) -> None:
+        """Delete a game (and its save backups) from the library. The memory stick is not touched."""
+        with self._lock:
+            self.get(game_id)
+            shutil.rmtree(self.entry_dir(game_id), ignore_errors=True)
+            del self._games[game_id]
+            self.save()
+
+    def move_to(self, new_root: Path, progress: Optional[ProgressFn] = None,
+                cancel: Optional[CancelToken] = None) -> "Library":
+        """Move the whole library to another folder. Returns the library at its new place."""
+        new_root = Path(new_root)
+        rep = Reporter(progress)
+        if new_root.resolve() == self.root.resolve():
+            return self
+        if new_root.exists() and any(new_root.iterdir()):
+            raise RPGPocketError("Please pick an empty folder for the library.")
+        try:
+            new_root.resolve().relative_to(self.root.resolve())
+            raise RPGPocketError("The new library folder can't be inside the current one.")
+        except ValueError:
+            pass
+        files = [p for p in self.root.rglob("*") if p.is_file() and "tmp" not in p.relative_to(self.root).parts[:1]]
+        total = sum(p.stat().st_size for p in files) or 1
+        done = 0
+        new_root.mkdir(parents=True, exist_ok=True)
+        try:
+            for p in files:
+                check(cancel)
+                dst = new_root / p.relative_to(self.root)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, dst)
+                done += p.stat().st_size
+                rep(done / total, "Moving the library…")
+        except BaseException:
+            shutil.rmtree(new_root, ignore_errors=True)
+            raise
+        shutil.rmtree(self.root, ignore_errors=True)
+        return Library(new_root)
