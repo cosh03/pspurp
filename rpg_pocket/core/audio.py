@@ -124,7 +124,8 @@ def convert_path_in_place(path: Path, game_dir: Path, ffmpeg: Optional[str] = No
     """Convert ``path`` (inside game_dir) to <base>.wav, removing the original. Returns the new path."""
     rel = path.relative_to(game_dir)
     music = is_music_path(rel)
-    dst = path.with_suffix(".wav")
+    # an upper-case ".WAV" is converted in place: a second "x.wav" would collide on the FAT memory stick
+    dst = path if path.suffix.lower() == ".wav" else path.with_suffix(".wav")
     convert_file(path, dst, music, ffmpeg)
     if path.suffix.lower() != ".wav" and path != dst:
         path.unlink(missing_ok=True)

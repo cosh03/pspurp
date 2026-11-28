@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, Q
                                QVBoxLayout, QWidget)
 
 from rpg_pocket.core import (Card, CardError, CardStatus, RPGPocketError, SyncState, card_from_path, card_status,
-                             find_cards, human_size, plan_sync)
+                             find_cards, human_size, looks_like_memory_stick, plan_sync)
+from rpg_pocket.core.card import find_psp_dir
 
 from .context import AppContext
 from .jobs import Job
@@ -189,23 +190,36 @@ class PspPage(QWidget):
         d = QFileDialog.getExistingDirectory(self, "Pick the top folder of the memory stick")
         if not d:
             return
-        try:
-            card = card_from_path(Path(d))
-        except CardError as e:
-            if confirm(self, "This folder has no PSP folder", str(e) + "\n\nUse it anyway? RPG Pocket will create the PSP folder "
-                       "there (fine for a freshly formatted card or a test folder).", "Use this folder"):
-                try:
-                    (Path(d) / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
-                    card = card_from_path(Path(d))
-                except (OSError, CardError) as e2:
-                    show_error(self, str(e2))
-                    return
-            else:
+        folder = Path(d)
+        looks_ok, why = looks_like_memory_stick(folder)
+        if not looks_ok and not confirm(
+                self, "This doesn't look like a PSP memory stick",
+                f"{why}\n\n{folder}\n\nA PSP memory stick is the top folder of the card, with a PSP folder in it. "
+                "Continue only if you are sure this is the right place (for example a test folder).",
+                "Continue anyway"):
+            return
+        if find_psp_dir(folder) is None:
+            if not confirm(self, "Create the PSP folder?",
+                           "RPG Pocket will create PSP/GAME in this folder so games can be copied there "
+                           "(fine for a freshly formatted card).", "Create it"):
                 return
+            try:
+                (folder / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+            except OSError:
+                show_error(self, "RPG Pocket can't create a folder there. Is it write-protected?")
+                return
+        try:
+            card = card_from_path(folder)
+        except CardError as e:
+            show_error(self, str(e))
+            return
         self.manual = card
         self.ctx.settings.last_card = str(card.root)
         self.ctx.settings.save()
-        self.cards = []  # force a rebuild of the combo
+        self.cards = []  # force a rebuild of the combo, with the picked folder selected
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        self.combo.blockSignals(False)
         self._cards_found([c for c in self.cards])
         self.poll()
 

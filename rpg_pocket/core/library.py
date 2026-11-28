@@ -16,7 +16,9 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
@@ -100,6 +102,32 @@ def index_dir(root: Path, cancel: Optional[CancelToken] = None) -> dict[str, lis
     return out
 
 
+def rmtree_force(path: Path) -> None:
+    """rmtree that also removes read-only files (Windows keeps them otherwise, e.g. from old CD rips)."""
+    def onerror(func, p, _exc):
+        try:
+            os.chmod(p, 0o700 if os.path.isdir(p) else 0o600)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=onerror)
+    else:
+        shutil.rmtree(path, onerror=onerror)
+
+
+def _replace_retry(src: Path, dst: Path, tries: int = 10) -> None:
+    """os.replace that rides out the short locks antivirus / indexers hold on Windows."""
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.1 * (i + 1))
+
+
 def hash_index(idx: dict[str, list]) -> str:
     h = hashlib.sha256()
     for rel in sorted(idx):
@@ -119,8 +147,13 @@ class Library:
         self.root = Path(root)
         self._lock = threading.RLock()
         self._games: dict[str, GameRecord] = {}
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / "games").mkdir(exist_ok=True)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            (self.root / "games").mkdir(exist_ok=True)
+        except OSError as e:
+            raise RPGPocketError(
+                f"The game library folder can't be opened:\n{self.root}\n\nIf it is on a USB drive or a "
+                "memory card, plug it in and start RPG Pocket again.") from e
         self._load()
 
     # ---- persistence -------------------------------------------------
@@ -143,7 +176,7 @@ class Library:
             f = self.root / LIBRARY_FILE
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, f)
+            _replace_retry(tmp, f)
 
     # ---- queries -----------------------------------------------------
     def games(self) -> list[GameRecord]:
@@ -329,7 +362,7 @@ class Library:
         """Delete a game (and its save backups) from the library. The memory stick is not touched."""
         with self._lock:
             self.get(game_id)
-            shutil.rmtree(self.entry_dir(game_id), ignore_errors=True)
+            rmtree_force(self.entry_dir(game_id))
             del self._games[game_id]
             self.save()
 
@@ -362,5 +395,20 @@ class Library:
         except BaseException:
             shutil.rmtree(new_root, ignore_errors=True)
             raise
-        shutil.rmtree(self.root, ignore_errors=True)
+        # remove only what was moved: the old folder may hold other things of the user's
+        for p in files:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        shutil.rmtree(self.root / "tmp", ignore_errors=True)
+        for d in sorted((d for d in self.root.rglob("*") if d.is_dir()), key=lambda d: len(d.parts), reverse=True):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        try:
+            self.root.rmdir()
+        except OSError:
+            pass
         return Library(new_root)

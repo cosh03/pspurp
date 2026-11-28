@@ -35,7 +35,8 @@ progress callbacks arrive on that worker thread.
   `report.build_report`.
 
 ## Memory stick — `card.py`, `sync.py`
-- `find_cards() -> list[Card]` (poll every few seconds); `card_from_path(folder)` for a manual pick.
+- `find_cards() -> list[Card]` (poll every few seconds); `card_from_path(folder)` for a manual pick;
+  `looks_like_memory_stick(folder) -> (ok, reason)` to warn before using a picked folder.
   `Card.root, .label, .free_bytes, .total_bytes, .refresh()`.
 - `card_status(lib, card.root, layout) -> CardStatus`: `.games[id].state` is a `SyncState`
   (`SYNCED`, `NOT_ON_PSP`, `OUTDATED`), `.only_on_psp: [CardGame]` (`game_id, title, path, saves()`).

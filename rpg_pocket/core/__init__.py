@@ -1,7 +1,7 @@
 """RPG Pocket core: everything except the UI. No Qt imports here. See API.md."""
 from .archives import ArchiveKind, extract, sniff
 from .audio import convert_game_audio, find_ffmpeg
-from .card import Card, card_from_path, find_cards
+from .card import Card, card_from_path, find_cards, looks_like_memory_stick
 from .detect import DetectedGame, EngineKind, detect_game
 from .engine_config import EngineConfig
 from .errors import (ArchiveError, Cancelled, CardError, NoGameFoundError, RPGPocketError, SyncError,

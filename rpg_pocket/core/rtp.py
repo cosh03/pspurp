@@ -108,7 +108,7 @@ def fill_rtp(game_dir: Path, rtp_root: Path, progress: Optional[ProgressFn] = No
         dst = d / src.name
         rel = f"{d.name}/{src.name}"
         try:
-            shutil.copy2(src, dst)
+            shutil.copyfile(src, dst)
             if d.name.lower() in ("music", "sound") and audio.needs_conversion(dst, d.name.lower() == "music"):
                 dst = audio.convert_path_in_place(dst, game_dir)
                 rel = f"{d.name}/{dst.name}"

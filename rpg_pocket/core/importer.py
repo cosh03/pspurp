@@ -9,20 +9,26 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from . import archives, audio, detect, pbp, rtp
+from . import archives, audio, detect, names, pbp, rtp
 from .errors import ArchiveError, Cancelled, NoGameFoundError, RPGPocketError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
-from .library import GameRecord, Library, now_iso
+from .library import GameRecord, Library, now_iso, rmtree_force
 
 # Windows-only extras left behind (from tools/stage.sh)
 EXCLUDE_PATTERNS = ("*.exe.old", "playgame_*.exe", "*.r3proj", "*.lzh", "setup.*", "unlha32.*")
-EXCLUDE_NAMES = {"harmony.dll", "[bonus wallpapers]", "[documents]", "thumbs.db", "desktop.ini", ".ds_store"}
+EXCLUDE_NAMES = {"harmony.dll", "[bonus wallpapers]", "[documents]", "thumbs.db", "desktop.ini", ".ds_store",
+                 # left over when a game is added back from a PSP memory stick
+                 "eboot.pbp", "rpgpocket.json", "easyrpg-player.log"}
 SAVE_RE = re.compile(r"^save\d+\.lsd$", re.IGNORECASE)
 
 
 def _excluded(name: str) -> bool:
     n = name.lower()
     return n in EXCLUDE_NAMES or any(fnmatch.fnmatchcase(n, p) for p in EXCLUDE_PATTERNS)
+
+
+def _safe_rel(rel: Path) -> Path:
+    return Path(*(names.safe_file_part(p) for p in rel.parts))
 
 
 def _copy_game(src: Path, dst: Path, rep: Reporter, cancel: Optional[CancelToken]) -> list[Path]:
@@ -41,9 +47,9 @@ def _copy_game(src: Path, dst: Path, rep: Reporter, cancel: Optional[CancelToken
         check(cancel)
         if i % 20 == 0:
             rep(i / max(len(files), 1), "Copying game files…")
-        t = dst / p.relative_to(src)
+        t = dst / _safe_rel(p.relative_to(src))
         t.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, t)
+        shutil.copyfile(p, t)
     return saves
 
 
@@ -90,8 +96,8 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
             sd = library.saves_dir(gid) / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-imported")
             sd.mkdir(parents=True)
             for s in saves:
-                shutil.copy2(s, sd / s.name)
-        shutil.rmtree(work, ignore_errors=True)  # free space early
+                shutil.copyfile(s, sd / s.name)
+        rmtree_force(work)  # free space early
 
         conv = audio.convert_game_audio(gdir, rep.sub(0.45, 0.8), cancel)
         check(cancel)
@@ -137,7 +143,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
             raise RPGPocketError(f"Something went wrong while reading or writing files: {e.strerror or e}") from e
         raise
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        rmtree_force(work)
 
 
 def fill_rtp_for(library: Library, game_id: str, rtp_dir: Path, progress: Optional[ProgressFn] = None,

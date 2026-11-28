@@ -22,8 +22,11 @@ def decode_xyz(data: bytes) -> Image.Image:
     """RPG Maker 2000 XYZ: 'XYZ1', u16 width, u16 height, zlib(768-byte palette + w*h indices)."""
     if data[:4] != b"XYZ1":
         raise ValueError("not an XYZ image")
-    w, h = struct.unpack("<HH", data[4:8])
-    raw = zlib.decompress(data[8:])
+    try:
+        w, h = struct.unpack("<HH", data[4:8])
+        raw = zlib.decompress(data[8:])
+    except (struct.error, zlib.error) as e:
+        raise ValueError("damaged XYZ image") from e
     if len(raw) < 768 + w * h:
         raise ValueError("truncated XYZ image")
     img = Image.frombytes("P", (w, h), raw[768:768 + w * h])
@@ -62,8 +65,11 @@ def load_image(path: Path) -> Image.Image:
     if data[:4] == b"XYZ1":
         img = decode_xyz(data)
     else:
-        img = Image.open(io.BytesIO(data))
-        img.load()
+        try:
+            img = Image.open(io.BytesIO(data))
+            img.load()
+        except (Image.DecompressionBombError, SyntaxError, struct.error) as e:
+            raise ValueError("damaged or oversized picture") from e
     if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
         rgba = img.convert("RGBA")
         bg = Image.new("RGB", rgba.size, (0, 0, 0))

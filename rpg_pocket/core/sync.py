@@ -149,10 +149,13 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
     engine = Path(engine or paths.engine_eboot())
     ever = pbp.engine_version(engine)
     on_card: dict[str, CardGame] = {}
+    live_count: dict[str, int] = {}
     for cg in scan_card(card_root):
         prev = on_card.get(cg.game_id)
         if prev is None or (prev.removed and not cg.removed):
             on_card[cg.game_id] = cg
+        if not cg.removed:
+            live_count[cg.game_id] = live_count.get(cg.game_id, 0) + 1
     st = CardStatus()
     for rec in lib.games():
         cg = on_card.pop(rec.id, None)
@@ -161,7 +164,8 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
             continue
         want = build_hash(staged_files(lib, rec.id, layout, engine), layout)
         ok = (cg.manifest.get("build_hash") == want and cg.layout == layout
-              and cg.manifest.get("engine_version") == ever)
+              and cg.manifest.get("engine_version") == ever
+              and live_count.get(rec.id, 0) == 1)  # two folders (interrupted layout switch): needs a sync
         st.games[rec.id] = GameSync(SyncState.SYNCED if ok else SyncState.OUTDATED, cg)
     st.only_on_psp = [cg for cg in on_card.values() if not cg.removed]
     return st
@@ -185,6 +189,7 @@ class SyncAction:
     move_saves_from: Optional[Path] = None  # layout change: saves follow the game
     old_dir: Optional[Path] = None          # layout change: old folder to clean up
     old_files: dict = field(default_factory=dict)
+    extra_old: list = field(default_factory=list)  # [(folder, files)] more stale copies of this game
     manifest: dict = field(default_factory=dict)
     bytes_to_write: int = 0
     bytes_freed: int = 0
@@ -303,9 +308,12 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         free = 0
     plan = SyncPlan(card_root, layout, free_bytes=free)
     on_card: dict[str, CardGame] = {}
+    all_live: dict[str, list[CardGame]] = {}
     for cg in scan_card(card_root):
         if cg.game_id not in on_card or on_card[cg.game_id].removed:
             on_card[cg.game_id] = cg
+        if not cg.removed:
+            all_live.setdefault(cg.game_id, []).append(cg)
     status = card_status(lib, card_root, layout, engine)
     reserved: set[str] = set()
     for gid in game_ids:
@@ -314,12 +322,14 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         if gs and gs.state == SyncState.SYNCED:
             continue
         files = staged_files(lib, gid, layout, engine)
-        cg = on_card.get(gid)
         dest = _pick_target(card_root, layout, rec, reserved)
         reserved.add(dest.name.lower())
+        live = all_live.get(gid, [])
+        here = [c for c in live if _same_dir(c.path, dest)]
+        cg = here[0] if here else (live[0] if live else on_card.get(gid))
         a = SyncAction(ActionKind.UPDATE if (cg and not cg.removed) else ActionKind.COPY, gid, rec.title, dest)
         a.manifest = _manifest(lib, rec, files, layout, engine)
-        same_place = cg is not None and cg.path.resolve() == dest.resolve()
+        same_place = cg is not None and _same_dir(cg.path, dest)
         old = dict(cg.manifest.get("files", {})) if (cg and same_place) else {}
         if cg is not None and not same_place:
             a.old_dir = cg.path
@@ -327,6 +337,11 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             a.move_saves_from = cg.path
             a.bytes_freed += sum(v[0] for r, v in a.old_files.items() if not is_save(r))
         a.old_files = a.old_files or old
+        for other in live:
+            if other is not cg and not _same_dir(other.path, dest):
+                ofiles = dict(other.manifest.get("files", {}))
+                a.extra_old.append((other.path, ofiles))
+                a.bytes_freed += sum(v[0] for r, v in ofiles.items() if not is_save(r))
         for rel, sf in files.items():
             on = dest / rel
             prev = old.get(rel)
@@ -467,19 +482,30 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 # provisional manifest: folder is ours, but not complete (shows as Outdated if interrupted)
                 prov = dict(a.manifest)
                 prov["build_hash"] = ""
-                prov["files"] = {**a.old_files, **a.manifest["files"]} if a.old_dir is None else dict(a.manifest["files"])
+                # files still to copy are listed with an unknown hash, so an interrupted sync can never
+                # mistake an old same-size file for the new one
+                pending = {r: [sf.size, ""] for r, sf in a.copy.items()}
+                prov["files"] = ({**a.old_files, **a.manifest["files"], **pending} if a.old_dir is None
+                                 else {**a.manifest["files"], **pending})
                 write_manifest(a.dest, prov)
                 for rel, sf in a.copy.items():
                     _copy_verified(sf, a.dest / rel, cancel, on_bytes)
                 _delete_managed(a.dest, a.delete)
-                if a.move_saves_from is not None and a.move_saves_from.is_dir():
-                    for s in a.move_saves_from.iterdir():
+                olds = ([(a.old_dir, a.old_files)] if a.old_dir is not None else []) + list(a.extra_old)
+                # the new copy is complete: mark it so before old copies go away (saves follow the game)
+                write_manifest(a.dest, a.manifest)
+                for old_dir, old_files in olds:
+                    if not old_dir.is_dir():
+                        continue
+                    for s in old_dir.iterdir():
                         if s.is_file() and SAVE_RE.match(s.name) and not (a.dest / s.name).exists():
-                            os.replace(s, a.dest / s.name) if _same_fs(s, a.dest) else _copy_save(s, a.dest / s.name)
+                            if _same_fs(s, a.dest):
+                                os.replace(s, a.dest / s.name)
+                            else:
+                                _copy_save(s, a.dest / s.name)
                     removed = {"app": "RPG Pocket", "kind": "game", "game_id": a.game_id, "title": a.title,
                                "removed": True, "files": {}, "updated": now_iso()}
-                    _remove_game_folder(a.old_dir, a.old_files, removed)
-                write_manifest(a.dest, a.manifest)
+                    _remove_game_folder(old_dir, old_files, removed)
             res.done.append(a)
         except Cancelled:
             res.cancelled = True
@@ -488,8 +514,35 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
             msg = str(e) if isinstance(e, RPGPocketError) else (
                 "Writing to the memory stick failed. Is it still connected and not write-protected?")
             res.failed[a.title] = msg
+    if plan.layout == Layout.PER_GAME and not res.cancelled:
+        _remove_unused_launcher(plan.card_root)
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
+
+
+def _remove_unused_launcher(card_root: Path) -> None:
+    """After switching back to one-icon-per-game: drop our game picker once no game is left under it."""
+    d = _child_ci(cardmod.game_root(card_root), LAUNCHER_DIR)
+    m = read_manifest(d) if d is not None else None
+    if not m or m.get("kind") != "launcher":
+        return
+    try:
+        if any(p.is_dir() for p in d.iterdir()):
+            return
+        eb = d / "EBOOT.PBP"
+        if eb.is_file() and eb.stat().st_size and _cached_sha(eb) == m.get("sha"):
+            eb.unlink()
+        (d / MANIFEST).unlink(missing_ok=True)
+        d.rmdir()   # only if nothing else (the user's own files) is left
+    except OSError:
+        pass
+
+
+def _same_dir(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve() or (a.exists() and b.exists() and os.path.samefile(a, b))
+    except OSError:
+        return False
 
 
 def _same_fs(a: Path, b: Path) -> bool:
@@ -501,4 +554,4 @@ def _same_fs(a: Path, b: Path) -> bool:
 
 def _copy_save(src: Path, dst: Path) -> None:
     import shutil
-    shutil.copy2(src, dst)
+    shutil.copyfile(src, dst)

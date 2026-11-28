@@ -14,7 +14,7 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from . import lzh, paths
+from . import lzh, names, paths
 from .errors import ArchiveError, Cancelled
 from .jobs import CancelToken, ProgressFn, Reporter, check
 
@@ -62,7 +62,7 @@ def sniff(path: Path) -> Optional[ArchiveKind]:
 def _safe_target(dest: Path, name: str) -> Optional[Path]:
     name = name.replace("\\", "/")
     parts = [p for p in PurePosixPath(name).parts if p not in ("", ".", "..", "/")]
-    parts = [p.replace(":", "_") for p in parts if not (len(p) == 2 and p[1] == ":")]
+    parts = [names.safe_file_part(p) for p in parts if not (len(p) == 2 and p[1] == ":")]
     if not parts:
         return None
     t = dest.joinpath(*parts)

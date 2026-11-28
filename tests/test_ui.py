@@ -122,3 +122,24 @@ def test_psp_page_picks_manual_card(ctx, qtbot, tmp_path):
     qtbot.waitUntil(lambda: ctx.card is not None, timeout=10000)
     assert Path(ctx.card.root) == card_root
     assert win.psp.stack.currentIndex() == 1
+
+
+def test_choose_location_warns_when_not_a_memory_stick(ctx, qtbot, tmp_path, monkeypatch):
+    from rpg_pocket.ui import psp_page
+    plain = tmp_path / "Documents"
+    plain.mkdir()
+    asked = []
+    answers = iter([False])
+    monkeypatch.setattr(psp_page.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(plain)))
+    monkeypatch.setattr(psp_page, "confirm", lambda parent, title, *a, **k: asked.append(title) or next(answers))
+    page = psp_page.PspPage(ctx)
+    qtbot.addWidget(page)
+    page._choose()                                   # warning shown, user cancels: nothing created
+    assert asked == ["This doesn't look like a PSP memory stick"]
+    assert not (plain / "PSP").exists() and page.manual is None
+    answers = iter([True, True])                    # continue anyway, then create PSP/
+    asked.clear()
+    page._choose()
+    assert asked == ["This doesn't look like a PSP memory stick", "Create the PSP folder?"]
+    assert (plain / "PSP" / "GAME").is_dir() and Path(page.manual.root) == plain
+    assert Path(ctx.card.root) == plain

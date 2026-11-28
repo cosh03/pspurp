@@ -28,9 +28,11 @@ class SaveBackup:
 
 
 def _card_game(lib: Library, game_id: str, card_root: Path) -> sync.CardGame:
-    for cg in sync.scan_card(card_root):
-        if cg.game_id == game_id:
-            return cg
+    found = [cg for cg in sync.scan_card(card_root) if cg.game_id == game_id]
+    # the live copy wins over a folder left behind (marked removed) that only holds old saves
+    found.sort(key=lambda cg: cg.removed)
+    if found:
+        return found[0]
     raise RPGPocketError("This game isn't on the memory stick.")
 
 
@@ -56,15 +58,15 @@ def backup_saves(lib: Library, game_id: str, card_root: Path) -> Optional[SaveBa
         n += 1
     dest.mkdir(parents=True)
     for f in files:
-        shutil.copy2(f, dest / f.name)
+        shutil.copyfile(f, dest / f.name)
     return _load_backup(game_id, dest)
 
 
 def backup_all(lib: Library, card_root: Path) -> dict[str, Optional[SaveBackup]]:
     out = {}
-    for cg in sync.scan_card(card_root):
-        if cg.game_id in lib and cg.saves():
-            out[cg.game_id] = backup_saves(lib, cg.game_id, card_root)
+    for gid in dict.fromkeys(cg.game_id for cg in sync.scan_card(card_root)):
+        if gid in lib and saves_on_card(lib, gid, card_root):
+            out[gid] = backup_saves(lib, gid, card_root)
     return out
 
 
@@ -113,7 +115,7 @@ def restore_backup(lib: Library, game_id: str, backup_id: str, card_root: Path, 
         src = b.path / name
         dst = existing.get(name.lower(), cg.path / name)
         tmp = dst.with_name(dst.name + sync.PART_SUFFIX)
-        shutil.copy2(src, tmp)
+        shutil.copyfile(src, tmp)
         tmp.replace(dst)
     return list(b.files)
 

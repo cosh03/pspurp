@@ -23,7 +23,8 @@ def main(args: list[str]) -> int:
             ok = ok and paths.bundled_tool("ffmpeg") == ff and sz.startswith(str(paths.package_dir() / "bin"))
         if sz:
             import subprocess
-            r = subprocess.run([sz, "i"], capture_output=True)
+            r = subprocess.run([sz, "i"], capture_output=True,
+                               creationflags=0x08000000 if os.name == "nt" else 0)  # CREATE_NO_WINDOW
             print("7z runs:", r.returncode == 0)
             ok = ok and r.returncode == 0
         lib = Library(Path(tmp) / "Library")

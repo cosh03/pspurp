@@ -38,3 +38,21 @@ def dedupe(name: str, taken: Iterable[str], max_len: int) -> str:
         if cand.lower() not in low:
             return cand
         i += 1
+
+
+def safe_file_part(part: str) -> str:
+    """A file/folder name that works on the FAT memory stick (and in JSON / on Windows).
+
+    Names that were not valid UTF-8 (Japanese Shift-JIS names unpacked on Linux) are decoded as
+    Shift-JIS; characters FAT forbids become "_".
+    """
+    try:
+        part.encode("utf-8")
+    except UnicodeEncodeError:
+        raw = part.encode("utf-8", "surrogateescape")
+        try:
+            part = raw.decode("cp932")
+        except UnicodeDecodeError:
+            part = raw.decode("utf-8", "replace")
+    part = _FAT_BAD.sub("_", part).rstrip(" .")
+    return part or "_"
