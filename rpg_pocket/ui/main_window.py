@@ -1,0 +1,159 @@
+"""Main window: sidebar navigation + pages; whole window accepts dropped games."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QToolButton, QVBoxLayout, QWidget
+
+from rpg_pocket.core import APP_NAME, APP_VERSION, check_for_updates
+
+from . import icons, theme
+from .add_game import AddGameDialog
+from .context import AppContext
+from .export_dialog import ExportDialog
+from .game_detail import GameDetailDialog
+from .jobs import Job
+from .library_page import LibraryPage
+from .psp_page import PspPage
+from .saves_page import SavesPage
+from .settings_page import SettingsPage
+from .updates_dialog import UpdatesDialog
+from .widgets import local_paths, muted_label
+
+
+class NavButton(QToolButton):
+    def __init__(self, text: str, icon_name: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("NavButton")
+        self.setText("  " + text)
+        self.icon_name = icon_name
+        self.setCheckable(True)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setIconSize(QSize(20, 20))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumWidth(170)
+        self.refresh_icon()
+        self.toggled.connect(lambda _c: self.refresh_icon())
+
+    def refresh_icon(self) -> None:
+        t = theme.tokens()
+        self.setIcon(icons.icon(self.icon_name, 20, t.accent if self.isChecked() else t.text))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, ctx: AppContext) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self.setWindowTitle(APP_NAME)
+        self.resize(1180, 760)
+        self.setMinimumSize(900, 600)
+        self.setAcceptDrops(True)
+        self.update_job: Job | None = None
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        side = QWidget()
+        side.setObjectName("Sidebar")
+        side.setFixedWidth(210)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(14, 18, 14, 14)
+        sl.setSpacing(4)
+        brand = QHBoxLayout()
+        brand.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(icons.pixmap("psp", 26, theme.tokens().accent))
+        brand.addWidget(logo)
+        name = QLabel(APP_NAME)
+        name.setStyleSheet("font-size: 13pt; font-weight: 700;")
+        brand.addWidget(name)
+        brand.addStretch(1)
+        sl.addLayout(brand)
+        sl.addSpacing(16)
+        self.nav: list[NavButton] = []
+        self.stack = QStackedWidget()
+        self.library = LibraryPage(ctx)
+        self.psp = PspPage(ctx)
+        self.saves = SavesPage(ctx)
+        self.settings = SettingsPage(ctx)
+        for text, icon_name, page in (("Library", "library", self.library), ("Memory Stick", "card", self.psp),
+                                      ("Saves", "save", self.saves), ("Settings", "gear", self.settings)):
+            b = NavButton(text, icon_name)
+            idx = self.stack.addWidget(page)
+            b.clicked.connect(lambda _c=False, i=idx: self.show_page(i))
+            sl.addWidget(b)
+            self.nav.append(b)
+        sl.addStretch(1)
+        self.card_hint = muted_label("")
+        self.card_hint.setStyleSheet("font-size: 8.5pt;")
+        sl.addWidget(self.card_hint)
+        sl.addWidget(muted_label(f"Version {APP_VERSION}"))
+        root.addWidget(side)
+        root.addWidget(self.stack, 1)
+
+        self.library.add_requested.connect(self.add_game)
+        self.library.export_requested.connect(self.export)
+        self.library.open_game.connect(self.open_game)
+        self.psp.states_changed.connect(self.library.set_sync_states)
+        self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
+        ctx.card_changed.connect(self._card_hint)
+        self._card_hint(ctx.card)
+        self.show_page(0)
+
+    # --- navigation -------------------------------------------------------
+    def show_page(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        for i, b in enumerate(self.nav):
+            b.setChecked(i == index)
+
+    def _card_hint(self, card) -> None:
+        self.card_hint.setText(f"Memory stick: {card.label}" if card is not None else "No memory stick connected")
+
+    # --- actions ----------------------------------------------------------
+    def add_game(self, paths: list[Path] | None = None) -> None:
+        dlg = AddGameDialog(self.ctx, self, paths)
+        dlg.exec()
+
+    def open_game(self, game_id: str) -> None:
+        if game_id not in self.ctx.library:
+            return
+        dlg = GameDetailDialog(self.ctx, game_id, self)
+        dlg.exec()
+
+    def export(self) -> None:
+        if not self.ctx.library.games():
+            return
+        ExportDialog(self.ctx, self).exec()
+
+    def check_updates(self, manual: bool = False) -> None:
+        if self.update_job is not None:
+            return
+        self.update_job = Job(check_for_updates, with_progress=False)
+        self.update_job.finished_ok.connect(lambda res: self._updates_checked(res, manual))
+        self.update_job.failed.connect(lambda *_: setattr(self, "update_job", None))
+        self.update_job.start()
+
+    def _updates_checked(self, res, manual: bool) -> None:
+        self.update_job = None
+        if manual or res.app or res.engine:
+            dlg = UpdatesDialog(self.ctx, res, self)
+            dlg.setModal(False)
+            dlg.show()
+            self._updates_dialog = dlg
+
+    # --- drops ------------------------------------------------------------
+    def dragEnterEvent(self, e: QDragEnterEvent) -> None:  # noqa: N802
+        if local_paths(e):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e: QDropEvent) -> None:  # noqa: N802
+        paths = local_paths(e)
+        if paths:
+            e.acceptProposedAction()
+            self.show_page(0)
+            QTimer.singleShot(0, lambda: self.add_game(paths))

@@ -1,0 +1,327 @@
+"""Memory Stick page: auto-detected cards, manual pick, free space, per-game sync state, Sync."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QScrollArea, QStackedWidget,
+                               QVBoxLayout, QWidget)
+
+from rpg_pocket.core import (Card, CardError, CardStatus, RPGPocketError, SyncState, card_from_path, card_status,
+                             find_cards, human_size, plan_sync)
+
+from .context import AppContext
+from .jobs import Job
+from .sync_dialog import SyncDialog
+from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, button, confirm, muted_label, pixmap_from_file,
+                      primary_button, section_label, show_error, subtitle_label, sync_chip, title_label)
+
+POLL_MS = 3000
+
+
+class GameRow(QWidget):
+    def __init__(self, title: str, icon_path: Path, state_text: str, state_kind: str, size: str,
+                 checkable: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(12)
+        self.check = QCheckBox()
+        sp = self.check.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)
+        self.check.setSizePolicy(sp)
+        self.check.setVisible(checkable)
+        lay.addWidget(self.check)
+        ic = QLabel()
+        ic.setFixedSize(72, 40)
+        ic.setScaledContents(True)
+        ic.setPixmap(pixmap_from_file(icon_path))
+        ic.setStyleSheet("background: #000; border-radius: 4px;")
+        lay.addWidget(ic)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        t = QLabel(title)
+        t.setStyleSheet("font-weight: 600;")
+        col.addWidget(t)
+        col.addWidget(muted_label(size))
+        lay.addLayout(col, 1)
+        lay.addWidget(Chip(state_text, state_kind))
+
+
+class PspPage(QWidget):
+    states_changed = Signal(object)   # dict[id, SyncState] | None
+
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.cards: list[Card] = []
+        self.manual: Optional[Card] = None
+        self.status: Optional[CardStatus] = None
+        self.poll_job: Job | None = None
+        self.status_job: Job | None = None
+        self.rows: dict[str, GameRow] = {}
+        self.remove_checks: dict[str, QCheckBox] = {}
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 20)
+        lay.setSpacing(14)
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(title_label("Memory Stick"))
+        col.addWidget(subtitle_label("Connect the PSP with its USB cable (Settings › USB Connection) or put the memory stick in a card reader."))
+        head.addLayout(col, 1)
+        lay.addLayout(head)
+
+        pick = QHBoxLayout()
+        pick.setSpacing(10)
+        pick.addWidget(QLabel("Memory stick:"))
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(260)
+        self.combo.currentIndexChanged.connect(self._combo_changed)
+        pick.addWidget(self.combo)
+        choose = button("Choose location…", "folder")
+        choose.clicked.connect(self._choose)
+        pick.addWidget(choose)
+        pick.addStretch(1)
+        lay.addLayout(pick)
+
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+        self.empty = EmptyState("card", "No memory stick found",
+                                "RPG Pocket looks for a connected PSP every few seconds. If yours doesn't show up, "
+                                "use “Choose location…” and pick the top folder of the memory stick.")
+        self.stack.addWidget(self.empty)
+
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(12)
+        top = CardFrame(margin=14)
+        trow = QHBoxLayout()
+        self.card_name = QLabel()
+        self.card_name.setObjectName("SectionTitle")
+        trow.addWidget(self.card_name, 1)
+        self.sync_btn = primary_button("Sync", "sync")
+        self.sync_btn.clicked.connect(self._sync)
+        trow.addWidget(self.sync_btn)
+        top.body.addLayout(trow)
+        self.space = SpaceBar()
+        top.body.addWidget(self.space)
+        bl.addWidget(top)
+        self.summary = muted_label("")
+        bl.addWidget(self.summary)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.list_host = QWidget()
+        self.list_layout = QVBoxLayout(self.list_host)
+        self.list_layout.setContentsMargins(0, 0, 6, 0)
+        self.list_layout.setSpacing(6)
+        scroll.setWidget(self.list_host)
+        bl.addWidget(scroll, 1)
+        self.stack.addWidget(body)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(POLL_MS)
+        self.timer.timeout.connect(self.poll)
+        self.timer.start()
+        ctx.library_changed.connect(self.refresh_status)
+        ctx.card_contents_changed.connect(self.refresh_status)
+        ctx.settings_changed.connect(self.refresh_status)
+        ctx.engine_changed.connect(self.refresh_status)
+        if ctx.settings.last_card:
+            try:
+                self.manual = card_from_path(Path(ctx.settings.last_card))
+            except CardError:
+                self.manual = None
+        self.poll()
+
+    # --- detection --------------------------------------------------------
+    def poll(self) -> None:
+        if self.poll_job is not None:
+            return
+        self.poll_job = Job(find_cards, with_progress=False)
+        self.poll_job.finished_ok.connect(self._cards_found)
+        self.poll_job.failed.connect(lambda *_: self._cards_found([]))
+        self.poll_job.start()
+
+    def _cards_found(self, cards: list[Card]) -> None:
+        self.poll_job = None
+        if self.manual is not None:
+            if Path(self.manual.root).is_dir():
+                if not any(Path(c.root) == Path(self.manual.root) for c in cards):
+                    try:
+                        cards = [self.manual.refresh()] + cards
+                    except CardError:
+                        self.manual = None
+            else:
+                self.manual = None
+        roots = [str(c.root) for c in cards]
+        old_roots = [str(c.root) for c in self.cards]
+        self.cards = cards
+        if roots != old_roots:
+            cur = self.combo.currentData()
+            self.combo.blockSignals(True)
+            self.combo.clear()
+            for c in cards:
+                self.combo.addItem(f"{c.label}  —  {human_size(c.free_bytes)} free", str(c.root))
+            idx = self.combo.findData(cur) if cur else -1
+            if idx < 0 and self.ctx.settings.last_card:
+                idx = self.combo.findData(self.ctx.settings.last_card)
+            self.combo.setCurrentIndex(max(idx, 0) if cards else -1)
+            self.combo.blockSignals(False)
+            self._combo_changed(self.combo.currentIndex())
+        elif self.ctx.card is not None:
+            # same card: refresh free space
+            for c in cards:
+                if str(c.root) == str(self.ctx.card.root):
+                    self.ctx.card = c
+                    self.space.set_space(c.free_bytes, c.total_bytes)
+
+    def _combo_changed(self, index: int) -> None:
+        card = self.cards[index] if 0 <= index < len(self.cards) else None
+        self.ctx.set_card(card)
+        self._show_card(card)
+        self.refresh_status()
+
+    def _choose(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Pick the top folder of the memory stick")
+        if not d:
+            return
+        try:
+            card = card_from_path(Path(d))
+        except CardError as e:
+            if confirm(self, "This folder has no PSP folder", str(e) + "\n\nUse it anyway? RPG Pocket will create the PSP folder "
+                       "there (fine for a freshly formatted card or a test folder).", "Use this folder"):
+                try:
+                    (Path(d) / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+                    card = card_from_path(Path(d))
+                except (OSError, CardError) as e2:
+                    show_error(self, str(e2))
+                    return
+            else:
+                return
+        self.manual = card
+        self.ctx.settings.last_card = str(card.root)
+        self.ctx.settings.save()
+        self.cards = []  # force a rebuild of the combo
+        self._cards_found([c for c in self.cards])
+        self.poll()
+
+    # --- status -----------------------------------------------------------
+    def _show_card(self, card: Optional[Card]) -> None:
+        if card is None:
+            self.stack.setCurrentWidget(self.empty)
+            self.states_changed.emit(None)
+            return
+        self.stack.setCurrentIndex(1)
+        self.card_name.setText(f"{card.label}  ·  {card.root}")
+        self.space.set_space(card.free_bytes, card.total_bytes)
+
+    def refresh_status(self) -> None:
+        card = self.ctx.card
+        if card is None:
+            self.status = None
+            self.states_changed.emit(None)
+            return
+        if self.status_job is not None:
+            return
+        self.status_job = Job(card_status, self.ctx.library, card.root, self.ctx.layout, with_progress=False)
+        self.status_job.finished_ok.connect(self._status_ready)
+        self.status_job.failed.connect(self._status_failed)
+        self.status_job.start()
+
+    def _status_failed(self, msg: str, details: str) -> None:
+        self.status_job = None
+        self.summary.setText("Couldn't read the memory stick: " + msg)
+
+    def _status_ready(self, status: CardStatus) -> None:
+        self.status_job = None
+        self.status = status
+        self.states_changed.emit({gid: gs.state for gid, gs in status.games.items()})
+        while self.list_layout.count():
+            it = self.list_layout.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self.rows.clear()
+        self.remove_checks.clear()
+        lib = self.ctx.library
+        counts = {s: 0 for s in SyncState}
+        for rec in lib.games():
+            gs = status.games.get(rec.id)
+            if gs is None:
+                continue
+            counts[gs.state] += 1
+            text, kind = sync_chip(gs.state)
+            row = GameRow(rec.title, lib.icon0_path(rec.id), text, kind, human_size(rec.size_bytes),
+                          checkable=gs.state != SyncState.SYNCED)
+            row.check.setChecked(True)
+            row.check.setToolTip("Include in the next sync")
+            frame = CardFrame(margin=6, spacing=0)
+            frame.body.addWidget(row)
+            self.rows[rec.id] = row
+            self.list_layout.addWidget(frame)
+        if status.only_on_psp:
+            self.list_layout.addWidget(section_label("Only on the PSP"))
+            self.list_layout.addWidget(muted_label("These games were put on the memory stick by RPG Pocket but are no longer in "
+                                                   "your library. They stay unless you tick them for removal (saves are kept)."))
+            for cg in status.only_on_psp:
+                row = GameRow(cg.title, Path("/nonexistent"), "Only on PSP", "info", "", checkable=True)
+                row.check.setChecked(False)
+                row.check.setToolTip("Tick to remove this game from the memory stick at the next sync")
+                row.check.setText("Remove")
+                frame = CardFrame(margin=6, spacing=0)
+                frame.body.addWidget(row)
+                self.remove_checks[cg.game_id] = row.check
+                self.list_layout.addWidget(frame)
+        self.list_layout.addStretch(1)
+        todo = counts[SyncState.NOT_ON_PSP] + counts[SyncState.OUTDATED]
+        if not lib.games():
+            self.summary.setText("Your library is empty. Add a game first.")
+        elif todo == 0:
+            self.summary.setText("Everything in your library is on the PSP and up to date.")
+        else:
+            parts = []
+            if counts[SyncState.NOT_ON_PSP]:
+                parts.append(f"{counts[SyncState.NOT_ON_PSP]} not on the PSP yet")
+            if counts[SyncState.OUTDATED]:
+                parts.append(f"{counts[SyncState.OUTDATED]} need an update")
+            self.summary.setText(", ".join(parts) + ". Untick any game you don't want to copy, then press Sync.")
+        self.sync_btn.setEnabled(bool(lib.games()))
+
+    # --- sync -------------------------------------------------------------
+    def _sync(self) -> None:
+        card = self.ctx.card
+        if card is None or self.status is None:
+            return
+        ids = [gid for gid, row in self.rows.items() if row.check.isVisible() and row.check.isChecked()]
+        remove = [gid for gid, cb in self.remove_checks.items() if cb.isChecked()]
+        if not ids and not remove:
+            show_error(self, "Tick at least one game to copy, or one to remove.", title="Nothing to sync")
+            return
+        if remove and not confirm(self, "Remove games from the memory stick?",
+                                  f"{len(remove)} game(s) will be removed from the PSP. Their saves stay on the card.",
+                                  "Remove them", destructive=True):
+            return
+        self.sync_btn.setEnabled(False)
+        self.sync_btn.setText("Preparing…")
+        self.plan_job = Job(plan_sync, self.ctx.library, card.root, self.ctx.layout, ids, remove, with_progress=False)
+        self.plan_job.finished_ok.connect(self._plan_ready)
+        self.plan_job.failed.connect(self._plan_failed)
+        self.plan_job.start()
+
+    def _plan_ready(self, plan) -> None:
+        self.sync_btn.setEnabled(True)
+        self.sync_btn.setText("Sync")
+        if plan.is_empty:
+            show_error(self, "Everything you ticked is already up to date on the memory stick.", title="Nothing to do")
+            return
+        dlg = SyncDialog(self.ctx, plan, self)
+        dlg.exec()
+        self.ctx.refresh_card()
+
+    def _plan_failed(self, msg: str, details: str) -> None:
+        self.sync_btn.setEnabled(True)
+        self.sync_btn.setText("Sync")
+        show_error(self, msg, details)

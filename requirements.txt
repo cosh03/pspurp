@@ -5,3 +5,4 @@ py7zr>=0.21
 rarfile>=4.1        # needs an unrar or 7z helper binary for compressed RAR data
 # dev
 pytest>=8.0
+pytest-qt>=4.4
