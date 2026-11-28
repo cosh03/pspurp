@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, Q
 
 from rpg_pocket.core import (Card, CardError, CardStatus, RPGPocketError, SyncState, card_from_path, card_status,
                              human_size, looks_like_memory_stick, plan_two_way)
+from rpg_pocket.core.settings import Layout
+from rpg_pocket.core.sync import LayoutSource, card_status_with_layout, write_card_layout_choice
 from rpg_pocket.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_dir, mount_drive,
                                   scan_drives)
 
@@ -143,6 +145,19 @@ class PspPage(QWidget):
         top.body.addLayout(trow)
         self.space = SpaceBar()
         top.body.addWidget(self.space)
+        # How games appear on THIS stick: found on it, chosen for it, or the Settings default
+        lrow = QHBoxLayout()
+        lrow.setSpacing(10)
+        lrow.addWidget(QLabel("On the PSP:"))
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItem("One icon per game", Layout.PER_GAME.value)
+        self.layout_combo.addItem("One “RPG Pocket” icon with a game list", Layout.LAUNCHER.value)
+        self.layout_combo.setEnabled(False)
+        self.layout_combo.currentIndexChanged.connect(self._layout_picked)
+        lrow.addWidget(self.layout_combo)
+        self.layout_note = muted_label("")
+        lrow.addWidget(self.layout_note, 1)
+        top.body.addLayout(lrow)
         bl.addWidget(top)
         self.summary = muted_label("")
         bl.addWidget(self.summary)
@@ -265,6 +280,43 @@ class PspPage(QWidget):
     def _combo_text(c: Card) -> str:
         return f"{c.label}  —  {human_size(c.free_bytes)} free"
 
+    def _show_layout(self, layout: Layout, source: LayoutSource) -> None:
+        self.layout_combo.blockSignals(True)
+        self.layout_combo.setCurrentIndex(self.layout_combo.findData(layout.value))
+        self.layout_combo.blockSignals(False)
+        self.layout_combo.setEnabled(True)
+        self.layout_note.setText({
+            LayoutSource.CHOSEN: "Chosen for this memory stick.",
+            LayoutSource.DETECTED: "Found on this memory stick.",
+            LayoutSource.DEFAULT: "Your default from Settings (the memory stick has no games yet).",
+        }[source])
+
+    def _layout_picked(self, index: int) -> None:
+        card = self.ctx.card
+        if card is None or index < 0:
+            return
+        new = Layout(self.layout_combo.itemData(index))
+        if new == self.ctx.layout:
+            return
+        if self.status is not None and self.status.games and not confirm(
+                self, "Change how games appear on this PSP?",
+                ("Games on this memory stick will each get their own icon in the PSP menu."
+                 if new == Layout.PER_GAME else
+                 "Games on this memory stick will move into one “RPG Pocket” icon with a game list.")
+                + "\n\nNothing changes until you press Sync. The games are moved then, and their saves move with them.",
+                "Change"):
+            self._show_layout(self.ctx.layout, self.ctx.card_layout_source or LayoutSource.DEFAULT)
+            return
+        try:
+            write_card_layout_choice(card.root, new)
+        except RPGPocketError as e:
+            show_error(self, str(e))
+            self._show_layout(self.ctx.layout, self.ctx.card_layout_source or LayoutSource.DEFAULT)
+            return
+        self.ctx.card_layout = new
+        self.ctx.card_layout_source = LayoutSource.CHOSEN
+        self.refresh_status()
+
     def _update_card_labels(self, card: Card) -> None:
         """Keep the dropdown text and the space bar in step with the card's free space."""
         self.space.set_space(card.free_bytes, card.total_bytes)
@@ -368,7 +420,8 @@ class PspPage(QWidget):
         self._update_card_labels(card)   # after a sync the card object was refreshed: show its new free space
         if self.status_job is not None:
             return
-        self.status_job = Job(card_status, self.ctx.library, card.root, self.ctx.layout, with_progress=False)
+        self.status_job = Job(card_status_with_layout, self.ctx.library, card.root, self.ctx.settings.layout,
+                              with_progress=False)
         self.status_job.finished_ok.connect(self._status_ready)
         self.status_job.failed.connect(self._status_failed)
         self.status_job.start()
@@ -377,7 +430,11 @@ class PspPage(QWidget):
         self.status_job = None
         self.summary.setText("Couldn't read the memory stick: " + msg)
 
-    def _status_ready(self, status: CardStatus) -> None:
+    def _status_ready(self, result) -> None:
+        layout, source, status = result
+        self.ctx.card_layout = layout
+        self.ctx.card_layout_source = source
+        self._show_layout(layout, source)
         self.status_job = None
         self.status = status
         self.states_changed.emit({gid: gs.state for gid, gs in status.games.items()})

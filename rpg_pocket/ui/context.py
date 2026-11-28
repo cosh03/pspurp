@@ -24,6 +24,8 @@ class AppContext(QObject):
         self.settings = settings or Settings.load()
         self.library = library or Library(self.settings.library_path)
         self.card: Optional[Card] = None
+        self.card_layout = None          # Layout used on the connected stick (None until it has been read)
+        self.card_layout_source = None   # LayoutSource: chosen / detected / default
         self.busy: set[str] = set()
         self.itch_http = itch.Http()                     # tests swap in a fake
         self.itch_token: Optional[str] = itch.load_token()
@@ -37,6 +39,9 @@ class AppContext(QObject):
 
     @property
     def layout(self):
+        """Layout for the connected memory stick (found on it / chosen for it), else the Settings default."""
+        if self.card is not None and self.card_layout is not None:
+            return self.card_layout
         return self.settings.layout
 
     # --- card -------------------------------------------------------------
@@ -44,6 +49,9 @@ class AppContext(QObject):
         same = (card is None and self.card is None) or (
             card is not None and self.card is not None and Path(card.root) == Path(self.card.root))
         self.card = card
+        if not same:
+            self.card_layout = None
+            self.card_layout_source = None
         if card is not None:
             self.settings.last_card = str(card.root)
             self.settings.save()
