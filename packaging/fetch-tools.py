@@ -28,7 +28,9 @@ CACHE = Path(os.environ.get("RPGP_TOOLS_CACHE", Path.home() / ".cache" / "rpg-po
 
 SEVENZIP = "https://github.com/ip7z/7zip/releases/download/26.06/"
 DOWNLOADS = {
-    "ffmpeg-linux": (["https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz",
+    # johnvansickle.com blocks CI runners, so the identical file is mirrored on our own "tools-1" release first
+    "ffmpeg-linux": (["https://github.com/cosh03/rpg-pocket/releases/download/tools-1/ffmpeg-7.0.2-amd64-static.tar.xz",
+                      "https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz",
                       "https://johnvansickle.com/ffmpeg/old-releases/ffmpeg-7.0.2-amd64-static.tar.xz"],
                      "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67"),
     "7z-linux": ([SEVENZIP + "7z2606-linux-x64.tar.xz"],
@@ -51,7 +53,7 @@ def fetch(key: str) -> Path:
         try:
             print("downloading", url, flush=True)
             req = urllib.request.Request(url, headers={"User-Agent": "rpg-pocket-build"})
-            with urllib.request.urlopen(req, timeout=120) as r, open(dest.with_suffix(".part"), "wb") as f:
+            with urllib.request.urlopen(req, timeout=60) as r, open(dest.with_suffix(".part"), "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
             got = hashlib.sha256(dest.with_suffix(".part").read_bytes()).hexdigest()
             if got != sha:

@@ -113,6 +113,6 @@ jobs:
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" out/* -R "$GITHUB_REPOSITORY" --title "RPG Pocket ${TAG#v}" \
+            gh release create "$TAG" out/* -R "$GITHUB_REPOSITORY" --latest --title "RPG Pocket ${TAG#v}" \
               --notes "Download **RPG-Pocket-${TAG#v}-windows.exe** (Windows 10/11) or **RPG-Pocket-${TAG#v}-linux-x86_64.AppImage** (Linux). See the README for the quick start."
           fi
