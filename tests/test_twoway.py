@@ -1,0 +1,272 @@
+"""Whole-card game detection (hand-copied games), library matching, two-way sync plan + run."""
+import os
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+from conftest import ROOT, make_game
+from rpg_pocket.core import pbp, saves, sync, twoway
+from rpg_pocket.core.importer import import_game
+from rpg_pocket.core.settings import Layout
+from rpg_pocket.core.sync import SyncState
+from rpg_pocket.core.twoway import Direction, Selection
+
+PG, LA = Layout.PER_GAME, Layout.LAUNCHER
+REAL_EBOOT = ROOT / "rpg_pocket" / "engine" / "EBOOT.PBP"
+
+
+def hand_copy(card: Path, name: str, title: str, src: Path | None = None, eboot_title: str | None = None,
+              launcher: bool = False, saves_: dict | None = None) -> Path:
+    """A game folder copied to the card by hand: game data + a branded EBOOT, no rpgpocket.json."""
+    parent = card / "PSP" / "GAME" / ("RPGPocket" if launcher else "")
+    d = parent / name
+    if src is None:
+        make_game(d, title=title, full_package=True)
+        ldb = d / "RPG_RT.ldb"
+        ldb.write_bytes(ldb.read_bytes() + name.encode())   # synthetic games share one database: make it unique
+    else:
+        shutil.copytree(src, d)
+    if eboot_title is not None:
+        icon = b"\x89PNG-icon-" + eboot_title.encode()
+        pic = b"\x89PNG-pic-" + eboot_title.encode()
+        (d / "EBOOT.PBP").write_bytes(pbp.brand_eboot(REAL_EBOOT, eboot_title, "TEST00001", icon, pic))
+    for n, data in (saves_ or {}).items():
+        (d / n).write_bytes(data)
+    return d
+
+
+def game_src(dest: Path, title: str) -> Path:
+    """make_game with a database unique to this title (synthetic games otherwise share one RPG_RT.ldb)."""
+    d = make_game(dest, title=title, full_package=True)
+    ldb = d / "RPG_RT.ldb"
+    ldb.write_bytes(ldb.read_bytes() + title.encode())
+    return d
+
+
+def homebrew(card: Path, name: str) -> Path:
+    d = card / "PSP" / "GAME" / name
+    d.mkdir(parents=True)
+    (d / "EBOOT.PBP").write_bytes(pbp.brand_eboot(REAL_EBOOT, "Some Emulator", "HB000001", None, None))
+    (d / "config.txt").write_text("x")
+    return d
+
+
+def set_mtime(p: Path, when: float) -> None:
+    os.utime(p, (when, when))
+
+
+# ---- detection ---------------------------------------------------------------
+def test_scan_all_games_finds_hand_copies_and_hides_other_homebrew(card):
+    hand_copy(card, "YumeNikki", "ini title", eboot_title="Yume Nikki")          # title from the EBOOT
+    hand_copy(card, "NoEboot", "Ini Game")                                        # title from RPG_RT.ini
+    d = hand_copy(card, "Bare", "x")
+    (d / "RPG_RT.ini").unlink()                                                   # title from the folder name
+    hand_copy(card, "InLauncher", "Launcher Game", eboot_title=None, launcher=True)
+    homebrew(card, "Emu")
+    (card / "PSP" / "GAME" / "RPGPocket" / "notes").mkdir(parents=True)
+    found = {cg.path.name: cg for cg in sync.scan_all_games(card)}
+    assert set(found) == {"YumeNikki", "NoEboot", "Bare", "InLauncher"}
+    yn = found["YumeNikki"]
+    assert yn.title == "Yume Nikki" and not yn.managed and yn.has_eboot
+    assert yn.icon0_png.startswith(b"\x89PNG-icon") and yn.pic1_png.startswith(b"\x89PNG-pic")
+    assert yn.ldb_sha and yn.size_bytes > 0 and yn.layout == PG
+    assert found["NoEboot"].title == "Ini Game" and not found["NoEboot"].has_eboot
+    assert found["Bare"].title == "Bare"
+    assert found["InLauncher"].in_launcher and found["InLauncher"].layout == LA
+    assert sync.scan_card(card) == []     # nothing managed yet
+
+
+def test_card_status_matches_hand_copies_to_library(lib, card, tmp_path):
+    src = game_src(tmp_path / "s" / "Alpha", "Alpha Game")
+    a = import_game(src, lib)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), lib)
+    c = import_game(game_src(tmp_path / "s" / "Gamma", "Gamma Game"), lib)
+    hand_copy(card, "AlphaCopy", "", src=src, eboot_title="Renamed On PSP")        # same RPG_RT.ldb -> Alpha
+    bd = hand_copy(card, "BetaByHand", "Other ini title", eboot_title="Beta Game")  # same title -> Beta
+    (bd / "RPG_RT.ldb").write_bytes(b"different db")
+    hand_copy(card, "Stranger", "Stranger Things", eboot_title="Stranger")          # matches nothing
+    homebrew(card, "Emu")
+    st = sync.card_status(lib, card, PG)
+    assert st.games[a.id].state == SyncState.OUTDATED and st.games[a.id].card_game.path.name == "AlphaCopy"
+    assert st.games[b.id].state == SyncState.OUTDATED and st.games[b.id].card_game.path.name == "BetaByHand"
+    assert st.games[c.id].state == SyncState.NOT_ON_PSP
+    assert set(st.hand_copied) == {a.id, b.id}
+    assert [cg.title for cg in st.unmanaged] == ["Stranger"]
+    assert st.only_on_psp == []
+    assert sync.locate_game(lib, a.id, card).path.name == "AlphaCopy"
+    assert sync.locate_game(lib, c.id, card) is None
+
+
+def test_sync_takes_over_hand_copied_folder(lib, card, tmp_path):
+    src = game_src(tmp_path / "s" / "Alpha", "Alpha Game")
+    a = import_game(src, lib)
+    d = hand_copy(card, "AlphaCopy", "", src=src, eboot_title="Alpha Game", saves_={"Save01.lsd": b"psp save"})
+    (d / "my_notes.txt").write_text("keep me")
+    before = {p.relative_to(d).as_posix(): p.stat().st_mtime_ns for p in d.rglob("*") if p.is_file()}
+    plan = sync.plan_sync(lib, card, PG, [a.id])
+    assert [x.kind for x in plan.actions] == [sync.ActionKind.UPDATE]
+    act = plan.actions[0]
+    assert act.dest == d and act.delete == []
+    # identical hand-copied files are kept, only differing ones (the EBOOT) are rewritten
+    assert set(act.copy) == {"EBOOT.PBP"}
+    res = sync.run_sync(plan)
+    assert not res.failed
+    assert sync.read_manifest(d)["game_id"] == a.id
+    assert (d / "Save01.lsd").read_bytes() == b"psp save" and (d / "my_notes.txt").exists()
+    after = {p.relative_to(d).as_posix(): p.stat().st_mtime_ns for p in d.rglob("*") if p.is_file()}
+    untouched = {k for k in before if k not in ("EBOOT.PBP",)}
+    assert all(before[k] == after[k] for k in untouched)
+    assert sync.card_status(lib, card, PG).games[a.id].state == SyncState.SYNCED
+    assert not list(card.rglob("*.rpgp-part"))
+    assert len(sync.scan_all_games(card)) == 1
+
+
+def test_saves_module_sees_hand_copied_games(lib, card, tmp_path):
+    src = game_src(tmp_path / "s" / "Alpha", "Alpha Game")
+    a = import_game(src, lib)
+    hand_copy(card, "AlphaCopy", "", src=src, saves_={"Save01.lsd": b"one", "Save03.lsd": b"three"})
+    assert [p.name for p in saves.saves_on_card(lib, a.id, card)] == ["Save01.lsd", "Save03.lsd"]
+    b = saves.backup_saves(lib, a.id, card)
+    assert b is not None and b.files == ["Save01.lsd", "Save03.lsd"]
+    assert saves.backup_all(lib, card) == {a.id: saves.list_backups(lib, a.id)[0]}
+
+
+# ---- two-way plan ------------------------------------------------------------
+@pytest.fixture
+def world(lib, card, tmp_path):
+    """Library: Alpha (synced, saves differ), Beta (not on PSP, PC backup), Gamma (hand copy on PSP).
+    Card: Alpha, Gamma (by hand), Stranger (PSP-only, with a save), Emu (hidden)."""
+    src_a = game_src(tmp_path / "s" / "Alpha", "Alpha Game")
+    src_g = game_src(tmp_path / "s" / "Gamma", "Gamma Game")
+    a = import_game(src_a, lib)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), lib)
+    g = import_game(src_g, lib)
+    sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
+    ad = card / "PSP" / "GAME" / "AlphaGame"
+    hand_copy(card, "GammaHand", "", src=src_g, eboot_title="Gamma Game", saves_={"Save02.lsd": b"g-psp"})
+    sd = hand_copy(card, "Stranger", "Stranger Things", eboot_title="Stranger", saves_={"Save01.lsd": b"s-psp"})
+    homebrew(card, "Emu")
+    # Alpha: PC backup (older) vs PSP save (newer, different content)
+    (ad / "Save01.lsd").write_bytes(b"alpha-old")
+    set_mtime(ad / "Save01.lsd", time.time() - 3600)
+    saves.backup_saves(lib, a.id, card)
+    (ad / "Save01.lsd").write_bytes(b"alpha-new")
+    set_mtime(ad / "Save01.lsd", time.time() - 60)
+    # Beta: only a PC backup (imported from the source folder)
+    bk = lib.saves_dir(b.id) / "20260101-120000"
+    bk.mkdir(parents=True)
+    (bk / "Save01.lsd").write_bytes(b"beta-pc")
+    return dict(a=a, b=b, g=g, ad=ad, sd=sd)
+
+
+def test_plan_two_way_proposes_both_directions(lib, card, world):
+    a, b, g = world["a"], world["b"], world["g"]
+    plan = twoway.plan_two_way(lib, card, PG)
+    by = {it.key: it for it in plan.items}
+    # Alpha: game up to date, saves differ, PSP newer -> pull proposed, user may flip
+    ia = by[a.id]
+    assert ia.game_action is None and ia.save_clash and ia.save_action == Direction.TO_PC
+    assert "PSP saves are newer" in ia.save_note()
+    assert "PC saves are newer" in ia.save_note(Direction.TO_PSP)
+    # Beta: copy to PSP + push its PC backup
+    ib = by[b.id]
+    assert ib.game_action == Direction.TO_PSP and ib.game_label == "Copy to the PSP" and ib.game_bytes > 0
+    assert ib.save_action == Direction.TO_PSP and not ib.save_clash and ib.psp_saves is None
+    # Gamma: hand copy taken over + its PSP save backed up
+    ig = by[g.id]
+    assert ig.game_action == Direction.TO_PSP and ig.hand_copied and "hand-copied" in ig.game_label
+    assert ig.save_action == Direction.TO_PC and ig.pc_saves is None
+    # Stranger: PSP-only -> add to the library, saves come along
+    (istr,) = [it for it in plan.items if it.game_id == ""]
+    assert istr.title == "Stranger" and istr.game_action == Direction.TO_PC and istr.saves_with_game
+    assert istr.icon_png.startswith(b"\x89PNG-icon") and "come along" in istr.save_note()
+    assert not any("Emu" in it.title for it in plan.items)
+    assert {it.key for it in plan.section(Direction.TO_PSP)} == {a.id, b.id, g.id}
+    assert {it.key for it in plan.section(Direction.TO_PC)} == {a.id, g.id, istr.key}
+    sel = Selection.proposed(plan)
+    assert twoway.selected_bytes(plan, sel) >= ib.game_bytes + ig.game_bytes
+    assert twoway.fits(plan, sel) and not plan.is_empty
+
+
+def test_run_two_way_proposed_selection(lib, card, world):
+    a, b, g, ad = world["a"], world["b"], world["g"], world["ad"]
+    plan = twoway.plan_two_way(lib, card, PG)
+    sel = Selection.proposed(plan)
+    prog = []
+    res = twoway.run_two_way(plan, sel, progress=lambda f, m: prog.append(f), lib=lib)
+    assert not res.failed and not res.cancelled and prog[-1] == 1.0
+    # Alpha's newer PSP save is now the newest backup; the PSP file is untouched
+    assert (ad / "Save01.lsd").read_bytes() == b"alpha-new"
+    assert (saves.list_backups(lib, a.id)[0].path / "Save01.lsd").read_bytes() == b"alpha-new"
+    # Beta copied + its PC save pushed
+    bd = card / "PSP" / "GAME" / "BetaGame"
+    assert (bd / "RPG_RT.ldb").exists() and (bd / "Save01.lsd").read_bytes() == b"beta-pc"
+    # Gamma taken over, its save backed up
+    assert sync.read_manifest(card / "PSP" / "GAME" / "GammaHand")["game_id"] == g.id
+    assert (saves.list_backups(lib, g.id)[0].path / "Save02.lsd").read_bytes() == b"g-psp"
+    # Stranger added to the library: EBOOT title/icon, no EBOOT or manifest copied, save = first backup
+    assert len(res.added_ids) == 1
+    rec = lib.get(res.added_ids[0])
+    assert rec.title == "Stranger" and rec.source == "PSP memory stick" and not rec.needs_rtp
+    assert lib.icon0_path(rec.id).read_bytes().startswith(b"\x89PNG-icon")
+    assert lib.pic1_path(rec.id).read_bytes().startswith(b"\x89PNG-pic")
+    files = {p.name.lower() for p in lib.game_dir(rec.id).rglob("*")}
+    assert "eboot.pbp" not in files and "rpgpocket.json" not in files and "save01.lsd" not in files
+    assert saves.list_backups(lib, rec.id)[0].files == ["Save01.lsd"]
+    # everything now agrees: the plan is empty except the new game's hand copy (taken over next time)
+    plan2 = twoway.plan_two_way(lib, card, PG)
+    left = [it for it in plan2.items if it.game_action or it.save_action]
+    assert [it.game_id for it in left] == [rec.id] and left[0].hand_copied
+    assert sync.card_status(lib, card, PG).games[a.id].state == SyncState.SYNCED
+    assert sync.card_status(lib, card, PG).unmanaged == []
+
+
+def test_run_two_way_flipped_save_direction_backs_up_psp_first(lib, card, world):
+    a, ad = world["a"], world["ad"]
+    plan = twoway.plan_two_way(lib, card, PG)
+    sel = Selection({k: False for k in (it.key for it in plan.items)}, {a.id: Direction.TO_PSP})
+    n_before = len(saves.list_backups(lib, a.id))
+    res = twoway.run_two_way(plan, sel, lib=lib)
+    assert not res.failed
+    assert (ad / "Save01.lsd").read_bytes() == b"alpha-old"            # PC backup now on the PSP
+    backups = saves.list_backups(lib, a.id)
+    assert len(backups) == n_before + 1                                 # PSP save was backed up first
+    assert (backups[0].path / "Save01.lsd").read_bytes() == b"alpha-new"
+    assert "backed up before replacing" in " ".join(res.done)
+    assert not (card / "PSP" / "GAME" / "BetaGame").exists()            # untouched: game data unticked
+
+
+def test_push_without_game_on_psp_is_reported_not_crashed(lib, card, world):
+    b = world["b"]
+    plan = twoway.plan_two_way(lib, card, PG)
+    sel = Selection({}, {b.id: Direction.TO_PSP})
+    res = twoway.run_two_way(plan, sel, lib=lib)
+    assert b.title in res.failed and "isn't on the memory stick" in res.failed[b.title]
+
+
+def test_identical_saves_need_nothing_and_removal_is_kept(lib, card, world):
+    a, ad = world["a"], world["ad"]
+    saves.backup_saves(lib, a.id, card)           # now the newest backup equals the PSP save
+    plan = twoway.plan_two_way(lib, card, PG)
+    ia = plan.get(a.id)
+    assert ia.save_action is None and not ia.save_clash and "same on both sides" in ia.save_note()
+    # a managed game whose library entry is gone: offered for adding, or removed when asked
+    lib.remove(a.id)
+    plan = twoway.plan_two_way(lib, card, PG)
+    only = [it for it in plan.items if it.card_game is not None and it.card_game.path == ad]
+    assert only and only[0].game_action == Direction.TO_PC and only[0].title == "Alpha Game"
+    plan = twoway.plan_two_way(lib, card, PG, remove_ids=[a.id])
+    assert [cg.path for cg in plan.remove] == [ad] and not any(it.card_game and it.card_game.path == ad for it in plan.items)
+    res = twoway.run_two_way(plan, Selection(), lib=lib)
+    assert not res.failed and (ad / "Save01.lsd").exists() and not (ad / "RPG_RT.ldb").exists()
+
+
+def test_plan_two_way_cancel_is_clean(lib, card, world):
+    from rpg_pocket.core.jobs import CancelToken
+    plan = twoway.plan_two_way(lib, card, PG)
+    tok = CancelToken()
+    tok.cancel()
+    res = twoway.run_two_way(plan, Selection.proposed(plan), cancel=tok, lib=lib)
+    assert res.cancelled and not res.added_ids

@@ -146,6 +146,46 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         rmtree_force(work)
 
 
+def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None,
+                     cancel: Optional[CancelToken] = None) -> GameRecord:
+    """Add a game found on a memory stick (a :class:`sync.CardGame`) to the library.
+
+    Same pipeline as :func:`import_game` (EBOOT.PBP / rpgpocket.json are left out, files that are already
+    PSP-safe stay as they are, saves become the first backup), then the EBOOT's title, ICON0 and PIC1
+    become the record's title, icon and background. A copy that ran on the PSP needs no RTP.
+    """
+    rep = Reporter(progress)
+    rec = import_game(cg.path, library, None, rep.sub(0.0, 0.95), cancel)
+    rec.source = "PSP memory stick"
+    rec.needs_rtp = False
+    if cg.title.strip():
+        rec.title = cg.title.strip()
+    wrote_icon = wrote_pic = False
+    try:
+        if cg.icon0_png:
+            library.icon0_path(rec.id).write_bytes(cg.icon0_png)
+            wrote_icon = True
+        if cg.pic1_png:
+            library.pic1_path(rec.id).write_bytes(cg.pic1_png)
+            wrote_pic = True
+    except OSError:
+        pass
+    if not (wrote_icon and wrote_pic) and not rec.icon_source:
+        # title changed and no title screen to cut from: regenerate the plain title cards we don't have
+        from . import images
+        if not wrote_icon:
+            images.text_card(rec.title, images.ICON0_SIZE).save(library.icon0_path(rec.id))
+        if not wrote_pic:
+            images.text_card(rec.title, images.PIC1_SIZE).save(library.pic1_path(rec.id))
+    if wrote_icon:
+        rec.icon_source, rec.icon_box = "EBOOT.PBP", None
+    if wrote_pic:
+        rec.background_source = "EBOOT.PBP"
+    library.save()
+    rep(1.0, f"“{rec.title}” was added to the library.")
+    return rec
+
+
 def fill_rtp_for(library: Library, game_id: str, rtp_dir: Path, progress: Optional[ProgressFn] = None,
                  cancel: Optional[CancelToken] = None) -> GameRecord:
     """Run the RTP fill on a game already in the library (e.g. after the user picks an RTP folder)."""

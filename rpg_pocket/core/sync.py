@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import images, names, pbp, paths
+from . import detect, images, names, pbp, paths
 from .errors import Cancelled, RPGPocketError, SyncError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, hash_index, now_iso
@@ -93,13 +93,26 @@ def write_manifest(folder: Path, data: dict) -> None:
 
 @dataclass
 class CardGame:
-    game_id: str
+    """A game folder on the card: one RPG Pocket put there (has our manifest) or a hand-copied one."""
+    game_id: str                    # library id (manifest, or matched for a hand-copied game); "" if unknown
     title: str
     path: Path
-    manifest: dict
+    manifest: dict                  # {} for a hand-copied game
+    in_launcher: bool = False       # sits under PSP/GAME/RPGPocket/
+    has_eboot: bool = False
+    icon0_png: bytes = b""          # ICON0 from the folder's own EBOOT (hand-copied games)
+    pic1_png: bytes = b""
+    ldb_sha: str = ""               # content fingerprint: SHA-256 of RPG_RT.ldb (hand-copied games)
+    size_bytes: int = 0             # hand-copied games: game files without EBOOT and saves
+
+    @property
+    def managed(self) -> bool:
+        return bool(self.manifest)
 
     @property
     def layout(self) -> Layout:
+        if not self.managed:
+            return Layout.LAUNCHER if self.in_launcher else Layout.PER_GAME
         try:
             return Layout(self.manifest.get("layout", "per-game"))
         except ValueError:
@@ -116,21 +129,132 @@ class CardGame:
             return []
 
 
+def _game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
+    """(folder, in_launcher) for PSP/GAME/* and PSP/GAME/RPGPocket/*."""
+    groot = cardmod.game_root(card_root)
+    if not groot.is_dir():
+        return []
+    try:
+        dirs = [(d, False) for d in groot.iterdir() if d.is_dir()]
+    except OSError:
+        return []
+    launcher = next((d for d, _ in dirs if d.name.lower() == LAUNCHER_DIR.lower()), None)
+    if launcher is not None:
+        try:
+            dirs += [(d, True) for d in launcher.iterdir() if d.is_dir()]
+        except OSError:
+            pass
+    return sorted(dirs, key=lambda t: (t[1], t[0].name.lower()))
+
+
 def scan_card(card_root: Path) -> list[CardGame]:
     """Every game folder on the card that has our manifest (both layouts)."""
-    groot = cardmod.game_root(card_root)
     out: list[CardGame] = []
-    if not groot.is_dir():
-        return out
-    dirs = [d for d in groot.iterdir() if d.is_dir()]
-    launcher = next((d for d in dirs if d.name.lower() == LAUNCHER_DIR.lower()), None)
-    if launcher is not None:
-        dirs += [d for d in launcher.iterdir() if d.is_dir()]
-    for d in sorted(dirs):
+    for d, in_launcher in _game_dirs(card_root):
         m = read_manifest(d)
         if m and m.get("kind", "game") == "game" and m.get("game_id"):
-            out.append(CardGame(m["game_id"], m.get("title", d.name), d, m))
+            out.append(CardGame(m["game_id"], m.get("title", d.name), d, m, in_launcher=in_launcher,
+                                has_eboot=(d / "EBOOT.PBP").is_file()))
     return out
+
+
+def _eboot_info(folder: Path) -> tuple[str, bytes, bytes]:
+    """(title, ICON0, PIC1) from the EBOOT.PBP in a folder; empty values when there is none or it's broken."""
+    eb = detect._ci_child(folder, "EBOOT.PBP")
+    if eb is None or not eb.is_file():
+        return "", b"", b""
+    try:
+        p = pbp.Pbp.read(eb)
+        title = str(p.sfo.values.get("TITLE", "")).strip()
+        return title, p.sections.get("ICON0.PNG", b""), p.sections.get("PIC1.PNG", b"")
+    except (OSError, ValueError, KeyError, IndexError):
+        return "", b"", b""
+
+
+def _unmanaged_game(d: Path, in_launcher: bool) -> Optional[CardGame]:
+    """A hand-copied RPG Maker 2000/2003 game (RPG_RT.ldb + RPG_RT.lmt). Anything else is not ours: None."""
+    if not detect.is_2k_game_dir(d):
+        return None
+    title, icon, pic = _eboot_info(d)
+    if not title:
+        try:
+            title = detect.read_ini(d).get("GameTitle", "").strip()
+        except (OSError, ValueError):
+            title = ""
+    title = title or d.name
+    ldb = detect._ci_child(d, "RPG_RT.ldb")
+    try:
+        sha = _cached_sha(ldb) if ldb else ""
+    except OSError:
+        sha = ""
+    size = 0
+    try:
+        for p in d.rglob("*"):
+            if p.is_file() and p.name.lower() != "eboot.pbp" and not SAVE_RE.match(p.name):
+                size += p.stat().st_size
+    except OSError:
+        pass
+    return CardGame("", title, d, {}, in_launcher=in_launcher, has_eboot=bool(detect._ci_child(d, "EBOOT.PBP")),
+                    icon0_png=icon, pic1_png=pic, ldb_sha=sha, size_bytes=size)
+
+
+def scan_all_games(card_root: Path) -> list[CardGame]:
+    """Every RPG Maker 2000/2003 game on the card: ours (manifest) and hand-copied ones.
+
+    Other homebrew (no RPG_RT.ldb) is never listed or touched. Hand-copied games have ``game_id == ""``
+    until :func:`match_library` links them to a library game.
+    """
+    out: list[CardGame] = []
+    for d, in_launcher in _game_dirs(card_root):
+        m = read_manifest(d)
+        if m:
+            if m.get("kind", "game") == "game" and m.get("game_id"):
+                out.append(CardGame(m["game_id"], m.get("title", d.name), d, m, in_launcher=in_launcher,
+                                    has_eboot=(d / "EBOOT.PBP").is_file()))
+            continue   # our launcher folder or a removed-game folder: not a hand copy
+        cg = _unmanaged_game(d, in_launcher)
+        if cg is not None:
+            out.append(cg)
+    return out
+
+
+def _norm_title(t: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", t.lower())
+
+
+def match_library(lib: Library, cg: CardGame) -> Optional[str]:
+    """Library id for a game on the card: manifest id, else same RPG_RT.ldb, else the same title."""
+    if cg.manifest:
+        return cg.game_id if cg.game_id in lib else None
+    want = _norm_title(cg.title)
+    if cg.ldb_sha:
+        hits = [rec for rec in lib.games()
+                if any(rel.lower() == "rpg_rt.ldb" and v[1] == cg.ldb_sha for rel, v in lib.file_index(rec.id).items())]
+        if len(hits) == 1:
+            return hits[0].id
+        if hits:   # several library games share this database (e.g. two versions): the title decides
+            same = [rec for rec in hits if _norm_title(rec.title) == want]
+            if len(same) == 1:
+                return same[0].id
+    if want:
+        hits = [rec.id for rec in lib.games() if _norm_title(rec.title) == want]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def locate_game(lib: Library, game_id: str, card_root: Path) -> Optional[CardGame]:
+    """Where a library game lives on the card: our live copy, else a hand-copied match, else a folder we
+    emptied that still holds saves. None when it isn't on the card at all."""
+    managed = [cg for cg in scan_card(card_root) if cg.game_id == game_id]
+    live = [cg for cg in managed if not cg.removed]
+    if live:
+        return live[0]
+    for cg in scan_all_games(card_root):
+        if not cg.managed and match_library(lib, cg) == game_id:
+            cg.game_id = game_id
+            return cg
+    return managed[0] if managed else None
 
 
 @dataclass
@@ -142,7 +266,14 @@ class GameSync:
 @dataclass
 class CardStatus:
     games: dict[str, GameSync] = field(default_factory=dict)        # library id -> state
-    only_on_psp: list[CardGame] = field(default_factory=list)
+    only_on_psp: list[CardGame] = field(default_factory=list)       # put there by RPG Pocket, no longer in the library
+    unmanaged: list[CardGame] = field(default_factory=list)         # hand-copied games that match no library game
+
+    @property
+    def hand_copied(self) -> dict[str, CardGame]:
+        """Library games whose copy on the card was made by hand (a sync takes the folder over)."""
+        return {gid: gs.card_game for gid, gs in self.games.items()
+                if gs.card_game is not None and not gs.card_game.managed}
 
 
 def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[Path] = None) -> CardStatus:
@@ -150,17 +281,32 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
     ever = pbp.engine_version(engine)
     on_card: dict[str, CardGame] = {}
     live_count: dict[str, int] = {}
-    for cg in scan_card(card_root):
+    hand: list[CardGame] = []
+    for cg in scan_all_games(card_root):
+        if not cg.managed:
+            hand.append(cg)
+            continue
         prev = on_card.get(cg.game_id)
         if prev is None or (prev.removed and not cg.removed):
             on_card[cg.game_id] = cg
         if not cg.removed:
             live_count[cg.game_id] = live_count.get(cg.game_id, 0) + 1
     st = CardStatus()
+    # hand-copied folders stand in for a library game that has no live copy of ours
+    matched: dict[str, CardGame] = {}
+    for cg in hand:
+        gid = match_library(lib, cg)
+        if gid is None or gid in matched or (gid in on_card and not on_card[gid].removed):
+            if gid is None:
+                st.unmanaged.append(cg)
+            continue
+        cg.game_id = gid
+        matched[gid] = cg
     for rec in lib.games():
         cg = on_card.pop(rec.id, None)
         if cg is None or cg.removed:
-            st.games[rec.id] = GameSync(SyncState.NOT_ON_PSP, cg)
+            hc = matched.get(rec.id)
+            st.games[rec.id] = GameSync(SyncState.OUTDATED if hc else SyncState.NOT_ON_PSP, hc or cg)
             continue
         want = build_hash(staged_files(lib, rec.id, layout, engine), layout)
         ok = (cg.manifest.get("build_hash") == want and cg.layout == layout
@@ -241,8 +387,11 @@ def target_parent(card_root: Path, layout: Layout) -> Path:
     return groot
 
 
-def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set[str]) -> Path:
+def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set[str],
+                 adopt: Optional[CardGame] = None) -> Path:
     parent = target_parent(card_root, layout)
+    if adopt is not None and adopt.layout == layout:
+        return adopt.path        # a hand-copied folder of this game: take it over instead of a second copy
     base = rec.launcher_folder if layout == Layout.LAUNCHER else rec.folder
     max_len = 40 if layout == Layout.LAUNCHER else 24
     taken = set(reserved)
@@ -322,12 +471,15 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         if gs and gs.state == SyncState.SYNCED:
             continue
         files = staged_files(lib, gid, layout, engine)
-        dest = _pick_target(card_root, layout, rec, reserved)
+        hc = gs.card_game if (gs and gs.card_game is not None and not gs.card_game.managed) else None
+        dest = _pick_target(card_root, layout, rec, reserved, adopt=hc)
         reserved.add(dest.name.lower())
         live = all_live.get(gid, [])
         here = [c for c in live if _same_dir(c.path, dest)]
         cg = here[0] if here else (live[0] if live else on_card.get(gid))
-        a = SyncAction(ActionKind.UPDATE if (cg and not cg.removed) else ActionKind.COPY, gid, rec.title, dest)
+        adopting = hc is not None and _same_dir(hc.path, dest)
+        a = SyncAction(ActionKind.UPDATE if ((cg and not cg.removed) or adopting) else ActionKind.COPY,
+                       gid, rec.title, dest)
         a.manifest = _manifest(lib, rec, files, layout, engine)
         same_place = cg is not None and _same_dir(cg.path, dest)
         old = dict(cg.manifest.get("files", {})) if (cg and same_place) else {}
@@ -347,6 +499,12 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             prev = old.get(rel)
             if prev and prev[0] == sf.size and prev[1] == sf.sha and on.is_file() and on.stat().st_size == sf.size:
                 continue
+            if adopting and prev is None and on.is_file() and on.stat().st_size == sf.size:
+                try:                       # hand-copied file that is already identical: keep it
+                    if _cached_sha(on) == sf.sha:
+                        continue
+                except OSError:
+                    pass
             a.copy[rel] = sf
             a.bytes_to_write += sf.size
             if on.is_file():

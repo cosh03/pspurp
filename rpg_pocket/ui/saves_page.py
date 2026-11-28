@@ -29,8 +29,9 @@ class SavesPage(QWidget):
         col = QVBoxLayout()
         col.setSpacing(2)
         col.addWidget(title_label("Saves"))
-        col.addWidget(subtitle_label("Keep copies of your PSP save files in the library. Syncing never touches saves, "
-                                     "but a backup is handy before swapping memory sticks."))
+        col.addWidget(subtitle_label("Keep copies of your PSP save files in the library. Sync only moves saves when you "
+                                     "tick it, and backs up the PSP copy first; a backup is also handy before swapping "
+                                     "memory sticks."))
         head.addLayout(col, 1)
         self.backup_all_btn = primary_button("Back up all from PSP", "save")
         self.backup_all_btn.clicked.connect(self._backup_all)

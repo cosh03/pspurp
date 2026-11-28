@@ -30,6 +30,9 @@ progress callbacks arrive on that worker thread.
 - `import_game(path, lib, rtp_dir=settings.rtp_path, progress, cancel) -> GameRecord` — folder, .zip,
   .7z, .rar, .lzh or installer .exe (never executed). Raises `UnsupportedGameError` (XP/VX/VX Ace/MV/MZ),
   `NoGameFoundError`, `ArchiveError`, `ToolMissingError`.
+- `import_from_card(card_game, lib, progress, cancel) -> GameRecord` — add a game found on the memory stick:
+  same pipeline minus `EBOOT.PBP` / `rpgpocket.json`, PSP-safe files kept as they are, saves become the first backup,
+  title/icon/background taken from the EBOOT's PARAM.SFO / ICON0 / PIC1, no RTP needed.
 - `fill_rtp_for(lib, id, rtp_dir, progress, cancel)` — after the user picks an RTP folder (for "Needs RTP").
 - Lower level: `archives.extract`, `detect.detect_game`, `audio.convert_game_audio`, `rtp.fill_rtp`,
   `report.build_report`.
@@ -38,16 +41,46 @@ progress callbacks arrive on that worker thread.
 - `find_cards() -> list[Card]` (poll every few seconds); `card_from_path(folder)` for a manual pick;
   `looks_like_memory_stick(folder) -> (ok, reason)` to warn before using a picked folder.
   `Card.root, .label, .free_bytes, .total_bytes, .refresh()`.
+- `scan_all_games(card.root) -> [CardGame]`: every RPG Maker 2000/2003 game on the card (`PSP/GAME/*` and
+  `PSP/GAME/RPGPocket/*`): ours (`.managed`, has `rpgpocket.json`) and hand-copied ones (`RPG_RT.ldb` + `RPG_RT.lmt`
+  next to an `EBOOT.PBP` or not). Other homebrew is never listed or touched. `CardGame`: `game_id, title, path,
+  manifest, in_launcher, has_eboot, icon0_png, pic1_png` (from the folder's EBOOT), `ldb_sha, size_bytes, saves()`.
+  Title: manifest → EBOOT PARAM.SFO → `RPG_RT.ini GameTitle` → folder name. `scan_card()` = managed ones only.
+- `match_library(lib, card_game) -> id | None`: manifest id, else same `RPG_RT.ldb` hash (title decides between
+  several), else same title. `locate_game(lib, id, card.root)` = our live copy, else a hand-copied match, else a
+  folder we emptied that still holds saves.
 - `card_status(lib, card.root, layout) -> CardStatus`: `.games[id].state` is a `SyncState`
-  (`SYNCED`, `NOT_ON_PSP`, `OUTDATED`), `.only_on_psp: [CardGame]` (`game_id, title, path, saves()`).
+  (`SYNCED`, `NOT_ON_PSP`, `OUTDATED`; a hand-copied match shows `OUTDATED` with `.card_game.managed == False`),
+  `.hand_copied {id: CardGame}`, `.only_on_psp: [CardGame]` (ours, no longer in the library),
+  `.unmanaged: [CardGame]` (hand-copied, matching no library game).
 - `plan_sync(lib, card.root, layout, game_ids, remove_ids=()) -> SyncPlan`: `.actions` (`SyncAction.kind`:
   `COPY/UPDATE/REMOVE/LAUNCHER`, `.title`, `.bytes_to_write`), `.space_needed`, `.free_bytes`, `.fits`, `.is_empty`.
+  A hand-copied folder of a library game (same layout) is taken over in place: identical files are kept, only
+  differing ones are written, nothing of the user's is deleted.
 - `run_sync(plan, progress, cancel) -> SyncResult`: `.done`, `.failed {title: message}`, `.cancelled`, `.eject_hint`.
   Saves (`Save*.lsd`) and folders without our `rpgpocket.json` are never deleted.
+
+## Two-way sync — `twoway.py` (what the Sync dialog shows)
+- `plan_two_way(lib, card.root, layout, remove_ids=()) -> TwoWayPlan`: `.items: [SyncItem]`, `.remove: [CardGame]`,
+  `.free_bytes`, `.total_bytes`, `.is_empty`, `.get(key)`. `SyncItem`: `key` (library id or `card:<path>`), `title`,
+  `game_id` ("" = not in the library), `card_game`, `state`, `icon_path` / `icon_png`,
+  `game_action: Direction | None` (`TO_PSP` = copy/update/take over, `TO_PC` = add to the library), `game_label`,
+  `game_bytes`, `hand_copied`, `psp_saves` / `pc_saves: SaveSide | None` (`files, newest, count`), `pc_backup_id`,
+  `save_action: Direction | None` (proposal), `save_clash` (both sides differ: the user may flip), `saves_with_game`
+  (PSP-only game: saves come along when it is added), `save_note(direction)` plain words with both dates.
+  Save clash rule: the side whose newest `Save*.lsd` was written last is proposed (set-wise, 2 s FAT tolerance,
+  PSP wins a tie); identical sets need nothing.
+- `Selection.proposed(plan)`: `.games {key: bool}`, `.saves {key: Direction | None}`; `selected_bytes(plan, sel)`,
+  `plan_fits(plan, sel)`.
+- `run_two_way(plan, sel, progress, cancel, lib=) -> TwoWayResult` (`.done [steps]`, `.failed`, `.cancelled`,
+  `.added_ids`, `.eject_hint`). Order: saves PSP→PC (`backup_saves`), games PSP→PC (`import_from_card`), games
+  PC→PSP (+ removals, `run_sync`), saves PC→PSP (the PSP saves are backed up first when they differ, then
+  `restore_backup`). Saves are never deleted.
 
 ## Saves — `saves.py`
 - `backup_saves(lib, id, card_root) -> SaveBackup | None`, `backup_all(lib, card_root)`,
   `list_backups(lib, id)` (newest first; `.id, .label, .files, .created`), `saves_on_card(lib, id, card_root)`.
+  All of them also find a hand-copied folder of the game (`locate_game`); copies keep the files' own dates.
 - `restore_conflicts(lib, id, backup_id, card_root) -> [names]` → confirm → `restore_backup(..., overwrite=True)`.
 - `export_backup_zip(lib, id, backup_id, dest_zip)`, `delete_backup(lib, id, backup_id)`.
 

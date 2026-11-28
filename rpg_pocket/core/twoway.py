@@ -1,0 +1,383 @@
+"""Two-way sync between the library (PC) and a memory stick (PSP).
+
+``plan_two_way`` proposes, per game, what to do with its **game data** and its **save data** in each
+direction; the UI shows it with checkboxes and hands the user's choice back as a :class:`Selection`
+to ``run_two_way``.
+
+Save clash rule (owner decision): when both sides have saves and they differ, the side whose newest
+``Save*.lsd`` was written last is proposed. Saves are compared as a set, not per slot: the engine
+writes one slot per save, so the most recently touched slot tells which side was played last, and a
+per-slot merge would leave the player with a mix of two play-throughs. Before any save on the PSP is
+replaced it is backed up into the library first, so nothing is ever lost; saves are never deleted.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Optional
+
+from . import card as cardmod
+from . import importer, paths, saves as savesmod, sync
+from .errors import Cancelled, RPGPocketError
+from .jobs import CancelToken, ProgressFn, Reporter, check
+from .library import Library, file_sha256
+from .settings import Layout
+from .sync import ActionKind, CardGame, SyncState
+
+SAVE_TIME_TOLERANCE_S = 2.0   # FAT stores modification times in 2-second steps
+
+
+class Direction(str, Enum):
+    TO_PSP = "PC → PSP"
+    TO_PC = "PSP → PC"
+
+
+@dataclass
+class SaveSide:
+    """The saves one side has for a game."""
+    files: list[Path]
+    newest: Optional[datetime]           # when the most recently written save was written
+    fingerprint: frozenset = frozenset()  # {(name lower, size, sha256)}
+
+    @property
+    def count(self) -> int:
+        return len(self.files)
+
+
+def _side(files: list[Path]) -> Optional[SaveSide]:
+    files = [f for f in files if f.is_file()]
+    if not files:
+        return None
+    fp = set()
+    newest = None
+    for f in files:
+        st = f.stat()
+        fp.add((f.name.lower(), st.st_size, file_sha256(f)))
+        t = datetime.fromtimestamp(st.st_mtime)
+        newest = t if newest is None or t > newest else newest
+    return SaveSide(sorted(files), newest, frozenset(fp))
+
+
+def _pc_side(lib: Library, game_id: str) -> tuple[Optional[SaveSide], str]:
+    """Newest save backup in the library (+ its id)."""
+    backups = savesmod.list_backups(lib, game_id)
+    if not backups:
+        return None, ""
+    b = backups[0]
+    return _side([b.path / n for n in b.files]), b.id
+
+
+def _newer(a: Optional[datetime], b: Optional[datetime]) -> bool:
+    """True when a was written clearly later than b."""
+    if a is None or b is None:
+        return a is not None
+    return (a - b).total_seconds() > SAVE_TIME_TOLERANCE_S
+
+
+@dataclass
+class SyncItem:
+    key: str                              # library id, or the card folder for PSP-only games
+    title: str
+    game_id: str = ""                     # "" for a game that isn't in the library yet
+    card_game: Optional[CardGame] = None
+    state: Optional[SyncState] = None
+    icon_path: Optional[Path] = None      # library ICON0
+    icon_png: bytes = b""                 # ICON0 from the EBOOT on the card (PSP-only games)
+    # game data
+    game_action: Optional[Direction] = None   # TO_PSP = copy/update, TO_PC = add to the library, None = up to date
+    game_label: str = ""
+    game_bytes: int = 0
+    hand_copied: bool = False
+    # save data
+    psp_saves: Optional[SaveSide] = None
+    pc_saves: Optional[SaveSide] = None
+    pc_backup_id: str = ""
+    save_action: Optional[Direction] = None   # proposed direction, None = nothing to do
+    save_clash: bool = False                  # both sides have saves and they differ: the user may flip
+    saves_with_game: bool = False             # PSP-only game: its saves come along when it is added
+
+    @property
+    def has_saves(self) -> bool:
+        return self.psp_saves is not None or self.pc_saves is not None
+
+    def can_push(self) -> bool:
+        return self.pc_saves is not None and self.save_action is not None
+
+    def can_pull(self) -> bool:
+        return self.psp_saves is not None and self.save_action is not None and self.game_id != ""
+
+    def can_flip(self) -> bool:
+        return self.save_clash
+
+    def save_note(self, direction: Optional[Direction] = None) -> str:
+        """Plain words for the save cell, for the given (or proposed) direction."""
+        d = direction or self.save_action
+        if self.saves_with_game:
+            n = self.psp_saves.count if self.psp_saves else 0
+            return f"{n} save file(s) come along with the game" if n else ""
+        if d is None:
+            if self.psp_saves is not None and self.pc_saves is not None:
+                return "Saves are the same on both sides"
+            return ""
+        psp, pc = self.psp_saves, self.pc_saves
+        if d == Direction.TO_PC:
+            if pc is None:
+                return f"Back up {psp.count} save file(s) from the PSP ({_when(psp.newest)})"
+            return f"PSP saves are newer: PSP {_when(psp.newest)} · PC {_when(pc.newest)}"
+        if psp is None:
+            return f"Put {pc.count} save file(s) from the PC backup ({_when(pc.newest)}) on the PSP"
+        return f"PC saves are newer: PC {_when(pc.newest)} · PSP {_when(psp.newest)} (PSP saves are backed up first)"
+
+
+def _when(t: Optional[datetime]) -> str:
+    return t.strftime("%d %b %Y, %H:%M") if t else "unknown date"
+
+
+@dataclass
+class TwoWayPlan:
+    card_root: Path
+    layout: Layout
+    items: list[SyncItem] = field(default_factory=list)
+    remove: list[CardGame] = field(default_factory=list)   # RPG Pocket copies the user asked to remove
+    free_bytes: int = 0
+    total_bytes: int = 0
+    launcher_bytes: int = 0        # game picker install, when the launcher layout needs it
+    engine: Optional[Path] = None
+
+    def get(self, key: str) -> SyncItem:
+        for it in self.items:
+            if it.key == key:
+                return it
+        raise KeyError(key)
+
+    def section(self, direction: Direction) -> list[SyncItem]:
+        """Items that have something to offer in this direction (game data and/or saves)."""
+        return [it for it in self.items if it.game_action == direction
+                or (it.save_action == direction and not it.saves_with_game)
+                or (it.save_clash and not it.saves_with_game)]
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.remove and not any(it.game_action or it.save_action for it in self.items)
+
+
+@dataclass
+class Selection:
+    """What the user ticked: game data per item, and the save direction per item (None = leave saves)."""
+    games: dict[str, bool] = field(default_factory=dict)
+    saves: dict[str, Optional[Direction]] = field(default_factory=dict)
+
+    @classmethod
+    def proposed(cls, plan: TwoWayPlan) -> "Selection":
+        return cls({it.key: it.game_action is not None for it in plan.items},
+                   {it.key: it.save_action for it in plan.items if not it.saves_with_game})
+
+    def game_on(self, it: SyncItem) -> bool:
+        return bool(self.games.get(it.key)) and it.game_action is not None
+
+    def save_dir(self, it: SyncItem) -> Optional[Direction]:
+        return self.saves.get(it.key)
+
+
+def selected_bytes(plan: TwoWayPlan, sel: Selection) -> int:
+    """Bytes the memory stick must take for this selection (launcher included when any game goes to it)."""
+    n = sum(it.game_bytes for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP)
+    if n:
+        n += plan.launcher_bytes
+    n += sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
+             if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
+    return n
+
+
+def fits(plan: TwoWayPlan, sel: Selection) -> bool:
+    need = selected_bytes(plan, sel)
+    return need == 0 or need + sync.SPACE_MARGIN <= plan.free_bytes
+
+
+def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list[str] = (),
+                 engine: Optional[Path] = None) -> TwoWayPlan:
+    """Everything that differs between the library and the card, in both directions, with a proposal."""
+    engine = Path(engine or paths.engine_eboot())
+    card_root = Path(card_root)
+    if cardmod.find_psp_dir(card_root) is None:
+        raise RPGPocketError("This memory stick has no PSP folder. Format it in the PSP first, or pick the right drive.")
+    try:
+        c = cardmod.card_from_path(card_root)
+        free, total = c.free_bytes, c.total_bytes
+    except RPGPocketError:
+        free, total = 0, 0
+    plan = TwoWayPlan(card_root, layout, free_bytes=free, total_bytes=total, engine=engine)
+    status = sync.card_status(lib, card_root, layout, engine)
+    todo = [gid for gid, gs in status.games.items() if gs.state != SyncState.SYNCED]
+    byte_plan = sync.plan_sync(lib, card_root, layout, todo, engine=engine) if todo else None
+    per_game = {a.game_id: a for a in byte_plan.actions} if byte_plan else {}
+    plan.launcher_bytes = sum(a.bytes_to_write for a in (byte_plan.actions if byte_plan else [])
+                              if a.kind == ActionKind.LAUNCHER)
+    for rec in lib.games():
+        gs = status.games.get(rec.id)
+        if gs is None:
+            continue
+        it = SyncItem(rec.id, rec.title, rec.id, gs.card_game, gs.state, icon_path=lib.icon0_path(rec.id))
+        it.hand_copied = gs.card_game is not None and not gs.card_game.managed
+        a = per_game.get(rec.id)
+        if gs.state != SyncState.SYNCED and a is not None:
+            it.game_action = Direction.TO_PSP
+            it.game_bytes = a.bytes_to_write
+            if a.kind == ActionKind.COPY:
+                it.game_label = "Copy to the PSP"
+            elif it.hand_copied:
+                it.game_label = "Take over the hand-copied folder"
+            else:
+                it.game_label = "Update on the PSP"
+        it.psp_saves = _side(gs.card_game.saves()) if gs.card_game is not None else None
+        it.pc_saves, it.pc_backup_id = _pc_side(lib, rec.id)
+        _propose_saves(it)
+        plan.items.append(it)
+    removing = set(remove_ids)
+    for cg in status.only_on_psp:
+        if cg.game_id in removing:
+            plan.remove.append(cg)
+            continue
+        title, icon, _pic = sync._eboot_info(cg.path)
+        cg.icon0_png, cg.pic1_png = icon, _pic
+        cg.title = cg.title or title or cg.path.name
+        plan.items.append(_psp_only_item(cg))
+    for cg in status.unmanaged:
+        plan.items.append(_psp_only_item(cg))
+    return plan
+
+
+def _psp_only_item(cg: CardGame) -> SyncItem:
+    it = SyncItem(f"card:{cg.path}", cg.title, "", cg, SyncState.ONLY_ON_PSP, icon_png=cg.icon0_png)
+    it.hand_copied = not cg.managed
+    it.game_action = Direction.TO_PC
+    it.game_label = "Add to the library"
+    if not cg.size_bytes:
+        try:
+            cg.size_bytes = sum(p.stat().st_size for p in cg.path.rglob("*")
+                                if p.is_file() and p.name.lower() != "eboot.pbp" and not sync.SAVE_RE.match(p.name))
+        except OSError:
+            pass
+    it.game_bytes = cg.size_bytes
+    it.psp_saves = _side(cg.saves())
+    it.saves_with_game = it.psp_saves is not None
+    return it
+
+
+def _propose_saves(it: SyncItem) -> None:
+    psp, pc = it.psp_saves, it.pc_saves
+    if psp is None and pc is None:
+        return
+    if psp is None:
+        it.save_action = Direction.TO_PSP
+        return
+    if pc is None:
+        it.save_action = Direction.TO_PC
+        return
+    if psp.fingerprint == pc.fingerprint:
+        return
+    it.save_clash = True
+    # newer side wins; when the dates are too close to tell, the PSP (the device played on) wins
+    it.save_action = Direction.TO_PSP if _newer(pc.newest, psp.newest) else Direction.TO_PC
+
+
+@dataclass
+class TwoWayResult:
+    done: list[str] = field(default_factory=list)          # plain-language steps that finished
+    failed: dict[str, str] = field(default_factory=dict)   # title -> plain message
+    cancelled: bool = False
+    added_ids: list[str] = field(default_factory=list)
+    eject_hint: str = sync.SyncResult().eject_hint
+
+
+def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn] = None,
+                cancel: Optional[CancelToken] = None, lib: Optional[Library] = None) -> TwoWayResult:
+    """Run the user's selection. Order: saves PSP→PC, games PSP→PC, games PC→PSP, saves PC→PSP."""
+    if lib is None:
+        raise ValueError("lib is required")
+    rep = Reporter(progress)
+    res = TwoWayResult()
+    pulls = [it for it in plan.items if sel.save_dir(it) == Direction.TO_PC and it.can_pull()]
+    adds = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PC]
+    to_psp = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP]
+    pushes = [it for it in plan.items if sel.save_dir(it) == Direction.TO_PSP and it.can_push()]
+    if not fits(plan, sel):
+        raise sync.SyncError("There isn't enough free space on the memory stick for this.")
+    w_add = sum(max(it.game_bytes, 1) for it in adds)
+    w_psp = sum(max(it.game_bytes, 1) for it in to_psp) + (plan.launcher_bytes if to_psp else 0)
+    w_pull, w_push = len(pulls) * 65536, len(pushes) * 65536
+    total = max(w_add + w_psp + w_pull + w_push + (len(plan.remove) * 65536), 1)
+    pos = [0.0]
+
+    def phase(weight: int) -> Reporter:
+        r = rep.sub(pos[0] / total, (pos[0] + weight) / total)
+        pos[0] += weight
+        return r
+
+    try:
+        # 1. saves PSP -> PC (a copy into the library's save backups: always safe)
+        for it in pulls:
+            check(cancel)
+            r = phase(65536)
+            r(0.0, f"Backing up the PSP saves of “{it.title}”…")
+            try:
+                b = savesmod.backup_saves(lib, it.game_id, plan.card_root)
+                if b is not None:
+                    res.done.append(f"Saves of “{it.title}” backed up from the PSP")
+            except (OSError, RPGPocketError) as e:
+                res.failed[it.title] = _msg(e)
+        # 2. games PSP -> PC
+        for it in adds:
+            check(cancel)
+            r = phase(max(it.game_bytes, 1))
+            try:
+                rec = importer.import_from_card(it.card_game, lib, r, cancel)
+                res.added_ids.append(rec.id)
+                res.done.append(f"“{rec.title}” added to the library")
+            except (OSError, RPGPocketError) as e:
+                res.failed[it.title] = _msg(e)
+        # 3. games PC -> PSP (+ removals the user asked for)
+        if to_psp or plan.remove:
+            check(cancel)
+            r = phase(w_psp + len(plan.remove) * 65536)
+            sp = sync.plan_sync(lib, plan.card_root, plan.layout, [it.game_id for it in to_psp],
+                                [cg.game_id for cg in plan.remove], plan.engine)
+            if not sp.is_empty:
+                sr = sync.run_sync(sp, r, cancel)
+                res.failed.update(sr.failed)
+                for a in sr.done:
+                    res.done.append({ActionKind.COPY: f"“{a.title}” copied to the PSP",
+                                     ActionKind.UPDATE: f"“{a.title}” updated on the PSP",
+                                     ActionKind.REMOVE: f"“{a.title}” removed from the PSP (saves kept)",
+                                     ActionKind.LAUNCHER: "Game picker installed"}[a.kind])
+                if sr.cancelled:
+                    raise Cancelled()
+        # 4. saves PC -> PSP: back up whatever is on the PSP first, then put the PC backup there
+        for it in pushes:
+            check(cancel)
+            r = phase(65536)
+            r(0.0, f"Putting the PC saves of “{it.title}” on the PSP…")
+            try:
+                cg = sync.locate_game(lib, it.game_id, plan.card_root)
+                if cg is None:
+                    raise RPGPocketError(f"“{it.title}” isn't on the memory stick, so its saves weren't copied there.")
+                on_psp = _side(cg.saves())
+                if on_psp is not None and (it.pc_saves is None or on_psp.fingerprint != it.pc_saves.fingerprint):
+                    savesmod.backup_saves(lib, it.game_id, plan.card_root)
+                    res.done.append(f"Saves of “{it.title}” on the PSP backed up before replacing them")
+                savesmod.restore_backup(lib, it.game_id, it.pc_backup_id, plan.card_root, overwrite=True)
+                res.done.append(f"PC saves of “{it.title}” put on the PSP")
+            except (OSError, RPGPocketError) as e:
+                res.failed[it.title] = _msg(e)
+    except Cancelled:
+        res.cancelled = True
+    rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
+    return res
+
+
+def _msg(e: Exception) -> str:
+    if isinstance(e, RPGPocketError):
+        return str(e)
+    return "Reading or writing files failed. Is the memory stick still connected and not write-protected?"

@@ -11,7 +11,7 @@ os.environ.setdefault("RPG_POCKET_THEME", "light")
 
 from PySide6.QtCore import Qt  # noqa: E402
 
-from rpg_pocket.core import Layout, Library, Settings, SyncState, card_from_path, plan_sync  # noqa: E402
+from rpg_pocket.core import Layout, Library, Settings, SyncState, card_from_path, plan_two_way  # noqa: E402
 from rpg_pocket.ui import theme  # noqa: E402
 from rpg_pocket.ui.add_game import AddGameDialog  # noqa: E402
 from rpg_pocket.ui.context import AppContext  # noqa: E402
@@ -89,10 +89,11 @@ def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):
     card_root = tmp_path / "card"
     (card_root / "PSP" / "GAME").mkdir(parents=True)
     ctx.set_card(card_from_path(card_root))
-    plan = plan_sync(ctx.library, card_root, Layout.PER_GAME, [rec.id])
+    plan = plan_two_way(ctx.library, card_root, Layout.PER_GAME)
     s = SyncDialog(ctx, plan, None)
     qtbot.addWidget(s)
     s.show()
+    assert s.game_checks[rec.id].isChecked() and s.start_btn.isEnabled()
     with qtbot.waitSignal(ctx.card_contents_changed, timeout=60000):
         s._start()
     assert s.result is not None and not s.result.failed
@@ -257,3 +258,91 @@ def test_psp_page_offers_to_open_unmounted_stick(ctx, qtbot, monkeypatch):
     win.psp._mount_first()
     qtbot.waitUntil(lambda: win.psp.mount_job is None, timeout=5000)
     assert mounted == ["/dev/sdz1"]
+
+
+def test_two_way_sync_dialog_sections_and_toggles(ctx, qtbot, tmp_path):
+    """PC → PSP and PSP → PC sections, save clash with flip, PSP-only game, section/global tri-states."""
+    import os
+    import time
+    from rpg_pocket.core import Direction, import_game, saves
+    from rpg_pocket.core.sync import plan_sync, run_sync
+    from test_twoway import game_src, hand_copy
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    run_sync(plan_sync(ctx.library, card_root, Layout.PER_GAME, [a.id]))
+    ad = card_root / "PSP" / "GAME" / "AlphaGame"
+    (ad / "Save01.lsd").write_bytes(b"old")
+    os.utime(ad / "Save01.lsd", (time.time() - 3600,) * 2)
+    saves.backup_saves(ctx.library, a.id, card_root)
+    (ad / "Save01.lsd").write_bytes(b"new")
+    hand_copy(card_root, "Stranger", "Stranger", eboot_title="Stranger", saves_={"Save01.lsd": b"s"})
+    ctx.set_card(card_from_path(card_root))
+    plan = plan_two_way(ctx.library, card_root, Layout.PER_GAME)
+    dlg = SyncDialog(ctx, plan, None)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert set(dlg.section_checks) == {Direction.TO_PSP, Direction.TO_PC}
+    assert b.id in dlg.game_checks and dlg.game_checks[b.id].isChecked()       # copy Beta
+    assert a.id not in dlg.game_checks                                         # Alpha up to date: no game checkbox
+    assert a.id in dlg.save_checks and dlg.save_checks[a.id].isChecked()       # Alpha saves: PSP newer -> pull
+    assert dlg.save_dir[a.id] == Direction.TO_PC
+    stranger = [k for k in dlg.game_checks if k.startswith("card:")]
+    assert len(stranger) == 1 and dlg.game_checks[stranger[0]].isChecked()
+    # global save toggle: off then on
+    assert dlg.all_saves.checkState() == Qt.CheckState.Checked
+    dlg.all_saves.setCheckState(Qt.CheckState.Unchecked)
+    dlg._all_saves_clicked()
+    assert not dlg.save_checks[a.id].isChecked() and dlg.sel.saves[a.id] is None
+    dlg.all_saves.setCheckState(Qt.CheckState.Checked)
+    dlg._all_saves_clicked()
+    assert dlg.sel.saves[a.id] == Direction.TO_PC
+    # section tri-state: untick everything going to the PSP
+    dlg.section_checks[Direction.TO_PSP].setCheckState(Qt.CheckState.Unchecked)
+    dlg._section_clicked(Direction.TO_PSP)
+    assert not dlg.game_checks[b.id].isChecked() and not dlg.sel.game_on(plan.get(b.id))
+    assert dlg.section_checks[Direction.TO_PSP].checkState() == Qt.CheckState.Unchecked
+    assert dlg.start_btn.isEnabled()      # the PSP -> PC side is still ticked
+    # flip the clash: Alpha saves now go PC -> PSP (section rebuilt)
+    dlg._flip(a.id, Direction.TO_PSP)
+    assert dlg.save_dir[a.id] == Direction.TO_PSP and dlg.sel.saves[a.id] == Direction.TO_PSP
+    assert "PC saves are newer" in dlg.save_note_text(a.id)
+    assert dlg.section_checks[Direction.TO_PSP].checkState() == Qt.CheckState.PartiallyChecked
+    # run it
+    with qtbot.waitSignal(ctx.card_contents_changed, timeout=60000):
+        dlg._start()
+    assert dlg.result is not None and not dlg.result.failed, dlg.result and dlg.result.failed
+    assert (ad / "Save01.lsd").read_bytes() == b"old"                          # PC backup pushed...
+    assert (saves.list_backups(ctx.library, a.id)[0].path / "Save01.lsd").read_bytes() == b"new"   # ...PSP backed up first
+    assert not (card_root / "PSP" / "GAME" / "BetaGame").exists()
+    assert any(g.title == "Stranger" for g in ctx.library.games())
+
+
+def test_psp_page_lists_hand_copies_and_refreshes_free_space_text(ctx, qtbot, tmp_path, monkeypatch):
+    from rpg_pocket.core import Card
+    from rpg_pocket.ui import psp_page
+    from test_twoway import hand_copy
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    hand_copy(card_root, "YumeNikki", "x", eboot_title="Yume Nikki")
+    c = card_from_path(card_root)
+    monkeypatch.setattr(psp_page, "scan_drives", lambda: ([c], []))
+    page = psp_page.PspPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.waitUntil(lambda: page.status is not None and page.poll_job is None, timeout=10000)
+    page.timer.stop()
+    assert [cg.title for cg in page.status.unmanaged] == ["Yume Nikki"]
+    labels = [w.text() for w in page.list_host.findChildren(psp_page.QLabel)]
+    assert any("Yume Nikki" in t for t in labels) and any("copied by hand" in t for t in labels)
+    assert page.sync_btn.isEnabled()
+    # free space changes without the set of cards changing: dropdown text follows the bar
+    fake = Card(c.root, c.label, 80 << 20, c.total_bytes)
+    page._cards_found([fake])
+    assert "80.0 MB free" in page.combo.currentText()
+    assert "80.0 MB free" in page.space.label.text()
+    ctx.card = Card(c.root, c.label, int(4.7 * (1 << 20)), c.total_bytes)
+    page.refresh_status()
+    assert "4.7 MB free" in page.combo.currentText() and "4.7 MB free" in page.space.label.text()
+    qtbot.waitUntil(lambda: page.status_job is None and page.poll_job is None, timeout=10000)

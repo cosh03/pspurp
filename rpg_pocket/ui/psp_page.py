@@ -5,12 +5,12 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from rpg_pocket.core import (Card, CardError, CardStatus, RPGPocketError, SyncState, card_from_path, card_status,
-                             human_size, looks_like_memory_stick, plan_sync)
+                             human_size, looks_like_memory_stick, plan_two_way)
 from rpg_pocket.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_dir, mount_drive,
                                   scan_drives)
 
@@ -25,7 +25,7 @@ POLL_MS = 3000
 
 class GameRow(QWidget):
     def __init__(self, title: str, icon_path: Path, state_text: str, state_kind: str, size: str,
-                 checkable: bool, parent: QWidget | None = None) -> None:
+                 checkable: bool, parent: QWidget | None = None, icon_png: bytes = b"") -> None:
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
@@ -39,7 +39,10 @@ class GameRow(QWidget):
         ic = QLabel()
         ic.setFixedSize(72, 40)
         ic.setScaledContents(True)
-        ic.setPixmap(pixmap_from_file(icon_path))
+        pm = QPixmap()
+        if icon_png:
+            pm.loadFromData(icon_png)
+        ic.setPixmap(pm if not pm.isNull() else pixmap_from_file(icon_path))
         ic.setStyleSheet("background: #000; border-radius: 4px;")
         lay.addWidget(ic)
         col = QVBoxLayout()
@@ -258,6 +261,17 @@ class PspPage(QWidget):
         self._eject_done_ui()
         show_error(self, msg, details, title="Couldn't eject")
 
+    @staticmethod
+    def _combo_text(c: Card) -> str:
+        return f"{c.label}  —  {human_size(c.free_bytes)} free"
+
+    def _update_card_labels(self, card: Card) -> None:
+        """Keep the dropdown text and the space bar in step with the card's free space."""
+        self.space.set_space(card.free_bytes, card.total_bytes)
+        for i in range(self.combo.count()):
+            if self.combo.itemData(i) == str(card.root):
+                self.combo.setItemText(i, self._combo_text(card))
+
     def _cards_found(self, cards: list[Card]) -> None:
         self.poll_job = None
         if self.manual is not None:
@@ -277,7 +291,7 @@ class PspPage(QWidget):
             self.combo.blockSignals(True)
             self.combo.clear()
             for c in cards:
-                self.combo.addItem(f"{c.label}  —  {human_size(c.free_bytes)} free", str(c.root))
+                self.combo.addItem(self._combo_text(c), str(c.root))
             idx = self.combo.findData(cur) if cur else -1
             if idx < 0 and self.ctx.settings.last_card:
                 idx = self.combo.findData(self.ctx.settings.last_card)
@@ -285,11 +299,11 @@ class PspPage(QWidget):
             self.combo.blockSignals(False)
             self._combo_changed(self.combo.currentIndex())
         elif self.ctx.card is not None:
-            # same card: refresh free space
+            # same card: refresh free space (dropdown text and bar together)
             for c in cards:
                 if str(c.root) == str(self.ctx.card.root):
                     self.ctx.card = c
-                    self.space.set_space(c.free_bytes, c.total_bytes)
+                    self._update_card_labels(c)
 
     def _combo_changed(self, index: int) -> None:
         card = self.cards[index] if 0 <= index < len(self.cards) else None
@@ -343,7 +357,7 @@ class PspPage(QWidget):
         self.stack.setCurrentWidget(self.body)
         self.eject_btn.setVisible(can_eject(card))
         self.card_name.setText(f"{card.label}  ·  {card.root}")
-        self.space.set_space(card.free_bytes, card.total_bytes)
+        self._update_card_labels(card)
 
     def refresh_status(self) -> None:
         card = self.ctx.card
@@ -351,6 +365,7 @@ class PspPage(QWidget):
             self.status = None
             self.states_changed.emit(None)
             return
+        self._update_card_labels(card)   # after a sync the card object was refreshed: show its new free space
         if self.status_job is not None:
             return
         self.status_job = Job(card_status, self.ctx.library, card.root, self.ctx.layout, with_progress=False)
@@ -374,26 +389,30 @@ class PspPage(QWidget):
         self.remove_checks.clear()
         lib = self.ctx.library
         counts = {s: 0 for s in SyncState}
+        hand = status.hand_copied
         for rec in lib.games():
             gs = status.games.get(rec.id)
             if gs is None:
                 continue
             counts[gs.state] += 1
             text, kind = sync_chip(gs.state)
-            row = GameRow(rec.title, lib.icon0_path(rec.id), text, kind, human_size(rec.size_bytes),
-                          checkable=gs.state != SyncState.SYNCED)
-            row.check.setChecked(True)
-            row.check.setToolTip("Include in the next sync")
+            size = human_size(rec.size_bytes)
+            if rec.id in hand:
+                size += "  ·  copied to the PSP by hand — Sync takes the folder over"
+            row = GameRow(rec.title, lib.icon0_path(rec.id), text, kind, size, checkable=False)
             frame = CardFrame(margin=6, spacing=0)
             frame.body.addWidget(row)
             self.rows[rec.id] = row
             self.list_layout.addWidget(frame)
-        if status.only_on_psp:
+        if status.only_on_psp or status.unmanaged:
             self.list_layout.addWidget(section_label("Only on the PSP"))
-            self.list_layout.addWidget(muted_label("These games were put on the memory stick by RPG Pocket but are no longer in "
-                                                   "your library. They stay unless you tick them for removal (saves are kept)."))
+            self.list_layout.addWidget(muted_label("RPG Maker games on the memory stick that aren't in your library. Sync can add them "
+                                                   "to the library. Games RPG Pocket put there stay unless you tick them for "
+                                                   "removal (saves are kept). Other homebrew is left alone."))
             for cg in status.only_on_psp:
-                row = GameRow(cg.title, Path("/nonexistent"), "Only on PSP", "info", "", checkable=True)
+                row = GameRow(cg.title, Path("/nonexistent"), "Only on PSP", "info",
+                              "put there by RPG Pocket, no longer in the library", checkable=True,
+                              icon_png=self._eboot_icon(cg.path))
                 row.check.setChecked(False)
                 row.check.setToolTip("Tick to remove this game from the memory stick at the next sync")
                 row.check.setText("Remove")
@@ -401,38 +420,50 @@ class PspPage(QWidget):
                 frame.body.addWidget(row)
                 self.remove_checks[cg.game_id] = row.check
                 self.list_layout.addWidget(frame)
+            for cg in status.unmanaged:
+                where = "in the game picker folder" if cg.in_launcher else cg.path.name
+                row = GameRow(cg.title, Path("/nonexistent"), "Only on PSP", "info",
+                              f"{human_size(cg.size_bytes)}  ·  copied by hand ({where})", checkable=False,
+                              icon_png=cg.icon0_png)
+                frame = CardFrame(margin=6, spacing=0)
+                frame.body.addWidget(row)
+                self.list_layout.addWidget(frame)
         self.list_layout.addStretch(1)
         todo = counts[SyncState.NOT_ON_PSP] + counts[SyncState.OUTDATED]
-        if not lib.games():
+        extra = len(status.unmanaged) + len(status.only_on_psp)
+        if not lib.games() and not extra:
             self.summary.setText("Your library is empty. Add a game first.")
-        elif todo == 0:
-            self.summary.setText("Everything in your library is on the PSP and up to date.")
+        elif todo == 0 and not extra:
+            self.summary.setText("Everything in your library is on the PSP and up to date. Sync also checks saves.")
         else:
             parts = []
             if counts[SyncState.NOT_ON_PSP]:
                 parts.append(f"{counts[SyncState.NOT_ON_PSP]} not on the PSP yet")
             if counts[SyncState.OUTDATED]:
                 parts.append(f"{counts[SyncState.OUTDATED]} need an update")
-            self.summary.setText(", ".join(parts) + ". Untick any game you don't want to copy, then press Sync.")
-        self.sync_btn.setEnabled(bool(lib.games()))
+            if extra:
+                parts.append(f"{extra} only on the PSP")
+            self.summary.setText(", ".join(parts) + ". Press Sync to choose what to copy in each direction.")
+        self.sync_btn.setEnabled(bool(lib.games()) or bool(extra))
+
+    @staticmethod
+    def _eboot_icon(folder: Path) -> bytes:
+        from rpg_pocket.core.sync import _eboot_info
+        return _eboot_info(folder)[1]
 
     # --- sync -------------------------------------------------------------
     def _sync(self) -> None:
         card = self.ctx.card
         if card is None or self.status is None:
             return
-        ids = [gid for gid, row in self.rows.items() if row.check.isVisible() and row.check.isChecked()]
         remove = [gid for gid, cb in self.remove_checks.items() if cb.isChecked()]
-        if not ids and not remove:
-            show_error(self, "Tick at least one game to copy, or one to remove.", title="Nothing to sync")
-            return
         if remove and not confirm(self, "Remove games from the memory stick?",
                                   f"{len(remove)} game(s) will be removed from the PSP. Their saves stay on the card.",
                                   "Remove them", destructive=True):
             return
         self.sync_btn.setEnabled(False)
         self.sync_btn.setText("Preparing…")
-        self.plan_job = Job(plan_sync, self.ctx.library, card.root, self.ctx.layout, ids, remove, with_progress=False)
+        self.plan_job = Job(plan_two_way, self.ctx.library, card.root, self.ctx.layout, remove, with_progress=False)
         self.plan_job.finished_ok.connect(self._plan_ready)
         self.plan_job.failed.connect(self._plan_failed)
         self.plan_job.start()
@@ -441,7 +472,7 @@ class PspPage(QWidget):
         self.sync_btn.setEnabled(True)
         self.sync_btn.setText("Sync")
         if plan.is_empty:
-            show_error(self, "Everything you ticked is already up to date on the memory stick.", title="Nothing to do")
+            show_info(self, "Nothing to do", "Your library and the memory stick already match, saves included.")
             return
         dlg = SyncDialog(self.ctx, plan, self)
         dlg.exec()
