@@ -69,6 +69,8 @@ class GameDetailDialog(QDialog):
         ll.addWidget(section_label("How it looks on the PSP"))
         self.preview = PspPreview()
         self.preview.set_display_width(400)
+        # keep the PSP-screen preview at its real 480:272 shape; a short window scrolls instead of squeezing it
+        self.preview.setFixedSize(400, round(400 * 272 / 480))
         pv_wrap = QHBoxLayout()
         pv_wrap.addWidget(self.preview)
         pv_wrap.addStretch(1)
@@ -87,6 +89,7 @@ class GameDetailDialog(QDialog):
         ll.addWidget(muted_label("Drag the box to choose which part becomes the icon. Drag the corner or scroll to resize."))
         self.crop = CropWidget()
         self.crop.box_changed.connect(self._box_changed)
+        self.crop.setMinimumHeight(180)
         ll.addWidget(self.crop, 1)
         act = QHBoxLayout()
         act.setSpacing(8)
@@ -106,7 +109,11 @@ class GameDetailDialog(QDialog):
         act.addWidget(reset)
         act.addStretch(1)
         ll.addLayout(act)
-        split.addWidget(left)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        left_scroll.setWidget(left)
+        split.addWidget(left_scroll)
 
         # right: notes & details
         right = QScrollArea()
