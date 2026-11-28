@@ -1,0 +1,135 @@
+"""First-run guide: steps, skip, persisted progress, re-open from Settings; RTP section of Settings; no layout
+problems at the minimum window size (light and dark)."""
+import os
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("RPG_POCKET_THEME", "light")
+
+from rpg_pocket.core import Layout, Library, Settings, rtp_install  # noqa: E402
+from rpg_pocket.ui import theme  # noqa: E402
+from rpg_pocket.ui.context import AppContext  # noqa: E402
+from rpg_pocket.ui.main_window import MainWindow  # noqa: E402
+from rpg_pocket.ui.onboarding import STEPS, OnboardingDialog, onboarding_needed  # noqa: E402
+
+from test_layout_guard import MIN_SIZE, layout_problems  # noqa: E402
+
+
+@pytest.fixture
+def ctx(tmp_path, qapp, monkeypatch):
+    monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path / "home"))
+    theme.apply(qapp, dark=False)
+    s = Settings()
+    s.library_dir = str(tmp_path / "lib")
+    s.check_updates = False
+    s.save()
+    from test_itch import FakeHttp
+    c = AppContext(s, Library(tmp_path / "lib"))
+    c.itch_http = FakeHttp()
+    # never touch the network from the guide: the download job is a no-op here
+    monkeypatch.setattr(c, "download_rtp", lambda keys=None, force=False: c.rtp_changed.emit())
+    return c
+
+
+def test_guide_is_needed_only_once(ctx):
+    assert onboarding_needed(ctx.settings)
+    ctx.settings.extra["welcomed"] = True          # someone who saw the old short welcome
+    assert not onboarding_needed(ctx.settings)
+
+
+def test_steps_persist_and_skip_finishes(ctx, qtbot):
+    dlg = OnboardingDialog(ctx)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert dlg.step == 0 and "1 of 7" in dlg.step_label.text()
+    dlg.next_btn.click()
+    dlg.next_btn.click()
+    assert dlg.step == 2 and Settings.load().extra["onboarding"] == {"step": 2}
+    assert dlg.rtp_consent.isChecked()
+    # declining the download switches the setting off when leaving the step
+    dlg.rtp_consent.setChecked(False)
+    dlg.next_btn.click()
+    assert Settings.load().auto_rtp is False and dlg.step == 3
+    dlg.skip_btn.click()
+    assert dlg.result() == dlg.DialogCode.Accepted and dlg.action == ""
+    assert Settings.load().extra["onboarding"]["done"] is True
+    assert not onboarding_needed(ctx.settings)
+
+
+def test_resume_then_done_actions(ctx, qtbot):
+    ctx.settings.extra["onboarding"] = {"step": 5}
+    dlg = OnboardingDialog(ctx)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert dlg.step == 5                                # resumes where the user left
+    dlg.next_btn.click()
+    assert dlg.step == 6 and dlg.next_btn.text() == "Finish" and not dlg.skip_btn.isVisible()
+    dlg.add_btn.click()
+    assert dlg.action == "add" and Settings.load().extra["onboarding"]["done"] is True
+    # re-opened from Settings: starts from the first step, choices are kept
+    dlg2 = OnboardingDialog(ctx, resume=False)
+    qtbot.addWidget(dlg2)
+    assert dlg2.step == 0
+    dlg2.go(1)
+    dlg2.choice_launcher.radio.setChecked(True)
+    assert Settings.load().layout == Layout.LAUNCHER
+    dlg2.go(6)
+    dlg2.discover_btn.click()
+    assert dlg2.action == "discover"
+
+
+def test_main_window_opens_guide_from_settings(ctx, qtbot, monkeypatch):
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    opened = []
+    monkeypatch.setattr(win, "show_onboarding", lambda: opened.append(1))
+    win.settings.welcome_requested.emit()
+    assert opened == [1]
+    win.after_onboarding("discover")
+    assert win.stack.currentIndex() == 1
+
+
+def test_settings_rtp_section_shows_packs(ctx, qtbot, tmp_path):
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    sp = win.settings
+    assert set(sp.pack_rows) == set(rtp_install.PACKS)
+    row = sp.pack_rows["2003-en"]
+    assert "Not downloaded" in row.state.text() and "12.7 MB" in row.state.text()
+    assert row.download.isVisibleTo(sp) and not row.remove.isVisibleTo(sp)
+    # a pack appears as installed with its size
+    d = rtp_install.pack_dir("2003-en")
+    for f in ("CharSet", "ChipSet", "Music", "Sound", "System", "Title"):
+        (d / f).mkdir(parents=True)
+    (d / "Sound" / "x.wav").write_bytes(b"x" * 2048)
+    (d / "manifest.json").write_text('{"key": "2003-en", "label": "x", "size_bytes": 2048, "file_count": 1, "installed": "now"}')
+    ctx.rtp_changed.emit()
+    assert "Installed" in row.state.text() and "1 files" in row.state.text()
+    assert row.remove.isVisibleTo(sp) and row.redownload.isVisibleTo(sp) and not row.download.isVisibleTo(sp)
+    sp.auto_rtp_cb.setChecked(False)
+    assert Settings.load().auto_rtp is False
+    assert sp.rtp_fill_btn.text() == "Check all games" and not sp.rtp_fill_btn.isEnabled()   # no games yet
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_guide_steps_have_no_layout_problems_at_minimum_size(ctx, qtbot, qapp, dark):
+    theme.apply(qapp, dark=dark)
+    dlg = OnboardingDialog(ctx)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.resize(*MIN_SIZE)
+    problems = {}
+    for i in range(len(STEPS)):
+        dlg.go(i)
+        qtbot.wait(120)
+        dlg.repaint()
+        found = layout_problems(dlg)
+        if found:
+            problems[STEPS[i]] = found
+        assert dlg.next_btn.mapTo(dlg, dlg.next_btn.rect().bottomLeft()).y() <= dlg.height()
+    assert not problems, problems
+    theme.apply(qapp, dark=False)

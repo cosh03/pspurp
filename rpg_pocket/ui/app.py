@@ -1,4 +1,4 @@
-"""Application entry: theme, context, welcome, main window, update check."""
+"""Application entry: theme, context, first-run guide, main window, update check."""
 from __future__ import annotations
 
 import sys
@@ -13,7 +13,7 @@ from rpg_pocket.core import paths
 from . import theme
 from .context import AppContext
 from .main_window import MainWindow
-from .welcome import WelcomeDialog
+from .onboarding import OnboardingDialog, onboarding_needed
 from .widgets import show_error
 
 
@@ -69,11 +69,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     win = MainWindow(ctx)
     win.show()
-    if not ctx.settings.extra.get("welcomed"):
-        dlg = WelcomeDialog(win)
+    if onboarding_needed(ctx.settings):
+        dlg = OnboardingDialog(ctx, win)
         dlg.exec()
-        ctx.settings.extra["welcomed"] = True
-        ctx.settings.save()
+        win.after_onboarding(dlg.action)
     if ctx.settings.check_updates:
         QTimer.singleShot(1500, win.check_updates)
     return app.exec()

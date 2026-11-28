@@ -9,7 +9,8 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from rpg_pocket.core import GameRecord, GameStatus, RPGPocketError, fill_rtp_for, human_size, images, translate
+from rpg_pocket.core import (GameRecord, GameStatus, RPGPocketError, fill_rtp_for, human_size, images, rtp_install,
+                             translate)
 
 from .context import AppContext
 from .image_tools import CropWidget, PspPreview, pil_to_pixmap
@@ -238,7 +239,8 @@ class GameDetailDialog(QDialog):
         rows: list[tuple[str, str, str]] = []  # kind, text, details
         if rec.needs_rtp:
             rows.append(("warn", "This game needs the free RPG Maker RTP files (shared pictures and music it doesn't "
-                                 "include). Pick your RTP folder in Settings, then come back and press “Add RTP files”.", ""))
+                                 "include). Press “Add RTP files” below; RPG Pocket downloads the standard files if "
+                                 "they aren't on this computer yet.", ""))
         for issue in rec.compat.issues:
             kind = "warn" if issue.severity.value == "warning" else "info"
             rows.append((kind, issue.message, "\n".join(issue.files[:40]) + ("\n…" if len(issue.files) > 40 else "")))
@@ -279,10 +281,11 @@ class GameDetailDialog(QDialog):
             holder.setLayout(row)
             lay.addWidget(holder)
         if rec.needs_rtp:
-            self.rtp_btn = primary_button("Add RTP files")
-            self.rtp_btn.setEnabled(bool(self.ctx.settings.rtp_path))
-            if not self.ctx.settings.rtp_path:
-                self.rtp_btn.setToolTip("Pick your RTP folder in Settings first.")
+            have = rtp_install.rtp_dir_for(rec.kind, self.ctx.settings.rtp_path) is not None
+            self.rtp_btn = primary_button("Add RTP files" if have else "Download and add RTP files")
+            self.rtp_btn.setEnabled(have or self.ctx.settings.auto_rtp)
+            if not have and not self.ctx.settings.auto_rtp:
+                self.rtp_btn.setToolTip("Download the standard files in Settings first, or choose your RTP folder there.")
             self.rtp_btn.clicked.connect(self._fill_rtp)
             lay.addWidget(self.rtp_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -378,7 +381,8 @@ class GameDetailDialog(QDialog):
         self.rtp_btn.setEnabled(False)
         self.rtp_btn.setText("Adding RTP files…")
         self.ctx.set_busy(self.gid, True)
-        self.job = Job(fill_rtp_for, self.lib, self.gid, self.ctx.settings.rtp_path)
+        self.job = Job(fill_rtp_for, self.lib, self.gid, self.ctx.settings.rtp_path,
+                       auto_download=self.ctx.settings.auto_rtp)
         self.job.finished_ok.connect(self._rtp_done)
         self.job.failed.connect(self._rtp_failed)
         self.job.start()

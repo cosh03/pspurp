@@ -8,9 +8,35 @@ progress callbacks arrive on that worker thread.
 
 ## Settings — `settings.py`
 - `Settings.load() / .save()` — JSON in the app data dir (`paths.app_data_dir()`; env `RPG_POCKET_HOME` overrides).
-  Fields: `layout: Layout` (`Layout.PER_GAME` default / `Layout.LAUNCHER`), `library_dir`, `rtp_dir`,
-  `check_updates`, `last_card`. The itch.io token lives in its own file (`itch.token_file()`), not here. Helpers: `.library_path`, `.rtp_path`.
+  Fields: `layout: Layout` (`Layout.PER_GAME` default / `Layout.LAUNCHER`), `library_dir`, `rtp_dir` (a folder the
+  user picked by hand, used when no downloaded pack fits), `auto_rtp` (download the official packs when a game needs
+  them; the first-run guide sets it from the user's answer), `check_updates`, `last_card`; `extra["onboarding"]`
+  = `{"step": n, "done": bool}` (UI). The itch.io token lives in its own file (`itch.token_file()`), not here.
+  Helpers: `.library_path`, `.rtp_path`.
 - `rtp.looks_like_rtp(folder)` — validate a picked RTP folder.
+
+## RTP packs — `rtp_install.py`, `rtp.py`
+Only the vendor's own downloads (nothing bundled); the NSIS installers are unpacked with the bundled 7-Zip, never run.
+- `PACKS` (`key → RtpPack(key, engine, language, label, url, download_bytes, sha256, installed_bytes)`: `2000-en`,
+  `2003-en`), `pack_for(kind)`, `total_download_bytes()`. Downloads are checked against the pinned SHA-256; a changed
+  vendor file raises `RtpDownloadError` with a plain message (the user can still pick a folder by hand).
+- `install_pack(key, progress, cancel, fetch=, force=False) -> InstalledPack` (idempotent; `force` re-downloads),
+  `install_packs(keys, …)`, `installed_packs() -> [InstalledPack(key, label, path, size_bytes, file_count, installed)]`,
+  `installed_pack(key)`, `is_installed(key)`, `installed_dir(kind)`, `rtp_dir_for(kind, manual) -> Path | None`
+  (installed pack first, then the user's folder), `remove_pack(key)`. Packs live in `<app data>/rtp/<key>/` with a
+  `manifest.json`; downloads are cached in `app_cache_dir()/rtp-downloads`.
+- Name table (`rtp.rtp_names(kind)`, from EasyRPG's `rtp_table`, GPLv3): every official file with its names in the
+  Japanese original and the fan translations. `rtp.missing_rtp_files(game_dir, kind=, codepage=) -> [MissingRef]`
+  finds referenced-but-absent RTP files without any pack installed (so a `FullPackageFlag=1` game that still uses
+  RTP sounds is flagged). `rtp.plan_fill / fill_rtp(game_dir, rtp_root, …, kind=)` copy the official file under the
+  name the game asks for (`Sound/attack1.wav`, `ChipSet/Basis.png` from `World`); the names tried depend on the
+  game's code page (`rtp.game_codepage`): Japanese games get the Japanese names, Western ones the English
+  translations. A Japanese-only RTP is not downloaded (the official one is an InstallShield package 7-Zip can't open).
+- Import: `import_game(…, rtp_dir=, auto_rtp=False)` fills from the installed pack for the game's engine, else
+  `rtp_dir`; with `auto_rtp` it downloads the pack mid-import when the game needs it (download failure = game marked
+  Needs RTP, never an error). `fill_rtp_for(lib, id, rtp_dir=None, …, auto_download=False)`,
+  `games_needing_rtp(lib, deep=True)`, `fix_all_rtp(lib, rtp_dir, auto_download, progress, cancel) -> FixResult(fixed,
+  nothing_to_do, failed)`.
 
 ## Library — `library.py`
 - `Library(settings.library_path)`; `.games() -> list[GameRecord]` (sorted by title), `.get(id)`, `id in lib`.
@@ -27,7 +53,7 @@ progress callbacks arrive on that worker thread.
   the new path in `Settings.library_dir`), `refresh(id)`.
 
 ## Add game — `importer.py`
-- `import_game(path, lib, rtp_dir=settings.rtp_path, progress, cancel) -> GameRecord` — folder, .zip,
+- `import_game(path, lib, rtp_dir=settings.rtp_path, progress, cancel, auto_rtp=settings.auto_rtp) -> GameRecord` — folder, .zip,
   .7z, .rar, .lzh or installer .exe (never executed). Raises `UnsupportedGameError` (XP/VX/VX Ace/MV/MZ),
   `NoGameFoundError`, `ArchiveError`, `ToolMissingError`.
 - `import_from_card(card_game, lib, progress, cancel) -> GameRecord` — add a game found on the memory stick:

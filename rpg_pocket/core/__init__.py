@@ -7,7 +7,7 @@ from .engine_config import EngineConfig
 from .errors import (ArchiveError, Cancelled, CardError, NoGameFoundError, RPGPocketError, SyncError,
                      ToolMissingError, UnsupportedGameError)
 from .export import export_for_psp
-from .importer import fill_rtp_for, import_from_card, import_game
+from .importer import FixResult, fill_rtp_for, fix_all_rtp, games_needing_rtp, import_from_card, import_game
 from .itch import ItchAuthError, ItchClient, ItchError, ItchGame
 from .jobs import CancelToken, ProgressFn
 from .library import GameRecord, GameStatus, Library
@@ -24,6 +24,6 @@ from .twoway import suggest_unticks
 from .manage import CardEntry, DeleteResult, delete_card_game, list_card_games, move_to_pc
 from .updates import UpdateCheck, check_for_updates, download_engine_update
 from .version import APP_NAME, APP_VERSION
-from . import translate
+from . import rtp_install, translate
 
 __all__ = [n for n in dir() if not n.startswith("_")]

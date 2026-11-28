@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from dataclasses import dataclass, field
 import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from . import extensions, archives, audio, detect, names, pbp, rtp
+from . import extensions, archives, audio, detect, names, pbp, rtp, rtp_install
 from .errors import ArchiveError, Cancelled, NoGameFoundError, RPGPocketError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, now_iso, rmtree_force
@@ -87,9 +88,30 @@ def _locate(src: Path, work: Path, rep: Reporter, cancel: Optional[CancelToken])
     raise first_error
 
 
+def _rtp_source(kind: str, manual: Optional[Path], auto_download: bool, rep: Reporter,
+                cancel: Optional[CancelToken]) -> Optional[Path]:
+    """Installed pack for the engine, else the user's own folder, else (if allowed) download the pack now.
+    A failed download is not an error: the game is simply marked as needing RTP files."""
+    src = rtp_install.rtp_dir_for(kind, manual)
+    if src is None and auto_download:
+        try:
+            rtp_install.install_pack(rtp_install.pack_for(kind).key, rep, cancel)
+        except Cancelled:
+            raise
+        except RPGPocketError:
+            return None
+        src = rtp_install.rtp_dir_for(kind, manual)
+    return src
+
+
 def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
-                progress: Optional[ProgressFn] = None, cancel: Optional[CancelToken] = None) -> GameRecord:
-    """Import a game folder or archive into the library. Raises RPGPocketError with a plain message."""
+                progress: Optional[ProgressFn] = None, cancel: Optional[CancelToken] = None,
+                auto_rtp: bool = False) -> GameRecord:
+    """Import a game folder or archive into the library. Raises RPGPocketError with a plain message.
+
+    RTP files come from the installed pack for the game's engine (``rtp_install``), else from ``rtp_dir``
+    (the folder the user picked); with ``auto_rtp`` the pack is downloaded during the import when the game
+    needs it and nothing is installed yet."""
     source = Path(source)
     if not source.exists():
         raise RPGPocketError("That file or folder doesn't exist any more.")
@@ -119,11 +141,16 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         check(cancel)
 
         rtp_added: list[str] = []
-        needs_rtp = not found.full_package
-        if rtp_dir and Path(rtp_dir).is_dir():
-            r = rtp.fill_rtp(gdir, Path(rtp_dir), rep.sub(0.8, 0.9), cancel)
-            rtp_added = r.copied
-            needs_rtp = False
+        kind = found.kind.value
+        # the game says "full package"? Still check: many such games lean on RTP sounds/pictures
+        needs_rtp = not found.full_package or bool(rtp.missing_rtp_files(gdir, kind))
+        check(cancel)
+        if needs_rtp:
+            src = _rtp_source(kind, Path(rtp_dir) if rtp_dir else None, auto_rtp, rep.sub(0.8, 0.86), cancel)
+            if src is not None:
+                r = rtp.fill_rtp(gdir, src, rep.sub(0.86, 0.9), cancel, kind)
+                rtp_added = r.copied
+                needs_rtp = False
         check(cancel)
 
         rep(0.92, "Checking the game…")
@@ -205,13 +232,67 @@ def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None
     return rec
 
 
-def fill_rtp_for(library: Library, game_id: str, rtp_dir: Path, progress: Optional[ProgressFn] = None,
-                 cancel: Optional[CancelToken] = None) -> GameRecord:
-    """Run the RTP fill on a game already in the library (e.g. after the user picks an RTP folder)."""
-    if not rtp_dir or not Path(rtp_dir).is_dir():
-        raise RPGPocketError("Please pick your RTP folder in Settings first.")
-    r = rtp.fill_rtp(library.game_dir(game_id), Path(rtp_dir), progress, cancel)
+NO_RTP_MSG = ("No RPG Maker standard files (RTP) are available yet. Download them in Settings, or choose the "
+              "folder of an RTP you installed yourself.")
+
+
+def fill_rtp_for(library: Library, game_id: str, rtp_dir: Optional[Path] = None,
+                 progress: Optional[ProgressFn] = None, cancel: Optional[CancelToken] = None,
+                 auto_download: bool = False) -> GameRecord:
+    """Run the RTP fill on a game already in the library. The installed pack for the game's engine is used
+    first, then ``rtp_dir`` (the user's own folder); ``auto_download`` fetches the pack when neither exists."""
     rec = library.get(game_id)
+    rep = Reporter(progress)
+    src = _rtp_source(rec.kind, Path(rtp_dir) if rtp_dir else None, auto_download, rep.sub(0.0, 0.6), cancel)
+    if src is None:
+        raise RPGPocketError(NO_RTP_MSG)
+    r = rtp.fill_rtp(library.game_dir(game_id), src, rep.sub(0.6, 1.0), cancel, rec.kind)
     rec.rtp_added = sorted(set(rec.rtp_added) | set(r.copied))
     library.refresh(game_id, rtp_configured=True)
     return rec
+
+
+def games_needing_rtp(library: Library, deep: bool = True) -> list[GameRecord]:
+    """Games that still want RTP files: flagged ones, plus (``deep``) any game whose data references RTP
+    files it doesn't have - found with the name table, so no RTP needs to be installed to know."""
+    out = []
+    for g in library.games():
+        if g.needs_rtp:
+            out.append(g)
+        elif deep:
+            try:
+                if rtp.missing_rtp_files(library.game_dir(g.id), g.kind):
+                    out.append(g)
+            except OSError:
+                continue
+    return out
+
+
+@dataclass
+class FixResult:
+    fixed: list[str] = field(default_factory=list)      # titles
+    nothing_to_do: list[str] = field(default_factory=list)
+    failed: dict[str, str] = field(default_factory=dict)  # title -> plain message
+
+
+def fix_all_rtp(library: Library, rtp_dir: Optional[Path] = None, auto_download: bool = False,
+                progress: Optional[ProgressFn] = None, cancel: Optional[CancelToken] = None) -> FixResult:
+    """Add missing RTP files to every game in the library that needs them."""
+    rep = Reporter(progress)
+    rep(-1, "Checking which games need RPG Maker files…")
+    games = games_needing_rtp(library)
+    res = FixResult()
+    n = max(len(games), 1)
+    for i, g in enumerate(games):
+        check(cancel)
+        sub = rep.sub(i / n, (i + 1) / n)
+        try:
+            before = set(library.get(g.id).rtp_added)
+            rec = fill_rtp_for(library, g.id, rtp_dir, sub, cancel, auto_download)
+            (res.fixed if set(rec.rtp_added) - before else res.nothing_to_do).append(rec.title)
+        except Cancelled:
+            raise
+        except RPGPocketError as e:
+            res.failed[g.title] = str(e)
+    rep(1.0, "Done.")
+    return res

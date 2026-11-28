@@ -24,7 +24,8 @@ def describe_result(rec: GameRecord) -> tuple[str, str, str]:
     if st == GameStatus.NEEDS_RTP:
         return ("warn", f"“{rec.title}” was added, but it needs RTP files",
                 "This game relies on the free RPG Maker “RTP” (shared pictures and music that the game doesn't "
-                "include). Pick your RTP folder once in Settings and RPG Pocket will add just the files this game needs.")
+                "include). Download the standard files in Settings (or choose your own RTP folder there) and RPG "
+                "Pocket adds just the files this game needs.")
     notes = [i.message for i in rec.compat.warnings]
     if rec.audio_failed:
         notes.append(f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted and will stay silent on the PSP.")
@@ -163,7 +164,8 @@ class AddGameDialog(QDialog):
         n = len(self.queue)
         self.prog_sub.setText("This can take a few minutes for games with lots of music." +
                               (f" {n} more waiting." if n else ""))
-        self.job = Job(import_game, src, self.ctx.library, rtp_dir=self.ctx.settings.rtp_path)
+        self.job = Job(import_game, src, self.ctx.library, rtp_dir=self.ctx.settings.rtp_path,
+                       auto_rtp=self.ctx.settings.auto_rtp)
         self.job.progress.connect(self.progress.update_progress)
         self.job.finished_ok.connect(self._one_done)
         self.job.failed.connect(lambda m, d, s=src: self._one_failed(s, m, d))

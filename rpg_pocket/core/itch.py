@@ -1047,7 +1047,7 @@ def download_upload(client: ItchClient, game: ItchGame, upload: Upload, dest_dir
 
 
 def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, library: Library,
-                        rtp_dir: Optional[Path] = None, progress: Optional[ProgressFn] = None,
+                        rtp_dir: Optional[Path] = None, progress: Optional[ProgressFn] = None, auto_rtp: bool = False,
                         cancel: Optional[CancelToken] = None) -> GameRecord:
     """Download → unpack → convert → ready, as one job; progress runs 0..1 across all steps."""
     from .importer import import_game  # local import: importer is heavier and this keeps module load light
@@ -1063,7 +1063,8 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
         file = download_upload(client, game, upload, work, rep.sub(0.0, 0.45), cancel, url=url)
         check(cancel)
         try:
-            rec = import_game(file, library, rtp_dir=rtp_dir, progress=rep.sub(0.45, 1.0), cancel=cancel)
+            rec = import_game(file, library, rtp_dir=rtp_dir, progress=rep.sub(0.45, 1.0), cancel=cancel,
+                              auto_rtp=auto_rtp)
         except UnsupportedGameError as e:
             if e.engine:
                 remember_verdict(game, e.engine)

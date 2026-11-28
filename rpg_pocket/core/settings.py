@@ -21,6 +21,7 @@ class Settings:
     layout: Layout = Layout.PER_GAME
     library_dir: str = ""          # empty = default (app data/Library)
     rtp_dir: str = ""              # empty = no RTP folder picked yet
+    auto_rtp: bool = True          # download the official RTP packs when a game needs them
     check_updates: bool = True
     last_card: str = ""
     extra: dict = field(default_factory=dict)

@@ -105,9 +105,23 @@ class MainWindow(QMainWindow):
         self.library.search_itch_requested.connect(self.search_itch)
         self.psp.states_changed.connect(self.library.set_sync_states)
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
+        self.settings.welcome_requested.connect(self.show_onboarding)
         ctx.card_changed.connect(self._card_hint)
         self._card_hint(ctx.card)
         self.show_page(0)
+
+    # --- first-run guide ----------------------------------------------------
+    def show_onboarding(self) -> None:
+        from .onboarding import OnboardingDialog
+        dlg = OnboardingDialog(self.ctx, self, resume=False)
+        dlg.exec()
+        self.after_onboarding(dlg.action)
+
+    def after_onboarding(self, action: str) -> None:
+        if action == "add":
+            self.add_game()
+        elif action == "discover":
+            self.show_page(1)
 
     # --- navigation -------------------------------------------------------
     def show_page(self, index: int) -> None:

@@ -10,17 +10,18 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
 from PySide6.QtCore import QUrl
 
 from rpg_pocket.core.version import APP_VERSION
-from rpg_pocket.core import EngineConfig, Layout, RPGPocketError, fill_rtp_for, human_size, translate
+from rpg_pocket.core import EngineConfig, Layout, RPGPocketError, fix_all_rtp, human_size, rtp_install, translate
 from rpg_pocket.core.translate.providers import DEFAULT_MODEL, ProviderConfig
 from rpg_pocket.core import rtp as rtpmod
 from rpg_pocket.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
 
+from . import theme
 from .context import AppContext
 from .discover_page import ItchAccountBar
 from .jobs import Job
 from .translate_dialog import claude_version, test_provider
-from .widgets import (Card, ProgressPanel, button, confirm, muted_label, primary_button, section_label, show_error,
-                      show_info, subtitle_label, title_label)
+from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, primary_button, section_label,
+                      show_error, show_info, subtitle_label, title_label)
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
 REPO_URL = "https://github.com/cosh03/rpg-pocket"
@@ -35,8 +36,44 @@ def engine_mb() -> str:
         return "9 MB"
 
 
+class PackRow(QWidget):
+    """One official RTP pack: name, state (installed · size · files / not downloaded · size), actions."""
+
+    def __init__(self, key: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.pack = rtp_install.PACKS[key]
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(10)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        name = QLabel(self.pack.label)
+        name.setStyleSheet("font-weight: 600;")
+        col.addWidget(name)
+        self.state = muted_label("")
+        col.addWidget(self.state)
+        lay.addLayout(col, 1)
+        self.download = button("Download", "download")
+        self.redownload = button("Re-download", kind="Flat")
+        self.remove = button("Remove", kind="Flat")
+        for b in (self.download, self.redownload, self.remove):
+            lay.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
+
+    def refresh(self, installed: rtp_install.InstalledPack | None, downloading: bool) -> None:
+        if installed is not None:
+            self.state.setText(f"Installed · {human_size(installed.size_bytes)} · {installed.file_count} files")
+        else:
+            self.state.setText(f"Not downloaded · {self.pack.download_label} download")
+        self.download.setVisible(installed is None)
+        self.redownload.setVisible(installed is not None)
+        self.remove.setVisible(installed is not None)
+        for b in (self.download, self.redownload, self.remove):
+            b.setEnabled(not downloading)
+
+
 class SettingsPage(QWidget):
     check_updates_requested = Signal()
+    welcome_requested = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -96,24 +133,55 @@ class SettingsPage(QWidget):
 
         # --- RTP ---
         card = Card()
-        card.body.addWidget(section_label("RTP folder"))
+        card.body.addWidget(section_label("RPG Maker standard files (RTP)"))
         card.body.addWidget(muted_label("Many RPG Maker 2000/2003 games rely on the “RTP”: a free pack of shared pictures and "
-                                        "music the game doesn't include. Install it once on this computer and point RPG Pocket "
-                                        "to its folder; each game then gets only the files it needs."))
-        link = QLabel(f'<a href="{RTP_URL}">Download the free official RTP (RPG Maker 2000 and 2003)</a>')
+                                        "music the game doesn't include. RPG Pocket can download the official packs from "
+                                        "rpgmakerweb.com (the installers are only unpacked, never run) and adds to each game "
+                                        "just the files it asks for."))
+        self.auto_rtp_cb = QCheckBox("Download missing RPG Maker files automatically")
+        self.auto_rtp_cb.setChecked(s.auto_rtp)
+        self.auto_rtp_cb.toggled.connect(self._auto_rtp_toggled)
+        card.body.addWidget(self.auto_rtp_cb)
+        self.pack_rows: dict[str, PackRow] = {}
+        for key in rtp_install.PACKS:
+            row = PackRow(key)
+            row.download.clicked.connect(lambda _c=False, k=key: self._download_pack(k, force=False))
+            row.redownload.clicked.connect(lambda _c=False, k=key: self._download_pack(k, force=True))
+            row.remove.clicked.connect(lambda _c=False, k=key: self._remove_pack(k))
+            card.body.addWidget(row)
+            self.pack_rows[key] = row
+        self.rtp_dl_progress = ProgressPanel(cancellable=True)
+        self.rtp_dl_progress.setVisible(False)
+        self.rtp_dl_progress.cancel_requested.connect(ctx.cancel_rtp_download)
+        card.body.addWidget(self.rtp_dl_progress)
+        self.rtp_error = muted_label("")
+        self.rtp_error.setStyleSheet(f"color: {theme.tokens().warn};")
+        self.rtp_error.setVisible(False)
+        card.body.addWidget(self.rtp_error)
+        link = QLabel(f'<a href="{RTP_URL}">The packs come from the maker\'s Run Time Package page</a>')
         link.setOpenExternalLinks(True)
         card.body.addWidget(link)
+        card.body.addWidget(hline())
+        card.body.addWidget(muted_label("Already have the RTP installed, or a translated one? Point RPG Pocket to its folder; "
+                                        "it is used when no downloaded pack fits a game."))
         row = QHBoxLayout()
-        self.rtp_path = QLabel()
-        self.rtp_path.setWordWrap(True)
+        self.rtp_path = WrapLabel("")
         row.addWidget(self.rtp_path, 1)
         pick = button("Choose folder…", "folder")
         pick.clicked.connect(self._pick_rtp)
         row.addWidget(pick)
+        self.rtp_clear = button("Forget", kind="Flat")
+        self.rtp_clear.clicked.connect(self._clear_rtp_dir)
+        row.addWidget(self.rtp_clear)
         card.body.addLayout(row)
-        self.rtp_fill_btn = primary_button("Add RTP files to games that need them")
+        card.body.addWidget(hline())
+        frow = QHBoxLayout()
+        self.rtp_fill_btn = primary_button("Fix all games")
         self.rtp_fill_btn.clicked.connect(self._fill_rtp_all)
-        card.body.addWidget(self.rtp_fill_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        frow.addWidget(self.rtp_fill_btn)
+        self.rtp_fill_note = muted_label("")
+        frow.addWidget(self.rtp_fill_note, 1)
+        card.body.addLayout(frow)
         self.rtp_progress = ProgressPanel(cancellable=True)
         self.rtp_progress.setVisible(False)
         card.body.addWidget(self.rtp_progress)
@@ -163,6 +231,16 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.controls)
         lay.addWidget(card)
 
+        # --- help ---
+        card = Card()
+        card.body.addWidget(section_label("Welcome guide"))
+        card.body.addWidget(muted_label("The short guide from the first start: what RPG Pocket does, how games appear on the "
+                                        "PSP, the standard files, finding games, translation and connecting the PSP."))
+        guide = button("Show the welcome guide again", "info")
+        guide.clicked.connect(self.welcome_requested)
+        card.body.addWidget(guide, 0, Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(card)
+
         # --- about ---
         card = Card()
         card.body.addWidget(section_label("About"))
@@ -180,6 +258,8 @@ class SettingsPage(QWidget):
 
         ctx.library_changed.connect(self._refresh)
         ctx.settings_changed.connect(self._refresh)
+        ctx.rtp_changed.connect(self._refresh)
+        ctx.rtp_progress.connect(self.rtp_dl_progress.update_progress)
         self._refresh()
 
     # --- refresh ------------------------------------------------------------
@@ -188,10 +268,29 @@ class SettingsPage(QWidget):
         self.lib_path.setText(str(self.ctx.library.root))
         games = self.ctx.library.games()
         self.lib_size.setText(f"{len(games)} game(s), {human_size(sum(g.size_bytes for g in games))}")
-        self.rtp_path.setText(s.rtp_dir or "No RTP folder chosen yet.")
+        self.auto_rtp_cb.blockSignals(True)
+        self.auto_rtp_cb.setChecked(s.auto_rtp)
+        self.auto_rtp_cb.blockSignals(False)
+        downloading = self.ctx.rtp_job is not None
+        for key, row in self.pack_rows.items():
+            row.refresh(rtp_install.installed_pack(key), downloading)
+        if downloading and not self.rtp_dl_progress.isVisible():
+            self.rtp_dl_progress.reset()
+        self.rtp_dl_progress.setVisible(downloading)
+        self.rtp_error.setText(self.ctx.rtp_error)
+        self.rtp_error.setVisible(bool(self.ctx.rtp_error) and not downloading)
+        self.rtp_path.setText(s.rtp_dir or "No folder of your own chosen.")
+        self.rtp_clear.setVisible(bool(s.rtp_dir))
         needing = [g for g in games if g.needs_rtp]
-        self.rtp_fill_btn.setVisible(bool(s.rtp_dir) and bool(needing))
-        self.rtp_fill_btn.setText(f"Add RTP files to {len(needing)} game(s) that need them")
+        busy = getattr(self, "rtp_job", None) is not None
+        self.rtp_fill_btn.setEnabled(not busy and bool(games))
+        if needing:
+            self.rtp_fill_btn.setText(f"Add missing files to {len(needing)} game(s)")
+            self.rtp_fill_note.setText("These games are waiting for RTP files. Every other game is checked too.")
+        else:
+            self.rtp_fill_btn.setText("Check all games")
+            self.rtp_fill_note.setText("Looks through every game for RTP files it asks for but doesn't have, and adds them."
+                                       if games else "Add a game first.")
 
     # --- layout -------------------------------------------------------------
     def _layout_changed(self, *_: object) -> None:
@@ -239,28 +338,37 @@ class SettingsPage(QWidget):
             if confirm(self, "Add RTP files now?", "Some games in your library are waiting for RTP files. Add them now?", "Add them"):
                 self._fill_rtp_all()
 
+    def _clear_rtp_dir(self) -> None:
+        self.ctx.settings.rtp_dir = ""
+        self.ctx.save_settings()
+
+    def _auto_rtp_toggled(self, on: bool) -> None:
+        self.ctx.settings.auto_rtp = on
+        self.ctx.save_settings()
+
+    def _download_pack(self, key: str, force: bool) -> None:
+        self.ctx.download_rtp([key], force=force)
+
+    def _remove_pack(self, key: str) -> None:
+        pack = rtp_install.PACKS[key]
+        if confirm(self, "Remove these standard files?",
+                   f"The {pack.label} are deleted from this computer. Games that already got their files keep them; "
+                   "new games that need them will download the pack again (if that is switched on).", "Remove",
+                   destructive=True):
+            rtp_install.remove_pack(key)
+            self.ctx.rtp_changed.emit()
+
     def _fill_rtp_all(self) -> None:
-        rtp = self.ctx.settings.rtp_path
-        ids = [g.id for g in self.ctx.library.games() if g.needs_rtp]
-        if not rtp or not ids:
+        if getattr(self, "rtp_job", None) is not None:
             return
         self.rtp_fill_btn.setEnabled(False)
         self.rtp_progress.setVisible(True)
         self.rtp_progress.reset()
-        lib = self.ctx.library
-
-        def run(progress=None, cancel=None):
-            for i, gid in enumerate(ids):
-                title = lib.get(gid).title
-                def sub(f, m, i=i, title=title):
-                    if progress:
-                        progress((i + max(f, 0)) / len(ids), f"Adding RTP files to “{title}”…")
-                fill_rtp_for(lib, gid, rtp, sub, cancel)
-            return len(ids)
-
+        ids = [g.id for g in self.ctx.library.games() if g.needs_rtp]
         for gid in ids:
             self.ctx.set_busy(gid, True)
-        self.rtp_job = Job(run)
+        self.rtp_job = Job(fix_all_rtp, self.ctx.library, self.ctx.settings.rtp_path,
+                           auto_download=self.ctx.settings.auto_rtp)
         self.rtp_job.progress.connect(self.rtp_progress.update_progress)
         self.rtp_progress.cancel_requested.connect(self.rtp_job.cancel)
 
@@ -268,10 +376,22 @@ class SettingsPage(QWidget):
             for gid in ids:
                 self.ctx.set_busy(gid, False)
             self.rtp_progress.setVisible(False)
-            self.rtp_fill_btn.setEnabled(True)
+            self.rtp_job = None
             self.ctx.library_changed.emit()
+            self.ctx.rtp_changed.emit()
 
-        self.rtp_job.finished_ok.connect(finish)
+        def done(res) -> None:
+            finish()
+            parts = []
+            if res.fixed:
+                parts.append(f"RTP files were added to: {', '.join(res.fixed)}.")
+            if res.failed:
+                parts.append("Couldn't fix: " + "; ".join(f"{t} ({m})" for t, m in res.failed.items()))
+            if not parts:
+                parts.append("Every game already has the RTP files it asks for.")
+            show_info(self, "Checked all games", "\n\n".join(parts))
+
+        self.rtp_job.finished_ok.connect(done)
         self.rtp_job.failed.connect(lambda m, d: (finish(), show_error(self, m, d)))
         self.rtp_job.cancelled.connect(finish)
         self.rtp_job.start()

@@ -74,7 +74,8 @@ def test_import_excludes_windows_extras_and_keeps_saves_as_backup(lib, game_dir)
 
 
 def test_import_zip_with_full_package(lib, tmp_path):
-    g = make_game(tmp_path / "src" / "Zipped", title="Zipped Game", full_package=True)
+    # a real "full package": says so and references only files it has (Hero1/Battle1 would be RTP files)
+    g = make_game(tmp_path / "src" / "Zipped", title="Zipped Game", full_package=True, refs=("Own",))
     z = tmp_path / "game.zip"
     with zipfile.ZipFile(z, "w") as zf:
         for p in g.rglob("*"):

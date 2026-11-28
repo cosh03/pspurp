@@ -625,7 +625,7 @@ class GameDetails(QWidget):
             self._set_busy(False)
             return
         self.job = Job(itch.download_and_import, client, plan.game, upload, self.ctx.library,
-                       rtp_dir=self.ctx.settings.rtp_path)
+                       rtp_dir=self.ctx.settings.rtp_path, auto_rtp=self.ctx.settings.auto_rtp)
         self.job.progress.connect(self.progress.update_progress)
         self.job.finished_ok.connect(self._done)
         self.job.failed.connect(self._failed)

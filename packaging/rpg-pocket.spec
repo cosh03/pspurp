@@ -19,6 +19,7 @@ datas = [
     (str(PKG / "engine" / "EBOOT.PBP"), "rpg_pocket/engine"),
     (str(PKG / "engine" / "engine.json"), "rpg_pocket/engine"),
     (str(PKG / "assets"), "rpg_pocket/assets"),
+    (str(PKG / "core" / "data"), "rpg_pocket/core/data"),
 ] + [(str(p), "rpg_pocket/bin") for p in bin_files if p.suffix in (".txt",)]
 binaries = [(str(p), "rpg_pocket/bin") for p in bin_files if p.suffix not in (".txt",)]
 
