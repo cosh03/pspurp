@@ -6,17 +6,19 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-                               QRadioButton, QScrollArea, QVBoxLayout, QWidget)
+                               QLineEdit, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
 from PySide6.QtCore import QUrl
 
 from rpg_pocket.core.version import APP_VERSION
-from rpg_pocket.core import EngineConfig, Layout, RPGPocketError, fill_rtp_for, human_size
+from rpg_pocket.core import EngineConfig, Layout, RPGPocketError, fill_rtp_for, human_size, translate
+from rpg_pocket.core.translate.providers import DEFAULT_MODEL, ProviderConfig
 from rpg_pocket.core import rtp as rtpmod
 from rpg_pocket.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
 
 from .context import AppContext
 from .discover_page import ItchAccountBar
 from .jobs import Job
+from .translate_dialog import claude_version, test_provider
 from .widgets import (Card, ProgressPanel, button, confirm, muted_label, primary_button, section_label, show_error,
                       show_info, subtitle_label, title_label)
 
@@ -142,6 +144,15 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.itch_account)
         card.body.addWidget(muted_label("Your sign-in is kept only on this computer. “Sign out” removes it here and "
                                         "tells itch.io to forget it."))
+        lay.addWidget(card)
+
+        # --- translation ---
+        card = Card()
+        card.body.addWidget(section_label("Translation"))
+        card.body.addWidget(muted_label("Games can be translated into another language with Claude (from a game's page in "
+                                        "the library). Choose how RPG Pocket should reach Claude."))
+        self.translation = TranslationSettings(ctx)
+        card.body.addWidget(self.translation)
         lay.addWidget(card)
 
         # --- controls ---
@@ -366,3 +377,247 @@ class ControlsEditor(QWidget):
             return
         self.save_btn.setEnabled(False)
         show_info(self, "Saved", "The PSP buttons were saved. They apply to every game on this memory stick.")
+
+
+class TranslationSettings(QWidget):
+    """Provider choice + per-provider setup. Keys go to the core's own file and are never shown again in full."""
+
+    KINDS = ["anthropic", "claude-code", "openai-compatible"]
+
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.cfg = ProviderConfig.from_settings(ctx.settings)
+        self.test_job: Job | None = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.radios: dict[str, QRadioButton] = {}
+        self.panels: dict[str, QWidget] = {}
+        grp = QButtonGroup(self)
+        titles = {"anthropic": "Anthropic API key — pay as you go",
+                  "claude-code": "Claude Code on this computer — uses your Claude plan",
+                  "openai-compatible": "Custom AI service — any OpenAI-compatible address"}
+        for kind in self.KINDS:
+            rb = QRadioButton(titles[kind])
+            rb.toggled.connect(lambda on, k=kind: on and self._pick(k))
+            grp.addButton(rb)
+            lay.addWidget(rb)
+            self.radios[kind] = rb
+            panel = getattr(self, "_build_" + kind.replace("-", "_"))()
+            panel.setContentsMargins(24, 0, 0, 6)
+            lay.addWidget(panel)
+            self.panels[kind] = panel
+        self.status = muted_label("")
+        lay.addWidget(self.status)
+        self.radios.get(self.cfg.kind, self.radios["claude-code"]).setChecked(True)
+        self._refresh()
+
+    # --- panels ---------------------------------------------------------------
+    def _build_anthropic(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        link = QLabel('<a href="https://console.anthropic.com/">Get a key at console.anthropic.com</a>')
+        link.setOpenExternalLinks(True)
+        v.addWidget(link)
+        row = QHBoxLayout()
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_edit.setPlaceholderText("Paste your API key")
+        row.addWidget(self.key_edit, 1)
+        save = button("Save key")
+        save.clicked.connect(self._save_key)
+        row.addWidget(save)
+        self.key_remove = button("Remove", kind="Flat")
+        self.key_remove.clicked.connect(lambda: self._remove_key("anthropic"))
+        row.addWidget(self.key_remove)
+        v.addLayout(row)
+        self.key_state = muted_label("")
+        v.addWidget(self.key_state)
+        v.addLayout(self._test_row("anthropic"))
+        v.addWidget(self._advanced("anthropic", DEFAULT_MODEL))
+        return w
+
+    def _build_claude_code(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        self.claude_state = muted_label("")
+        v.addWidget(self.claude_state)
+        v.addWidget(muted_label("Translations count against your Claude plan's usage, like a long conversation would. "
+                                "No API key is needed; RPG Pocket uses the sign-in Claude Code already has."))
+        v.addLayout(self._test_row("claude-code"))
+        v.addWidget(self._advanced("claude-code", "opus"))
+        return w
+
+    def _build_openai_compatible(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(12)
+        self.custom_url = QLineEdit(self.cfg.base_url)
+        self.custom_url.setPlaceholderText("https://example.com/v1")
+        self.custom_url.editingFinished.connect(self._save_custom)
+        form.addRow("Address", self.custom_url)
+        self.custom_model = QLineEdit(self.cfg.model if self.cfg.kind == "openai-compatible" else "")
+        self.custom_model.setPlaceholderText("Model name, as the service calls it")
+        self.custom_model.editingFinished.connect(self._save_custom)
+        form.addRow("Model", self.custom_model)
+        row = QHBoxLayout()
+        self.custom_key = QLineEdit()
+        self.custom_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.custom_key.setPlaceholderText("Optional")
+        row.addWidget(self.custom_key, 1)
+        save = button("Save key")
+        save.clicked.connect(self._save_custom_key)
+        row.addWidget(save)
+        self.custom_key_remove = button("Remove", kind="Flat")
+        self.custom_key_remove.clicked.connect(lambda: self._remove_key("openai-compatible"))
+        row.addWidget(self.custom_key_remove)
+        form.addRow("Key", row)
+        v.addLayout(form)
+        self.custom_key_state = muted_label("")
+        v.addWidget(self.custom_key_state)
+        v.addLayout(self._test_row("openai-compatible"))
+        return w
+
+    def _test_row(self, kind: str) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        b = button("Test")
+        b.clicked.connect(lambda: self._test(kind))
+        row.addWidget(b)
+        lb = muted_label("")
+        row.addWidget(lb, 1)
+        setattr(self, "test_btn_" + kind.replace("-", "_"), b)
+        setattr(self, "test_result_" + kind.replace("-", "_"), lb)
+        return row
+
+    def _advanced(self, kind: str, default: str) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        tog = button("Advanced ▸", kind="Flat")
+        tog.setStyleSheet("text-align: left; padding: 2px 4px;")
+        v.addWidget(tog, 0, Qt.AlignmentFlag.AlignLeft)
+        inner = QWidget()
+        iv = QHBoxLayout(inner)
+        iv.setContentsMargins(0, 0, 0, 0)
+        iv.addWidget(QLabel("Claude model"))
+        edit = QLineEdit(self.cfg.model if self.cfg.kind == kind else "")
+        edit.setPlaceholderText(default)
+        edit.editingFinished.connect(lambda k=kind, e=edit: self._save_model(k, e.text()))
+        iv.addWidget(edit, 1)
+        inner.setVisible(False)
+        v.addWidget(inner)
+        tog.clicked.connect(lambda: (inner.setVisible(not inner.isVisible()),
+                                     tog.setText("Advanced ▾" if inner.isVisible() else "Advanced ▸")))
+        setattr(self, "model_edit_" + kind.replace("-", "_"), edit)
+        return w
+
+    # --- state -------------------------------------------------------------------
+    def _pick(self, kind: str) -> None:
+        for k, panel in self.panels.items():
+            panel.setVisible(k == kind)
+        if kind != self.cfg.kind:
+            self.cfg.kind = kind
+            self.cfg.model = ""
+            if kind == "openai-compatible":
+                self.cfg.model = self.custom_model.text().strip()
+            else:
+                self.cfg.model = getattr(self, "model_edit_" + kind.replace("-", "_")).text().strip()
+            self._store()
+        self._refresh()
+
+    def _store(self) -> None:
+        self.cfg.store(self.ctx.settings)
+        self.ctx.save_settings()
+
+    @staticmethod
+    def _key_hint(kind: str) -> str:
+        key = translate.load_api_key(kind)
+        if not key:
+            return ""
+        return "Key saved" + (f" (ends in …{key[-4:]})" if len(key) > 8 else "") + ". It is kept only on this computer."
+
+    def _refresh(self) -> None:
+        from .translate_dialog import provider_status
+        hint = self._key_hint("anthropic")
+        self.key_state.setText(hint or "No key saved yet.")
+        self.key_remove.setVisible(bool(hint))
+        self.key_edit.setPlaceholderText("Paste a new key to replace it" if hint else "Paste your API key")
+        hint = self._key_hint("openai-compatible")
+        self.custom_key_state.setText(hint or "")
+        self.custom_key_state.setVisible(bool(hint))
+        self.custom_key_remove.setVisible(bool(hint))
+        path = translate.find_claude()
+        if path:
+            self.claude_state.setText(f"Found at {path}")
+            if getattr(self, "version_job", None) is None:
+                self.version_job = Job(lambda p=path: claude_version(p), with_progress=False)
+                self.version_job.finished_ok.connect(
+                    lambda v, p=path: v and self.claude_state.setText(f"Found at {p} ({v})"))
+                self.version_job.start()
+        else:
+            self.claude_state.setText("Claude Code isn't installed on this computer. Install it and sign in "
+                                      "(run `claude` once in a terminal), then come back.")
+        ready, text = provider_status(self.cfg)
+        self.status.setText(("Ready: " if ready else "Not ready yet: ") + text)
+
+    # --- actions ------------------------------------------------------------------
+    def _save_key(self) -> None:
+        key = self.key_edit.text().strip()
+        if not key:
+            return
+        translate.save_api_key("anthropic", key)
+        self.key_edit.clear()
+        self._refresh()
+
+    def _save_custom_key(self) -> None:
+        key = self.custom_key.text().strip()
+        if not key:
+            return
+        translate.save_api_key("openai-compatible", key)
+        self.custom_key.clear()
+        self._refresh()
+
+    def _remove_key(self, kind: str) -> None:
+        if confirm(self, "Remove the saved key?", "RPG Pocket forgets the key. You can paste it again any time.", "Remove",
+                   destructive=True):
+            translate.delete_api_key(kind)
+            self._refresh()
+
+    def _save_custom(self) -> None:
+        self.cfg.base_url = self.custom_url.text().strip()
+        if self.cfg.kind == "openai-compatible":
+            self.cfg.model = self.custom_model.text().strip()
+        self._store()
+        self._refresh()
+
+    def _save_model(self, kind: str, model: str) -> None:
+        if self.cfg.kind == kind:
+            self.cfg.model = model.strip()
+            self._store()
+
+    def _test(self, kind: str) -> None:
+        btn = getattr(self, "test_btn_" + kind.replace("-", "_"))
+        out = getattr(self, "test_result_" + kind.replace("-", "_"))
+        cfg = ProviderConfig(kind, self.cfg.model if self.cfg.kind == kind else "", self.cfg.base_url, self.cfg.effort)
+        try:
+            provider = translate.make_provider(cfg)
+        except translate.ProviderError as e:
+            out.setText(str(e))
+            return
+        btn.setEnabled(False)
+        out.setText("Asking Claude a tiny question…" if kind != "openai-compatible" else "Trying the service…")
+        self.test_job = Job(test_provider, provider)
+        self.test_job.finished_ok.connect(lambda msg: (out.setText(str(msg)), btn.setEnabled(True)))
+        self.test_job.failed.connect(lambda m, d: (out.setText(m), btn.setEnabled(True)))
+        self.test_job.start()

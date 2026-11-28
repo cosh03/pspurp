@@ -126,7 +126,14 @@ class MainWindow(QMainWindow):
         if game_id not in self.ctx.library:
             return
         dlg = GameDetailDialog(self.ctx, game_id, self)
+        dlg.sync_requested.connect(self._sync_from_detail)
+        dlg.settings_requested.connect(lambda: self.show_page(4))
         dlg.exec()
+
+    def _sync_from_detail(self) -> None:
+        self.show_page(2)
+        if self.ctx.card is not None:
+            self.psp._sync()
 
     def export(self) -> None:
         if not self.ctx.library.games():

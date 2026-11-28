@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListView, QStackedWidget, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QVBoxLayout, QWidget)
 
-from rpg_pocket.core import GameRecord, GameStatus, SyncState, human_size
+from rpg_pocket.core import GameRecord, GameStatus, RPGPocketError, SyncState, human_size, translate
 
 from . import icons, theme
 from .context import AppContext
@@ -26,6 +26,7 @@ class LibraryModel(QAbstractListModel):
         self.records: list[GameRecord] = []
         self.icons: dict[str, QPixmap] = {}
         self.sync_states: dict[str, SyncState] = {}
+        self.languages: dict[str, str] = {}   # game id → chip text ("ES", "2 languages") or ""
         ctx.library_changed.connect(self.reload)
         ctx.busy_changed.connect(lambda *_: self._refresh_all())
         self.reload()
@@ -37,6 +38,7 @@ class LibraryModel(QAbstractListModel):
         except RuntimeError:  # a worker is adding a record right now; try again on the next change
             pass
         self.icons.clear()
+        self.languages.clear()
         self.endResetModel()
 
     def set_sync_states(self, states: dict[str, SyncState]) -> None:
@@ -56,6 +58,17 @@ class LibraryModel(QAbstractListModel):
             pm = pixmap_from_file(self.ctx.library.icon0_path(rec.id))
             self.icons[rec.id] = pm
         return pm
+
+    def languages_for(self, rec: GameRecord) -> str:
+        text = self.languages.get(rec.id)
+        if text is None:
+            try:
+                langs = translate.list_translations(rec, lib=self.ctx.library)
+            except (OSError, RPGPocketError):
+                langs = []
+            text = "" if not langs else (langs[0].code.upper() if len(langs) == 1 else f"{len(langs)} languages")
+            self.languages[rec.id] = text
+        return text
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
@@ -109,6 +122,7 @@ class GameDelegate(QStyledItemDelegate):
         p.drawRoundedRect(r, 10, 10)
         label, kind = status_text(rec, rec.id in self.model.ctx.busy)
         sync = self.model.sync_states.get(rec.id)
+        langs = self.model.languages_for(rec)
         icon = self.model.icon_for(rec)
         font = QFont(option.font)
         if self.grid:
@@ -128,11 +142,13 @@ class GameDelegate(QStyledItemDelegate):
             p.drawText(QRect(r.x() + 14, ir.bottom() + 8 + fm.height() + 2, r.width() - 28, 16),
                        Qt.AlignmentFlag.AlignLeft, human_size(rec.size_bytes))
             cy = r.bottom() - 28
-            w = paint_chip(p, r.x() + 14, cy, label, kind, option.font)
+            x = r.x() + 14 + paint_chip(p, r.x() + 14, cy, label, kind, option.font) + 6
             if sync is not None:
                 stext, skind = sync_chip(sync)
-                if r.x() + 14 + w + 6 + 90 < r.right():
-                    paint_chip(p, r.x() + 14 + w + 6, cy, {"ok": "On PSP", "warn": "Update", "neutral": "Not on PSP"}.get(skind, stext), skind, option.font)
+                if x + 90 < r.right():
+                    x += paint_chip(p, x, cy, {"ok": "On PSP", "warn": "Update", "neutral": "Not on PSP"}.get(skind, stext), skind, option.font) + 6
+            if langs and x + 40 < r.right():
+                paint_chip(p, x, cy, langs, "accent", option.font)
         else:
             ir = QRect(r.x() + 10, r.y() + 8, 72, 40)
             self._draw_icon(p, icon, ir)
@@ -157,10 +173,15 @@ class GameDelegate(QStyledItemDelegate):
             cw = QFontMetrics(fchip).horizontalAdvance(label) + 16
             cy = r.y() + (r.height() - (QFontMetrics(fchip).height() + 4)) // 2
             paint_chip(p, cx - cw, cy, label, kind, option.font)
+            cx -= cw + 8
             if sync is not None:
                 stext, skind = sync_chip(sync)
                 sw = QFontMetrics(fchip).horizontalAdvance(stext) + 16
-                paint_chip(p, cx - cw - 8 - sw, cy, stext, skind, option.font)
+                paint_chip(p, cx - sw, cy, stext, skind, option.font)
+                cx -= sw + 8
+            if langs:
+                lw = QFontMetrics(fchip).horizontalAdvance(langs) + 16
+                paint_chip(p, cx - lw, cy, langs, "accent", option.font)
         p.restore()
 
     @staticmethod

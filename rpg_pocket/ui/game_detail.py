@@ -5,15 +5,16 @@ from pathlib import Path
 from typing import Optional
 
 from PIL import Image
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from rpg_pocket.core import GameRecord, GameStatus, RPGPocketError, fill_rtp_for, human_size, images
+from rpg_pocket.core import GameRecord, GameStatus, RPGPocketError, fill_rtp_for, human_size, images, translate
 
 from .context import AppContext
 from .image_tools import CropWidget, PspPreview, pil_to_pixmap
 from .jobs import Job
+from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, button, confirm, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, title_label)
 
@@ -21,6 +22,9 @@ IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
 
 
 class GameDetailDialog(QDialog):
+    sync_requested = Signal()
+    settings_requested = Signal()
+
     def __init__(self, ctx: AppContext, game_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
@@ -114,6 +118,9 @@ class GameDetailDialog(QDialog):
         rl.addWidget(section_label("Will it run well?"))
         self.compat_card = Card(margin=14, spacing=8)
         rl.addWidget(self.compat_card)
+        rl.addWidget(section_label("Languages"))
+        self.lang_card = Card(margin=14, spacing=8)
+        rl.addWidget(self.lang_card)
         rl.addWidget(section_label("Your notes"))
         self.notes = QPlainTextEdit(self.rec.notes)
         self.notes.setPlaceholderText("Anything you want to remember about this game (where you got it, cheats, progress…)")
@@ -152,6 +159,66 @@ class GameDetailDialog(QDialog):
         self.meta.setOpenExternalLinks(True)
         self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
         self._fill_compat()
+        self._fill_languages()
+
+    def _fill_languages(self) -> None:
+        lay = self.lang_card.body
+        while lay.count():
+            it = lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self.translations = translate.list_translations(self.rec, lib=self.lib)
+        names = ["Original"] + [t.name for t in self.translations]
+        lay.addWidget(QLabel(" · ".join(names)))
+        if self.translations:
+            for t in self.translations:
+                row = QHBoxLayout()
+                row.setSpacing(8)
+                lb = QLabel(t.name + (" — made by RPG Pocket" if t.made_by_rpg_pocket else ""))
+                lb.setObjectName("Muted")
+                row.addWidget(lb, 1)
+                rm = button("Remove", kind="Flat")
+                rm.clicked.connect(lambda _=False, tr=t: self._remove_translation(tr))
+                row.addWidget(rm)
+                holder = QWidget()
+                holder.setLayout(row)
+                lay.addWidget(holder)
+            lay.addWidget(muted_label("The PSP shows a language menu when the game starts."))
+        else:
+            lay.addWidget(muted_label("Claude can translate the whole game into another language. The new language "
+                                      "is added next to the original; you pick one when the game starts on the PSP."))
+        self.translate_btn = button("Translate…")
+        self.translate_btn.clicked.connect(self._translate)
+        lay.addWidget(self.translate_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _translate(self) -> None:
+        dlg = TranslateDialog(self.ctx, self.gid, self)
+        dlg.sync_requested.connect(self._relay_sync)
+        dlg.settings_requested.connect(self._relay_settings)
+        dlg.exec()
+        self._refresh()
+
+    def _relay_sync(self) -> None:
+        self.sync_requested.emit()
+        self.accept()
+
+    def _relay_settings(self) -> None:
+        self.settings_requested.emit()
+        self.accept()
+
+    def _remove_translation(self, t) -> None:
+        if not confirm(self, f"Remove {t.name}?",
+                       f"The {t.name} language files leave this game in your library. The next sync removes them "
+                       "from the PSP too. You can translate again later; finished work is kept, so it costs nothing.",
+                       "Remove", destructive=True):
+            return
+        try:
+            translate.remove_translation(self.rec, t.folder, lib=self.lib)
+        except (RPGPocketError, OSError) as e:
+            show_error(self, "The language files couldn't be removed.", str(e))
+            return
+        self._refresh()
+        self.ctx.library_changed.emit()
 
     def _fill_compat(self) -> None:
         lay = self.compat_card.body
