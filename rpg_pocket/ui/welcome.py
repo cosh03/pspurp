@@ -59,3 +59,6 @@ class WelcomeDialog(QDialog):
         go.setDefault(True)
         btns.addWidget(go)
         lay.addLayout(btns)
+        # the step texts wrap: size the (fixed-width) dialog from the wrapped height, not the one-line hint
+        lay.activate()
+        self.setMinimumHeight(lay.totalHeightForWidth(self.width()))

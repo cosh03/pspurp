@@ -50,6 +50,7 @@ class GameDetailDialog(QDialog):
         self.title_edit.setStyleSheet("font-size: 16pt; font-weight: 600;")
         self.title_edit.setToolTip("This is the name shown on the PSP. Click to change it.")
         self.title_edit.editingFinished.connect(self._save_title)
+        self.title_edit.setCursorPosition(0)
         head.addWidget(self.title_edit, 1)
         self.status_chip = Chip()
         head.addWidget(self.status_chip, 0, Qt.AlignmentFlag.AlignVCenter)

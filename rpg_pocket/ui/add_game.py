@@ -5,14 +5,14 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QScrollArea, QStackedWidget, QVBoxLayout,
+from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout,
                                QWidget)
 
 from rpg_pocket.core import GameRecord, GameStatus, import_game
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, button, muted_label, primary_button, subtitle_label,
+from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, muted_label, primary_button, subtitle_label,
                       title_label)
 
 ARCHIVE_FILTER = "Games and archives (*.zip *.7z *.rar *.lzh *.lha *.exe);;All files (*)"
@@ -106,14 +106,12 @@ class AddGameDialog(QDialog):
         rl.setSpacing(12)
         self.res_title = title_label("Done")
         rl.addWidget(self.res_title)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
         self.res_body = QWidget()
         self.res_layout = QVBoxLayout(self.res_body)
         self.res_layout.setContentsMargins(0, 0, 0, 0)
         self.res_layout.setSpacing(10)
         self.res_layout.addStretch(1)
-        self.scroll.setWidget(self.res_body)
+        self.scroll = VScrollArea(self.res_body)
         rl.addWidget(self.scroll, 1)
         row = QHBoxLayout()
         self.again = button("Add another", "plus")

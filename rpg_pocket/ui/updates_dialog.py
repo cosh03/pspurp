@@ -9,7 +9,8 @@ from rpg_pocket.core import APP_VERSION, UpdateCheck, download_engine_update
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import Card, ProgressPanel, ResultBanner, button, muted_label, primary_button, section_label, subtitle_label, title_label
+from .widgets import (Card, ProgressPanel, ResultBanner, button, muted_label, primary_button, scrolling_page, section_label,
+                      subtitle_label, title_label)
 
 
 class UpdatesDialog(QDialog):
@@ -19,9 +20,13 @@ class UpdatesDialog(QDialog):
         self.check = check
         self.job: Job | None = None
         self.setWindowTitle("Updates")
-        self.setMinimumWidth(560)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
+        self.setMinimumSize(560, 360)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 22, 24, 20)
+        outer.setSpacing(12)
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
         if check.error:
             lay.addWidget(title_label("Couldn't check for updates"))
@@ -45,8 +50,7 @@ class UpdatesDialog(QDialog):
             url = dl.url if dl else check.app.page_url
             b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(url)))
             row.addWidget(b)
-            row.addWidget(muted_label("Opens in your browser. Install it like the first time; your library stays."))
-            row.addStretch(1)
+            row.addWidget(muted_label("Opens in your browser. Install it like the first time; your library stays."), 1)
             card.body.addLayout(row)
             lay.addWidget(card)
         if check.engine:
@@ -69,12 +73,15 @@ class UpdatesDialog(QDialog):
             self.engine_result.setVisible(False)
             card.body.addWidget(self.engine_result)
             lay.addWidget(card)
+        lay.addStretch(1)
         row = QHBoxLayout()
         row.addStretch(1)
         close = button("Close")
         close.clicked.connect(self.accept)
         row.addWidget(close)
-        lay.addLayout(row)
+        outer.addWidget(scrolling_page(content, row), 1)
+        if check.app or check.engine:
+            self.resize(640, 600)
 
     def _download_engine(self) -> None:
         self.engine_btn.setEnabled(False)

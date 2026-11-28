@@ -49,7 +49,7 @@ class MainWindow(QMainWindow):
         self.ctx = ctx
         self.setWindowTitle(APP_NAME)
         self.resize(1180, 760)
-        self.setMinimumSize(900, 600)
+        self.setMinimumSize(900, 620)
         self.setAcceptDrops(True)
         self.update_job: Job | None = None
 
@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
         self.library.add_requested.connect(self.add_game)
         self.library.export_requested.connect(self.export)
         self.library.open_game.connect(self.open_game)
+        self.library.search_itch_requested.connect(self.search_itch)
         self.psp.states_changed.connect(self.library.set_sync_states)
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         ctx.card_changed.connect(self._card_hint)
@@ -113,6 +114,10 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         for i, b in enumerate(self.nav):
             b.setChecked(i == index)
+
+    def search_itch(self, query: str) -> None:
+        self.show_page(1)
+        self.discover.search_itch(query)
 
     def _card_hint(self, card) -> None:
         self.card_hint.setText(f"Memory stick: {card.label}" if card is not None else "No memory stick connected")

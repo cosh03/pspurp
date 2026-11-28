@@ -200,6 +200,7 @@ class LibraryPage(QWidget):
     add_requested = Signal()
     export_requested = Signal()
     open_game = Signal(str)
+    search_itch_requested = Signal(str)   # "Search “…” on itch.io" from the no-match state
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -244,6 +245,18 @@ class LibraryPage(QWidget):
         self.add_btn.clicked.connect(self.add_requested)
         head.addWidget(self.add_btn)
         lay.addLayout(head)
+        # "Showing 1 of 12 games for “…”" while a search is on, with a way out (same pattern as Discover)
+        self.search_status = QWidget()
+        sl = QHBoxLayout(self.search_status)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(8)
+        self.search_status_label = subtitle_label("")
+        sl.addWidget(self.search_status_label, 1)
+        self.clear_search_btn = button("Clear search", "cross", kind="Flat")
+        self.clear_search_btn.clicked.connect(self.search.clear)
+        sl.addWidget(self.clear_search_btn, 0, Qt.AlignmentFlag.AlignTop)
+        self.search_status.setVisible(False)
+        lay.addWidget(self.search_status)
 
         self.stack = QStackedWidget()
         self.view = QListView()
@@ -261,7 +274,11 @@ class LibraryPage(QWidget):
                                 "Add an RPG Maker 2000 or 2003 game and RPG Pocket will prepare it for your PSP. "
                                 "You can also drop a game folder or archive anywhere in this window.", "Add game")
         self.empty.button.clicked.connect(self.add_requested)
-        self.no_match = EmptyState("search", "Nothing matches", "Try another word, or clear the search.")
+        self.no_match = EmptyState("search", "Nothing matches", "Try another word, or clear the search. "
+                                   "The game may be on itch.io: the Discover page can look for it there.",
+                                   "Search on itch.io")
+        self.no_match.button.setIcon(icons.icon("compass", 18, theme.tokens().accent_text))
+        self.no_match.button.clicked.connect(lambda: self.search_itch_requested.emit(self.search.text().strip()))
         self.stack.addWidget(self.view)
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.no_match)
@@ -296,7 +313,14 @@ class LibraryPage(QWidget):
     def _update_state(self, *_: object) -> None:
         total = self.model.rowCount()
         shown = self.proxy.rowCount()
-        self.count_label.setText("" if not total else (f"{total} game" + ("s" if total != 1 else "")))
+        q = self.search.text().strip()
+        games = f"{total} game" + ("s" if total != 1 else "")
+        self.count_label.setText("" if not total else games)
+        self.search_status.setVisible(bool(q) and total > 0)
+        if q and total:
+            self.search_status_label.setText(f"Showing {shown} of {games} for “{q}”" if shown
+                                             else f"No games in your library match “{q}”")
+            self.no_match.button.setText(f"Search “{q}” on itch.io")
         self.search.setVisible(total > 0)
         self.grid_btn.setVisible(total > 0)
         self.list_btn.setVisible(total > 0)

@@ -6,7 +6,7 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QScrollArea, QStackedWidget,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from rpg_pocket.core import (Card, CardError, CardStatus, RPGPocketError, SyncState, card_from_path, card_status,
@@ -19,7 +19,7 @@ from rpg_pocket.core.card import (UnmountedDrive, can_eject, eject_card, find_ps
 from .context import AppContext
 from .jobs import Job
 from .sync_dialog import SyncDialog
-from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, button, confirm, muted_label, pixmap_from_file,
+from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
                       primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
 
 POLL_MS = 3000
@@ -49,12 +49,12 @@ class GameRow(QWidget):
         lay.addWidget(ic)
         col = QVBoxLayout()
         col.setSpacing(1)
-        t = QLabel(title)
+        t = WrapLabel(title)
         t.setStyleSheet("font-weight: 600;")
         col.addWidget(t)
         col.addWidget(muted_label(size))
         lay.addLayout(col, 1)
-        lay.addWidget(Chip(state_text, state_kind))
+        lay.addWidget(Chip(state_text, state_kind), 0, Qt.AlignmentFlag.AlignVCenter)
 
 
 class PspPage(QWidget):
@@ -161,13 +161,11 @@ class PspPage(QWidget):
         bl.addWidget(top)
         self.summary = muted_label("")
         bl.addWidget(self.summary)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
         self.list_host = QWidget()
         self.list_layout = QVBoxLayout(self.list_host)
         self.list_layout.setContentsMargins(0, 0, 6, 0)
         self.list_layout.setSpacing(6)
-        scroll.setWidget(self.list_host)
+        scroll = VScrollArea(self.list_host)
         bl.addWidget(scroll, 1)
         self.stack.addWidget(body)
         self.body = body

@@ -13,7 +13,7 @@ from rpg_pocket.core import (RPGPocketError, SaveBackup, backup_all, backup_save
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import (Card, EmptyState, button, confirm, muted_label, pixmap_from_file, primary_button, section_label,
+from .widgets import (Card, EmptyState, WrapLabel, button, confirm, muted_label, pixmap_from_file, primary_button, section_label,
                       show_error, show_info, subtitle_label, title_label)
 
 
@@ -45,12 +45,15 @@ class SavesPage(QWidget):
         self.games = QListWidget()
         self.games.setIconSize(pixmap_from_file(Path("/nonexistent")).size().scaled(72, 40, Qt.AspectRatioMode.KeepAspectRatio))
         self.games.currentItemChanged.connect(self._game_changed)
+        self.games.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.games.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.games.setMinimumWidth(200)
         self.split.addWidget(self.games)
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(12, 0, 0, 0)
         rl.setSpacing(10)
-        self.game_title = section_label("")
+        self.game_title = WrapLabel(name="SectionTitle")
         rl.addWidget(self.game_title)
         self.on_card = muted_label("")
         rl.addWidget(self.on_card)
@@ -63,6 +66,8 @@ class SavesPage(QWidget):
         rl.addWidget(section_label("Backups"))
         self.backups = QListWidget()
         self.backups.currentItemChanged.connect(lambda *_: self._update_buttons())
+        self.backups.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.backups.setTextElideMode(Qt.TextElideMode.ElideRight)
         rl.addWidget(self.backups, 1)
         brow = QHBoxLayout()
         self.restore_btn = primary_button("Restore to PSP…")
@@ -97,7 +102,7 @@ class SavesPage(QWidget):
             it.setIcon(pixmap_from_file(self.ctx.library.icon0_path(rec.id)))
             it.setData(Qt.ItemDataRole.UserRole, rec.id)
             n = len(list_backups(self.ctx.library, rec.id))
-            it.setToolTip(f"{n} backup(s)")
+            it.setToolTip(f"{rec.title}\n{n} backup(s)")
             self.games.addItem(it)
         self.games.blockSignals(False)
         self.split.setVisible(bool(recs))

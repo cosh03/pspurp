@@ -21,7 +21,8 @@ from rpg_pocket.core.translate.providers import (DEFAULT_MODEL, LLMRequest, LLMR
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import Card, ProgressPanel, ResultBanner, button, muted_label, primary_button, subtitle_label, title_label
+from .widgets import (Card, ProgressPanel, ResultBanner, WrapLabel, button, muted_label, primary_button, scrolling_page,
+                      subtitle_label, title_label)
 
 COMMON = ["en", "es", "fr", "de", "it", "pt", "pl", "ro", "ru", "ja"]
 PROVIDER_NAMES = {"anthropic": "Anthropic API key", "claude-code": "Claude Code on this computer",
@@ -219,8 +220,8 @@ class TranslateDialog(QDialog):
         self.result: Optional[translate.TranslationResult] = None
         self.added_language = ""
         self.setWindowTitle(f"Translate “{self.rec.title}”")
-        self.setMinimumSize(560, 460)
-        self.resize(620, 520)
+        self.setMinimumSize(600, 500)
+        self.resize(640, 560)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 22, 24, 20)
         lay.setSpacing(12)
@@ -234,11 +235,11 @@ class TranslateDialog(QDialog):
 
     # --- page 0: set up -------------------------------------------------------
     def _build_setup(self) -> QWidget:
-        page = QWidget()
-        pl = QVBoxLayout(page)
+        content = QWidget()
+        pl = QVBoxLayout(content)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(12)
-        pl.addWidget(title_label(f"Translate “{self.rec.title}”"))
+        pl.addWidget(WrapLabel(f"Translate “{self.rec.title}”", name="Title"))
         pl.addWidget(subtitle_label("Claude reads the whole game, learns the names and characters, then translates "
                                     "every line and checks it fits the PSP screen. The new language is added next "
                                     "to the original; the game asks which one to use when it starts."))
@@ -286,11 +287,12 @@ class TranslateDialog(QDialog):
         self.estimate_card = Card()
         self.estimate_title = QLabel("What it will take")
         self.estimate_card.body.addWidget(self.estimate_title)
-        self.estimate = QLabel("Working it out…")
-        self.estimate.setWordWrap(True)
+        self.estimate = WrapLabel("Working it out…")
         self.estimate_card.body.addWidget(self.estimate)
         pl.addWidget(self.estimate_card)
         pl.addStretch(1)
+        for w in (self.lang, self.provider):
+            w.setMinimumHeight(w.sizeHint().height())
 
         row = QHBoxLayout()
         cancel = button("Cancel")
@@ -300,8 +302,7 @@ class TranslateDialog(QDialog):
         self.start_btn = primary_button("Start")
         self.start_btn.clicked.connect(self.start)
         row.addWidget(self.start_btn)
-        pl.addLayout(row)
-        return page
+        return scrolling_page(content, row)
 
     def _open_settings(self) -> None:
         self.settings_requested.emit()
@@ -362,8 +363,8 @@ class TranslateDialog(QDialog):
 
     # --- page 1: progress -------------------------------------------------------
     def _build_progress(self) -> QWidget:
-        page = QWidget()
-        gl = QVBoxLayout(page)
+        content = QWidget()
+        gl = QVBoxLayout(content)
         gl.setContentsMargins(0, 0, 0, 0)
         gl.setSpacing(12)
         self.progress_title = title_label("Translating…")
@@ -375,8 +376,7 @@ class TranslateDialog(QDialog):
         card = Card()
         self.progress = ProgressPanel(cancellable=False)
         card.body.addWidget(self.progress)
-        self.cost_label = QLabel("")
-        self.cost_label.setWordWrap(True)
+        self.cost_label = WrapLabel("")
         card.body.addWidget(self.cost_label)
         gl.addWidget(card)
         gl.addWidget(muted_label("You can stop at any time. Everything finished so far is kept, and the next run "
@@ -387,8 +387,7 @@ class TranslateDialog(QDialog):
         self.stop_btn.clicked.connect(self._stop)
         row.addWidget(self.stop_btn)
         row.addStretch(1)
-        gl.addLayout(row)
-        return page
+        return scrolling_page(content, row)
 
     def start(self) -> None:
         code = self.lang.currentData()
@@ -447,8 +446,8 @@ class TranslateDialog(QDialog):
 
     # --- page 2: done / stopped / failed -------------------------------------------
     def _build_done(self) -> QWidget:
-        page = QWidget()
-        dl = QVBoxLayout(page)
+        content = QWidget()
+        dl = QVBoxLayout(content)
         dl.setContentsMargins(0, 0, 0, 0)
         dl.setSpacing(12)
         self.done_title = title_label("Done")
@@ -457,8 +456,7 @@ class TranslateDialog(QDialog):
         self.banner = ResultBanner()
         card.body.addWidget(self.banner)
         dl.addWidget(card)
-        self.done_note = QLabel()
-        self.done_note.setWordWrap(True)
+        self.done_note = WrapLabel()
         dl.addWidget(self.done_note)
         self.details_btn = button("Show details", kind="Flat")
         self.details_btn.clicked.connect(self._toggle_details)
@@ -480,8 +478,7 @@ class TranslateDialog(QDialog):
         self.close_btn = button("Close")
         self.close_btn.clicked.connect(self.accept)
         row.addWidget(self.close_btn)
-        dl.addLayout(row)
-        return page
+        return scrolling_page(content, row)
 
     def _toggle_details(self) -> None:
         on = not self.details.isVisible()

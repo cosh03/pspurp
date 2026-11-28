@@ -14,7 +14,7 @@ from rpg_pocket.core import plan_fits, selected_bytes
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, button, muted_label, pixmap_from_file,
+from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label, pixmap_from_file,
                       primary_button, subtitle_label, title_label)
 
 SECTION_TEXT = {
@@ -110,14 +110,11 @@ class SyncDialog(QDialog):
         self.all_saves.clicked.connect(self._all_saves_clicked)
         head.addWidget(self.all_saves, 0, Qt.AlignmentFlag.AlignTop)
         pl.addLayout(head)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.inner = QWidget()
         self.il = QVBoxLayout(self.inner)
         self.il.setContentsMargins(0, 0, 6, 0)
         self.il.setSpacing(10)
-        scroll.setWidget(self.inner)
+        scroll = VScrollArea(self.inner, frame=True)
         pl.addWidget(scroll, 1)
         self.space = SpaceBar()
         pl.addWidget(self.space)
@@ -162,14 +159,10 @@ class SyncDialog(QDialog):
         self.banner = ResultBanner()
         card.body.addWidget(self.banner)
         dl.addWidget(card)
-        self.steps = QLabel()
-        self.steps.setWordWrap(True)
+        self.steps = WrapLabel()
+        self.steps.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.steps.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        steps_scroll = QScrollArea()
-        steps_scroll.setWidgetResizable(True)
-        steps_scroll.setWidget(self.steps)
-        steps_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        dl.addWidget(steps_scroll, 1)
+        dl.addWidget(VScrollArea(self.steps), 1)
         self.eject = Card(margin=14)
         er = QHBoxLayout()
         from . import icons, theme  # local import keeps module import light

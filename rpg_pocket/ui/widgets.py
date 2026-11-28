@@ -7,7 +7,7 @@ from typing import Callable, Iterable, Sequence
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
-                               QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from rpg_pocket.core import GameStatus, SyncState, human_size
 
@@ -22,17 +22,11 @@ def title_label(text: str) -> QLabel:
 
 
 def subtitle_label(text: str) -> QLabel:
-    lb = QLabel(text)
-    lb.setObjectName("Subtitle")
-    lb.setWordWrap(True)
-    return lb
+    return WrapLabel(text, name="Subtitle")
 
 
 def muted_label(text: str) -> QLabel:
-    lb = QLabel(text)
-    lb.setObjectName("Muted")
-    lb.setWordWrap(True)
-    return lb
+    return WrapLabel(text, name="Muted")
 
 
 def section_label(text: str) -> QLabel:
@@ -58,6 +52,145 @@ def button(text: str, icon_name: str | None = None, kind: str = "") -> QPushButt
         b.setIcon(icons.icon(icon_name, 18, theme.tokens().danger if kind == "Danger" else None))
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     return b
+
+
+ZWSP = "​"
+
+
+def soft_wrap(text: str, every: int = 18) -> str:
+    """Give very long unbroken runs (URLs, hashes) break opportunities so a wrapped label never
+    becomes wider than its panel. Zero-width spaces are invisible and copy out harmlessly."""
+    out = []
+    for word in text.split(" "):
+        if len(word) > every * 1.5:
+            word = ZWSP.join(word[i:i + every] for i in range(0, len(word), every))
+        out.append(word)
+    return " ".join(out)
+
+
+class WrapLabel(QLabel):
+    """A word-wrapping label that follows its container's width instead of dictating it.
+
+    A plain wrapped QLabel still reports the longest word as its minimum width, which is what
+    pushes side panels and scroll areas into horizontal scrolling. This one reports a minimum
+    width of 1 and breaks long runs itself."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None, name: str = "") -> None:
+        super().__init__(parent)
+        if name:
+            self.setObjectName(name)
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    PREFERRED_MAX = 520   # prefer one line up to this width, then wrap
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        # (an explicit setMinimumWidth would make QLabel compute its *size hint* at that width, which
+        # turns every wrapped label into a 40px-wide tower; overriding the hint keeps the natural one)
+        return QSize(1, self.fontMetrics().height())
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        # QLabel's own hint for wrapped text is a squarish heuristic that makes short notes wrap into
+        # narrow towers in button rows; prefer the one-line width (capped), wrapping only when needed
+        if not self.text():
+            return super().sizeHint()
+        one_line = self.fontMetrics().boundingRect(self.text().replace(ZWSP, "")).width()
+        m = self.contentsMargins()
+        w = min(one_line + m.left() + m.right() + 2, self.PREFERRED_MAX)
+        return QSize(w, max(self.heightForWidth(w), self.fontMetrics().height()))
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(soft_wrap(text) if text and "<" not in text else text)
+
+
+class CoverView(QWidget):
+    """A picture that scales to the width it is given (keeping its shape), never wider than its panel."""
+
+    def __init__(self, ratio: float = 250 / 315, radius: int = 8, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ratio = ratio
+        self.radius = radius
+        self.pixmap: QPixmap | None = None
+        self.placeholder: QPixmap | None = None
+        self.setMinimumWidth(1)
+        sp = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, w: int) -> int:  # noqa: N802
+        return max(60, int(w * self.ratio))
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(315, self.heightForWidth(315))
+
+    def set_pixmap(self, pm: QPixmap | None, placeholder: QPixmap | None = None) -> None:
+        self.pixmap = pm if pm is not None and not pm.isNull() else None
+        self.placeholder = placeholder
+        self.updateGeometry()
+        self.update()
+
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        from PySide6.QtGui import QPainterPath
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        r = self.rect()
+        path = QPainterPath()
+        path.addRoundedRect(r, self.radius, self.radius)
+        p.setClipPath(path)
+        p.fillRect(r, QColor(theme.tokens().surface_alt))
+        pm = self.pixmap
+        if pm is not None:
+            scaled = pm.scaled(r.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap(r.x() + (r.width() - scaled.width()) // 2, r.y() + (r.height() - scaled.height()) // 2, scaled)
+        elif self.placeholder is not None:
+            ph = self.placeholder
+            p.drawPixmap(r.center().x() - ph.width() // 2, r.center().y() - ph.height() // 2, ph)
+        p.end()
+
+
+class VScrollArea(QScrollArea):
+    """A scroll area that only ever scrolls vertically: its content is always exactly as wide as the
+    viewport, and grows in height from heightForWidth (wrapped text)."""
+
+    def __init__(self, content: QWidget | None = None, frame: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        if not frame:
+            self.setFrameShape(QFrame.Shape.NoFrame)
+            self.viewport().setAutoFillBackground(False)
+            self.setStyleSheet("QScrollArea { background: transparent; }")
+        self.setMinimumWidth(1)
+        self.viewport().installEventFilter(self)
+        if content is not None:
+            self.setWidget(content)
+
+    def setWidget(self, w: QWidget) -> None:  # noqa: N802
+        w.setMinimumWidth(1)   # an explicit minimum wins over the layout's minimumSizeHint
+        super().setWidget(w)
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802
+        if obj is self.viewport() and e.type() == QEvent.Type.Resize and self.widget() is not None:
+            self.widget().setMaximumWidth(max(1, self.viewport().width()))
+        return super().eventFilter(obj, e)
+
+
+def scrolling_page(content: QWidget, buttons: QHBoxLayout | None = None, spacing: int = 12) -> QWidget:
+    """A dialog page whose content scrolls vertically when the window is short, with the button row
+    pinned at the bottom. Content never gets squashed below its natural height."""
+    page = QWidget()
+    lay = QVBoxLayout(page)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(spacing)
+    lay.addWidget(VScrollArea(content), 1)
+    if buttons is not None:
+        lay.addLayout(buttons)
+    return page
 
 
 def hline() -> QFrame:
@@ -163,7 +296,7 @@ class EmptyState(QWidget):
         # A centred layout sizes children by sizeHint, which ignores word wrap: fix the width so the
         # wrapped height is computed for the width the text really gets
         t.setFixedWidth(400)
-        t.setMinimumHeight(t.heightForWidth(400))
+        t.setMinimumHeight(max(t.heightForWidth(400), 0))
         lay.addWidget(t, 0, Qt.AlignmentFlag.AlignHCenter)
         self.button: QPushButton | None = None
         if action:
@@ -274,8 +407,7 @@ class ProgressPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        self.message = QLabel("Starting…")
-        self.message.setWordWrap(True)
+        self.message = WrapLabel("Starting…")
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
         self.bar.setTextVisible(False)
@@ -325,11 +457,8 @@ class ResultBanner(QWidget):
         lay.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(4)
-        self.headline = QLabel()
-        self.headline.setObjectName("SectionTitle")
-        self.headline.setWordWrap(True)
-        self.text = QLabel()
-        self.text.setWordWrap(True)
+        self.headline = WrapLabel(name="SectionTitle")
+        self.text = WrapLabel()
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         col.addWidget(self.headline)
         col.addWidget(self.text)

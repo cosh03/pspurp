@@ -1,0 +1,161 @@
+"""Cheap layout guards (offscreen): at the minimum window size no page scrolls sideways, wrapped text
+fits the room it was given, and dialog inputs are never squashed below their natural height."""
+import os
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("RPG_POCKET_THEME", "light")
+
+from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QComboBox, QLabel, QLineEdit, QScrollArea  # noqa: E402
+
+from rpg_pocket.core import ItchGame, Library, Settings, import_game  # noqa: E402
+from rpg_pocket.ui import theme  # noqa: E402
+from rpg_pocket.ui.context import AppContext  # noqa: E402
+from rpg_pocket.ui.main_window import MainWindow  # noqa: E402
+from rpg_pocket.ui.translate_dialog import TranslateDialog  # noqa: E402
+
+from conftest import make_game  # noqa: E402
+
+MIN_SIZE = (900, 620)
+LONG = "i got turned into a girl and this yuri death angel will only turn me back if i can find all the hidden props"
+CJK = "MtF 妹抖行动 夢日記 ゆめにっき リメイク版"
+URL_DESC = ("Averyveryverylongunbrokenwordthatshouldnotforcehorizontalscrolling and a link "
+            "https://example.itch.io/some/really/long/path/to/a/game/page?with=query&and=more. " + "Words. " * 40)
+
+
+@pytest.fixture
+def ctx(tmp_path, qapp, monkeypatch):
+    monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path / "home"))
+    theme.apply(qapp, dark=False)
+    s = Settings()
+    s.library_dir = str(tmp_path / "lib")
+    s.check_updates = False
+    s.save()
+    from test_itch import FakeHttp
+    c = AppContext(s, Library(tmp_path / "lib"))
+    c.itch_http = FakeHttp()
+    rec = import_game(make_game(tmp_path / "src", "Long Quest"), c.library)
+    c.library.set_title(rec.id, LONG)
+    c.library_changed.emit()
+    return c
+
+
+def _shown(w) -> bool:
+    p = w
+    while p is not None:
+        if not p.isVisible():
+            return False
+        if p.isWindow():
+            return True
+        p = p.parentWidget()
+    return True
+
+
+def layout_problems(root) -> list[str]:
+    out = []
+    for w in root.findChildren(QAbstractScrollArea):
+        if _shown(w) and isinstance(w, QScrollArea) and w.horizontalScrollBar().maximum() > 0:
+            out.append(f"sideways scroll in {type(w).__name__}#{w.objectName()} ({w.horizontalScrollBar().maximum()}px)")
+        elif _shown(w) and w.horizontalScrollBar().isVisible():
+            out.append(f"horizontal scrollbar on {type(w).__name__}#{w.objectName()}")
+    for lb in root.findChildren(QLabel):
+        if not _shown(lb) or not lb.text() or lb.width() <= 0 or not lb.wordWrap():
+            continue
+        if lb.heightForWidth(lb.width()) > lb.height() + 1:
+            out.append(f"wrapped text clipped: {lb.text()[:40]!r} needs {lb.heightForWidth(lb.width())} has {lb.height()}")
+    inputs = root.findChildren(QComboBox) + root.findChildren(QLineEdit) + root.findChildren(QAbstractButton)
+    for w in inputs:
+        if _shown(w) and not isinstance(w.parentWidget(), QLineEdit) and w.height() < w.sizeHint().height() - 1:
+            out.append(f"squashed input {type(w).__name__} {w.height()} < {w.sizeHint().height()}")
+    return out
+
+
+def _settle(qtbot, w, ms=150):
+    qtbot.wait(ms)
+    w.repaint()
+
+
+def test_main_pages_at_minimum_size(ctx, qtbot):
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    win.resize(*MIN_SIZE)
+    assert (win.minimumWidth(), win.minimumHeight()) == MIN_SIZE
+    problems = {}
+    for i, name in enumerate(("library", "discover", "psp", "saves", "settings")):
+        win.show_page(i)
+        _settle(qtbot, win)
+        found = layout_problems(win)
+        if found:
+            problems[name] = found
+    # Library search states (status line + no-match with its itch.io button)
+    win.show_page(0)
+    win.library.search.setText("zzz")
+    _settle(qtbot, win)
+    assert win.library.stack.currentWidget() is win.library.no_match
+    assert "zzz" in win.library.no_match.button.text()
+    if layout_problems(win):
+        problems["library-nomatch"] = layout_problems(win)
+    win.library.search.clear()
+    assert not problems, problems
+
+
+def test_discover_details_panel_never_scrolls_sideways(ctx, qtbot):
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    win.resize(*MIN_SIZE)
+    win.show_page(1)
+    games = [ItchGame(url="https://veryveryverylongauthornamewithoutspaces.itch.io/a", title=LONG, description=URL_DESC,
+                      price_text="$0.00", platforms=["windows"]),
+             ItchGame(url="https://minakokojima.itch.io/b", title=CJK, description="一个关于女仆的故事。" * 20,
+                      price_text="$4.99", platforms=["html"])]
+    st = win.discover._state()
+    st.games, st.loaded, st.exhausted = list(games), True, True
+    win.discover.model.set_games(games)
+    win.discover.stack.setCurrentWidget(win.discover.view)
+    for row in range(2):
+        win.discover.view.setCurrentIndex(win.discover.proxy.index(row, 0))
+        _settle(qtbot, win)
+        d = win.discover.details
+        assert d.isVisible()
+        d._set_busy(True)
+        d.progress.update_progress(0.2, "Downloading… 46.2 of 226.4 MB")
+        _settle(qtbot, win)
+        assert d.scroll.horizontalScrollBar().maximum() == 0
+        assert d.scroll.widget().width() == d.scroll.viewport().width()
+        assert d.title.width() <= d.scroll.viewport().width()
+        assert not layout_problems(d), layout_problems(d)
+        d._set_busy(False)
+    # the search status line and the "keep looking" state
+    win.discover.search.setText("nothing-like-this")
+    _settle(qtbot, win)
+    assert win.discover.search_status.isVisible()
+    assert "nothing-like-this" in win.discover.search_status_label.text()
+    assert win.discover.stack.currentWidget() in (win.discover.searching, win.discover.no_results)
+
+
+def test_translate_dialog_small_size_scrolls_instead_of_squashing(ctx, qtbot):
+    rec = ctx.library.games()[0]
+    dlg = TranslateDialog(ctx, rec.id, None)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.resize(600, 500)
+    dlg.estimate.setText("Uses your Claude plan · about 50 minutes\nCounts against your plan's usage (about $7.17 worth "
+                         "of work).\n1338 lines of text")
+    _settle(qtbot, dlg)
+    assert dlg.size().width() >= 600 and dlg.size().height() >= 500
+    for combo in (dlg.lang, dlg.provider):
+        assert combo.height() >= combo.sizeHint().height() - 1
+    assert not layout_problems(dlg), layout_problems(dlg)
+    # cards below each other, never overlapping
+    cards = [dlg.lang.parentWidget(), dlg.provider.parentWidget(), dlg.estimate_card]
+    tops = [c.mapTo(dlg, c.rect().topLeft()).y() for c in cards]
+    bottoms = [c.mapTo(dlg, c.rect().bottomLeft()).y() for c in cards]
+    assert bottoms[0] < tops[1] and bottoms[1] < tops[2]
+    assert dlg.estimate.heightForWidth(dlg.estimate.width()) <= dlg.estimate.height() + 1
+    # the Start/Cancel row stays pinned inside the dialog
+    assert dlg.start_btn.mapTo(dlg, dlg.start_btn.rect().bottomLeft()).y() <= dlg.height()

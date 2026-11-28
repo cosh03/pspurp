@@ -196,8 +196,11 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     page.search.setText("yandere")
     assert 0 < page.proxy.rowCount() < 36 and "match" in page.status.text()
     page.search.setText("zzzz-nothing")
-    assert page.stack.currentWidget() is page.nothing
+    # the list is complete, so the search can't load more: "No games found" + open itch.io search
+    assert page.stack.currentWidget() is page.no_results
+    assert page.search_status.isVisible() and "zzzz-nothing" in page.search_status_label.text()
     page.search.setText("")
+    assert not page.search_status.isVisible()
     # the RPG Maker 2003 list (Windows only here): browser-only games download too (EasyRPG web builds);
     # games with no Windows download and no browser version are greyed out
     page.windows_only.setChecked(True)
