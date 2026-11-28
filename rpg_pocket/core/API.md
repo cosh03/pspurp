@@ -129,5 +129,33 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
   (download 0..0.45, then the normal import pipeline; sets `rec.itch_url` + a "From itch.io" note).
   `library_game_for(lib, game)` finds the record already added from that itch page.
 
+## Translate — `translate/` (`from rpg_pocket.core import translate`)
+Fully automatic translation of a game into an EasyRPG language pack `Language/<Folder>/` (meta.ini + .po files,
+exactly what the engine's language picker loads). No review step; every model stage runs on Opus.
+- Languages: `translate.LANGUAGES` (`code → TargetLanguage(code, english, native, folder)`), `target_language(code)`
+  raises `UnsupportedLanguageError` (plain message) for Chinese/Korean/etc. (the PSP build has no font for them).
+  Latin, Greek, Cyrillic and Japanese work.
+- Provider settings: `ProviderConfig.from_settings(settings)` / `.store(settings)` (`kind` = `"claude-code"` default,
+  `"anthropic"`, `"openai-compatible"`; `model` ("" = default: `claude-opus-5-5` / `opus`), `base_url`, `effort`).
+  Keys: `save_api_key(kind, key)`, `load_api_key(kind)`, `delete_api_key(kind)` (own 0600 file, never in settings.json,
+  never logged). `find_claude()` → path or None (show the Claude Code option only when installed).
+  `make_provider(cfg)` → provider (raises `ProviderError` with a plain message when something is missing).
+- `estimate(game, code, provider, lib=lib) -> Estimate`: `units, to_translate, already_done, source_chars,
+  script_tokens, whole_script_in_prompt, calls, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens,
+  cost_usd` (None for custom endpoints), `note` (e.g. Claude Code uses the user's plan). Fast (no network).
+- Job: `translate_game(rec_or_id, code, provider, progress, cancel, lib=lib) -> TranslationResult`: `language, folder,
+  files, total, translated, kept_original, problems` (plain notes on lines whose best attempt still breaks a rule),
+  `usage` / `total_usage` (`Usage`: input/output/cache read/cache write tokens, calls, `.cost_usd()`), `cost_usd`,
+  `encoding`, `encoding_pinned`. Refreshes the library entry, so sync/export carry `Language/` to the PSP.
+  Cancel raises `Cancelled`; finished work is cached in `<library>/games/<id>/translations/<code>.json` and a re-run
+  resumes (only unfinished lines are paid for). A game folder `Path` works too (cache in the app cache dir).
+  Errors: `ProviderError` (`.retryable`: offline / busy / limit), `UnsupportedLanguageError`.
+- `list_translations(rec_or_id, lib=lib) -> [InstalledTranslation(folder, name, code, description, path, files,
+  made_by_rpg_pocket)]`; `remove_translation(rec_or_id, folder, lib=lib)`.
+- Stages (in `pipeline.py`): extract (`extract.py`, mirrors the engine's matching rules and its encoding choice) →
+  bible (glossary, voices by face graphic, tone; chunked + per-scene summaries for very long games) → batches in
+  story order with the rules + whole script + bible as the cached prefix → mechanical checks (control codes, 4 lines,
+  width, PSP font glyphs, choice count, glossary names) with up to 2 fix rounds → editor review pass → .po writing.
+
 ## Misc
 - `report.human_size(bytes)`, `version.APP_VERSION`, `paths.engine_eboot()`, `audio.find_ffmpeg()` (None → tell user).

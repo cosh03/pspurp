@@ -22,5 +22,6 @@ from .twoway import (Direction, Selection, SyncItem, TwoWayPlan, TwoWayResult, p
 from .twoway import fits as plan_fits
 from .updates import UpdateCheck, check_for_updates, download_engine_update
 from .version import APP_NAME, APP_VERSION
+from . import translate
 
 __all__ = [n for n in dir() if not n.startswith("_")]
