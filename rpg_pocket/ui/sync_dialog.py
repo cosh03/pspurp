@@ -1,25 +1,91 @@
-"""Sync: plan review → progress → done screen with the safe-eject hint."""
+"""Sync: two-way plan review (PC → PSP / PSP → PC, game data + save data per game) → progress → done."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+from pathlib import Path
+from typing import Optional
 
-from rpg_pocket.core import ActionKind, SyncPlan, SyncResult, human_size, run_sync
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (QCheckBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+                               QStackedWidget, QVBoxLayout, QWidget)
+
+from rpg_pocket.core import Direction, Selection, SyncItem, TwoWayPlan, TwoWayResult, human_size, run_two_way
+from rpg_pocket.core import plan_fits, selected_bytes
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import Card, Chip, ProgressPanel, ResultBanner, SpaceBar, button, muted_label, primary_button, subtitle_label, title_label
+from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, button, muted_label, pixmap_from_file,
+                      primary_button, subtitle_label, title_label)
+
+SECTION_TEXT = {
+    Direction.TO_PSP: ("PC → PSP", "Copy and update games on the memory stick, put save backups on it."),
+    Direction.TO_PC: ("PSP → PC", "Add games from the memory stick to your library, back up its saves."),
+}
+GAME_COL_W = 200
+TITLE_COL_W = 190
+
+
+class ClickLabel(QLabel):
+    """A wrapping label that toggles the checkbox it belongs to when clicked."""
+
+    def __init__(self, text: str, buddy: QCheckBox) -> None:
+        super().__init__(text)
+        self._buddy = buddy
+        self.setWordWrap(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        if self._buddy.isEnabled():
+            self._buddy.toggle()
+        super().mousePressEvent(e)
+
+
+def _tri(cb: QCheckBox, on: int, total: int) -> None:
+    """Show a header checkbox as all / some / none without firing its signal."""
+    cb.blockSignals(True)
+    if total == 0:
+        cb.setCheckState(Qt.CheckState.Unchecked)
+        cb.setEnabled(False)
+    else:
+        cb.setEnabled(True)
+        cb.setCheckState(Qt.CheckState.Checked if on == total else
+                         Qt.CheckState.PartiallyChecked if on else Qt.CheckState.Unchecked)
+    cb.blockSignals(False)
+
+
+def _icon_label(path: Optional[Path], png: bytes) -> QLabel:
+    ic = QLabel()
+    ic.setFixedSize(54, 30)
+    ic.setScaledContents(True)
+    pm = QPixmap()
+    if png:
+        pm.loadFromData(png)
+    if pm.isNull() and path is not None:
+        pm = pixmap_from_file(path)
+    ic.setPixmap(pm)
+    ic.setStyleSheet("background: #000; border-radius: 3px;")
+    return ic
 
 
 class SyncDialog(QDialog):
-    def __init__(self, ctx: AppContext, plan: SyncPlan, parent: QWidget | None = None) -> None:
+    def __init__(self, ctx: AppContext, plan: TwoWayPlan, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.plan = plan
+        self.sel = Selection.proposed(plan)
+        # for a save clash the user may flip the direction; this is the direction currently chosen
+        self.save_dir: dict[str, Direction] = {it.key: it.save_action for it in plan.items
+                                               if it.save_action is not None and not it.saves_with_game}
         self.job: Job | None = None
-        self.result: SyncResult | None = None
+        self.result: TwoWayResult | None = None
+        self.game_checks: dict[str, QCheckBox] = {}
+        self.save_checks: dict[str, QCheckBox] = {}
+        self.section_checks: dict[Direction, QCheckBox] = {}
+        self.section_save_checks: dict[Direction, QCheckBox] = {}
+        self.section_chips: dict[Direction, Chip] = {}
+        self.section_cards: dict[Direction, Card] = {}
         self.setWindowTitle("Sync with the memory stick")
-        self.setMinimumSize(600, 520)
+        self.setMinimumSize(760, 560)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 22, 24, 20)
         lay.setSpacing(12)
@@ -31,66 +97,40 @@ class SyncDialog(QDialog):
         pl = QVBoxLayout(page)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(10)
-        pl.addWidget(title_label("Here's what will happen"))
-        pl.addWidget(subtitle_label("Nothing is removed unless you asked for it. Your saves on the memory stick are never touched."))
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(title_label("Here's what will happen"))
+        col.addWidget(subtitle_label("Tick what to copy in each direction. Saves on the PSP are backed up into the library "
+                                     "before anything replaces them, and nothing is ever deleted."))
+        head.addLayout(col, 1)
+        self.all_saves = QCheckBox("Include save data")
+        self.all_saves.setTristate(True)
+        self.all_saves.setToolTip("Untick to leave every save file where it is")
+        self.all_saves.clicked.connect(self._all_saves_clicked)
+        head.addWidget(self.all_saves, 0, Qt.AlignmentFlag.AlignTop)
+        pl.addLayout(head)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        inner = QWidget()
-        il = QVBoxLayout(inner)
-        il.setContentsMargins(0, 0, 6, 0)
-        il.setSpacing(8)
-        groups = [
-            (ActionKind.LAUNCHER, "Install the game picker", "info"),
-            (ActionKind.COPY, "Copy to the memory stick", "ok"),
-            (ActionKind.UPDATE, "Update on the memory stick", "warn"),
-            (ActionKind.REMOVE, "Remove from the memory stick", "danger"),
-        ]
-        for kind, heading, chip_kind in groups:
-            acts = [a for a in plan.actions if a.kind == kind]
-            if not acts:
-                continue
-            card = Card(margin=12, spacing=6)
-            hrow = QHBoxLayout()
-            hrow.addWidget(Chip(str(len(acts)), chip_kind))
-            h = QLabel(heading)
-            h.setObjectName("SectionTitle")
-            hrow.addWidget(h)
-            hrow.addStretch(1)
-            card.body.addLayout(hrow)
-            for a in acts:
-                row = QHBoxLayout()
-                row.addWidget(QLabel("• " + a.title), 1)
-                detail = ""
-                if kind in (ActionKind.COPY, ActionKind.UPDATE):
-                    detail = f"{len(a.copy)} file(s), {human_size(a.bytes_to_write)}"
-                    if a.old_dir is not None:
-                        detail += " · moves to the new layout, saves follow"
-                elif kind == ActionKind.REMOVE:
-                    detail = f"frees {human_size(a.bytes_freed)} · saves stay"
-                elif kind == ActionKind.LAUNCHER:
-                    detail = human_size(a.bytes_to_write)
-                row.addWidget(muted_label(detail))
-                card.body.addLayout(row)
-            il.addWidget(card)
-        il.addStretch(1)
-        scroll.setWidget(inner)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.inner = QWidget()
+        self.il = QVBoxLayout(self.inner)
+        self.il.setContentsMargins(0, 0, 6, 0)
+        self.il.setSpacing(10)
+        scroll.setWidget(self.inner)
         pl.addWidget(scroll, 1)
         self.space = SpaceBar()
-        total = ctx.card.total_bytes if ctx.card else plan.free_bytes
-        self.space.set_space(plan.free_bytes, total, plan.space_needed)
         pl.addWidget(self.space)
-        if not plan.fits:
-            warn = QLabel("There isn't enough free space on the memory stick. Choose fewer games, or remove something first.")
-            warn.setWordWrap(True)
-            warn.setStyleSheet("color: palette(highlight);")
-            pl.addWidget(warn)
+        self.warn = QLabel("There isn't enough free space on the memory stick. Untick some games, or remove something first.")
+        self.warn.setWordWrap(True)
+        self.warn.setStyleSheet("color: palette(highlight);")
+        pl.addWidget(self.warn)
         row = QHBoxLayout()
         cancel = button("Cancel")
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
         row.addStretch(1)
         self.start_btn = primary_button("Start sync", "sync")
-        self.start_btn.setEnabled(plan.fits and not plan.is_empty)
         self.start_btn.clicked.connect(self._start)
         row.addWidget(self.start_btn)
         pl.addLayout(row)
@@ -122,6 +162,14 @@ class SyncDialog(QDialog):
         self.banner = ResultBanner()
         card.body.addWidget(self.banner)
         dl.addWidget(card)
+        self.steps = QLabel()
+        self.steps.setWordWrap(True)
+        self.steps.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        steps_scroll = QScrollArea()
+        steps_scroll.setWidgetResizable(True)
+        steps_scroll.setWidget(self.steps)
+        steps_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        dl.addWidget(steps_scroll, 1)
         self.eject = Card(margin=14)
         er = QHBoxLayout()
         from . import icons, theme  # local import keeps module import light
@@ -133,7 +181,6 @@ class SyncDialog(QDialog):
         er.addWidget(self.eject_text, 1)
         self.eject.body.addLayout(er)
         dl.addWidget(self.eject)
-        dl.addStretch(1)
         row = QHBoxLayout()
         row.addStretch(1)
         ok = primary_button("Done")
@@ -142,16 +189,262 @@ class SyncDialog(QDialog):
         dl.addLayout(row)
         self.stack.addWidget(done)
 
+        self._build_sections()
+
+    # --- plan page ----------------------------------------------------------
+    def _items_for(self, d: Direction) -> list[SyncItem]:
+        return [it for it in self.plan.items
+                if it.game_action == d or (self.save_dir.get(it.key) == d) or (it.saves_with_game and d == Direction.TO_PC)]
+
+    def _build_sections(self) -> None:
+        while self.il.count():
+            w = self.il.takeAt(0).widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)   # gone at once, not at the next event loop turn (no stale rows painted)
+                w.deleteLater()
+        self.game_checks.clear()
+        self.save_checks.clear()
+        for d in (Direction.TO_PSP, Direction.TO_PC):
+            items = self._items_for(d)
+            if not items:
+                continue
+            self.il.addWidget(self._section(d, items))
+        if self.plan.remove:
+            card = Card(margin=12, spacing=6)
+            hrow = QHBoxLayout()
+            hrow.addWidget(Chip(str(len(self.plan.remove)), "danger"))
+            h = QLabel("Remove from the memory stick")
+            h.setObjectName("SectionTitle")
+            hrow.addWidget(h)
+            hrow.addStretch(1)
+            card.body.addLayout(hrow)
+            for cg in self.plan.remove:
+                card.body.addWidget(QLabel(f"• {cg.title}  —  saves stay on the memory stick"))
+            self.il.addWidget(card)
+        if not self.plan.items and not self.plan.remove:
+            self.il.addWidget(muted_label("Your library and the memory stick already match."))
+        self.il.addStretch(1)
+        self.il.activate()
+        self.inner.adjustSize()
+        self._refresh_headers()
+
+    def _section(self, d: Direction, items: list[SyncItem]) -> Card:
+        heading, blurb = SECTION_TEXT[d]
+        card = Card(margin=12, spacing=6)
+        self.section_cards[d] = card
+        hrow = QHBoxLayout()
+        hrow.setSpacing(10)
+        sec = QCheckBox()
+        sec.setTristate(True)
+        sec.setToolTip(f"Tick or untick everything in “{heading}”")
+        sec.clicked.connect(lambda _c, d=d: self._section_clicked(d))
+        self.section_checks[d] = sec
+        hrow.addWidget(sec)
+        h = QLabel(heading)
+        h.setObjectName("SectionTitle")
+        hrow.addWidget(h)
+        chip = Chip("0", "info" if d == Direction.TO_PC else "ok")
+        self.section_chips[d] = chip
+        hrow.addWidget(chip)
+        hrow.addWidget(muted_label(blurb), 1)
+        ss = QCheckBox("Save data")
+        ss.setTristate(True)
+        ss.setToolTip(f"Tick or untick all save files going {heading}")
+        ss.clicked.connect(lambda _c, d=d: self._section_saves_clicked(d))
+        self.section_save_checks[d] = ss
+        hrow.addWidget(ss)
+        card.body.addLayout(hrow)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(8)
+        grid.setColumnMinimumWidth(1, TITLE_COL_W)
+        grid.setColumnMinimumWidth(2, GAME_COL_W)
+        grid.setColumnStretch(3, 1)
+        for c, text in ((1, "Game"), (2, "Game data"), (3, "Save data")):
+            lbl = muted_label(text)
+            lbl.setStyleSheet(lbl.styleSheet() + " font-weight: 600;")
+            grid.addWidget(lbl, 0, c)
+        show_saves = any(self._save_cell_kind(it, d) for it in items)
+        if not show_saves:
+            grid.itemAtPosition(0, 3).widget().hide()
+        for r, it in enumerate(items, start=1):
+            grid.addWidget(_icon_label(it.icon_path, it.icon_png), r, 0)
+            tcol = QVBoxLayout()
+            tcol.setSpacing(0)
+            t = QLabel(it.title)
+            t.setStyleSheet("font-weight: 600;")
+            t.setWordWrap(True)
+            t.setFixedWidth(TITLE_COL_W)
+            tcol.addWidget(t)
+            detail = []
+            if it.hand_copied and it.card_game is not None:
+                detail.append("copied to the PSP by hand")
+            if it.card_game is not None and it.card_game.path.is_dir():
+                detail.append(it.card_game.path.name)
+            if detail:
+                dl = muted_label(" · ".join(detail))
+                dl.setWordWrap(True)
+                dl.setFixedWidth(TITLE_COL_W)
+                tcol.addWidget(dl)
+            grid.addLayout(tcol, r, 1, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(self._game_cell(it, d), r, 2, Qt.AlignmentFlag.AlignTop)
+            if show_saves:
+                grid.addWidget(self._save_cell(it, d), r, 3, Qt.AlignmentFlag.AlignTop)
+        card.body.addLayout(grid)
+        return card
+
+    def _game_cell(self, it: SyncItem, d: Direction) -> QWidget:
+        if it.game_action != d:
+            return muted_label("Up to date" if it.game_action is None and d == Direction.TO_PSP and it.game_id else "")
+        cb = QCheckBox(f"{it.game_label}\n{human_size(it.game_bytes)}")
+        cb.setChecked(self.sel.game_on(it))
+        cb.toggled.connect(lambda on, k=it.key: self._game_toggled(k, on))
+        self.game_checks[it.key] = cb
+        return cb
+
+    def _save_cell_kind(self, it: SyncItem, d: Direction) -> str:
+        if it.saves_with_game:
+            return "text" if (d == Direction.TO_PC and it.psp_saves) else ""
+        if self.save_dir.get(it.key) == d:
+            return "check"
+        return ""
+
+    def _save_cell(self, it: SyncItem, d: Direction) -> QWidget:
+        kind = self._save_cell_kind(it, d)
+        if kind == "":
+            return QLabel("")
+        if kind == "text":
+            lbl = muted_label(it.save_note())
+            lbl.setWordWrap(True)
+            return lbl
+        w = QWidget()
+        hl = QHBoxLayout(w)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        cb = QCheckBox()
+        cb.setChecked(self.sel.save_dir(it) == d)
+        cb.toggled.connect(lambda on, k=it.key: self._save_toggled(k, on))
+        self.save_checks[it.key] = cb
+        hl.addWidget(cb, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        note = ClickLabel(it.save_note(d), cb)
+        col.addWidget(note)
+        if it.can_flip():
+            other = Direction.TO_PC if d == Direction.TO_PSP else Direction.TO_PSP
+            flip = QPushButton("Use the PSP saves instead" if other == Direction.TO_PC else "Use the PC saves instead")
+            flip.setFlat(True)
+            flip.setCursor(Qt.CursorShape.PointingHandCursor)
+            flip.setStyleSheet("QPushButton { color: palette(link); text-decoration: underline; border: none; "
+                               "padding: 0; text-align: left; }")
+            flip.clicked.connect(lambda _c, k=it.key, o=other: self._flip(k, o))
+            col.addWidget(flip, 0, Qt.AlignmentFlag.AlignLeft)
+        hl.addLayout(col, 1)
+        self._apply_save_enabled(it, cb)
+        cb.setProperty("note", note)
+        return w
+
+    def save_note_text(self, key: str) -> str:
+        note = self.save_checks[key].property("note")
+        return note.text() if note is not None else ""
+
+    def _apply_save_enabled(self, it: SyncItem, cb: QCheckBox) -> None:
+        # a save can only go onto the PSP once the game is there
+        needs_game = (self.save_dir.get(it.key) == Direction.TO_PSP and it.game_action == Direction.TO_PSP
+                      and (it.card_game is None or it.card_game.removed))
+        if needs_game and not self.sel.game_on(it):
+            cb.blockSignals(True)
+            cb.setChecked(False)
+            cb.blockSignals(False)
+            self.sel.saves[it.key] = None
+            cb.setEnabled(False)
+            cb.setToolTip("Tick the game first: saves can only go onto the PSP once the game is there")
+        else:
+            cb.setEnabled(True)
+            cb.setToolTip("")
+
+    # --- toggles ------------------------------------------------------------
+    def _game_toggled(self, key: str, on: bool) -> None:
+        self.sel.games[key] = on
+        it = self.plan.get(key)
+        cb = self.save_checks.get(key)
+        if cb is not None:
+            self._apply_save_enabled(it, cb)
+        self._refresh_headers()
+
+    def _save_toggled(self, key: str, on: bool) -> None:
+        self.sel.saves[key] = self.save_dir.get(key) if on else None
+        self._refresh_headers()
+
+    def _flip(self, key: str, to: Direction) -> None:
+        self.save_dir[key] = to
+        if self.sel.saves.get(key) is not None:
+            self.sel.saves[key] = to
+        self._build_sections()
+
+    def _section_clicked(self, d: Direction) -> None:
+        cb = self.section_checks[d]
+        on = cb.checkState() != Qt.CheckState.Unchecked
+        for it in self._items_for(d):
+            if it.game_action == d and it.key in self.game_checks:
+                self.game_checks[it.key].setChecked(on)
+            if self.save_dir.get(it.key) == d and it.key in self.save_checks and self.save_checks[it.key].isEnabled():
+                self.save_checks[it.key].setChecked(on)
+        self._refresh_headers()
+
+    def _section_saves_clicked(self, d: Direction) -> None:
+        on = self.section_save_checks[d].checkState() != Qt.CheckState.Unchecked
+        for it in self._items_for(d):
+            if self.save_dir.get(it.key) == d and it.key in self.save_checks and self.save_checks[it.key].isEnabled():
+                self.save_checks[it.key].setChecked(on)
+        self._refresh_headers()
+
+    def _all_saves_clicked(self) -> None:
+        on = self.all_saves.checkState() != Qt.CheckState.Unchecked
+        for cb in self.save_checks.values():
+            if cb.isEnabled():
+                cb.setChecked(on)
+        self._refresh_headers()
+
+    def _refresh_headers(self) -> None:
+        for d in (Direction.TO_PSP, Direction.TO_PC):
+            if d not in self.section_checks or self.section_checks[d] is None:
+                continue
+            try:
+                items = self._items_for(d)
+                g_total = [it for it in items if it.game_action == d]
+                s_total = [it for it in items if self.save_dir.get(it.key) == d and self.save_checks.get(it.key) is not None
+                           and self.save_checks[it.key].isEnabled()]
+                g_on = sum(1 for it in g_total if self.sel.game_on(it))
+                s_on = sum(1 for it in s_total if self.sel.save_dir(it) == d)
+                _tri(self.section_checks[d], g_on + s_on, len(g_total) + len(s_total))
+                _tri(self.section_save_checks[d], s_on, len(s_total))
+                self.section_chips[d].setText(str(g_on + s_on))
+            except RuntimeError:   # widgets of a section being rebuilt
+                pass
+        enabled = [cb for cb in self.save_checks.values() if cb.isEnabled()]
+        _tri(self.all_saves, sum(1 for cb in enabled if cb.isChecked()), len(enabled))
+        need = selected_bytes(self.plan, self.sel)
+        self.space.set_space(self.plan.free_bytes, self.plan.total_bytes or self.plan.free_bytes, need)
+        ok = plan_fits(self.plan, self.sel)
+        self.warn.setVisible(not ok)
+        anything = bool(self.plan.remove) or any(self.sel.game_on(it) for it in self.plan.items) \
+            or any(v is not None for v in self.sel.saves.values())
+        self.start_btn.setEnabled(ok and anything)
+
+    # --- run ----------------------------------------------------------------
     def _start(self) -> None:
         self.stack.setCurrentIndex(1)
         self.progress.reset()
-        self.job = Job(run_sync, self.plan)
+        self.job = Job(run_two_way, self.plan, self.sel, lib=self.ctx.library)
         self.job.progress.connect(self.progress.update_progress)
         self.job.finished_ok.connect(self._done)
         self.job.failed.connect(self._failed)
         self.job.start()
 
-    def _done(self, result: SyncResult) -> None:
+    def _done(self, result: TwoWayResult) -> None:
         self.job = None
         self.result = result
         n = len(result.done)
@@ -166,15 +459,19 @@ class SyncDialog(QDialog):
                                     "\n".join(f"• {t}: {m}" for t, m in result.failed.items()))
         else:
             self.done_title.setText("All done")
-            self.banner.show_result("ok", "Your PSP is up to date", f"{n} change(s) were made on the memory stick.")
+            self.banner.show_result("ok", "Your PSP and your library are in step", f"{n} step(s) were made.")
+        self.steps.setText("\n".join("✓ " + s for s in result.done))
         self.eject_text.setText(result.eject_hint)
         self.stack.setCurrentIndex(2)
+        if result.added_ids:
+            self.ctx.library_changed.emit()
         self.ctx.refresh_card()
 
     def _failed(self, msg: str, details: str) -> None:
         self.job = None
         self.done_title.setText("The sync couldn't run")
         self.banner.show_result("danger", msg, details)
+        self.steps.setText("")
         self.eject_text.setText("Nothing was changed on the memory stick.")
         self.stack.setCurrentIndex(2)
         self.ctx.refresh_card()

@@ -7,15 +7,18 @@ from .engine_config import EngineConfig
 from .errors import (ArchiveError, Cancelled, CardError, NoGameFoundError, RPGPocketError, SyncError,
                      ToolMissingError, UnsupportedGameError)
 from .export import export_for_psp
-from .importer import fill_rtp_for, import_game
+from .importer import fill_rtp_for, import_from_card, import_game
 from .jobs import CancelToken, ProgressFn
 from .library import GameRecord, GameStatus, Library
 from .report import CompatReport, Issue, Severity, build_report, human_size
 from .saves import (SaveBackup, backup_all, backup_saves, delete_backup, export_backup_zip, list_backups,
                     restore_backup, restore_conflicts, saves_on_card)
 from .settings import Layout, Settings
-from .sync import (ActionKind, CardStatus, SyncAction, SyncPlan, SyncResult, SyncState, card_status, plan_sync,
-                   run_sync, scan_card)
+from .sync import (ActionKind, CardGame, CardStatus, SyncAction, SyncPlan, SyncResult, SyncState, card_status,
+                   locate_game, match_library, plan_sync, run_sync, scan_all_games, scan_card)
+from .twoway import (Direction, Selection, SyncItem, TwoWayPlan, TwoWayResult, plan_two_way, run_two_way,
+                     selected_bytes)
+from .twoway import fits as plan_fits
 from .updates import UpdateCheck, check_for_updates, download_engine_update
 from .version import APP_NAME, APP_VERSION
 
