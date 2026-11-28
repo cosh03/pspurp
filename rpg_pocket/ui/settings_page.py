@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
                                QRadioButton, QScrollArea, QVBoxLayout, QWidget)
 from PySide6.QtCore import QUrl
 
+from rpg_pocket.core.version import APP_VERSION
 from rpg_pocket.core import EngineConfig, Layout, RPGPocketError, fill_rtp_for, human_size
 from rpg_pocket.core import rtp as rtpmod
 from rpg_pocket.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
@@ -19,6 +20,8 @@ from .widgets import (Card, ProgressPanel, button, confirm, muted_label, primary
                       show_info, subtitle_label, title_label)
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
+REPO_URL = "https://github.com/cosh03/rpg-pocket"
+ENGINE_SRC_URL = "https://github.com/cosh03/Player/tree/psp-rpgpocket"
 
 
 class SettingsPage(QWidget):
@@ -124,6 +127,20 @@ class SettingsPage(QWidget):
         card.body.addWidget(muted_label("Which PSP button does what, for every game. Saved on the memory stick, so connect it first."))
         self.controls = ControlsEditor(ctx)
         card.body.addWidget(self.controls)
+        lay.addWidget(card)
+
+        # --- about ---
+        card = Card()
+        card.body.addWidget(section_label("About"))
+        about = QLabel(
+            f"RPG Pocket {APP_VERSION} — free software under the GNU GPL version 3.<br>"
+            f'<a href="{REPO_URL}">Website and source code</a><br><br>'
+            "The PSP engine is EasyRPG Player (GPLv3) by the EasyRPG team, using the PSP port by xeonliu. "
+            f'<a href="{ENGINE_SRC_URL}">Source code of the engine used here</a>.<br>'
+            "Bundled helpers: FFmpeg (GPL) and 7-Zip (LGPL).")
+        about.setWordWrap(True)
+        about.setOpenExternalLinks(True)
+        card.body.addWidget(about)
         lay.addWidget(card)
         lay.addStretch(1)
 

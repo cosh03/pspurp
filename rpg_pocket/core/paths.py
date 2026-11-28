@@ -40,18 +40,29 @@ def default_library_dir() -> Path:
     return app_data_dir() / "Library"
 
 
-def find_tool(name: str) -> Optional[str]:
-    """Find a helper binary: bundled ``rpg_pocket/bin/<name>[.exe]`` first, else PATH."""
+def bundled_tool(name: str) -> Optional[str]:
+    """Path of a helper shipped in ``rpg_pocket/bin/<name>[.exe]``, if present."""
     exe = name + (".exe" if sys.platform == "win32" else "")
     bundled = package_dir() / "bin" / exe
-    if bundled.is_file():
-        return str(bundled)
-    return shutil.which(name)
+    return str(bundled) if bundled.is_file() else None
+
+
+def find_tool(name: str) -> Optional[str]:
+    """Find a helper binary: bundled ``rpg_pocket/bin/<name>[.exe]`` first, else PATH."""
+    return bundled_tool(name) or shutil.which(name)
+
+
+SEVEN_ZIP_NAMES = ("7z", "7zz", "7za")
 
 
 def find_7z() -> Optional[str]:
-    for n in ("7z", "7zz", "7za"):
-        p = find_tool(n)
+    """Any bundled 7-Zip build wins over a system one (7za can't read RAR)."""
+    for n in SEVEN_ZIP_NAMES:
+        p = bundled_tool(n)
+        if p:
+            return p
+    for n in SEVEN_ZIP_NAMES:
+        p = shutil.which(n)
         if p:
             return p
     return None

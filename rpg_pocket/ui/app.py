@@ -4,10 +4,11 @@ from __future__ import annotations
 import sys
 
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
 from rpg_pocket.core import APP_NAME, RPGPocketError
+from rpg_pocket.core import paths
 
 from . import theme
 from .context import AppContext
@@ -16,11 +17,22 @@ from .welcome import WelcomeDialog
 from .widgets import show_error
 
 
+def app_icon() -> QIcon:
+    icon = QIcon()
+    for n in (256, 512):
+        p = paths.package_dir() / "assets" / f"icon-{n}.png"
+        if p.is_file():
+            icon.addFile(str(p))
+    return icon
+
+
 def create_app(argv: list[str] | None = None) -> QApplication:
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("RPG Pocket")
     app.setApplicationDisplayName(APP_NAME)
+    app.setDesktopFileName("rpg-pocket")
+    app.setWindowIcon(app_icon())
     f = QFont(app.font())
     if f.pointSizeF() < 10:
         f.setPointSizeF(10)

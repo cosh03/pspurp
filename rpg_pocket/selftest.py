@@ -1,0 +1,36 @@
+"""`rpg-pocket --selftest [GAME_PATH...]`: verify a packaged build (used by CI and the release smoke test)."""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+
+def main(args: list[str]) -> int:
+    if sys.stdout is None:  # windowed Windows build: no console, write a log next to the cwd instead
+        sys.stdout = sys.stderr = open("rpg-pocket-selftest.log", "w", encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="rpgp-selftest-") as tmp:
+        os.environ["RPG_POCKET_HOME"] = tmp
+        from rpg_pocket.core import Library, audio, import_game, paths, report
+
+        ff, sz = audio.find_ffmpeg(), paths.find_7z()
+        print("ffmpeg:", ff)
+        print("7z:", sz)
+        print("engine:", paths.engine_eboot(), paths.engine_eboot().is_file())
+        ok = bool(ff and sz and paths.engine_eboot().is_file())
+        if getattr(sys, "frozen", False):
+            ok = ok and paths.bundled_tool("ffmpeg") == ff and sz.startswith(str(paths.package_dir() / "bin"))
+        if sz:
+            import subprocess
+            r = subprocess.run([sz, "i"], capture_output=True)
+            print("7z runs:", r.returncode == 0)
+            ok = ok and r.returncode == 0
+        lib = Library(Path(tmp) / "Library")
+        for g in args:
+            rec = import_game(Path(g), lib)
+            print(f"imported: {rec.title!r} status={rec.status.name} size={report.human_size(rec.size_bytes)} "
+                  f"audio_failed={len(rec.audio_failed)}")
+            ok = ok and not rec.audio_failed
+        print("SELFTEST", "OK" if ok else "FAILED")
+        return 0 if ok else 1
