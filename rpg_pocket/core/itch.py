@@ -120,6 +120,15 @@ class Stream:
         self.close()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Hand redirects back to the caller instead of following them. The itch download endpoint
+    redirects to its file storage, which must be fetched WITHOUT the itch Authorization header
+    (the storage reads it as its own credentials and refuses the request)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
 class Http:
     """Minimal urllib wrapper. Raises ``ItchError`` (offline) only for transport problems; HTTP error
     statuses come back as a normal ``Response`` so callers can read itch's ``{"errors": [...]}``."""
@@ -133,9 +142,10 @@ class Http:
         h.update(headers or {})
         return h
 
-    def _do(self, req: urllib.request.Request) -> Response:
+    def _do(self, req: urllib.request.Request, follow_redirects: bool = True) -> Response:
+        opener = urllib.request.build_opener() if follow_redirects else urllib.request.build_opener(_NoRedirect)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310 - https URLs we build
+            with opener.open(req, timeout=self.timeout) as r:  # noqa: S310 - https URLs we build
                 return Response(r.status, r.read(), {k.lower(): v for k, v in r.headers.items()}, r.geturl())
         except urllib.error.HTTPError as e:
             body = e.read() if hasattr(e, "read") else b""
@@ -143,11 +153,12 @@ class Http:
         except (urllib.error.URLError, socket.timeout, OSError) as e:
             raise ItchError(OFFLINE_MSG, f"{req.full_url}: {e}") from e
 
-    def get(self, url: str, headers: Optional[dict] = None, params: Optional[dict] = None) -> Response:
+    def get(self, url: str, headers: Optional[dict] = None, params: Optional[dict] = None,
+            follow_redirects: bool = True) -> Response:
         if params:
             sep = "&" if "?" in url else "?"
             url = url + sep + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
-        return self._do(urllib.request.Request(url, headers=self._headers(headers), method="GET"))
+        return self._do(urllib.request.Request(url, headers=self._headers(headers), method="GET"), follow_redirects)
 
     def post_form(self, url: str, data: dict, headers: Optional[dict] = None) -> Response:
         body = urllib.parse.urlencode(data).encode("utf-8")
@@ -756,7 +767,8 @@ class ItchClient:
             uuid_ = self.download_session(game_id)
             if uuid_:
                 params["uuid"] = uuid_
-        r = self.http.get(f"{API_BASE}/uploads/{upload.id}/download", headers=self._headers(), params=params or None)
+        r = self.http.get(f"{API_BASE}/uploads/{upload.id}/download", headers=self._headers(), params=params or None,
+                          follow_redirects=False)
         if r.status in (301, 302, 303, 307, 308) and r.headers.get("location"):
             return r.headers["location"]
         ctype = r.headers.get("content-type", "")

@@ -465,7 +465,7 @@ class GameDetails(QWidget):
         self.note = muted_label("")
         lay.addWidget(self.note)
 
-        self.primary = primary_button("Download & add", "download")
+        self.primary = primary_button("Download && add", "download")
         self.primary.clicked.connect(self._primary_clicked)
         lay.addWidget(self.primary)
         self.progress = ProgressPanel(cancellable=True)
@@ -560,7 +560,7 @@ class GameDetails(QWidget):
             if g.owned and not g.is_free:
                 self.state_chip.set("You own this", "info")
                 self.state_chip.setVisible(True)
-            self.primary.setText("Download & add")
+            self.primary.setText("Download && add")
             self.primary.setIcon(icons.icon("download", 18, theme.tokens().accent_text))
         self.note.setVisible(bool(self.note.text()))
 

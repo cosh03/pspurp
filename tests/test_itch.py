@@ -70,7 +70,7 @@ class FakeHttp:
             headers = {"content-type": "application/json", **headers}
         return itch.Response(status, body, headers, url)
 
-    def get(self, url, headers=None, params=None):
+    def get(self, url, headers=None, params=None, follow_redirects=True):
         return self._route("GET", url, params)
 
     def post_form(self, url, data, headers=None):
