@@ -843,8 +843,10 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
         rec = import_game(file, library, rtp_dir=rtp_dir, progress=rep.sub(0.45, 1.0), cancel=cancel)
         rec.itch_url = game.url
         rec.source = f"itch.io: {upload.filename}"
-        if game.title and rec.title.lower() in ("", rec.folder.lower()):
-            rec.title = game.title
+        # Owner decision: the itch.io page title is the game's name (the internal title is often a
+        # short folder-like name). Still editable in the game's details.
+        if game.title and game.title.strip():
+            rec.title = game.title.strip()
         note = f"From itch.io: {game.url}"
         if note not in (rec.notes or ""):
             rec.notes = (rec.notes + "\n" if rec.notes else "") + note
