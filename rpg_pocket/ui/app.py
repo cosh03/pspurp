@@ -42,7 +42,25 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     return app
 
 
+def _enable_crash_log() -> None:
+    """A hard crash (segfault) skips Python's error handling; faulthandler still writes every thread's
+    stack to crash.log in the app data folder, so a crash report can say where it happened."""
+    import faulthandler
+    from rpg_pocket.core.paths import app_data_dir
+    try:
+        d = app_data_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        f = open(d / "crash.log", "a", encoding="utf-8")
+        f.write(f"--- RPG Pocket started {__import__('datetime').datetime.now():%Y-%m-%d %H:%M:%S}\n")
+        f.flush()
+        faulthandler.enable(file=f, all_threads=True)
+        _enable_crash_log.file = f   # keep the file open for the whole run
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _enable_crash_log()
     app = create_app(argv)
     try:
         ctx = AppContext()

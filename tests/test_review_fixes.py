@@ -164,3 +164,20 @@ def test_looks_like_memory_stick(tmp_path, card):
     assert not ok and "PSP folder" in why
     ok, why = cardmod.looks_like_memory_stick(card)      # has PSP/, but just a folder on the disk
     assert not ok and "top folder" in why
+
+
+def test_stale_import_leftovers_are_cleared(tmp_path):
+    import os
+    import time
+    from rpg_pocket.core.library import Library
+    root = tmp_path / "lib"
+    old = root / "tmp" / "import-old" / "x"
+    old.mkdir(parents=True)
+    (old / "f.bin").write_bytes(b"1")
+    fresh = root / "tmp" / "import-new"
+    fresh.mkdir(parents=True)
+    past = time.time() - 24 * 3600
+    os.utime(root / "tmp" / "import-old", (past, past))
+    Library(root)
+    assert not (root / "tmp" / "import-old").exists()
+    assert fresh.exists()

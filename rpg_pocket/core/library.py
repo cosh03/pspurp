@@ -155,6 +155,21 @@ class Library:
                 f"The game library folder can't be opened:\n{self.root}\n\nIf it is on a USB drive or a "
                 "memory card, plug it in and start RPG Pocket again.") from e
         self._load()
+        self._clear_stale_tmp()
+
+    def _clear_stale_tmp(self, max_age_s: float = 6 * 3600) -> None:
+        """Remove import leftovers from runs that crashed or were killed (older than a few hours, so a
+        second running copy's import in progress is left alone)."""
+        d = self.root / "tmp"
+        if not d.is_dir():
+            return
+        now = time.time()
+        for p in d.iterdir():
+            try:
+                if now - p.stat().st_mtime > max_age_s:
+                    rmtree_force(p) if p.is_dir() else p.unlink()
+            except OSError:
+                pass
 
     # ---- persistence -------------------------------------------------
     def _load(self) -> None:

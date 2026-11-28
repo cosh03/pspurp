@@ -4,7 +4,7 @@ from __future__ import annotations
 import traceback
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from rpg_pocket.core import CancelToken, Cancelled, RPGPocketError
 
@@ -34,7 +34,11 @@ class Job(QThread):
         self.finished.connect(self._cleanup)
 
     def _cleanup(self) -> None:
-        Job._live.discard(self)
+        # Dropping the last reference deletes the QThread. Doing that inside this slot (or before the
+        # thread has fully exited) can free it while Qt still uses it - a random segfault, since the
+        # memory stick poll runs a job every few seconds. Wait for the thread, then release it later.
+        self.wait()
+        QTimer.singleShot(0, lambda: Job._live.discard(self))
 
     def cancel(self) -> None:
         self.token.cancel()
