@@ -12,7 +12,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 from .. import paths
 from ..errors import RPGPocketError
@@ -40,6 +40,7 @@ class Options:
     only_files: Optional[set] = None # restrict to some .po files (e.g. {"RPG_RT.ldb.po"} for a cheap test)
     only_contexts: Optional[set] = None  # restrict to some msgctxt prefixes (e.g. {"terms."})
     description: str = ""            # meta.ini Description; default "Automatic translation (RPG Pocket)"
+    on_projection: Optional[Callable[["Projection"], None]] = None   # live cost projection after each batch
 
 
 @dataclass
@@ -60,6 +61,38 @@ class Estimate:
 
 
 @dataclass
+class Projection:
+    """Live cost while translating (sent after every batch). Dollars are API list prices (with Claude Code:
+    what the API would cost; the plan is what actually pays)."""
+    lines_done: int                       # this run
+    lines_left: int
+    spent_usd: float                      # this run so far
+    spent_total_usd: float                # all runs for this game + language (includes the bible)
+    cost_per_line_usd: Optional[float]    # measured; None until PROJECTION_MIN_BATCHES batches are done
+    projected_total_usd: Optional[float]  # spent_total_usd + lines_left x cost_per_line_usd
+    projected_run_usd: Optional[float]    # spent_usd + lines_left x cost_per_line_usd
+
+    @property
+    def text(self) -> str:
+        if self.projected_total_usd is None:
+            return ""
+        return f"At this pace: about ${self.projected_total_usd:.2f} total"
+
+
+PROJECTION_MIN_BATCHES = 3
+
+
+class ProgressText(str):
+    """The progress message string; during translation it also carries ``.projection`` (or None)."""
+    projection: Optional[Projection] = None
+
+    def __new__(cls, text: str, projection: Optional[Projection] = None) -> "ProgressText":
+        obj = super().__new__(cls, text)
+        obj.projection = projection
+        return obj
+
+
+@dataclass
 class TranslationResult:
     language: TargetLanguage
     folder: Path
@@ -76,8 +109,9 @@ class TranslationResult:
 
 
 def est_tokens(text: str) -> int:
+    # calibrated on a real Japanese script with Claude Code's reported usage (Opus 5.5): 1.8 per CJK char
     ascii_n = sum(1 for c in text if ord(c) < 128)
-    return int(ascii_n / 3.6 + (len(text) - ascii_n) * 1.1) + 1
+    return int(ascii_n / 3.6 + (len(text) - ascii_n) * 1.8) + 1
 
 
 def _key(u: Unit) -> str:
@@ -198,23 +232,23 @@ def estimate(game, language, provider: Optional[Provider] = None, options: Optio
     calls = nb * (2 if options.review else 1) + (chunks if need_bible else 0) + math.ceil(nb * 0.15)
     out_t = int(src_t * 1.4 * 2.5) + (nb * 600 if options.review else 0) + (bible_t * 2 if need_bible else 0)
     suffix_t = int(src_t * (3.2 if options.review else 1.6)) + nb * (options.previous_units * 50 + 400)
-    cache_read = prefix_t * max(calls - 1, 0)
-    cache_write = (prefix_t + (script_t if need_bible and fits else 0)) * (1 + nb // 60)
-    input_t = suffix_t + (0 if fits else script_t if need_bible else 0)
-    from .providers import PRICES
-    cost: Optional[float] = (input_t * PRICES["input"] + out_t * PRICES["output"] + cache_read * PRICES["cache_read"]
-                             + cache_write * PRICES["cache_write"]) / 1e6
+    # The 1 h cache is refreshed by every read, so during a run the prefix is written once: the bible call
+    # writes rules + script, the first translation call adds the bible (or, chunked, rules + bible once).
+    cache_write = (script_t + bible_t) if (need_bible and fits) else prefix_t
+    cache_read = prefix_t * max(calls - (chunks if need_bible else 0) - 1, 0)
+    input_t = suffix_t + (script_t if need_bible and not fits else 0)
+    from .providers import CLAUDE_BASE_TOKENS, CLAUDE_TAIL_TOKENS, PRICES
     note = ""
     if isinstance(provider, ClaudeCodeProvider):
-        # every `claude -p` call is a new session: it caches (writes) its own ~6k-token preamble plus our
-        # per-call part, so measured cost is higher than over the API (Space Funeral terms: ~3x)
-        cache_write += suffix_t + calls * 6000
-        cache_read += calls * 6000
-        input_t = 0 if fits else input_t
-        cost = (input_t * PRICES["input"] + out_t * PRICES["output"] + cache_read * PRICES["cache_read"]
-                + cache_write * PRICES["cache_write"]) / 1e6
+        # `claude -p` reads its own preamble from the cache on every call and writes (1 h price) the per-call
+        # part instead of sending it as plain input (calibrated, see providers.CLAUDE_ISOLATION_FLAGS)
+        cache_read += calls * CLAUDE_BASE_TOKENS
+        cache_write += input_t + calls * CLAUDE_TAIL_TOKENS
+        input_t = 0
         note = "Uses your Claude plan through Claude Code; the dollar amount is what the API would cost."
-    elif isinstance(provider, OpenAICompatProvider):
+    cost: Optional[float] = (input_t * PRICES["input"] + out_t * PRICES["output"] + cache_read * PRICES["cache_read"]
+                             + cache_write * PRICES["cache_write"]) / 1e6
+    if isinstance(provider, OpenAICompatProvider):
         cost, note = None, "Cost depends on your service's prices."
     return Estimate(len(plan.groups), len(plan.work), len(plan.work) - len(pending), src_chars, script_t, fits,
                     calls, input_t, cache_write, cache_read, out_t, cost, note)
@@ -227,6 +261,7 @@ class _Run:
         self.plan, self.lang, self.provider, self.cache, self.o = plan, lang, provider, cache, options
         self.rep, self.cancel = rep, cancel
         self.usage = Usage()
+        self.projection: Optional[Projection] = None
         self.prefix: list[SystemBlock] = []
         self.glossary: list[tuple[str, str]] = []
         self.name_width = max([line_width(n) for n in plan.script.actor_names] + [6])
@@ -407,16 +442,38 @@ def translate_game(game, language: Union[str, TargetLanguage], provider: Provide
     history: list = []
     batch: list[Unit] = []
     done = 0
+    batch_costs: list[tuple[int, float]] = []   # (lines, cost) per finished batch
+    projection: Optional[Projection] = None
+
+    def project() -> Projection:
+        # the first batch also pays the one-time prefix write, so the rate comes from the later ones
+        later = batch_costs[1:]
+        rate = None
+        if len(batch_costs) >= PROJECTION_MIN_BATCHES and sum(n for n, _ in later):
+            rate = sum(c for _, c in later) / sum(n for n, _ in later)
+        spent = run.usage.cost_usd()
+        spent_total = Usage.from_dict(cache.data.get("usage")).cost_usd()
+        left = max(pending_total - done, 0)
+        return Projection(done, left, spent, spent_total, rate,
+                          None if rate is None else spent_total + left * rate,
+                          None if rate is None else spent + left * rate)
 
     def flush() -> None:
-        nonlocal batch, done
+        nonlocal batch, done, projection
         if not batch:
             return
-        rep(0.1 + 0.85 * done / pending_total, f"Translating… {done} of {pending_total} lines")
+        msg = f"Translating… {done} of {pending_total} lines"
+        rep(0.1 + 0.85 * done / pending_total, ProgressText(msg, projection))
+        before = run.usage.cost_usd()
         run.translate_batch(batch, history)
         cache.save()
         done += len(batch)
+        batch_costs.append((len(batch), run.usage.cost_usd() - before))
         batch = []
+        projection = project()
+        run.projection = projection
+        if options.on_projection is not None:
+            options.on_projection(projection)
 
     chars = 0
     for u in plan.work:

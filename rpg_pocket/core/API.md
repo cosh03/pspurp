@@ -143,6 +143,8 @@ exactly what the engine's language picker loads). No review step; every model st
 - `estimate(game, code, provider, lib=lib) -> Estimate`: `units, to_translate, already_done, source_chars,
   script_tokens, whole_script_in_prompt, calls, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens,
   cost_usd` (None for custom endpoints), `note` (e.g. Claude Code uses the user's plan). Fast (no network).
+  Models each provider's real caching (prefix written once per run, read by every call; Claude Code's own
+  ~3k-token preamble read + ~0.6k written per call), calibrated on a real run.
 - Job: `translate_game(rec_or_id, code, provider, progress, cancel, lib=lib) -> TranslationResult`: `language, folder,
   files, total, translated, kept_original, problems` (plain notes on lines whose best attempt still breaks a rule),
   `usage` / `total_usage` (`Usage`: input/output/cache read/cache write tokens, calls, `.cost_usd()`), `cost_usd`,
@@ -150,6 +152,15 @@ exactly what the engine's language picker loads). No review step; every model st
   Cancel raises `Cancelled`; finished work is cached in `<library>/games/<id>/translations/<code>.json` and a re-run
   resumes (only unfinished lines are paid for). A game folder `Path` works too (cache in the app cache dir).
   Errors: `ProviderError` (`.retryable`: offline / busy / limit), `UnsupportedLanguageError`.
+- Live cost ("At this pace: about $X total"): after every translated batch the job builds a `Projection`:
+  `lines_done`, `lines_left`, `spent_usd` (this run), `spent_total_usd` (all runs for this game + language),
+  `cost_per_line_usd`, `projected_total_usd`, `projected_run_usd` (the last three are None until 3 batches are
+  done; the first batch's one-time prefix write is left out of the rate), `.text` ("At this pace: about $9.36
+  total", "" while unknown). Two ways to get it: the progress `message` during translation is a
+  `ProgressText` (a `str` subclass) whose `.projection` is the latest one (None before the first batch) — read
+  it in the worker callback, because a Qt `str` signal drops the attribute; or pass
+  `Options(on_projection=callback)` (called on the worker thread after every batch, including the last).
+  Dollars are API list prices; with Claude Code the user's plan pays.
 - `list_translations(rec_or_id, lib=lib) -> [InstalledTranslation(folder, name, code, description, path, files,
   made_by_rpg_pocket)]`; `remove_translation(rec_or_id, folder, lib=lib)`.
 - Stages (in `pipeline.py`): extract (`extract.py`, mirrors the engine's matching rules and its encoding choice) →

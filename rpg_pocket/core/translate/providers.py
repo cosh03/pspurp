@@ -296,7 +296,9 @@ def find_claude() -> Optional[str]:
 Runner = Callable[[list, str, dict, str, Optional[CancelToken]], tuple[int, str, str]]
 
 
-def subprocess_runner(argv: list, stdin: str, env: dict, cwd: str, cancel: Optional[CancelToken]) -> tuple[int, str, str]:
+def subprocess_runner(argv: list, stdin: str, env: dict, cwd: str, cancel: Optional[CancelToken],
+                      timeout: Optional[float] = None) -> tuple[int, str, str]:
+    """Run one command; ``cancel`` or ``timeout`` (seconds) kill it (Cancelled / retryable ProviderError)."""
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=env, cwd=cwd, text=True, encoding="utf-8", creationflags=flags)
@@ -305,16 +307,35 @@ def subprocess_runner(argv: list, stdin: str, env: dict, cwd: str, cancel: Optio
         out: dict = {}
         t = threading.Thread(target=lambda: out.update(zip(("o", "e"), proc.communicate(stdin))), daemon=True)
         t.start()
+        start = time.monotonic()
         while t.is_alive():
             t.join(0.25)
             if cancel is not None and cancel.cancelled:
                 proc.kill()
                 t.join(5)
                 raise Cancelled()
+            if timeout and t.is_alive() and time.monotonic() - start > timeout:
+                proc.kill()
+                t.join(5)
+                raise ProviderError("Claude Code took too long to answer.", retryable=True)
         return proc.returncode, out.get("o", ""), out.get("e", "")
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+# Flags that keep everything per-machine and per-call out of the prompt in front of (or right after) our system
+# prompt. Measured with claude 2.1.296: without them the user's MCP servers / claude.ai connectors (they load
+# asynchronously, so the tool list differs from call to call), plugins, skills and SessionStart-hook output
+# change the cached prefix, so EVERY call re-wrote the whole ~40k-token rules+script+bible prefix (1 h cache
+# write, 2x input price) instead of reading it (0.1x). With them call 2+ reads the whole prefix and writes only
+# ~0.5k tokens + our per-call text.
+CLAUDE_ISOLATION_FLAGS = ["--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                          "--disable-slash-commands"]
+# Calibrated per `claude -p` call (2.1.296): Claude Code's own fixed preamble (read from cache) and the small
+# per-call part it writes besides our user message (date/cwd/env notes).
+CLAUDE_BASE_TOKENS = 3000
+CLAUDE_TAIL_TOKENS = 600
 
 
 class ClaudeCodeProvider:
@@ -323,11 +344,14 @@ class ClaudeCodeProvider:
     name = "claude-code"
 
     def __init__(self, model: str = "opus", executable: Optional[str] = None, effort: Optional[str] = None,
-                 runner: Runner = subprocess_runner, timeout_note: str = "") -> None:
+                 runner: Optional[Runner] = None, timeout: float = 1800.0, sleep=time.sleep) -> None:
         self.model = model
         self.executable = executable or find_claude()
         self.effort = effort
-        self.runner = runner
+        self.timeout = timeout
+        self.runner = runner or (lambda *a: subprocess_runner(*a, timeout=self.timeout))
+        self.sleep = sleep
+        self.isolate = True    # cleared once if this Claude Code is too old for CLAUDE_ISOLATION_FLAGS
 
     def __repr__(self) -> str:
         return f"ClaudeCodeProvider(model={self.model!r})"
@@ -339,6 +363,8 @@ class ClaudeCodeProvider:
     def argv(self, system_file: str) -> list:
         a = [self.executable or "claude", "-p", "--model", self.model, "--output-format", "json",
              "--system-prompt-file", system_file, "--tools", "", "--no-session-persistence"]
+        if self.isolate:
+            a += CLAUDE_ISOLATION_FLAGS
         if self.effort:
             a += ["--effort", self.effort]
         return a
@@ -363,9 +389,12 @@ class ClaudeCodeProvider:
                 sf = Path(td) / "system.txt"
                 sf.write_text(system, encoding="utf-8")
                 code, out, err = self.runner(self.argv(str(sf)), user, self.env(), td, cancel)
+                if code != 0 and self.isolate and "unknown option" in (err + out).lower():
+                    self.isolate = False   # older Claude Code: run without the extra flags (costs more)
+                    code, out, err = self.runner(self.argv(str(sf)), user, self.env(), td, cancel)
             return self.parse_output(code, out, err)
 
-        return _with_retries(once, cancel)
+        return _with_retries(once, cancel, sleep=self.sleep)
 
     @staticmethod
     def parse_output(code: int, out: str, err: str) -> LLMResponse:

@@ -14,8 +14,8 @@ from rpg_pocket.core.errors import Cancelled
 from rpg_pocket.core.jobs import CancelToken
 from rpg_pocket.core.translate import checks, extract as ex, po, prompts
 from rpg_pocket.core.translate import (AnthropicProvider, ClaudeCodeProvider, OpenAICompatProvider, Options,
-                                       UnsupportedLanguageError, estimate, list_translations, target_language,
-                                       translate_game)
+                                       ProgressText, UnsupportedLanguageError, estimate, list_translations,
+                                       target_language, translate_game)
 from rpg_pocket.core.translate.providers import LLMRequest, LLMResponse, SystemBlock, Usage, parse_json_answer
 
 SPACE_FUNERAL = PSP_EASYRPG / "release" / "PSP" / "GAME" / "SpaceFuneral"
@@ -479,3 +479,77 @@ def test_prompts_mention_rules():
     es = target_language("es")
     r = prompts.rules(es)
     assert "{{1}}" in r and checks.NEW_PAGE in r and "Spanish" in r
+
+
+# ------------------------------------------------------------------------------------- caching + cost
+def test_claude_code_isolation_flags_and_old_cli_fallback():
+    calls = []
+
+    def runner(argv, stdin, env, cwd, cancel):
+        calls.append(argv)
+        if "--strict-mcp-config" in argv:
+            return 1, "", "error: unknown option '--strict-mcp-config'"
+        return 0, json.dumps({"type": "result", "is_error": False, "result": '{"translations": []}',
+                              "usage": {}}), ""
+
+    p = ClaudeCodeProvider(executable="/usr/bin/claude", runner=runner, sleep=lambda s: None)
+    a = p.argv("/tmp/s.txt")
+    # no MCP servers / connectors, plugins, hooks or skills in front of our prefix: they made every call re-write it
+    assert a[a.index("--setting-sources") + 1] == "" and "--strict-mcp-config" in a
+    assert json.loads(a[a.index("--mcp-config") + 1]) == {"mcpServers": {}} and "--disable-slash-commands" in a
+    assert p.complete(REQ).data == {"translations": []}
+    assert len(calls) == 2 and "--strict-mcp-config" not in calls[1] and p.isolate is False
+
+
+def test_claude_code_timeout_kills(tmp_path):
+    from rpg_pocket.core.translate.providers import ProviderError, subprocess_runner
+    import sys as _sys
+    with pytest.raises(ProviderError) as e:
+        subprocess_runner([_sys.executable, "-c", "import time; time.sleep(30)"], "", dict(os.environ),
+                          str(tmp_path), None, timeout=0.5)
+    assert e.value.retryable
+
+
+def test_anthropic_bible_and_translate_share_cached_prefix(tmp_path, app_home):
+    g = make_text_game(tmp_path / "g")
+    fake = FakeProvider()
+    translate_game(g, "es", fake, options=Options(batch_units=6, review=False))
+    bible, tr = fake.calls[0], [c for c in fake.calls if c.purpose == "translate"]
+    p = AnthropicProvider("k")
+    b0 = p.build_body(LLMRequest(bible.system, bible.user))["system"]
+    t0 = p.build_body(LLMRequest(tr[0].system, tr[0].user))["system"]
+    # the bible call's breakpoint (rules + script) is a prefix of every translation call: read, not re-written
+    assert t0[:2] == b0 and b0[1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert t0[2]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert all(p.build_body(LLMRequest(c.system, c.user))["system"] == t0 for c in tr)
+
+
+def test_live_projection(tmp_path, app_home):
+    g = make_text_game(tmp_path / "g")
+    seen, msgs = [], []
+    res = translate_game(g, "es", FakeProvider(), progress=lambda f, m: msgs.append(m),
+                         options=Options(batch_units=2, review=False, on_projection=seen.append))
+    assert len(seen) >= 4
+    assert seen[0].cost_per_line_usd is None and seen[1].projected_total_usd is None
+    p = seen[2]
+    assert p.cost_per_line_usd > 0 and p.lines_left > 0
+    assert p.projected_total_usd == pytest.approx(p.spent_total_usd + p.lines_left * p.cost_per_line_usd)
+    assert p.text.startswith("At this pace: about $") and p.text.endswith(" total")
+    last = seen[-1]
+    assert last.lines_left == 0 and last.projected_total_usd == pytest.approx(last.spent_total_usd)
+    assert last.spent_usd == pytest.approx(res.cost_usd)
+    carrying = [m for m in msgs if isinstance(m, ProgressText) and m.projection is not None]
+    assert carrying and carrying[-1].projection.projected_total_usd is not None and "Translating" in carrying[-1]
+
+
+def test_estimate_claude_code_writes_prefix_once(tmp_path, app_home):
+    from rpg_pocket.core.translate.providers import CLAUDE_BASE_TOKENS
+    g = make_text_game(tmp_path / "g")
+    o = Options(batch_units=2)
+    cc = estimate(g, "es", ClaudeCodeProvider(executable="x"), o)
+    api = estimate(g, "es", AnthropicProvider("k"), o)
+    assert cc.calls > 5 and cc.input_tokens == 0
+    assert cc.cache_read_tokens >= api.cache_read_tokens + cc.calls * CLAUDE_BASE_TOKENS
+    # the prefix is written once per run (old model: once per call)
+    assert api.cache_write_tokens < 2 * cc.script_tokens + 2000
+    assert cc.cache_write_tokens < api.cache_write_tokens + api.input_tokens + cc.calls * 1000
