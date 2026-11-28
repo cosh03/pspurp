@@ -25,6 +25,14 @@ REPO_URL = "https://github.com/cosh03/rpg-pocket"
 ENGINE_SRC_URL = "https://github.com/cosh03/Player/tree/psp-rpgpocket"
 
 
+def engine_mb() -> str:
+    try:
+        from rpg_pocket.core.paths import engine_eboot
+        return human_size(engine_eboot().stat().st_size)
+    except OSError:
+        return "9 MB"
+
+
 class SettingsPage(QWidget):
     check_updates_requested = Signal()
 
@@ -48,6 +56,8 @@ class SettingsPage(QWidget):
         # --- layout ---
         card = Card()
         card.body.addWidget(section_label("How games appear on the PSP"))
+        card.body.addWidget(muted_label("This is the default for a new memory stick. A memory stick that already has games keeps "
+                                        "the way they are set up on it; you can switch it on the Memory Stick page."))
         self.per_game = QRadioButton("One icon per game (recommended)")
         self.launcher = QRadioButton("One “RPG Pocket” icon that opens a game list")
         grp = QButtonGroup(self)
@@ -56,11 +66,10 @@ class SettingsPage(QWidget):
         (self.per_game if s.layout == Layout.PER_GAME else self.launcher).setChecked(True)
         card.body.addWidget(self.per_game)
         card.body.addWidget(muted_label("Every game shows up in the PSP menu with its own picture and title. Each one carries "
-                                        "its own copy of the game engine (about 1 MB per game)."))
+                                        f"its own copy of the game engine (about {engine_mb()} per game)."))
         card.body.addWidget(self.launcher)
         card.body.addWidget(muted_label("A single entry on the PSP; you pick the game from a simple list inside. Saves a little "
-                                        "space and keeps the menu short when you have many games. Changing this later moves the "
-                                        "games on the memory stick at the next sync; saves follow along."))
+                                        "space and keeps the menu short when you have many games."))
         self.per_game.toggled.connect(self._layout_changed)
         lay.addWidget(card)
 

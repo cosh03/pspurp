@@ -713,3 +713,76 @@ def _same_fs(a: Path, b: Path) -> bool:
 def _copy_save(src: Path, dst: Path) -> None:
     import shutil
     shutil.copyfile(src, dst)
+
+
+# ---- which layout a memory stick uses ------------------------------------------------------------
+# The Settings choice is only the default for a new (empty) stick. A stick that already has games
+# keeps the layout found on it, and a choice made for one stick is stored ON the stick
+# (PSP/RPGPOCKET.JSON), so it travels with the card between computers.
+
+CARD_PREFS_FILE = "RPGPOCKET.JSON"
+
+
+class LayoutSource(str, Enum):
+    CHOSEN = "chosen"        # picked for this memory stick
+    DETECTED = "detected"    # found from the games already on it
+    DEFAULT = "default"      # empty stick: the Settings default
+
+
+def _prefs_path(card_root: Path) -> Optional[Path]:
+    psp = cardmod.find_psp_dir(Path(card_root))
+    return psp / CARD_PREFS_FILE if psp is not None else None
+
+
+def read_card_layout_choice(card_root: Path) -> Optional[Layout]:
+    p = _prefs_path(card_root)
+    if p is None or not p.is_file():
+        return None
+    try:
+        return Layout(json.loads(p.read_text(encoding="utf-8")).get("layout", ""))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def write_card_layout_choice(card_root: Path, layout: Layout) -> None:
+    p = _prefs_path(card_root)
+    if p is None:
+        raise SyncError("This memory stick has no PSP folder.")
+    data: dict = {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+    except (OSError, ValueError):
+        data = {}
+    data["layout"] = layout.value
+    data["app"] = f"RPG Pocket {APP_VERSION}"
+    tmp = p.with_name(p.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError as e:
+        raise SyncError("RPG Pocket couldn't save the choice on the memory stick. Is it write-protected?") from e
+
+
+def detect_card_layout(card_root: Path) -> Optional[Layout]:
+    """Layout of the RPG Maker games already on the stick (majority; ties → one icon per game)."""
+    games = [g for g in scan_all_games(card_root) if not g.removed]
+    if not games:
+        return None
+    launcher = sum(1 for g in games if g.layout == Layout.LAUNCHER)
+    return Layout.LAUNCHER if launcher > len(games) - launcher else Layout.PER_GAME
+
+
+def resolve_card_layout(card_root: Path, default: Layout) -> tuple[Layout, LayoutSource]:
+    chosen = read_card_layout_choice(card_root)
+    if chosen is not None:
+        return chosen, LayoutSource.CHOSEN
+    found = detect_card_layout(card_root)
+    if found is not None:
+        return found, LayoutSource.DETECTED
+    return default, LayoutSource.DEFAULT
+
+
+def card_status_with_layout(library: Library, card_root: Path, default: Layout):
+    """(layout, source, CardStatus) in one worker call."""
+    layout, source = resolve_card_layout(card_root, default)
+    return layout, source, card_status(library, card_root, layout)
