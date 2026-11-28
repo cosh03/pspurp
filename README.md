@@ -45,9 +45,12 @@ root of the memory stick later.
 ## Discover: games from itch.io
 
 The **Discover** page lists RPG Maker 2000/2003 games published on [itch.io](https://itch.io): three lists
-(*Made with EasyRPG*, *RPG Maker 2003*, *RPG Maker 2000*), with covers, prices and a search box. Click a
-game to read about it and open its itch.io page. Tick **Show all platforms** to also see games without a
-Windows download (greyed out: those can't go on a PSP).
+(*Made with EasyRPG*, *RPG Maker 2003*, *RPG Maker 2000*), with covers, prices and a search box. The list
+keeps loading as you scroll; filter it by order (popular, newest, top rated, top sellers), price, genre and
+itch.io tags. Click a game to read about it and open its itch.io page. Browser versions made with EasyRPG
+can be downloaded like any other game; tick **Windows downloads only** to hide games itch.io only has for
+other systems (those are greyed out: they can't go on a PSP). Before a big download RPG Pocket peeks at the
+zip's table of contents and says so when a game was made with another engine (Unreal, Unity, RPG Maker MV…).
 
 Sign in with your itch.io account (**Sign in to itch.io** on the Discover page or in Settings — it opens
 your browser, nothing is typed into RPG Pocket) and you also get:

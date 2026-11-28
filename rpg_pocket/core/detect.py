@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from . import lcf
 from .errors import NoGameFoundError, UnsupportedGameError
@@ -110,6 +110,72 @@ UNSUPPORTED_MSG = (
     "This game was made with {kind}. RPG Pocket only works with games made with "
     "RPG Maker 2000 or RPG Maker 2003, so it can't be put on the PSP."
 )
+MODERN_MSG = "{title} is {article} {kind} game. It's made for modern PCs, so it can't run on the PSP."
+BROWSER_ONLY = "Browser game"   # an HTML5 build that isn't an EasyRPG web player (engine label)
+
+
+# --- engine markers in a file listing (archive table of contents or an unpacked folder) ---------------
+# (engine label, matcher over a lower-case relative path with "/" separators). Order = priority.
+def _base(p: str) -> str:
+    return p.rsplit("/", 1)[-1]
+
+
+def _dirs(p: str) -> list[str]:
+    return p.split("/")[:-1]
+
+
+ENGINE_MARKERS: tuple = (
+    ("Unreal Engine", lambda p: "engine/binaries" in p or p.endswith((".pak", ".ucas"))
+     or (_base(p).startswith("unrealgame") and p.endswith(".exe"))),
+    ("Unity", lambda p: _base(p) == "unityplayer.dll" or any(d.endswith("_data") for d in _dirs(p))),
+    ("Godot", lambda p: p.endswith(".pck")),
+    ("GameMaker", lambda p: _base(p) == "data.win"),
+    ("Ren'Py", lambda p: "renpy" in _dirs(p)),
+    (EngineKind.MZ.value, lambda p: _base(p).startswith("rmmz_") and p.endswith(".js") and "js" in _dirs(p)),
+    (EngineKind.MV.value, lambda p: _base(p).startswith("rpg_") and p.endswith(".js") and "js" in _dirs(p)),
+    (EngineKind.VXACE.value, lambda p: _base(p) in ("game.rgss3a", "game.rvproj2") or p.endswith(".rvdata2")),
+    (EngineKind.VX.value, lambda p: _base(p) in ("game.rgss2a", "game.rvproj") or p.endswith(".rvdata")),
+    (EngineKind.XP.value, lambda p: _base(p) in ("game.rgssad", "game.rxproj") or p.endswith(".rxdata")),
+    ("Wolf RPG Editor", lambda p: _base(p) in ("data.wolf", "gamefile.dat")),
+)
+_MV_MZ_PAIR = ("package.json", "nw.dll")   # NW.js shell without the js/ folder visible: MV or MZ
+
+
+def _norm(name: str) -> str:
+    return name.replace("\\", "/").strip("/").lower()
+
+
+def has_2k_markers(names: Iterable[str]) -> bool:
+    """True when the listing holds an RPG Maker 2000/2003 game (RPG_RT.ldb and RPG_RT.lmt side by side)."""
+    dirs_ldb = {_norm(n).rsplit("/", 1)[0] if "/" in _norm(n) else "" for n in names if _norm(n).endswith("rpg_rt.ldb")}
+    return any((_norm(n).rsplit("/", 1)[0] if "/" in _norm(n) else "") in dirs_ldb
+               for n in names if _norm(n).endswith("rpg_rt.lmt"))
+
+
+def engine_from_names(names: Iterable[str]) -> Optional[str]:
+    """Name the (unsupported) engine a file listing points at, or None when it looks fine / unknown.
+    An RPG Maker 2000/2003 game anywhere in the listing wins: None."""
+    paths = [_norm(n) for n in names if n]
+    if has_2k_markers(paths):
+        return None
+    for label, match in ENGINE_MARKERS:
+        if any(match(p) for p in paths):
+            return label
+    bases = {_base(p) for p in paths}
+    if all(b in bases for b in _MV_MZ_PAIR):
+        return "RPG Maker MV/MZ"
+    return None
+
+
+def engine_message(engine: str, title: str = "") -> str:
+    """Plain-language refusal naming the engine; RPG Maker engines keep the existing wording."""
+    if engine.startswith("RPG Maker"):
+        return UNSUPPORTED_MSG.format(kind=engine)
+    if engine == BROWSER_ONLY:
+        return (f"{title or 'This game'} only plays in a web browser (it isn't an EasyRPG web build), "
+                "so RPG Pocket can't prepare it for the PSP.")
+    article = "an" if engine[:1].lower() in "aeiou" else "a"
+    return MODERN_MSG.format(title=title or "This", article=article, kind=engine)
 
 
 def find_game_root(folder: Path, max_depth: int = 6) -> Path:
@@ -121,7 +187,8 @@ def find_game_root(folder: Path, max_depth: int = 6) -> Path:
     best: Optional[Path] = None
     unsupported: Optional[EngineKind] = None
     base_depth = len(folder.parts)
-    for dirpath, dirnames, _ in os.walk(folder):
+    seen: list[str] = []   # relative file paths, for the engine marker table
+    for dirpath, dirnames, filenames in os.walk(folder):
         d = Path(dirpath)
         if len(d.parts) - base_depth > max_depth:
             dirnames[:] = []
@@ -134,10 +201,16 @@ def find_game_root(folder: Path, max_depth: int = 6) -> Path:
             continue
         if unsupported is None:
             unsupported = _unsupported_kind(d)
+        if len(seen) < 20000:
+            rel = d.relative_to(folder).as_posix()
+            seen += [f"{rel}/{f}" if rel != "." else f for f in filenames]
     if best is not None:
         return best
     if unsupported is not None:
-        raise UnsupportedGameError(UNSUPPORTED_MSG.format(kind=unsupported.value))
+        raise UnsupportedGameError(UNSUPPORTED_MSG.format(kind=unsupported.value), unsupported.value)
+    other = engine_from_names(seen)
+    if other is not None:
+        raise UnsupportedGameError(engine_message(other), other)
     raise NoGameFoundError(
         "No RPG Maker 2000/2003 game was found here. A game folder contains the files "
         "RPG_RT.ldb and RPG_RT.lmt."

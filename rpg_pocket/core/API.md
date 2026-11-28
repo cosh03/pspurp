@@ -101,10 +101,19 @@ progress callbacks arrive on that worker thread.
 ## itch.io — `itch.py`
 Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wrapper; tests pass fakes with
 `get / post_form / stream`). Errors are `ItchError` (plain message, `.details`), `ItchAuthError` = sign in again.
-- Browse: `SOURCES` (`FeedSource.key/label/url(page, all_platforms)`), `fetch_feed(source, page, all_platforms, http)
-  -> [ItchGame]` (36 per page, empty = no more), `parse_feed(xml)`. `ItchGame`: `url, title, cover_url, description,
-  price_text, platforms, tags, game_id?, download_key_id?, owned`; props `.author, .is_free, .price_label,
-  .has_windows, .browser_only, .availability` ("Plays in browser only" / "No Windows download").
+- Browse: `SOURCES` (`FeedSource.key/label/url(page, all_platforms, filters)`), `fetch_feed(source, page,
+  all_platforms, http, filters) -> [ItchGame]` (36 per page, fewer = no more), `parse_feed(xml)`. Filters:
+  `FeedFilters(windows_only, price, genre, tags, sort)` (hashable; `.active`, `.cleared()`, `to_dict/from_dict`),
+  `feed_url(base_path, page, filters)` builds itch's canonical segment order (sort/price/genre/rest alphabetical);
+  option tables `SORTS, PRICES, GENRES, POPULAR_TAGS` are the segments verified live; `slugify_tag(text)`.
+  `ItchGame`: `url, title, cover_url, description, price_text, platforms, tags, game_id?, download_key_id?, owned`;
+  props `.author, .is_free, .price_label, .has_windows, .browser_only` (HTML5 build only: EasyRPG web builds are
+  downloadable too), `.downloadable, .availability` ("No Windows download").
+- Engine pre-check: `zip_listing(url, http)` (one or two Range requests, `parse_zip_directory(tail, total)`),
+  `precheck_upload(client, game, upload, url)` raises `UnsupportedGameError(msg, engine)` using
+  `detect.engine_from_names / engine_message`; verdicts per game: `remember_verdict(game, engine)`,
+  `verdict_for(game)`, `verdict_chip(engine)` (cache file `itch-engines.json`). `pick_uploads` falls back to the
+  `type == "html"` zip when there is no Windows upload.
 - Covers: `cached_cover(url, http) -> Path | None` (disk cache in `paths.app_cache_dir()/itch-covers`); keep
   `COVER_WORKERS` (4) downloads at a time.
 - Game id without sign-in: `resolve_game_id(game_url, http)` (public `<page>/data.json`).

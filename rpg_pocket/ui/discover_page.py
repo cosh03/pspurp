@@ -9,13 +9,15 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRect, QRunnable, QSize, QSortFilterProxyModel, Qt,
-                            QThreadPool, QUrl, Signal)
+                            QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget,
-                               QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-                               QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLayout, QLayoutItem, QLineEdit,
+                               QListView, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea,
+                               QSizePolicy, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+                               QVBoxLayout, QWidget)
 
 from rpg_pocket.core import GameRecord, ItchAuthError, ItchGame, human_size, itch
+from rpg_pocket.core import detect
 
 from . import icons, theme
 from .add_game import describe_result
@@ -83,6 +85,7 @@ class GamesModel(QAbstractListModel):
         self.pixmaps: dict[str, QPixmap] = {}
         self.failed: set[str] = set()
         self.in_library: dict[str, GameRecord] = {}
+        self.verdicts: dict = itch.load_verdicts()   # games known not to run on the PSP (engine per game)
         covers.loaded.connect(self._cover_loaded)
         ctx.library_changed.connect(self.refresh_library_marks)
 
@@ -104,6 +107,15 @@ class GamesModel(QAbstractListModel):
         self.refresh_library_marks()
         for g in games:
             self._ensure_cover(g.cover_url)
+
+    def verdict(self, game: ItchGame) -> str:
+        """Engine name when this game was found not to run on the PSP, else ""."""
+        return itch.verdict_for(game, self.verdicts)
+
+    def refresh_verdicts(self) -> None:
+        self.verdicts = itch.load_verdicts()
+        if self.games:
+            self.dataChanged.emit(self.index(0), self.index(len(self.games) - 1))
 
     def refresh_library_marks(self) -> None:
         try:
@@ -148,7 +160,9 @@ class GamesModel(QAbstractListModel):
         if role == ROLE_GAME:
             return g
         if role == Qt.ItemDataRole.ToolTipRole:
-            bits = [g.title, f"by {g.author}" if g.author else "", g.price_label, g.availability]
+            v = self.verdict(g)
+            bits = [g.title, f"by {g.author}" if g.author else "", g.price_label,
+                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build)" if g.browser_only else g.availability)]
             return "\n".join(b for b in bits if b)
         return None
 
@@ -200,7 +214,8 @@ class GameCardDelegate(QStyledItemDelegate):
         p.setPen(QPen(QColor(t.accent if selected else t.border), 1))
         p.setBrush(QColor(t.accent_soft if selected else (t.surface_alt if hover else t.surface)))
         p.drawRoundedRect(r, 10, 10)
-        dim = not g.has_windows
+        verdict = self.model.verdict(g)
+        dim = bool(verdict) or not g.downloadable
         if dim:
             p.setOpacity(0.55)
         cr = QRect(r.x() + 12, r.y() + 12, self.COVER.width(), self.COVER.height())
@@ -225,10 +240,14 @@ class GameCardDelegate(QStyledItemDelegate):
         cy = r.bottom() - 27
         x = r.x() + 12
         chips = []
-        if dim:
+        if verdict:
+            chips.append((itch.verdict_chip(verdict), "neutral"))
+        elif dim:
             chips.append((g.availability, "neutral"))
         else:
             chips.append((g.price_label, "ok" if g.is_free else "accent"))
+            if g.browser_only:
+                chips.append(("Browser version", "info"))
             if self.model.library_record(g) is not None:
                 chips.append(("In your library", "info"))
             elif g.owned and not g.is_free:
@@ -535,16 +554,22 @@ class GameDetails(QWidget):
         self.note.setText("")
         self.primary.setVisible(not busy)
         self.primary.setEnabled(True)
+        verdict = self.model.verdict(g)
         if rec is not None:
             self.state_chip.set("In your library", "info")
             self.state_chip.setVisible(True)
             self.primary.setText("Already in your library")
             self.primary.setEnabled(False)
-        elif not g.has_windows:
+        elif verdict:
+            self.state_chip.set(itch.verdict_chip(verdict), "neutral")
+            self.state_chip.setVisible(True)
+            self.note.setText(detect.engine_message(verdict, g.title))
+            self.primary.setText("Can't run on the PSP")
+            self.primary.setEnabled(False)
+        elif not g.downloadable:
             self.state_chip.set(g.availability, "neutral")
             self.state_chip.setVisible(True)
-            self.note.setText(("This game only plays in a web browser" if g.browser_only else
-                               "This game has no Windows download") + ", so RPG Pocket can't prepare it for the PSP.")
+            self.note.setText("This game has no Windows download, so RPG Pocket can't prepare it for the PSP.")
             self.primary.setVisible(False)
         elif not g.is_free and not g.owned:
             self.primary.setText("Buy on itch.io")
@@ -562,6 +587,12 @@ class GameDetails(QWidget):
                 self.state_chip.setVisible(True)
             self.primary.setText("Download && add")
             self.primary.setIcon(icons.icon("download", 18, theme.tokens().accent_text))
+        if g.browser_only and not verdict and rec is None:
+            self.state_chip.set("Browser version", "info")
+            self.state_chip.setVisible(True)
+            browser = ("itch.io only has the browser version of this game. EasyRPG web builds carry the whole game, "
+                       "so RPG Pocket can download it all the same.")
+            self.note.setText(browser + ("\n\n" + self.note.text() if self.note.text() else ""))
         self.note.setVisible(bool(self.note.text()))
 
     # --- actions ------------------------------------------------------------
@@ -639,7 +670,12 @@ class GameDetails(QWidget):
         self._set_busy(False)
         if "sign in again" in message:
             self.ctx.itch_signed_out()
-        show_error(self, message, details, title="The game couldn't be added")
+        self.model.refresh_verdicts()   # an engine verdict may have been remembered (greys the card)
+        if self.game is not None and self.model.verdict(self.game):
+            self.banner.show_result("warn", "This game can't go on the PSP", message)
+            self.banner.setVisible(True)
+        else:
+            show_error(self, message, details, title="The game couldn't be added")
         self._refresh_actions()
 
     def _done(self, rec: GameRecord) -> None:
@@ -663,14 +699,75 @@ class SourceState:
 
 
 class SegmentButton(QPushButton):
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, name: str = "Segment") -> None:
         super().__init__(text)
-        self.setObjectName("Segment")
+        self.setObjectName(name)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
 
+class FlowLayout(QLayout):
+    """Left-to-right layout that wraps onto new lines (Qt ships none); used for the tag chips."""
+
+    def __init__(self, parent: QWidget | None = None, h_spacing: int = 6, v_spacing: int = 6) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self.h_spacing, self.v_spacing = h_spacing, v_spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, i: int):  # noqa: N802
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i: int):  # noqa: N802
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, w: int) -> int:  # noqa: N802
+        return self._layout(QRect(0, 0, w, 0), dry=True)
+
+    def setGeometry(self, r: QRect) -> None:  # noqa: N802
+        super().setGeometry(r)
+        self._layout(r)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        s = QSize()
+        for it in self._items:
+            s = s.expandedTo(it.minimumSize())
+        return s
+
+    def _layout(self, r: QRect, dry: bool = False) -> int:
+        x, y, line_h = r.x(), r.y(), 0
+        for it in self._items:
+            w = it.sizeHint().width()
+            if x + w > r.right() + 1 and line_h > 0:
+                x, y, line_h = r.x(), y + line_h + self.v_spacing, 0
+            if not dry:
+                it.setGeometry(QRect(x, y, w, it.sizeHint().height()))
+            x += w + self.h_spacing
+            line_h = max(line_h, it.sizeHint().height())
+        return y + line_h - r.y()
+
+
 class DiscoverPage(QWidget):
+    PREFETCH_UP_TO = 200       # keep fetching pages in the background while the list is shorter than this
+    PREFETCH_DELAY_MS = 350    # pause between background page fetches (be gentle with itch.io)
+    SCROLL_MARGIN = GameCardDelegate.GRID.height() * 2   # px from the bottom that count as "near the end"
+    FILTERS_SETTING = "discover_filters"
+
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
@@ -680,10 +777,12 @@ class DiscoverPage(QWidget):
         self.proxy = GamesFilter()
         self.proxy.setSourceModel(self.model)
         self.states: dict[tuple, SourceState] = {}
-        self.jobs: dict[tuple, Job] = {}   # one list fetch per (source, all platforms) at a time
+        self.jobs: dict[tuple, Job] = {}   # one list fetch per (source, filters) at a time
         self.current_key = itch.SOURCES[0].key
         self.verified_user = False
         self.started = False
+        self.prefetch_limit = self.PREFETCH_UP_TO
+        self._filters_cache: Optional[itch.FeedFilters] = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 20)
@@ -713,19 +812,55 @@ class DiscoverPage(QWidget):
         bar.addWidget(self.owned_btn)
         self.segments[OWNED_KEY] = self.owned_btn
         bar.addStretch(1)
-        self.all_platforms = QCheckBox("Show all platforms")
-        self.all_platforms.setToolTip("Also list games without a Windows download. Those can't go on a PSP, "
-                                      "but you can still open them on itch.io.")
-        self.all_platforms.toggled.connect(lambda _on: self.select_source(self.current_key))
-        bar.addWidget(self.all_platforms)
+        self.windows_only = QCheckBox("Windows downloads only")
+        self.windows_only.setToolTip("Hide games that itch.io only has as a browser version or for other systems. "
+                                     "Browser versions made with EasyRPG can be downloaded too, so they show by default.")
+        self.windows_only.toggled.connect(self._filters_changed)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search these games")
+        self.search.setPlaceholderText("Search this list")
         self.search.setClearButtonEnabled(True)
         self.search.addAction(icons.icon("search", 16, theme.tokens().text_muted), QLineEdit.ActionPosition.LeadingPosition)
-        self.search.setFixedWidth(220)
+        self.search.setMinimumWidth(160)
+        self.search.setMaximumWidth(240)
         self.search.textChanged.connect(self._search)
         bar.addWidget(self.search)
         lay.addLayout(bar)
+
+        # --- filters (itch feed segments) -------------------------------------
+        self.filters_box = QWidget()
+        fl = QVBoxLayout(self.filters_box)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.sort_box = self._combo(itch.SORTS, "Order of the list")
+        self.price_box = self._combo(itch.PRICES, "Price")
+        self.genre_box = self._combo(itch.GENRES, "Genre, as the developer set it on itch.io")
+        for w in (self.sort_box, self.price_box, self.genre_box):
+            row.addWidget(w)
+        row.addSpacing(6)
+        row.addWidget(self.windows_only)
+        self.clear_btn = button("Clear filters", "cross", kind="Flat")
+        self.clear_btn.clicked.connect(self.clear_filters)
+        row.addWidget(self.clear_btn)
+        row.addStretch(1)
+        fl.addLayout(row)
+        tags_row = QWidget()
+        self.tags_flow = FlowLayout(tags_row)
+        self.tag_chips: dict[str, SegmentButton] = {}
+        for slug in itch.POPULAR_TAGS:
+            self._add_tag_chip(slug)
+        self.other_tag = QLineEdit()
+        self.other_tag.setPlaceholderText("Other tag…")
+        self.other_tag.setToolTip("Any itch.io tag, e.g. “yume nikki” or “retro”. Press Enter to add it.")
+        self.other_tag.setFixedWidth(130)
+        self.other_tag.returnPressed.connect(self._add_other_tag)
+        self.tags_flow.addWidget(self.other_tag)
+        fl.addWidget(tags_row)
+        lay.addWidget(self.filters_box)
+        self.filters_hint = muted_label("Filters and ordering apply to the itch.io lists; your own games are all shown here.")
+        self.filters_hint.setVisible(False)
+        lay.addWidget(self.filters_hint)
 
         split = QSplitter()
         split.setChildrenCollapsible(False)
@@ -750,12 +885,18 @@ class DiscoverPage(QWidget):
         self.view.setSelectionMode(QListView.SelectionMode.SingleSelection)
         self.view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.view.selectionModel().currentChanged.connect(self._current_changed)
+        sb = self.view.verticalScrollBar()
+        sb.valueChanged.connect(self._scrolled)
+        sb.rangeChanged.connect(lambda *_: self._scrolled())
         self.stack.addWidget(self.view)
         self.loading = QWidget()
         lo = QVBoxLayout(self.loading)
         lo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lo.setSpacing(12)
-        lo.addWidget(muted_label("Getting the list from itch.io…"), 0, Qt.AlignmentFlag.AlignHCenter)
+        loading_text = muted_label("Getting the list from itch.io…")
+        loading_text.setWordWrap(False)   # a wrapped label in a centred layout is sized by sizeHint and gets clipped
+        loading_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lo.addWidget(loading_text, 0, Qt.AlignmentFlag.AlignHCenter)
         pb = QProgressBar()
         pb.setRange(0, 0)
         pb.setFixedSize(220, 10)
@@ -774,13 +915,34 @@ class DiscoverPage(QWidget):
         self.stack.addWidget(self.sign_in_prompt)
         self.nothing = EmptyState("search", "Nothing here", "itch.io has no games in this list right now.")
         self.stack.addWidget(self.nothing)
+        self.no_match = EmptyState("search", "No games match these filters",
+                                   "Try fewer tags, another genre or price, or a different list.", "Clear filters")
+        self.no_match.button.setIcon(icons.icon("cross", 18, theme.tokens().accent_text))
+        self.no_match.button.clicked.connect(self.clear_filters)
+        self.stack.addWidget(self.no_match)
         ll.addWidget(self.stack, 1)
         foot = QHBoxLayout()
+        foot.setSpacing(10)
         self.status = muted_label("")
         foot.addWidget(self.status, 1)
-        self.more_btn = button("Load more", "download")
-        self.more_btn.clicked.connect(self.load_more)
-        foot.addWidget(self.more_btn)
+        self.retry_btn = button("Try again", "sync", kind="Flat")
+        self.retry_btn.clicked.connect(self.retry)
+        self.retry_btn.setVisible(False)
+        foot.addWidget(self.retry_btn)
+        self.more_indicator = QWidget()
+        mi = QHBoxLayout(self.more_indicator)
+        mi.setContentsMargins(0, 0, 0, 0)
+        mi.setSpacing(8)
+        more_text = muted_label("Loading more…")
+        more_text.setWordWrap(False)
+        mi.addWidget(more_text)
+        self.more_bar = QProgressBar()
+        self.more_bar.setRange(0, 0)
+        self.more_bar.setFixedSize(90, 6)
+        self.more_bar.setTextVisible(False)
+        mi.addWidget(self.more_bar)
+        self.more_indicator.setVisible(False)
+        foot.addWidget(self.more_indicator)
         ll.addLayout(foot)
         split.addWidget(left)
         self.details = GameDetails(ctx, self.model)
@@ -798,24 +960,117 @@ class DiscoverPage(QWidget):
         self.proxy.modelReset.connect(self._update_footer)
         for k, b in self.segments.items():
             b.setChecked(k == self.current_key)
+        self._restore_filters()
         self.stack.setCurrentWidget(self.loading)
+
+    # --- filters ---------------------------------------------------------------
+    @staticmethod
+    def _combo(options: tuple, tip: str) -> QComboBox:
+        c = QComboBox()
+        for value, label in options:
+            c.addItem(label, value)
+        c.setToolTip(tip)
+        c.setCursor(Qt.CursorShape.PointingHandCursor)
+        return c
+
+    def _add_tag_chip(self, slug: str, checked: bool = False) -> SegmentButton:
+        chip = self.tag_chips.get(slug)
+        if chip is None:
+            chip = SegmentButton(slug.replace("-", " "), name="TagChip")
+            chip.setToolTip(f"itch.io tag “{slug}”")
+            chip.toggled.connect(self._filters_changed)
+            self.tag_chips[slug] = chip
+            # keep the "Other tag…" field last
+            pos = self.tags_flow.count() - 1 if hasattr(self, "other_tag") else self.tags_flow.count()
+            self.tags_flow.addWidget(chip)
+            if pos < self.tags_flow.count() - 1:
+                item = self.tags_flow.takeAt(self.tags_flow.count() - 1)
+                self.tags_flow._items.insert(pos, item)
+                self.tags_flow.invalidate()
+        if checked and not chip.isChecked():
+            chip.setChecked(True)   # emits toggled → _filters_changed
+        return chip
+
+    def _add_other_tag(self) -> None:
+        slug = itch.slugify_tag(self.other_tag.text())
+        self.other_tag.clear()
+        if slug:
+            self._add_tag_chip(slug, checked=True)
+
+    def _filters(self) -> itch.FeedFilters:
+        if self._filters_cache is None:
+            self._filters_cache = itch.FeedFilters(
+                windows_only=self.windows_only.isChecked(),
+                price=self.price_box.currentData() or "", genre=self.genre_box.currentData() or "",
+                tags=tuple(s for s, c in self.tag_chips.items() if c.isChecked()), sort=self.sort_box.currentData() or "")
+        return self._filters_cache
+
+    def _restore_filters(self) -> None:
+        for c in (self.sort_box, self.price_box, self.genre_box):
+            c.currentIndexChanged.connect(self._filters_changed)
+        f = itch.FeedFilters.from_dict((self.ctx.settings.extra or {}).get(self.FILTERS_SETTING))
+        for w in (self.sort_box, self.price_box, self.genre_box, self.windows_only):
+            w.blockSignals(True)
+        self.sort_box.setCurrentIndex(max(0, self.sort_box.findData(f.sort)))
+        self.price_box.setCurrentIndex(max(0, self.price_box.findData(f.price)))
+        self.genre_box.setCurrentIndex(max(0, self.genre_box.findData(f.genre)))
+        self.windows_only.setChecked(f.windows_only)
+        for w in (self.sort_box, self.price_box, self.genre_box, self.windows_only):
+            w.blockSignals(False)
+        for slug in f.tags:
+            chip = self._add_tag_chip(slug)
+            chip.blockSignals(True)
+            chip.setChecked(True)
+            chip.blockSignals(False)
+        self._filters_cache = None
+        self.clear_btn.setVisible(self._filters().active)
+
+    def _filters_changed(self, *_: object) -> None:
+        self._filters_cache = None
+        f = self._filters()
+        self.clear_btn.setVisible(f.active)
+        try:
+            self.ctx.settings.extra[self.FILTERS_SETTING] = f.to_dict()
+            self.ctx.settings.save()
+        except (OSError, TypeError, AttributeError):
+            pass
+        if self.started:
+            self.select_source(self.current_key)
+
+    def clear_filters(self) -> None:
+        widgets = [self.sort_box, self.price_box, self.genre_box, *self.tag_chips.values()]
+        for w in widgets:
+            w.blockSignals(True)
+        for c in (self.sort_box, self.price_box, self.genre_box):
+            c.setCurrentIndex(0)
+        for chip in self.tag_chips.values():
+            chip.setChecked(False)
+        for w in widgets:
+            w.blockSignals(False)
+        self._filters_changed()
 
     # --- sources --------------------------------------------------------------
     def _key(self) -> tuple:
-        return (self.current_key, self.all_platforms.isChecked() and self.current_key != OWNED_KEY)
+        return (self.current_key, None if self.current_key == OWNED_KEY else self._filters())
 
     def _state(self) -> SourceState:
         return self.states.setdefault(self._key(), SourceState())
+
+    def _source(self) -> Optional[itch.FeedSource]:
+        return next((s for s in itch.SOURCES if s.key == self.current_key), None)
 
     def select_source(self, key: str) -> None:
         self.current_key = key
         for k, b in self.segments.items():
             b.setChecked(k == key)
-        self.all_platforms.setVisible(key != OWNED_KEY)
+        owned = key == OWNED_KEY
+        self.windows_only.setVisible(not owned)
+        self.filters_box.setVisible(not owned)
+        self.filters_hint.setVisible(owned)
         self.view.clearSelection()
         self.details.show_game(None)
         st = self._state()
-        if key == OWNED_KEY and not self.ctx.itch_signed_in:
+        if owned and not self.ctx.itch_signed_in:
             self.model.set_games([])
             self.stack.setCurrentWidget(self.sign_in_prompt)
             self._update_footer()
@@ -829,10 +1084,14 @@ class DiscoverPage(QWidget):
         else:
             self._show_list()
         self._update_footer()
+        self._maybe_load_more()
 
     def _show_list(self) -> None:
         st = self._state()
         if not st.games:
+            if self.current_key != OWNED_KEY and self._filters().active:
+                self.stack.setCurrentWidget(self.no_match)
+                return
             set_empty_text(self.nothing,
                 "You don't own any games on itch.io yet. Free games you “claim” on itch.io show up here too."
                 if self.current_key == OWNED_KEY else "itch.io has no games in this list right now.")
@@ -856,8 +1115,6 @@ class DiscoverPage(QWidget):
             return
         if not st.games:
             self.stack.setCurrentWidget(self.loading)
-        self.more_btn.setEnabled(False)
-        self.more_btn.setText("Loading…")
         if self.current_key == OWNED_KEY:
             client = self.ctx.itch_client()
             if client is None:
@@ -865,14 +1122,14 @@ class DiscoverPage(QWidget):
                 return
             job = Job(client.owned_games, with_progress=False)
         else:
-            src = next(s for s in itch.SOURCES if s.key == self.current_key)
-            job = Job(itch.fetch_feed, src, st.page + 1, key[1], http=self.http, with_progress=False)
+            job = Job(itch.fetch_feed, self._source(), st.page + 1, http=self.http, filters=key[1], with_progress=False)
         job.key = key
         self.jobs[key] = job
         # bound-method slots: Qt drops them when this page is destroyed, so a late answer can't hit dead widgets
         job.finished_ok.connect(self._page_loaded)
         job.failed.connect(self._page_failed)
         job.start()
+        self._update_footer()
 
     def _finished_key(self) -> tuple:
         job = self.sender()
@@ -898,6 +1155,8 @@ class DiscoverPage(QWidget):
                 self.model.append_games(fresh)
             self._show_list()
         self._update_footer()
+        if key == self._key():
+            self._maybe_load_more()
 
     def _page_failed(self, message: str, details: str) -> None:
         key = self._finished_key()
@@ -905,13 +1164,38 @@ class DiscoverPage(QWidget):
         st.error = message
         if "sign in again" in message:
             self.ctx.itch_signed_out()
-        if key == self._key():
-            if st.games:
-                show_error(self, message, details, title="Couldn't load more")
-            else:
-                set_empty_text(self.error, message)
-                self.stack.setCurrentWidget(self.error)
-        self._update_footer()
+        if key == self._key() and not st.games:
+            set_empty_text(self.error, message)
+            self.stack.setCurrentWidget(self.error)
+        self._update_footer()   # with games already shown the footer says what happened + "Try again"
+
+    # --- infinite scroll + background prefetch ---------------------------------
+    def _scrolled(self, *_: object) -> None:
+        sb = self.view.verticalScrollBar()
+        if sb.maximum() > 0 and sb.maximum() - sb.value() <= self.SCROLL_MARGIN:
+            self._maybe_load_more(from_scroll=True)
+
+    def _maybe_load_more(self, from_scroll: bool = False) -> None:
+        """Fetch the next page when the user is near the bottom, when the list doesn't fill the view,
+        or (background prefetch, with a small pause) while the list is still short."""
+        if self.current_key == OWNED_KEY or not self.started:
+            return
+        key = self._key()
+        st = self.states.get(key)
+        if st is None or not st.loaded or st.exhausted or st.error or key in self.jobs:
+            return
+        if from_scroll:
+            self.load_more()
+            return
+        fills = self.view.verticalScrollBar().maximum() > 0
+        if not fills or len(st.games) < self.prefetch_limit:
+            QTimer.singleShot(self.PREFETCH_DELAY_MS, lambda: self._prefetch(key))
+
+    def _prefetch(self, key: tuple) -> None:
+        if key == self._key() and key not in self.jobs:
+            st = self.states.get(key)
+            if st is not None and not st.exhausted and not st.error:
+                self.load_more()
 
     def _update_footer(self, *_: object) -> None:
         st = self._state()
@@ -920,13 +1204,16 @@ class DiscoverPage(QWidget):
         loading = self._key() in self.jobs
         if n == 0:
             self.status.setText("")
+        elif st.error:
+            self.status.setText(f"Couldn't load more: {st.error}")
         elif shown != n:
             self.status.setText(f"{shown} of {n} games match")
+        elif st.exhausted:
+            self.status.setText(f"All {n} game" + ("s" if n != 1 else ""))
         else:
-            self.status.setText(f"{n} game" + ("s" if n != 1 else "") + ("" if st.exhausted else " so far"))
-        self.more_btn.setVisible(n > 0 and not st.exhausted)
-        self.more_btn.setEnabled(not loading)
-        self.more_btn.setText("Loading…" if loading else "Load more")
+            self.status.setText(f"{n} games so far…")
+        self.retry_btn.setVisible(n > 0 and bool(st.error) and not loading)
+        self.more_indicator.setVisible(n > 0 and loading)
         if self.stack.currentWidget() in (self.view, self.nothing) and n:
             self._show_list()
 
@@ -934,13 +1221,14 @@ class DiscoverPage(QWidget):
     def _search(self, text: str) -> None:
         self.proxy.set_text(text)
         self._update_footer()
+        self._scrolled()
 
     def _current_changed(self, current: QModelIndex, _prev: QModelIndex) -> None:
         self.details.show_game(current.data(ROLE_GAME) if current.isValid() else None)
 
     # --- sign-in state ----------------------------------------------------------
     def _itch_changed(self) -> None:
-        self.states.pop((OWNED_KEY, False), None)
+        self.states.pop((OWNED_KEY, None), None)
         if self.current_key == OWNED_KEY:
             self.select_source(OWNED_KEY)
         if self.ctx.itch_signed_in and self.ctx.itch_user is None:

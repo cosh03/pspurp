@@ -156,13 +156,25 @@ def _feed_http():
     fix = Path(__file__).parent / "fixtures"
     win = (fix / "itch_easyrpg_windows.xml").read_bytes()
     allp = (fix / "itch_rm2003_all.xml").read_bytes()
-    return FakeHttp({
-        ("GET", itch.SOURCES[0].url()): (200, win),
-        ("GET", itch.SOURCES[1].url(1, True)): (200, allp),
+    return FakeHttp({   # default = all platforms; "Windows downloads only" adds the platform segment
+        ("GET", itch.SOURCES[0].url(1, True)): paged({1: win}),
+        ("GET", itch.SOURCES[1].url(1, False)): paged({1: allp}),
     })
 
 
+EMPTY_FEED = b"<rss><channel><title>empty</title></channel></rss>"
+
+
+def paged(pages: dict):
+    """FakeHttp route serving ``?page=N`` from ``pages`` (an empty feed for pages not listed)."""
+    def route(url, _params, _data):
+        n = int(url.split("page=")[1]) if "page=" in url else 1
+        return (200, pages.get(n, EMPTY_FEED))
+    return route
+
+
 def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
+    from rpg_pocket.core import itch
     from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
     monkeypatch.delenv("RPGP_ITCH_CLIENT_ID", raising=False)
     ctx.itch_http = _feed_http()
@@ -171,7 +183,8 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     page.show()
     qtbot.waitUntil(lambda: page.model.rowCount() == 36, timeout=10000)
     assert page.stack.currentWidget() is page.view
-    assert "36 games" in page.status.text() and page.more_btn.isVisible()   # a full page: more may follow
+    # a full page: the next one is fetched in the background and turns out empty → the list is complete
+    qtbot.waitUntil(lambda: page.status.text() == "All 36 games", timeout=10000)
     # select the first game: details show, not signed in → the primary button asks to sign in
     idx = page.proxy.index(0, 0)
     page.view.setCurrentIndex(idx)
@@ -185,22 +198,78 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     page.search.setText("zzzz-nothing")
     assert page.stack.currentWidget() is page.nothing
     page.search.setText("")
-    # "All platforms" on the RPG Maker 2003 list greys browser-only games
-    page.all_platforms.setChecked(True)
+    # the RPG Maker 2003 list (Windows only here): browser-only games download too (EasyRPG web builds);
+    # games with no Windows download and no browser version are greyed out
+    page.windows_only.setChecked(True)
     page.select_source("rm2003")
     qtbot.waitUntil(lambda: page.model.rowCount() == 36, timeout=10000)
     browser_only = [x for x in page.model.games if x.browser_only]
     assert browser_only
     page.view.setCurrentIndex(page.proxy.index(page.model.games.index(browser_only[0]), 0))
-    assert not page.details.primary.isVisible() and page.details.state_chip.text() == "Plays in browser only"
+    assert page.details.primary.isVisible() and page.details.state_chip.text() == "Browser version"
+    assert "browser version" in page.details.note.text()
+    none = next(x for x in page.model.games if not x.downloadable)
+    page.view.setCurrentIndex(page.proxy.index(page.model.games.index(none), 0))
+    assert not page.details.primary.isVisible() and page.details.state_chip.text() == "No Windows download"
+    # a remembered engine verdict greys the card and disables the download with the reason
+    itch.remember_verdict(browser_only[0], "Unreal Engine")
+    page.model.refresh_verdicts()
+    page.view.setCurrentIndex(page.proxy.index(page.model.games.index(browser_only[0]), 0))
+    assert page.details.state_chip.text() == "Unreal Engine – won't run on PSP" and not page.details.primary.isEnabled()
+    assert "modern PCs" in page.details.note.text()
     # a list that fails to load shows the friendly error state
-    page.all_platforms.setChecked(False)
+    page.windows_only.setChecked(False)
     page.select_source("rm2000")
     qtbot.waitUntil(lambda: page.stack.currentWidget() is page.error, timeout=10000)
     # "Your itch games" without a sign-in → prompt; sign-in not set up → explains, stays signed out
     page.select_source("owned")
     assert page.stack.currentWidget() is page.sign_in_prompt
     assert not ctx.itch_signed_in
+
+
+def test_discover_infinite_scroll_and_filters(ctx, qtbot):
+    from test_itch import FakeHttp
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage
+    fix = Path(__file__).parent / "fixtures"
+    easy = itch.SOURCES[0]
+    free_adv = itch.FeedFilters(price="free", genre="adventure", tags=("horror",))
+    http = FakeHttp({
+        ("GET", easy.url(1, True)): paged({1: (fix / "itch_easyrpg_windows.xml").read_bytes(),
+                                     2: (fix / "itch_rm2003_all.xml").read_bytes()}),   # page 2: 36 items, 3 known
+        ("GET", easy.url(1, filters=free_adv)): (200, EMPTY_FEED),
+    })
+    ctx.itch_http = http
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.prefetch_limit = 0   # only scrolling (or an unfilled view) loads more
+    page.resize(1000, 650)
+    page.show()
+    qtbot.waitUntil(lambda: page.model.rowCount() == 36, timeout=10000)
+    sb = page.view.verticalScrollBar()
+    qtbot.waitUntil(lambda: sb.maximum() > 0, timeout=5000)   # 36 cards don't fit → no automatic fetch
+    qtbot.wait(500)
+    calls = lambda n: [c for c in http.calls if c[1] == easy.url(n, True)]  # noqa: E731
+    assert page.model.rowCount() == 36 and not calls(2) and page.status.text() == "36 games so far…"
+    assert not page.more_indicator.isVisible()
+    sb.setValue(sb.maximum())   # scroll to the bottom → page 2
+    qtbot.waitUntil(lambda: page.model.rowCount() == 69, timeout=10000)
+    sb.setValue(sb.maximum())
+    sb.setValue(sb.maximum() - 10)   # scrolling about while a fetch is in flight doesn't start another
+    qtbot.waitUntil(lambda: page.status.text() == "All 69 games", timeout=10000)
+    assert len(calls(2)) == 1 and len(calls(3)) == 1 and not page.more_indicator.isVisible()
+    # filters build a new feed URL, reset paging and show the empty state when nothing matches
+    page.price_box.setCurrentIndex(page.price_box.findData("free"))
+    page.genre_box.setCurrentIndex(page.genre_box.findData("adventure"))
+    page.other_tag.setText("Horror!")
+    page.other_tag.returnPressed.emit()
+    assert page.tag_chips["horror"].isChecked() and page.clear_btn.isVisible()
+    qtbot.waitUntil(lambda: page.stack.currentWidget() is page.no_match, timeout=10000)
+    assert http.calls[-1][1] == easy.url(1, filters=free_adv)
+    assert ctx.settings.extra["discover_filters"]["tags"] == ["horror"]
+    page.no_match.button.click()
+    assert not page.clear_btn.isVisible() and page.model.rowCount() == 69   # the unfiltered list is kept
+    assert page.stack.currentWidget() is page.view
 
 
 def test_discover_marks_library_games_and_owned_list(ctx, qtbot, tmp_path):
@@ -224,7 +293,7 @@ def test_discover_marks_library_games_and_owned_list(ctx, qtbot, tmp_path):
     assert "Signed in as Lead" in page.account.who.text()
     page.select_source("owned")
     qtbot.waitUntil(lambda: page.model.rowCount() == 2, timeout=10000)
-    assert not page.more_btn.isVisible() and "2 games" in page.status.text()
+    assert page.status.text() == "All 2 games" and not page.filters_box.isVisible() and page.filters_hint.isVisible()
     paid = page.model.games[0]
     assert page.model.library_record(paid) is not None and page.model.library_record(page.model.games[1]) is None
     page.view.setCurrentIndex(page.proxy.index(0, 0))

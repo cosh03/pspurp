@@ -22,6 +22,7 @@ import secrets
 import shutil
 import socket
 import stat
+import struct
 import sys
 import threading
 import time
@@ -34,8 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
-from . import paths
-from .errors import RPGPocketError
+from . import detect, paths
+from .errors import RPGPocketError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, rmtree_force
 from .version import APP_VERSION
@@ -233,7 +234,13 @@ class ItchGame:
 
     @property
     def browser_only(self) -> bool:
+        """Only an HTML5 build on itch. EasyRPG web builds wrap the full game, so these are downloadable too."""
         return not self.has_windows and "html" in self.platforms
+
+    @property
+    def downloadable(self) -> bool:
+        """Could RPG Pocket fetch a usable build? (Windows download, or a browser build to try.)"""
+        return self.has_windows or self.browser_only
 
     @property
     def price_label(self) -> str:
@@ -243,10 +250,10 @@ class ItchGame:
 
     @property
     def availability(self) -> str:
-        """Short note shown greyed on cards without a Windows download."""
-        if self.has_windows:
+        """Short note shown greyed on cards that can't be downloaded at all."""
+        if self.downloadable:
             return ""
-        return "Plays in browser only" if "html" in self.platforms else "No Windows download"
+        return "No Windows download"
 
 
 _TAG_RE = re.compile(r"\s*\[([^\]]+)\]")
@@ -297,15 +304,80 @@ def parse_feed(data: bytes) -> list[ItchGame]:
     return out
 
 
+# Feed URL filter segments. All verified live (2026-11-28) against itch.io/games/<segments>.xml:
+# itch 301-redirects to its canonical order  <sort>/<price>/<genre>/<everything else alphabetically>.
+# Segments it doesn't know (e.g. genre-horror) are silently dropped, so only known values are offered.
+SORTS = (("", "Popular"), ("newest", "Newest"), ("top-rated", "Top rated"), ("top-sellers", "Top sellers"))
+PRICES = (("", "Any price"), ("free", "Free"), ("on-sale", "On sale"), ("store", "Paid"))   # itch: paid → store
+GENRES = (("", "Any genre"), ("action", "Action"), ("adventure", "Adventure"), ("platformer", "Platformer"),
+          ("puzzle", "Puzzle"), ("rpg", "Role playing"), ("shooter", "Shooter"), ("simulation", "Simulation"),
+          ("sports", "Sports"), ("strategy", "Strategy"), ("visual-novel", "Visual novel"), ("other", "Other"))
+POPULAR_TAGS = ("horror", "psychological-horror", "pixel-art", "short", "cute", "fantasy", "story-rich",
+                "exploration", "surreal", "dark", "comedy", "atmospheric")
+
+
+def slugify_tag(text: str) -> str:
+    """"Pixel Art!" → "pixel-art" (itch tag slugs: lower-case ASCII words joined by dashes)."""
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return s[4:] if s.startswith("tag-") else s
+
+
+@dataclass(frozen=True)
+class FeedFilters:
+    """Optional feed path segments; hashable so the UI can key its per-list state on it."""
+    windows_only: bool = False   # default: everything, so EasyRPG browser builds (downloadable too) show up
+    price: str = ""          # one of PRICES
+    genre: str = ""          # one of GENRES
+    tags: tuple = ()         # tag slugs, without "tag-"
+    sort: str = ""           # one of SORTS
+
+    @property
+    def active(self) -> bool:
+        """True when anything beyond the default (Windows, popular) is set."""
+        return bool(self.price or self.genre or self.tags or self.sort)
+
+    def cleared(self) -> "FeedFilters":
+        return FeedFilters(windows_only=self.windows_only)
+
+    def to_dict(self) -> dict:
+        return {"windows_only": self.windows_only, "price": self.price, "genre": self.genre,
+                "tags": list(self.tags), "sort": self.sort}
+
+    @classmethod
+    def from_dict(cls, d: object) -> "FeedFilters":
+        if not isinstance(d, dict):
+            return cls()
+        known_p = {k for k, _ in PRICES}
+        known_g = {k for k, _ in GENRES}
+        known_s = {k for k, _ in SORTS}
+        price, genre, sort = str(d.get("price") or ""), str(d.get("genre") or ""), str(d.get("sort") or "")
+        tags = tuple(dict.fromkeys(t for t in (slugify_tag(str(x)) for x in (d.get("tags") or [])) if t))
+        return cls(windows_only=bool(d.get("windows_only", False)), price=price if price in known_p else "",
+                   genre=genre if genre in known_g else "", tags=tags, sort=sort if sort in known_s else "")
+
+
+def feed_url(base_path: str, page: int = 1, filters: Optional[FeedFilters] = None) -> str:
+    """``https://itch.io/games/<segments>.xml[?page=N]`` in itch's canonical segment order."""
+    f = filters or FeedFilters()
+    rest = {base_path}
+    if f.windows_only:
+        rest.add("platform-windows")
+    rest.update(f"tag-{t}" for t in f.tags if t)
+    segs = [s for s in (f.sort, f.price, f"genre-{f.genre}" if f.genre else "") if s] + sorted(rest)
+    url = "https://itch.io/games/" + "/".join(segs) + ".xml"
+    return url if page <= 1 else f"{url}?page={page}"
+
+
 @dataclass(frozen=True)
 class FeedSource:
     key: str
     label: str
     path: str   # itch.io/games/<path>
 
-    def url(self, page: int = 1, all_platforms: bool = False) -> str:
-        base = f"https://itch.io/games/{self.path}" + ("" if all_platforms else "/platform-windows") + ".xml"
-        return base if page <= 1 else f"{base}?page={page}"
+    def url(self, page: int = 1, all_platforms: bool = False, filters: Optional[FeedFilters] = None) -> str:
+        if filters is None:
+            filters = FeedFilters(windows_only=not all_platforms)
+        return feed_url(self.path, page, filters)
 
 
 SOURCES = (
@@ -316,13 +388,14 @@ SOURCES = (
 
 
 def fetch_feed(source: FeedSource, page: int = 1, all_platforms: bool = False,
-               http: Optional[Http] = None) -> list[ItchGame]:
-    """One page (36 games) of a source. An empty list means there is no more."""
+               http: Optional[Http] = None, filters: Optional[FeedFilters] = None) -> list[ItchGame]:
+    """One page (36 games) of a source. Fewer than ``PAGE_SIZE`` items means there is no more.
+    ``filters`` (when given) wins over ``all_platforms``. Tag feeds redirect; ``Http`` follows them."""
     http = http or default_http()
-    r = http.get(source.url(page, all_platforms), headers={"Accept": "application/rss+xml, text/xml, */*"})
+    url = source.url(page, all_platforms, filters)
+    r = http.get(url, headers={"Accept": "application/rss+xml, text/xml, */*"})
     if r.status != 200:
-        raise ItchError("itch.io couldn't show that list right now. Try again in a moment.",
-                        f"HTTP {r.status} for {source.url(page, all_platforms)}")
+        raise ItchError("itch.io couldn't show that list right now. Try again in a moment.", f"HTTP {r.status} for {url}")
     return parse_feed(r.body)
 
 
@@ -619,6 +692,10 @@ class Upload:
         return Path(self.filename).suffix.lower()
 
     @property
+    def is_html(self) -> bool:
+        return self.type == "html"
+
+    @property
     def suitable(self) -> bool:
         """A downloadable archive (or installer) that could hold a Windows RPG Maker game."""
         if self.type and self.type != "default" and self.type in UPLOAD_TYPE_SKIP:
@@ -627,6 +704,8 @@ class Upload:
             return False
         if self.ext not in ARCHIVE_PREFERENCE:
             return False
+        if self.is_html:
+            return False   # offered separately, as a fallback (see pick_uploads)
         return (not self.platforms) or "windows" in self.platforms
 
     @property
@@ -660,8 +739,14 @@ def parse_upload(d: dict) -> Upload:
 
 
 def pick_uploads(uploads: list[Upload]) -> list[Upload]:
-    """Suitable uploads, best first (zip, 7z, rar, lzh, exe; full version before demo; bigger first)."""
-    return sorted((u for u in uploads if u.suitable), key=lambda u: u.rank)
+    """Suitable uploads, best first (zip, 7z, rar, lzh, exe; full version before demo; bigger first).
+    With no Windows download at all, the HTML5 build (a zip) is offered instead: EasyRPG web builds wrap
+    the complete game. Whether it really is one is checked before downloading (``precheck_upload``)."""
+    picked = sorted((u for u in uploads if u.suitable), key=lambda u: u.rank)
+    if not picked:
+        picked = sorted((u for u in uploads if u.is_html and u.ext == ".zip" and u.storage != "external"),
+                        key=lambda u: u.rank)
+    return picked
 
 
 def game_from_api(d: dict, download_key_id: Optional[int] = None) -> ItchGame:
@@ -781,6 +866,106 @@ class ItchClient:
         return str(url)
 
 
+# ------------------------------------------------------------------ peek into a zip before downloading
+ZIP_TAIL = 1024 * 1024          # the central directory of even a big game zip fits in the last MB
+ZIP_CD_MAX = 8 * 1024 * 1024    # give up on absurdly large directories
+
+
+def parse_zip_directory(tail: bytes, total: int) -> tuple[Optional[list[str]], Optional[tuple[int, int]]]:
+    """From the last bytes of a zip (``tail``, the file being ``total`` bytes long) list the member names.
+    Returns ``(names, None)`` when the central directory is inside ``tail``; ``(None, (offset, size))``
+    when it isn't, so the caller can fetch that range; ``(None, None)`` when it isn't a zip we understand."""
+    i = tail.rfind(b"PK\x05\x06")
+    if i < 0 or len(tail) < i + 22:
+        return None, None
+    entries, cd_size, cd_off = struct.unpack_from("<HII", tail, i + 10)
+    if entries == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:   # ZIP64
+        j = tail.rfind(b"PK\x06\x06", 0, i)
+        if j < 0 or len(tail) < j + 56:
+            return None, None
+        entries, cd_size, cd_off = struct.unpack_from("<QQQ", tail, j + 32)[0], *struct.unpack_from("<QQ", tail, j + 40)
+    start = len(tail) - (total - cd_off)
+    if start < 0 or start + cd_size > len(tail):
+        return (None, (cd_off, cd_size)) if cd_size <= ZIP_CD_MAX else (None, None)
+    return _zip_names(tail[start:start + cd_size], entries), None
+
+
+def _zip_names(cd: bytes, entries: int) -> list[str]:
+    names: list[str] = []
+    pos = 0
+    while pos + 46 <= len(cd) and cd[pos:pos + 4] == b"PK\x01\x02" and len(names) < max(entries, 1):
+        n, x, c = struct.unpack_from("<HHH", cd, pos + 28)
+        flags = struct.unpack_from("<H", cd, pos + 8)[0]
+        raw = cd[pos + 46:pos + 46 + n]
+        names.append(raw.decode("utf-8" if flags & 0x800 else "cp437", "replace"))
+        pos += 46 + n + x + c
+    return names
+
+
+def zip_listing(url: str, http: Optional[Http] = None) -> Optional[list[str]]:
+    """Member names of a remote zip, fetched with one or two Range requests (the itch storage serves them
+    without the itch auth header). ``None`` when that isn't possible: the caller just downloads normally."""
+    http = http or default_http()
+    try:
+        r = http.get(url, headers={"Range": f"bytes=-{ZIP_TAIL}", "Accept": "*/*"})
+        if r.status != 206 or not r.body:
+            return None
+        m = re.search(r"/(\d+)\s*$", r.headers.get("content-range", ""))
+        total = int(m.group(1)) if m else len(r.body)
+        names, need = parse_zip_directory(r.body, total)
+        if names is not None or need is None:
+            return names
+        off, size = need
+        r2 = http.get(url, headers={"Range": f"bytes={off}-{off + size - 1}", "Accept": "*/*"})
+        if r2.status != 206 or len(r2.body) < size:
+            return None
+        return _zip_names(r2.body, 0xFFFFFFFF)
+    except (ItchError, ValueError, struct.error):
+        return None
+
+
+# ------------------------------------------------------------------ remembered verdicts (engine per game)
+def verdicts_file() -> Path:
+    return paths.app_cache_dir() / "itch-engines.json"
+
+
+def load_verdicts() -> dict:
+    """``{"id:123": "Unreal Engine", "url:https://…": "Unity"}`` – games known not to run on the PSP."""
+    try:
+        d = json.loads(verdicts_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def remember_verdict(game: ItchGame, engine: str) -> None:
+    d = load_verdicts()
+    if game.game_id is not None:
+        d[f"id:{game.game_id}"] = engine
+    if game.url:
+        d[f"url:{game.url.rstrip('/').lower()}"] = engine
+    f = verdicts_file()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass
+
+
+def verdict_for(game: ItchGame, verdicts: Optional[dict] = None) -> str:
+    """The remembered engine name for this game ("" when none)."""
+    d = load_verdicts() if verdicts is None else verdicts
+    if game.game_id is not None and f"id:{game.game_id}" in d:
+        return str(d[f"id:{game.game_id}"])
+    return str(d.get(f"url:{game.url.rstrip('/').lower()}", "")) if game.url else ""
+
+
+def verdict_chip(engine: str) -> str:
+    return "Browser game – won't run on PSP" if engine == detect.BROWSER_ONLY else f"{engine} – won't run on PSP"
+
+
 # ------------------------------------------------------------------ download + add
 @dataclass
 class DownloadPlan:
@@ -803,13 +988,33 @@ def prepare_download(client: ItchClient, game: ItchGame, progress: Optional[Prog
     return DownloadPlan(game=game, uploads=pick_uploads(ups), all_uploads=ups)
 
 
+def precheck_upload(client: ItchClient, game: ItchGame, upload: Upload, url: str) -> None:
+    """Before pulling hundreds of MB: peek at a zip's table of contents (two small Range requests).
+    Raises ``UnsupportedGameError`` naming the engine when it clearly isn't an RPG Maker 2000/2003 game
+    (and remembers that verdict). Silently does nothing when the peek isn't possible."""
+    if upload.ext != ".zip":
+        return
+    names = zip_listing(url, client.http)
+    if names is None:
+        return
+    if detect.has_2k_markers(names):
+        return
+    engine = detect.engine_from_names(names)
+    if engine is None and upload.is_html:
+        engine = detect.BROWSER_ONLY   # an HTML5 game that isn't an EasyRPG web build
+    if engine is None:
+        return
+    remember_verdict(game, engine)
+    raise UnsupportedGameError(detect.engine_message(engine, game.title), engine)
+
+
 def download_upload(client: ItchClient, game: ItchGame, upload: Upload, dest_dir: Path,
                     progress: Optional[ProgressFn] = None, cancel: Optional[CancelToken] = None,
-                    chunk: int = 256 * 1024) -> Path:
+                    chunk: int = 256 * 1024, url: str = "") -> Path:
     """Stream one upload into ``dest_dir`` with progress and cancel. Returns the file path."""
     rep = Reporter(progress)
     rep(-1, "Starting the download…")
-    url = client.download_url(upload, game.game_id, game.download_key_id)
+    url = url or client.download_url(upload, game.game_id, game.download_key_id)
     check(cancel)
     dest_dir.mkdir(parents=True, exist_ok=True)
     name = Path(upload.filename).name or f"upload-{upload.id}.zip"
@@ -850,9 +1055,20 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
     rep = Reporter(progress)
     work = library.tmp_dir / ("itch-" + uuid.uuid4().hex[:8])
     try:
-        file = download_upload(client, game, upload, work, rep.sub(0.0, 0.45), cancel)
+        rep(-1, "Checking what's in the download…")
+        url = client.download_url(upload, game.game_id, game.download_key_id)
         check(cancel)
-        rec = import_game(file, library, rtp_dir=rtp_dir, progress=rep.sub(0.45, 1.0), cancel=cancel)
+        precheck_upload(client, game, upload, url)
+        check(cancel)
+        file = download_upload(client, game, upload, work, rep.sub(0.0, 0.45), cancel, url=url)
+        check(cancel)
+        try:
+            rec = import_game(file, library, rtp_dir=rtp_dir, progress=rep.sub(0.45, 1.0), cancel=cancel)
+        except UnsupportedGameError as e:
+            if e.engine:
+                remember_verdict(game, e.engine)
+                raise UnsupportedGameError(detect.engine_message(e.engine, game.title), e.engine) from e
+            raise
         rec.itch_url = game.url
         rec.source = f"itch.io: {upload.filename}"
         # Owner decision: the itch.io page title is the game's name (the internal title is often a

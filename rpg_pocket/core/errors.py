@@ -20,7 +20,11 @@ class NoGameFoundError(RPGPocketError):
 
 
 class UnsupportedGameError(RPGPocketError):
-    pass
+    """A game made with another engine. ``engine`` names it (e.g. "Unreal Engine", "RPG Maker MV")."""
+
+    def __init__(self, msg: str, engine: str = "") -> None:
+        super().__init__(msg)
+        self.engine = engine
 
 
 class ToolMissingError(RPGPocketError):

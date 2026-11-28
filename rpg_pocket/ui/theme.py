@@ -129,6 +129,12 @@ def stylesheet(t: Tokens) -> str:
     }}
     QPushButton#Segment:hover {{ background: {t.surface_alt}; color: {t.text}; }}
     QPushButton#Segment:checked {{ background: {t.accent_soft}; color: {t.accent}; }}
+    QPushButton#TagChip {{
+        background: transparent; border: 1px solid {t.border}; border-radius: 12px; padding: 2px 10px;
+        color: {t.text_muted}; font-size: 8.5pt;
+    }}
+    QPushButton#TagChip:hover {{ background: {t.surface_alt}; color: {t.text}; }}
+    QPushButton#TagChip:checked {{ background: {t.accent_soft}; color: {t.accent}; border-color: {t.accent_soft}; font-weight: 600; }}
     QPushButton#Flat {{ border: none; background: transparent; }}
     QPushButton#Flat:hover {{ background: {t.surface_alt}; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox {{

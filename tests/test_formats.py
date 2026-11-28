@@ -56,6 +56,8 @@ def test_detect_shift_jis_title(tmp_path):
     ({"Data/Scripts.rxdata": b""}, "RPG Maker XP"),
     ({"www/js/rpg_core.js": b"", "www/data/System.json": b""}, "MV"),
     ({"js/rmmz_core.js": b""}, "MZ"),
+    ({"Engine/Binaries/Win64/UnrealGame-Win64-Shipping.exe": b"", "G/Content/Paks/G.pak": b""}, "Unreal Engine"),
+    ({"G_Data/globalgamemanagers": b"", "UnityPlayer.dll": b""}, "Unity"),
 ])
 def test_unsupported_engines(tmp_path, files, kind):
     for rel, data in files.items():
@@ -64,7 +66,8 @@ def test_unsupported_engines(tmp_path, files, kind):
         p.write_bytes(data)
     with pytest.raises(UnsupportedGameError) as e:
         detect.detect_game(tmp_path / "g")
-    assert kind in str(e.value) and "2000" in str(e.value)
+    assert kind in str(e.value) and e.value.engine
+    assert "2000" in str(e.value) or "modern PCs" in str(e.value)
 
 
 def test_no_game(tmp_path):

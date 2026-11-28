@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from rpg_pocket.core import Library, itch
+from rpg_pocket.core.errors import UnsupportedGameError
 from rpg_pocket.core.errors import Cancelled
 from rpg_pocket.core.jobs import CancelToken
 
@@ -111,7 +112,7 @@ def test_parse_all_platforms_feed_flags_browser_only_and_sales():
     games = itch.parse_feed(RM2003_ALL)
     assert len(games) == 36
     browser = [g for g in games if g.browser_only]
-    assert browser and all(g.availability == "Plays in browser only" for g in browser)
+    assert browser and all(g.availability == "" and g.downloadable for g in browser)   # EasyRPG web builds download too
     none = [g for g in games if not g.has_windows and not g.browser_only]
     assert none and all(g.availability == "No Windows download" for g in none)
     sale = next(g for g in games if g.discount_percent)
@@ -129,8 +130,9 @@ def test_parse_feed_bad_xml():
 
 def test_feed_urls_and_fetch():
     src = itch.SOURCES[1]
-    assert src.url() == "https://itch.io/games/tag-rpg-maker-2003/platform-windows.xml"
-    assert src.url(2) == "https://itch.io/games/tag-rpg-maker-2003/platform-windows.xml?page=2"
+    # itch's canonical segment order (it 301s there): sort / price / genre / the rest alphabetically
+    assert src.url() == "https://itch.io/games/platform-windows/tag-rpg-maker-2003.xml"
+    assert src.url(2) == "https://itch.io/games/platform-windows/tag-rpg-maker-2003.xml?page=2"
     assert src.url(1, all_platforms=True) == "https://itch.io/games/tag-rpg-maker-2003.xml"
     http = FakeHttp({("GET", src.url(1, True)): (200, RM2003_ALL)})
     assert len(itch.fetch_feed(src, 1, True, http)) == 36
@@ -424,3 +426,206 @@ def test_download_and_import_end_to_end(tmp_path, home):
     assert lib2.get(rec.id).itch_url == g.url
     assert itch.library_game_for(lib2, g).id == rec.id
     assert itch.library_game_for(lib2, itch.ItchGame("https://dev.itch.io/other", "Other")) is None
+
+
+def test_feed_filters_build_canonical_urls():
+    F = itch.FeedFilters
+    easy = itch.SOURCES[0]
+    assert itch.feed_url(easy.path, 1, F(windows_only=True, price="free", tags=("horror",))) == \
+        "https://itch.io/games/free/made-with-easyrpg/platform-windows/tag-horror.xml"
+    full = F(windows_only=True, price="free", genre="adventure", tags=("horror",), sort="top-rated")
+    assert itch.feed_url("tag-rpg-maker-2003", 3, full) == \
+        "https://itch.io/games/top-rated/free/genre-adventure/platform-windows/tag-horror/tag-rpg-maker-2003.xml?page=3"
+    # several tags sort alphabetically with the base tag; duplicates and empties vanish
+    assert itch.feed_url("tag-rpg-maker-2000", 1, F(windows_only=False, tags=("story-rich", "cute", ""))) == \
+        "https://itch.io/games/tag-cute/tag-rpg-maker-2000/tag-story-rich.xml"
+    assert easy.url(1, filters=F(windows_only=False, sort="newest")) == "https://itch.io/games/newest/made-with-easyrpg.xml"
+    assert not F().active and F(sort="newest").active and F(windows_only=True).active is False
+    assert F(price="free", tags=("a",), windows_only=False).cleared() == F(windows_only=False)
+    # fetch_feed passes the filters through
+    http = FakeHttp({("GET", itch.feed_url(easy.path, 1, F(price="free"))): (200, EASYRPG_WIN)})
+    assert len(itch.fetch_feed(easy, 1, http=http, filters=F(price="free"))) == 36
+
+
+def test_feed_filters_slugify_and_roundtrip():
+    assert itch.slugify_tag("Pixel Art!") == "pixel-art"
+    assert itch.slugify_tag("  tag-Yume Nikki ") == "yume-nikki"
+    assert itch.slugify_tag("***") == ""
+    f = itch.FeedFilters(windows_only=False, price="store", genre="rpg", tags=("horror", "cute"), sort="newest")
+    assert itch.FeedFilters.from_dict(f.to_dict()) == f
+    # unknown values (e.g. from an older build) fall back to the default, tags get slugified + deduped
+    g = itch.FeedFilters.from_dict({"price": "cheap", "genre": "horror", "sort": "newest", "tags": ["Horror", "horror", "x y"]})
+    assert g == itch.FeedFilters(price="", genre="", sort="newest", tags=("horror", "x-y"))
+    assert itch.FeedFilters.from_dict(None) == itch.FeedFilters()
+    assert all(k == itch.slugify_tag(k) for k, _ in itch.GENRES if k)
+
+
+# ------------------------------------------------------------------ engine pre-check (zip peek) + verdicts
+def _zip_of(names: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, data in names.items():
+            z.writestr(n, data)
+    return buf.getvalue()
+
+
+UNREAL = {"Room202/Engine/Binaries/Win64/UnrealGame-Win64-Shipping.exe": b"MZ" * 300,
+          "Room202/Room202/Content/Paks/Room202-Windows.pak": b"\0" * 5000,
+          "Room202/Room202/Content/Paks/Room202-Windows.ucas": b"\0" * 5000, "Room202/Room202.exe": b"MZ"}
+WEB_PLAYER = {"player_js/index.html": b"<html>", "player_js/index.wasm": b"\0asm", "player_js/index.js": b"//",
+              "player_js/index.json": b"{}", "player_js/games/default/index.json": b"{}"}
+
+
+class RangeHttp(FakeHttp):
+    """FakeHttp that also serves HTTP Range requests for the bytes in ``blobs[url]`` (like the itch CDN)."""
+
+    def __init__(self, routes=None, blobs=None):
+        super().__init__(routes)
+        self.blobs = blobs or {}
+
+    def get(self, url, headers=None, params=None, follow_redirects=True):
+        rng = (headers or {}).get("Range")
+        if rng and url in self.blobs:
+            self.calls.append(("RANGE", url, rng, None))
+            data = self.blobs[url]
+            spec = rng.split("=")[1]
+            if spec.startswith("-"):
+                start, end = max(len(data) - int(spec[1:]), 0), len(data) - 1
+            else:
+                a, b = spec.split("-")
+                start, end = int(a), int(b)
+            body = data[start:end + 1]
+            return itch.Response(206, body, {"content-range": f"bytes {start}-{end}/{len(data)}"}, url)
+        return super().get(url, headers, params, follow_redirects)
+
+
+def test_zip_directory_parsing_from_tail():
+    data = _zip_of(UNREAL)
+    names, need = itch.parse_zip_directory(data[-1024:], len(data))
+    assert need is None and names == list(UNREAL)
+    # the tail doesn't reach the directory → the caller is told which range to fetch
+    tiny_tail = data[-40:]
+    names, need = itch.parse_zip_directory(tiny_tail, len(data))
+    assert names is None and need is not None
+    off, size = need
+    assert itch._zip_names(data[off:off + size], 99) == list(UNREAL)
+    assert itch.parse_zip_directory(b"not a zip at all", 16) == (None, None)
+    # unicode names (flag 0x800) survive
+    uni = _zip_of({"ゲーム/RPG_RT.ldb": b"x"})
+    assert itch.parse_zip_directory(uni[-512:], len(uni))[0] == ["ゲーム/RPG_RT.ldb"]
+
+
+def test_zip_listing_over_range_requests():
+    data = _zip_of(UNREAL)
+    http = RangeHttp(blobs={"https://cdn.example/room.zip": data})
+    assert itch.zip_listing("https://cdn.example/room.zip", http) == list(UNREAL)
+    assert len([c for c in http.calls if c[0] == "RANGE"]) == 1
+    # a directory bigger than the first peek → a second, exact range request
+    big = _zip_of({f"Big/Content/Paks/chunk{i:04d}.pak": b"" for i in range(3000)})
+    http = RangeHttp(blobs={"https://cdn.example/big.zip": big})
+    old = itch.ZIP_TAIL
+    itch.ZIP_TAIL = 300
+    try:
+        names = itch.zip_listing("https://cdn.example/big.zip", http)
+    finally:
+        itch.ZIP_TAIL = old
+    assert names is not None and len(names) == 3000 and len([c for c in http.calls if c[0] == "RANGE"]) == 2
+    # no Range support → None (caller downloads normally)
+    assert itch.zip_listing("https://cdn.example/nope.zip", FakeHttp()) is None
+    assert itch.zip_listing("https://cdn.example/nope.zip", FakeHttp(offline=True)) is None
+
+
+def test_engine_markers_from_listings():
+    from rpg_pocket.core import detect
+    assert detect.engine_from_names(UNREAL) == "Unreal Engine"
+    assert detect.engine_from_names(["G/UnityPlayer.dll", "G/G_Data/globalgamemanagers"]) == "Unity"
+    assert detect.engine_from_names(["Game/MyGame_Data/level0"]) == "Unity"
+    assert detect.engine_from_names(["g/game.pck", "g/game.exe"]) == "Godot"
+    assert detect.engine_from_names(["g\\data.win", "g\\game.exe"]) == "GameMaker"
+    assert detect.engine_from_names(["g/renpy/common/00start.rpy", "g/game.exe"]) == "Ren'Py"
+    assert detect.engine_from_names(["g/www/js/rpg_core.js"]) == "RPG Maker MV"
+    assert detect.engine_from_names(["g/js/rmmz_core.js"]) == "RPG Maker MZ"
+    assert detect.engine_from_names(["g/package.json", "g/nw.dll"]) == "RPG Maker MV/MZ"
+    assert detect.engine_from_names(["g/Game.rgss3a"]) == "RPG Maker VX Ace"
+    assert detect.engine_from_names(["g/Game.rgss2a"]) == "RPG Maker VX"
+    assert detect.engine_from_names(["g/Game.rgssad"]) == "RPG Maker XP"
+    assert detect.engine_from_names(["g/Data.wolf", "g/Game.exe"]) == "Wolf RPG Editor"
+    # an RPG Maker 2000/2003 game anywhere wins, even next to a stray .pak; unknown layouts stay unknown
+    assert detect.engine_from_names(["g/RPG_RT.ldb", "g/RPG_RT.lmt", "g/Music/x.pak"]) is None
+    assert not detect.has_2k_markers(["g/RPG_RT.ldb", "other/RPG_RT.lmt"])   # not side by side
+    assert detect.engine_from_names(["readme.txt", "Game.exe"]) is None
+    assert detect.engine_from_names(list(WEB_PLAYER) + ["player_js/games/default/RPG_RT.ldb", "player_js/games/default/RPG_RT.lmt"]) is None
+    assert detect.engine_message("Unreal Engine", "Room 202") == \
+        "Room 202 is an Unreal Engine game. It's made for modern PCs, so it can't run on the PSP."
+    assert detect.engine_message("Godot", "Tiny") == "Tiny is a Godot game. It's made for modern PCs, so it can't run on the PSP."
+    assert "RPG Maker 2000 or RPG Maker 2003" in detect.engine_message("RPG Maker MV", "X")
+    assert "web browser" in detect.engine_message(detect.BROWSER_ONLY, "Tag")
+
+
+def test_precheck_refuses_unreal_before_downloading(tmp_path, home):
+    data = _zip_of(UNREAL)
+    base = itch.API_BASE
+    http = RangeHttp({
+        ("GET", base + "/games/7/uploads"): (200, {"uploads": [
+            {"id": 70, "filename": "Room202.zip", "size": len(data), "type": "default", "p_windows": True}]}),
+        ("GET", base + "/uploads/70/download"): (200, {"url": "https://cdn.example/Room202.zip"}),
+    }, blobs={"https://cdn.example/Room202.zip": data})
+    http.streams["https://cdn.example/Room202.zip"] = lambda: FakeStream(data)
+    c = itch.ItchClient("T", http)
+    lib = Library(tmp_path / "lib")
+    g = itch.ItchGame("https://max-horror.itch.io/room-202", "Room 202", game_id=7, download_key_id=1, owned=True,
+                      price_text="$5.00")
+    plan = itch.prepare_download(c, g)
+    with pytest.raises(UnsupportedGameError) as ei:
+        itch.download_and_import(c, g, plan.uploads[0], lib)
+    assert str(ei.value) == "Room 202 is an Unreal Engine game. It's made for modern PCs, so it can't run on the PSP."
+    assert not [x for x in http.calls if x[0] == "STREAM"]   # refused in seconds, nothing big downloaded
+    assert itch.verdict_for(g) == "Unreal Engine"
+    assert itch.verdict_for(itch.ItchGame("https://max-horror.itch.io/room-202/", "")) == "Unreal Engine"   # by url too
+    assert itch.verdict_chip("Unreal Engine") == "Unreal Engine – won't run on PSP"
+    assert itch.verdict_for(itch.ItchGame("https://x.itch.io/y", "Y", game_id=8)) == ""
+    # without Range support the peek is skipped: the usual download runs and the importer names the engine
+    plain = FakeHttp(dict(http.routes))
+    plain.streams["https://cdn.example/Room202.zip"] = lambda: FakeStream(data)
+    with pytest.raises(UnsupportedGameError) as ei:
+        itch.download_and_import(itch.ItchClient("T", plain), g, plan.uploads[0], lib)
+    assert "Unreal Engine" in str(ei.value) and [x for x in plain.calls if x[0] == "STREAM"]
+
+
+def test_html_build_fallback_imports_easyrpg_web_game(tmp_path, home):
+    src = make_game(tmp_path / "src", "Guerilla Tag")
+    files = dict(WEB_PLAYER)
+    for p in src.rglob("*"):
+        if p.is_file():
+            files[f"player_js/games/default/{p.relative_to(src).as_posix()}"] = p.read_bytes()
+    data = _zip_of(files)
+    base = itch.API_BASE
+    uploads = {"uploads": [{"id": 1, "filename": "Guerilla Tag.zip", "size": len(data), "type": "html"},
+                           {"id": 2, "filename": "soundtrack.zip", "size": 5, "type": "soundtrack"}]}
+    http = RangeHttp({
+        ("GET", base + "/games/4634306/uploads"): (200, uploads),
+        ("GET", base + "/uploads/1/download"): (302, b"", {"location": "https://cdn.example/tag.zip"}),
+    }, blobs={"https://cdn.example/tag.zip": data})
+    http.streams["https://cdn.example/tag.zip"] = lambda: FakeStream(data)
+    c = itch.ItchClient("T", http)
+    g = itch.ItchGame("https://dev.itch.io/guerilla-tag", "Guerilla Tag", platforms=["html"], game_id=4634306)
+    assert g.browser_only and g.downloadable and g.availability == ""
+    plan = itch.prepare_download(c, g)
+    assert [u.id for u in plan.uploads] == [1] and plan.uploads[0].is_html
+    # a Windows build, when present, wins over the browser one
+    both = [itch.parse_upload(d) for d in uploads["uploads"]] + [itch.parse_upload(
+        {"id": 3, "filename": "win.zip", "size": 9, "type": "default", "p_windows": True})]
+    assert [u.id for u in itch.pick_uploads(both)] == [3]
+    rec = itch.download_and_import(c, g, plan.uploads[0], Library(tmp_path / "lib"))
+    gdir = Library(tmp_path / "lib").game_dir(rec.id)
+    assert (gdir / "RPG_RT.ldb").is_file() and (gdir / "RPG_RT.ini").is_file()
+    assert not (gdir / "index.json").exists() and not list(gdir.rglob("*.wasm")) and not list(gdir.rglob("*.html"))
+    assert rec.title == "Guerilla Tag" and itch.verdict_for(g) == ""
+    # an HTML5 game that is NOT an EasyRPG web build is refused by name, before downloading
+    other = _zip_of({"index.html": b"<html>", "game.js": b"//", "assets/a.png": b""})
+    http.blobs["https://cdn.example/tag.zip"] = other
+    http.calls.clear()
+    with pytest.raises(UnsupportedGameError) as ei:
+        itch.download_and_import(c, g, plan.uploads[0], Library(tmp_path / "lib2"))
+    assert "only plays in a web browser" in str(ei.value) and not [x for x in http.calls if x[0] == "STREAM"]
+    assert itch.verdict_chip(itch.verdict_for(g)) == "Browser game – won't run on PSP"

@@ -53,6 +53,21 @@ def _copy_game(src: Path, dst: Path, rep: Reporter, cancel: Optional[CancelToken
     return saves
 
 
+WEB_PLAYER_FILES = ("index.json", "index.html", "index.js", "index.wasm")   # EasyRPG web player (itch HTML5 builds)
+
+
+def _drop_web_player_files(gdir: Path) -> None:
+    """An EasyRPG web build keeps the game under ``games/default/`` (found as the root) with the player's
+    ``index.json`` file cache beside RPG_RT.ldb; the wrapper above it is never copied. Remove the leftovers."""
+    for name in WEB_PLAYER_FILES:
+        p = gdir / name
+        if p.is_file():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
 def _locate(src: Path, work: Path, rep: Reporter, cancel: Optional[CancelToken]) -> detect.DetectedGame:
     root = archives.extract(src, work / "x", rep.sub(0, 0.8), cancel)
     try:
@@ -92,6 +107,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         gdir = library.game_dir(gid)
         gdir.mkdir()
         saves = _copy_game(found.root, gdir, rep.sub(0.3, 0.45), cancel)
+        _drop_web_player_files(gdir)
         if saves:  # keep PC saves as a first backup
             sd = library.saves_dir(gid) / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-imported")
             sd.mkdir(parents=True)
