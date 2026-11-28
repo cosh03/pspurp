@@ -54,9 +54,13 @@ progress callbacks arrive on that worker thread.
   `.hand_copied {id: CardGame}`, `.only_on_psp: [CardGame]` (ours, no longer in the library),
   `.unmanaged: [CardGame]` (hand-copied, matching no library game).
 - `plan_sync(lib, card.root, layout, game_ids, remove_ids=()) -> SyncPlan`: `.actions` (`SyncAction.kind`:
-  `COPY/UPDATE/REMOVE/LAUNCHER`, `.title`, `.bytes_to_write`), `.space_needed`, `.free_bytes`, `.fits`, `.is_empty`.
-  A hand-copied folder of a library game (same layout) is taken over in place: identical files are kept, only
-  differing ones are written, nothing of the user's is deleted.
+  `COPY/UPDATE/REMOVE/LAUNCHER`, `.title`, `.bytes_to_write`, `.bytes_freed`, `.net_bytes`, `.headroom_bytes`,
+  `.space_needed`, `.whole_game`, `.files_total`, `.adopt_from`), `.space_needed`, `.free_bytes`, `.fits`, `.is_empty`.
+  A hand-copied folder of a library game is taken over: identical files are kept, only differing ones are written,
+  nothing of the user's is deleted (its own EBOOT is replaced, or removed in the launcher layout). In the other
+  layout the folder is first renamed into place (`adopt_from`; same card, no re-copy).
+  Space: `space_needed(actions)` = net growth (written − replaced/removed) + the largest single copy-then-rename
+  step (`headroom_bytes`: the biggest file replaced in place, or the whole game for a layout move).
 - `run_sync(plan, progress, cancel) -> SyncResult`: `.done`, `.failed {title: message}`, `.cancelled`, `.eject_hint`.
   Saves (`Save*.lsd`) and folders without our `rpgpocket.json` are never deleted.
 
@@ -65,17 +69,32 @@ progress callbacks arrive on that worker thread.
   `.free_bytes`, `.total_bytes`, `.is_empty`, `.get(key)`. `SyncItem`: `key` (library id or `card:<path>`), `title`,
   `game_id` ("" = not in the library), `card_game`, `state`, `icon_path` / `icon_png`,
   `game_action: Direction | None` (`TO_PSP` = copy/update/take over, `TO_PC` = add to the library), `game_label`,
-  `game_bytes`, `hand_copied`, `psp_saves` / `pc_saves: SaveSide | None` (`files, newest, count`), `pc_backup_id`,
+  `game_bytes` (written), `game_net_bytes`, `game_headroom`, `game_files` / `game_files_total`, `whole_game`,
+  `.space_needed`, `.game_detail()` ("Update 2 files · 8.6 MB (frees 8.1 MB)" / "Copy whole game · 182 MB"), `hand_copied`, `psp_saves` / `pc_saves: SaveSide | None` (`files, newest, count`), `pc_backup_id`,
   `save_action: Direction | None` (proposal), `save_clash` (both sides differ: the user may flip), `saves_with_game`
   (PSP-only game: saves come along when it is added), `save_note(direction)` plain words with both dates.
   Save clash rule: the side whose newest `Save*.lsd` was written last is proposed (set-wise, 2 s FAT tolerance,
   PSP wins a tie); identical sets need nothing.
-- `Selection.proposed(plan)`: `.games {key: bool}`, `.saves {key: Direction | None}`; `selected_bytes(plan, sel)`,
-  `plan_fits(plan, sel)`.
+- `Selection.proposed(plan)`: `.games {key: bool}`, `.saves {key: Direction | None}`; `selected_bytes(plan, sel)`
+  (free space needed: net growth + one step of headroom, launcher included), `plan_fits(plan, sel)`,
+  `suggest_unticks(plan, sel) -> [SyncItem]` (fewest, biggest-first PC → PSP games to untick so it fits; `[]` when
+  unticking alone can't). A game added PSP → PC in a run is never copied back in the same run.
 - `run_two_way(plan, sel, progress, cancel, lib=) -> TwoWayResult` (`.done [steps]`, `.failed`, `.cancelled`,
   `.added_ids`, `.eject_hint`). Order: saves PSP→PC (`backup_saves`), games PSP→PC (`import_from_card`), games
   PC→PSP (+ removals, `run_sync`), saves PC→PSP (the PSP saves are backed up first when they differ, then
   `restore_backup`). Saves are never deleted.
+
+## Manage games on the card — `manage.py`
+- `list_card_games(lib, card.root, layout) -> [CardEntry]`: every game RPG Pocket can see (ours + hand copies;
+  other homebrew never), library games first. `CardEntry`: `card_game, title, size_bytes` (whole folder), `saves`,
+  `game_id` (`""` = only on the PSP), `.in_library`, `.hand_copied`, `state` (`SYNCED` / `OUTDATED`), `icon_png`, `.path`, `.key`.
+- `delete_card_game(card_game, card.root, lib=, backup_saves=True, keep_saves=False) -> DeleteResult`
+  (`.freed_bytes, .saves_backed_up, .saves_kept, .moved_to_pc, .notes`). Refuses anything that isn't an RPG Maker
+  game folder inside `PSP/GAME`, or is a link; never follows links; renames the folder to `*.rpgp-trash` first,
+  then removes it (an interrupted delete never leaves a half game that looks whole).
+- `move_to_pc(card_game, card.root, lib, progress, cancel) -> DeleteResult`: `import_from_card`, check the copy
+  (same `RPG_RT.ldb`, saves became the first backup), then delete from the card; on any doubt nothing is deleted.
+  Call `ctx.refresh_card()` afterwards so the card status is recomputed.
 
 ## Saves — `saves.py`
 - `backup_saves(lib, id, card_root) -> SaveBackup | None`, `backup_all(lib, card_root)`,

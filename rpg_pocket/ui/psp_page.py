@@ -18,6 +18,7 @@ from rpg_pocket.core.card import (UnmountedDrive, can_eject, eject_card, find_ps
 
 from .context import AppContext
 from .jobs import Job
+from .manage_dialog import ManageDialog
 from .sync_dialog import SyncDialog
 from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
                       primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
@@ -139,6 +140,10 @@ class PspPage(QWidget):
         self.eject_btn.setToolTip("Finish writing and unmount the memory stick so it can be unplugged safely")
         self.eject_btn.clicked.connect(self._eject)
         trow.addWidget(self.eject_btn)
+        self.manage_btn = button("Manage games…", "list")
+        self.manage_btn.setToolTip("See every game on the card; delete games or move them to this PC to make room")
+        self.manage_btn.clicked.connect(self.manage)
+        trow.addWidget(self.manage_btn)
         self.sync_btn = primary_button("Sync", "sync")
         self.sync_btn.clicked.connect(self._sync)
         trow.addWidget(self.sync_btn)
@@ -530,6 +535,15 @@ class PspPage(QWidget):
             show_info(self, "Nothing to do", "Your library and the memory stick already match, saves included.")
             return
         dlg = SyncDialog(self.ctx, plan, self)
+        dlg.exec()
+        self.ctx.refresh_card()
+        if dlg.wants_manage:
+            self.manage()
+
+    def manage(self) -> None:
+        if self.ctx.card is None:
+            return
+        dlg = ManageDialog(self.ctx, self)
         dlg.exec()
         self.ctx.refresh_card()
 

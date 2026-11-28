@@ -418,3 +418,73 @@ def test_psp_page_lists_hand_copies_and_refreshes_free_space_text(ctx, qtbot, tm
     page.refresh_status()
     assert "4.7 MB free" in page.combo.currentText() and "4.7 MB free" in page.space.label.text()
     qtbot.waitUntil(lambda: page.status_job is None and page.poll_job is None, timeout=10000)
+
+
+def test_manage_dialog_lists_deletes_and_moves(ctx, qtbot, tmp_path):
+    from rpg_pocket.core import import_game, saves
+    from rpg_pocket.core.manage import list_card_games
+    from rpg_pocket.core.sync import plan_sync, run_sync
+    from rpg_pocket.ui.manage_dialog import DeleteConfirm, ManageDialog, _run_batch
+    from test_twoway import game_src, hand_copy, homebrew
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    run_sync(plan_sync(ctx.library, card_root, Layout.PER_GAME, [a.id]))
+    (card_root / "PSP" / "GAME" / "AlphaGame" / "Save01.lsd").write_bytes(b"a")
+    sd = hand_copy(card_root, "Stranger", "Stranger", eboot_title="Stranger", saves_={"Save01.lsd": b"s"})
+    homebrew(card_root, "Emu")
+    ctx.set_card(card_from_path(card_root))
+    dlg = ManageDialog(ctx, None)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qtbot.waitUntil(lambda: bool(dlg.entries), timeout=30000)
+    assert [e.title for e in dlg.entries] == ["Alpha Game", "Stranger"]
+    assert not dlg.delete_btn.isEnabled()
+    dlg.all_cb.setChecked(True)
+    dlg._select_all()
+    assert dlg.delete_btn.isEnabled() and "(2)" in dlg.delete_btn.text()
+    # confirmation: a game not in the library gets "Move to PC, then delete" as the primary action
+    confirm_dlg = DeleteConfirm(dlg.selected(), None)
+    qtbot.addWidget(confirm_dlg)
+    texts = [b.text() for b in confirm_dlg.findChildren(type(dlg.delete_btn))]
+    assert "Move to PC, then delete" in texts and "Delete anyway" in texts
+    assert confirm_dlg.backup.isChecked() and not confirm_dlg.keep.isChecked()
+    # the batch the dialog runs: Alpha deleted with its save backed up, Stranger moved to the PC first
+    done, failed = _run_batch(dlg.selected(), card_root, ctx.library, "move", True, False)
+    assert not failed and len(done) == 2
+    assert not (card_root / "PSP" / "GAME" / "AlphaGame").exists() and not sd.exists()
+    assert (card_root / "PSP" / "GAME" / "Emu").exists()
+    assert saves.list_backups(ctx.library, a.id)[0].files == ["Save01.lsd"]
+    assert [r.title for r in ctx.library.games()] == ["Alpha Game", "Stranger"]
+    with qtbot.waitSignal(ctx.library_changed, timeout=5000):
+        dlg._finished((done, failed))
+    assert dlg.stack.currentIndex() == 2 and "freed" in dlg.banner.headline.text()
+    assert list_card_games(ctx.library, card_root, Layout.PER_GAME) == []
+
+
+def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):
+    from rpg_pocket.core import import_game
+    from rpg_pocket.core.sync import SPACE_MARGIN
+    from test_twoway import game_src
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(card_root))
+    plan = plan_two_way(ctx.library, card_root, Layout.PER_GAME)
+    dlg = SyncDialog(ctx, plan, None, only_keys={a.id})
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert dlg.game_checks[a.id].isChecked() and not dlg.game_checks[b.id].isChecked()
+    assert not dlg.warn_box.isVisible() and dlg.start_btn.isEnabled()
+    # room for one game only: the help names the game to untick and the link offers the Manage view
+    dlg.game_checks[b.id].setChecked(True)
+    plan.free_bytes = plan.get(a.id).game_bytes + SPACE_MARGIN
+    dlg._refresh_headers()
+    assert dlg.warn_box.isVisible() and not dlg.start_btn.isEnabled()
+    assert "Unticking “" in dlg.warn.text() and dlg.untick_btn.isVisible()
+    dlg._apply_unticks()
+    assert dlg.start_btn.isEnabled() and not dlg.warn_box.isVisible()
+    assert sum(1 for cb in dlg.game_checks.values() if cb.isChecked()) == 1
+    dlg._open_manage()
+    assert dlg.wants_manage

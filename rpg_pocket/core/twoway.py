@@ -88,7 +88,12 @@ class SyncItem:
     # game data
     game_action: Optional[Direction] = None   # TO_PSP = copy/update, TO_PC = add to the library, None = up to date
     game_label: str = ""
-    game_bytes: int = 0
+    game_bytes: int = 0                   # bytes written (TO_PSP) or read (TO_PC)
+    game_net_bytes: int = 0               # TO_PSP: how much more the card holds afterwards (may be negative)
+    game_headroom: int = 0                # TO_PSP: extra room while one file is copied next to its old version
+    game_files: int = 0                   # TO_PSP: files written
+    game_files_total: int = 0             # TO_PSP: files the game has on the card when done
+    whole_game: bool = False              # TO_PSP: the whole game is written (new copy or layout move)
     hand_copied: bool = False
     # save data
     psp_saves: Optional[SaveSide] = None
@@ -110,6 +115,26 @@ class SyncItem:
 
     def can_flip(self) -> bool:
         return self.save_clash
+
+    @property
+    def space_needed(self) -> int:
+        """Free space this game's PC → PSP step needs on its own."""
+        return max(0, self.game_net_bytes) + self.game_headroom
+
+    def game_detail(self) -> str:
+        """Plain words for what will actually be written, e.g. “Update 2 files · 8.6 MB”."""
+        from .report import human_size
+        if self.game_action == Direction.TO_PC:
+            return f"Copy to this PC · {human_size(self.game_bytes)}"
+        if self.game_action != Direction.TO_PSP:
+            return ""
+        if self.whole_game:
+            return f"Copy whole game · {human_size(self.game_bytes)}"
+        n = self.game_files
+        what = f"Update {n} file{'s' if n != 1 else ''} · {human_size(self.game_bytes)}" if n else "Mark as RPG Pocket's"
+        if self.game_net_bytes < 0:
+            what += f" (frees {human_size(-self.game_net_bytes)})"
+        return what
 
     def save_note(self, direction: Optional[Direction] = None) -> str:
         """Plain words for the save cell, for the given (or proposed) direction."""
@@ -182,13 +207,33 @@ class Selection:
 
 
 def selected_bytes(plan: TwoWayPlan, sel: Selection) -> int:
-    """Bytes the memory stick must take for this selection (launcher included when any game goes to it)."""
-    n = sum(it.game_bytes for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP)
-    if n:
-        n += plan.launcher_bytes
-    n += sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
-             if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
-    return n
+    """Free space the memory stick needs for this selection: the net growth of everything going onto it,
+    plus room for the largest single copy-then-rename step (the game picker included when it is needed)."""
+    to_psp = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP]
+    net = sum(it.game_net_bytes for it in to_psp)
+    head = max((it.game_headroom for it in to_psp), default=0)
+    if to_psp:
+        net += plan.launcher_bytes
+    net += sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
+               if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
+    return max(0, net) + head if (to_psp or net) else 0
+
+
+def suggest_unticks(plan: TwoWayPlan, sel: Selection) -> list[SyncItem]:
+    """When the selection doesn't fit: the fewest ticked PC → PSP games (biggest first) to untick so it does.
+    Empty when unticking games alone can't make it fit."""
+    if fits(plan, sel):
+        return []
+    trial = Selection(dict(sel.games), dict(sel.saves))
+    cands = sorted((it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP),
+                   key=lambda it: it.space_needed, reverse=True)
+    out = []
+    for it in cands:
+        trial.games[it.key] = False
+        out.append(it)
+        if fits(plan, trial):
+            return out
+    return []
 
 
 def fits(plan: TwoWayPlan, sel: Selection) -> bool:
@@ -225,10 +270,17 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         if gs.state != SyncState.SYNCED and a is not None:
             it.game_action = Direction.TO_PSP
             it.game_bytes = a.bytes_to_write
+            it.game_net_bytes = a.net_bytes
+            it.game_headroom = a.headroom_bytes
+            it.game_files = len(a.copy)
+            it.game_files_total = a.files_total
+            it.whole_game = a.whole_game
             if a.kind == ActionKind.COPY:
                 it.game_label = "Copy to the PSP"
             elif it.hand_copied:
-                it.game_label = "Take over the hand-copied folder"
+                it.game_label = "Take over the hand copy"
+            elif a.old_dir is not None:
+                it.game_label = "Move into the new layout"
             else:
                 it.game_label = "Update on the PSP"
         it.psp_saves = _side(gs.card_game.saves()) if gs.card_game is not None else None

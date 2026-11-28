@@ -1,0 +1,205 @@
+"""Net space math, take-over of hand copies (same and other layout), no copy-back of games added PSP → PC,
+and the Manage view's delete / move-to-PC flows (temp card dirs only)."""
+import os
+from pathlib import Path
+
+import pytest
+
+from conftest import make_game
+from rpg_pocket.core import manage, saves, sync, twoway
+from rpg_pocket.core.errors import RPGPocketError
+from rpg_pocket.core.importer import import_game
+from rpg_pocket.core.settings import Layout
+from rpg_pocket.core.sync import SyncState
+from rpg_pocket.core.twoway import Direction, Selection
+from test_twoway import game_src, hand_copy, homebrew
+
+PG, LA = Layout.PER_GAME, Layout.LAUNCHER
+
+
+def sizes(folder: Path) -> dict[str, int]:
+    return {p.relative_to(folder).as_posix(): p.stat().st_size for p in folder.rglob("*") if p.is_file()}
+
+
+# ---- space math ----------------------------------------------------------------
+def test_take_over_writes_only_differences_and_counts_net_space(lib, card, tmp_path):
+    """The owner's case: a game imported FROM the card, so the library copy and the hand copy share every
+    file except the EBOOT (and whatever the import converted)."""
+    d = hand_copy(card, "Ako", "Ako", eboot_title="Ako", saves_={"Save01.lsd": b"s"})
+    rec = twoway.importer.import_from_card(sync.scan_all_games(card)[0], lib)
+    plan = twoway.plan_two_way(lib, card, PG)
+    it = plan.get(rec.id)
+    assert it.hand_copied and it.game_action == Direction.TO_PSP and not it.whole_game
+    assert it.game_files <= 2 and it.game_bytes < rec.size_bytes / 2        # EBOOT (+ EasyRPG.ini), not the game
+    assert it.game_detail().startswith("Update ") and "whole game" not in it.game_detail()
+    # net = new bytes minus the old EBOOT replaced in place; headroom = the one file copied next to its old version
+    old_eboot = (d / "EBOOT.PBP").stat().st_size
+    assert it.game_net_bytes == it.game_bytes - old_eboot
+    assert it.game_headroom == max(sf.size for sf in sync.plan_sync(lib, card, PG, [rec.id]).actions[0].copy.values())
+    sel = Selection.proposed(plan)
+    assert twoway.selected_bytes(plan, sel) == max(0, it.game_net_bytes) + it.game_headroom
+    # a brand-new copy needs its full size and no extra headroom
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), lib)
+    plan = twoway.plan_two_way(lib, card, PG)
+    ib = plan.get(b.id)
+    assert ib.whole_game and ib.game_headroom == 0 and ib.game_net_bytes == ib.game_bytes
+    assert ib.game_detail().startswith("Copy whole game · ")
+    # the plan's total is the net figure, not the sum of game sizes
+    sel = Selection.proposed(plan)
+    assert twoway.selected_bytes(plan, sel) == max(0, ib.game_bytes + it.game_net_bytes) + it.game_headroom
+    assert twoway.selected_bytes(plan, sel) < rec.size_bytes + b.size_bytes
+
+
+def test_suggest_unticks_names_the_biggest_games_first(lib, card, tmp_path):
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), lib)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), lib)
+    plan = twoway.plan_two_way(lib, card, PG)
+    sel = Selection.proposed(plan)
+    plan.free_bytes = plan.get(b.id).game_bytes + sync.SPACE_MARGIN     # room for one game, not two
+    out = twoway.suggest_unticks(plan, sel)
+    assert len(out) == 1
+    plan.free_bytes = 10
+    assert {it.key for it in twoway.suggest_unticks(plan, sel)} == {a.id, b.id}
+    plan.free_bytes = 10 << 30
+    assert twoway.suggest_unticks(plan, sel) == []
+
+
+def test_hand_copy_in_other_layout_is_renamed_into_place_not_recopied(lib, card, tmp_path):
+    src = game_src(tmp_path / "s" / "Alpha", "Alpha Game")
+    a = import_game(src, lib)
+    d = hand_copy(card, "AlphaHand", "", src=src, eboot_title="Alpha Game", saves_={"Save01.lsd": b"psp"})
+    (d / "my_notes.txt").write_text("keep me")
+    before = sizes(d)
+    plan = sync.plan_sync(lib, card, LA, [a.id])
+    acts = [x for x in plan.actions if x.kind != sync.ActionKind.LAUNCHER]
+    assert len(acts) == 1
+    act = acts[0]
+    assert act.adopt_from == d and act.dest.parent.name == "RPGPocket" and act.kind == sync.ActionKind.UPDATE
+    assert set(act.copy) <= {"EasyRPG.ini"} and act.delete == ["EBOOT.PBP"]      # engine comes from the picker now
+    assert act.bytes_to_write < 4096 and act.bytes_freed >= before["EBOOT.PBP"] and act.net_bytes < 0
+    assert not act.whole_game
+    res = sync.run_sync(plan)
+    assert not res.failed
+    assert not d.exists()
+    new = act.dest
+    assert sync.read_manifest(new)["game_id"] == a.id
+    assert (new / "Save01.lsd").read_bytes() == b"psp" and (new / "my_notes.txt").read_text() == "keep me"
+    assert not (new / "EBOOT.PBP").exists()
+    after = sizes(new)
+    assert all(after[k] == v for k, v in before.items() if k != "EBOOT.PBP")
+    assert sync.card_status(lib, card, LA).games[a.id].state == SyncState.SYNCED
+    assert len(sync.scan_all_games(card)) == 1
+
+
+def test_game_added_from_psp_is_not_copied_back_in_the_same_sync(lib, card):
+    sd = hand_copy(card, "Stranger", "Stranger Things", eboot_title="Stranger", saves_={"Save01.lsd": b"s"})
+    plan = twoway.plan_two_way(lib, card, PG)
+    assert [it.game_action for it in plan.items] == [Direction.TO_PC]
+    assert twoway.selected_bytes(plan, Selection.proposed(plan)) == 0      # nothing goes onto the card
+    res = twoway.run_two_way(plan, Selection.proposed(plan), lib=lib)
+    assert not res.failed and len(res.added_ids) == 1
+    # nothing was written to the card: no manifest, no second folder, same files
+    assert sync.read_manifest(sd) is None and len(sync.scan_all_games(card)) == 1
+    assert not list(card.rglob("*.rpgp-part"))
+    assert not any("copied to the PSP" in s for s in res.done)
+    # next time: a take-over of the differences only, never a whole copy
+    plan2 = twoway.plan_two_way(lib, card, PG)
+    it = plan2.get(res.added_ids[0])
+    assert it.hand_copied and not it.whole_game and it.game_files <= 2
+
+
+# ---- manage: list / delete / move ---------------------------------------------------
+@pytest.fixture
+def stick(lib, card, tmp_path):
+    src = game_src(tmp_path / "s" / "Alpha", "Alpha Game")
+    a = import_game(src, lib)
+    sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
+    ad = card / "PSP" / "GAME" / "AlphaGame"
+    (ad / "Save01.lsd").write_bytes(b"alpha-psp")
+    src_g = game_src(tmp_path / "s" / "Gamma", "Gamma Game")
+    g = import_game(src_g, lib)
+    gd = hand_copy(card, "GammaHand", "", src=src_g, eboot_title="Gamma Game")
+    sd = hand_copy(card, "Stranger", "Stranger Things", eboot_title="Stranger",
+                   saves_={"Save01.lsd": b"s1", "Save02.lsd": b"s2"})
+    hb = homebrew(card, "Emu")
+    return dict(a=a, g=g, ad=ad, gd=gd, sd=sd, hb=hb)
+
+
+def test_list_card_games_shows_ours_and_hand_copies_only(lib, card, stick):
+    entries = manage.list_card_games(lib, card, PG)
+    by = {e.path.name: e for e in entries}
+    assert set(by) == {"AlphaGame", "GammaHand", "Stranger"}
+    assert by["AlphaGame"].in_library and by["AlphaGame"].state == SyncState.SYNCED and by["AlphaGame"].saves == 1
+    assert by["GammaHand"].in_library and by["GammaHand"].hand_copied and by["GammaHand"].state == SyncState.OUTDATED
+    assert not by["Stranger"].in_library and by["Stranger"].saves == 2 and by["Stranger"].title == "Stranger"
+    assert by["Stranger"].icon_png.startswith(b"\x89PNG-icon")
+    assert all(e.size_bytes > 0 for e in entries)
+    assert [e.in_library for e in entries] == [True, True, False]       # library games first
+
+
+def test_delete_backs_up_saves_then_removes_everything(lib, card, stick):
+    a, ad = stick["a"], stick["ad"]
+    e = next(e for e in manage.list_card_games(lib, card, PG) if e.game_id == a.id)
+    res = manage.delete_card_game(e.card_game, card, lib, backup_saves=True)
+    assert not ad.exists() and not list(card.rglob("*" + manage.TRASH_SUFFIX))
+    assert res.freed_bytes == e.size_bytes and res.saves_backed_up == 1
+    assert (saves.list_backups(lib, a.id)[0].path / "Save01.lsd").read_bytes() == b"alpha-psp"
+    assert sync.card_status(lib, card, PG).games[a.id].state == SyncState.NOT_ON_PSP
+    assert (card / "PSP" / "GAME" / "Emu").exists()
+
+
+def test_delete_can_keep_saves_on_the_card(lib, card, stick):
+    a, ad = stick["a"], stick["ad"]
+    e = next(e for e in manage.list_card_games(lib, card, PG) if e.game_id == a.id)
+    res = manage.delete_card_game(e.card_game, card, lib, backup_saves=False, keep_saves=True)
+    assert res.saves_kept and res.saves_backed_up == 0
+    assert sorted(p.name for p in ad.iterdir()) == ["Save01.lsd"]
+    assert res.freed_bytes == e.size_bytes - len(b"alpha-psp")
+    assert saves.list_backups(lib, a.id) == []
+
+
+def test_delete_refuses_non_games_links_and_outside_paths(lib, card, stick, tmp_path):
+    hb = stick["hb"]
+    fake = sync.CardGame("", "Emu", hb, {})
+    with pytest.raises(RPGPocketError, match="doesn't look like an RPG Maker game"):
+        manage.delete_card_game(fake, card)
+    assert hb.exists()
+    outside = make_game(tmp_path / "elsewhere" / "Real", title="Real")
+    with pytest.raises(RPGPocketError, match="isn't inside"):
+        manage.delete_card_game(sync.CardGame("", "Real", outside, {}), card)
+    assert outside.exists()
+    link = card / "PSP" / "GAME" / "Linked"
+    os.symlink(outside, link)
+    with pytest.raises(RPGPocketError, match="is a link"):
+        manage.delete_card_game(sync.CardGame("", "Linked", link, {}), card)
+    assert outside.exists() and (outside / "RPG_RT.ldb").exists()
+    # a link inside a game folder is removed as a link; its target is untouched
+    gd = stick["gd"]
+    os.symlink(outside, gd / "Linked")
+    e = next(e for e in manage.list_card_games(lib, card, PG) if e.path == gd)
+    manage.delete_card_game(e.card_game, card, lib)
+    assert not gd.exists() and (outside / "RPG_RT.ldb").exists()
+
+
+def test_move_to_pc_imports_verifies_then_deletes(lib, card, stick):
+    sd = stick["sd"]
+    e = next(e for e in manage.list_card_games(lib, card, PG) if not e.in_library)
+    prog = []
+    res = manage.move_to_pc(e.card_game, card, lib, progress=lambda f, m: prog.append(f))
+    rec = res.moved_to_pc
+    assert rec is not None and rec.title == "Stranger" and rec.id in lib
+    assert not sd.exists() and res.freed_bytes == e.size_bytes and prog[-1] == 1.0
+    assert saves.list_backups(lib, rec.id)[0].files == ["Save01.lsd", "Save02.lsd"]
+    assert "save file(s) are now a backup" in res.notes[0]
+    entries = manage.list_card_games(lib, card, PG)
+    assert all(e.in_library for e in entries) and len(entries) == 2
+    assert sync.card_status(lib, card, PG).games[rec.id].state == SyncState.NOT_ON_PSP
+
+
+def test_move_to_pc_keeps_the_card_copy_when_the_check_fails(lib, card, stick, monkeypatch):
+    sd = stick["sd"]
+    e = next(e for e in manage.list_card_games(lib, card, PG) if not e.in_library)
+    monkeypatch.setattr(manage.sync, "_cached_sha", lambda p: "not-the-same")
+    with pytest.raises(RPGPocketError, match="nothing was deleted"):
+        manage.move_to_pc(e.card_game, card, lib)
+    assert sd.exists() and (sd / "RPG_RT.ldb").exists()

@@ -337,8 +337,25 @@ class SyncAction:
     old_files: dict = field(default_factory=dict)
     extra_old: list = field(default_factory=list)  # [(folder, files)] more stale copies of this game
     manifest: dict = field(default_factory=dict)
+    adopt_from: Optional[Path] = None       # hand-copied folder renamed to ``dest`` first (other layout)
     bytes_to_write: int = 0
     bytes_freed: int = 0
+    headroom_bytes: int = 0                 # extra room while writing: files are copied next to the old one
+    files_total: int = 0                    # how many files the game has on the card when this is done
+
+    @property
+    def net_bytes(self) -> int:
+        """How much more (or less, negative) the card holds once this action is done."""
+        return self.bytes_to_write - self.bytes_freed
+
+    @property
+    def space_needed(self) -> int:
+        """Free space this action needs on its own: net growth plus the room one copy-then-rename takes."""
+        return max(0, self.net_bytes) + self.headroom_bytes
+
+    @property
+    def whole_game(self) -> bool:
+        return self.kind == ActionKind.COPY or (self.old_dir is not None and self.adopt_from is None)
 
 
 @dataclass
@@ -358,8 +375,8 @@ class SyncPlan:
 
     @property
     def space_needed(self) -> int:
-        """Net extra space the sync needs on the card."""
-        return max(0, self.bytes_to_write - self.bytes_freed)
+        """Free space the sync needs: net growth, plus room for the biggest copy-then-rename step."""
+        return space_needed(self.actions)
 
     @property
     def fits(self) -> bool:
@@ -368,6 +385,18 @@ class SyncPlan:
     @property
     def is_empty(self) -> bool:
         return not self.actions
+
+
+def space_needed(actions) -> int:
+    """Free space a set of actions needs together.
+
+    Files are written to a temporary name next to the old one and renamed, so while one file copies both
+    versions exist; a layout move writes the whole new folder before the old one goes. The peak is the net
+    growth of everything plus the room the largest single step takes."""
+    actions = list(actions)
+    net = sum(a.net_bytes for a in actions)
+    head = max((a.headroom_bytes for a in actions), default=0)
+    return max(0, net) + head if actions else 0
 
 
 def _child_ci(parent: Path, name: str) -> Optional[Path]:
@@ -477,10 +506,15 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         live = all_live.get(gid, [])
         here = [c for c in live if _same_dir(c.path, dest)]
         cg = here[0] if here else (live[0] if live else on_card.get(gid))
-        adopting = hc is not None and _same_dir(hc.path, dest)
+        adopting = hc is not None
         a = SyncAction(ActionKind.UPDATE if ((cg and not cg.removed) or adopting) else ActionKind.COPY,
                        gid, rec.title, dest)
         a.manifest = _manifest(lib, rec, files, layout, engine)
+        # a hand-copied folder in the other layout is renamed into place (same card: free), then taken over
+        existing = dest
+        if adopting and not _same_dir(hc.path, dest):
+            a.adopt_from = hc.path
+            existing = hc.path
         same_place = cg is not None and _same_dir(cg.path, dest)
         old = dict(cg.manifest.get("files", {})) if (cg and same_place) else {}
         if cg is not None and not same_place:
@@ -495,7 +529,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
                 a.extra_old.append((other.path, ofiles))
                 a.bytes_freed += sum(v[0] for r, v in ofiles.items() if not is_save(r))
         for rel, sf in files.items():
-            on = dest / rel
+            on = existing / rel
             prev = old.get(rel)
             if prev and prev[0] == sf.size and prev[1] == sf.sha and on.is_file() and on.stat().st_size == sf.size:
                 continue
@@ -509,10 +543,20 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             a.bytes_to_write += sf.size
             if on.is_file():
                 a.bytes_freed += on.stat().st_size
+                a.headroom_bytes = max(a.headroom_bytes, sf.size)
         for rel in old:
             if rel not in files and not is_save(rel):
                 a.delete.append(rel)
                 a.bytes_freed += old[rel][0]
+        if adopting and layout == Layout.LAUNCHER:
+            # the hand copy's own EBOOT is the engine, not game data; the game picker starts the game now
+            eb = _child_ci(existing, "EBOOT.PBP")
+            if eb is not None and eb.is_file():
+                a.delete.append(eb.name)
+                a.bytes_freed += eb.stat().st_size
+        if a.old_dir is not None:
+            a.headroom_bytes = a.bytes_to_write     # the old folder goes only after the new one is complete
+        a.files_total = len(files)
         plan.actions.append(a)
     for gid in remove_ids:
         cg = on_card.get(gid)
@@ -636,6 +680,13 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
             else:
                 current[0] = f"Copying “{a.title}”…"
                 rep(done_bytes[0] / total, current[0])
+                if a.adopt_from is not None and a.adopt_from.is_dir() and not a.dest.exists():
+                    a.dest.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.rename(a.adopt_from, a.dest)
+                    except OSError as e:
+                        raise SyncError(f"The folder “{a.adopt_from.name}” on the memory stick couldn't be moved "
+                                        f"into place. Is the memory stick write-protected?") from e
                 a.dest.mkdir(parents=True, exist_ok=True)
                 # provisional manifest: folder is ours, but not complete (shows as Outdated if interrupted)
                 prov = dict(a.manifest)

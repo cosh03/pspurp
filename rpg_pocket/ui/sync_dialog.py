@@ -6,11 +6,11 @@ from typing import Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QCheckBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout,
+                               QWidget)
 
 from rpg_pocket.core import Direction, Selection, SyncItem, TwoWayPlan, TwoWayResult, human_size, run_two_way
-from rpg_pocket.core import plan_fits, selected_bytes
+from rpg_pocket.core import plan_fits, selected_bytes, suggest_unticks
 
 from .context import AppContext
 from .jobs import Job
@@ -21,8 +21,9 @@ SECTION_TEXT = {
     Direction.TO_PSP: ("PC → PSP", "Copy and update games on the memory stick, put save backups on it."),
     Direction.TO_PC: ("PSP → PC", "Add games from the memory stick to your library, back up its saves."),
 }
-GAME_COL_W = 200
+GAME_COL_W = 210
 TITLE_COL_W = 190
+ICON_W = 54
 
 
 class ClickLabel(QLabel):
@@ -40,6 +41,16 @@ class ClickLabel(QLabel):
         super().mousePressEvent(e)
 
 
+def link_button(text: str) -> QPushButton:
+    """A flat, underlined button that reads as a link."""
+    b = QPushButton(text)
+    b.setFlat(True)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.setStyleSheet("QPushButton { color: palette(link); text-decoration: underline; border: none; "
+                    "padding: 0; text-align: left; }")
+    return b
+
+
 def _tri(cb: QCheckBox, on: int, total: int) -> None:
     """Show a header checkbox as all / some / none without firing its signal."""
     cb.blockSignals(True)
@@ -55,7 +66,7 @@ def _tri(cb: QCheckBox, on: int, total: int) -> None:
 
 def _icon_label(path: Optional[Path], png: bytes) -> QLabel:
     ic = QLabel()
-    ic.setFixedSize(54, 30)
+    ic.setFixedSize(ICON_W, 30)
     ic.setScaledContents(True)
     pm = QPixmap()
     if png:
@@ -68,11 +79,18 @@ def _icon_label(path: Optional[Path], png: bytes) -> QLabel:
 
 
 class SyncDialog(QDialog):
-    def __init__(self, ctx: AppContext, plan: TwoWayPlan, parent: QWidget | None = None) -> None:
+    """``only_keys``: start with just these items ticked (e.g. “Update” one game from the Manage view)."""
+
+    def __init__(self, ctx: AppContext, plan: TwoWayPlan, parent: QWidget | None = None,
+                 only_keys: Optional[set] = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.plan = plan
         self.sel = Selection.proposed(plan)
+        if only_keys is not None:
+            self.sel.games = {k: v and k in only_keys for k, v in self.sel.games.items()}
+            self.sel.saves = {k: (v if k in only_keys else None) for k, v in self.sel.saves.items()}
+        self.wants_manage = False          # the user asked for “Manage games on the memory stick” instead
         # for a save clash the user may flip the direction; this is the direction currently chosen
         self.save_dir: dict[str, Direction] = {it.key: it.save_action for it in plan.items
                                                if it.save_action is not None and not it.saves_with_game}
@@ -118,10 +136,22 @@ class SyncDialog(QDialog):
         pl.addWidget(scroll, 1)
         self.space = SpaceBar()
         pl.addWidget(self.space)
-        self.warn = QLabel("There isn't enough free space on the memory stick. Untick some games, or remove something first.")
-        self.warn.setWordWrap(True)
+        self.warn_box = Card(margin=12, spacing=6)
+        self.warn = WrapLabel("")
         self.warn.setStyleSheet("color: palette(highlight);")
-        pl.addWidget(self.warn)
+        self.warn_box.body.addWidget(self.warn)
+        wrow = QHBoxLayout()
+        wrow.setSpacing(16)
+        self.untick_btn = link_button("")
+        self.untick_btn.clicked.connect(self._apply_unticks)
+        wrow.addWidget(self.untick_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        manage = link_button("Manage games on the memory stick…")
+        manage.setToolTip("See every game on the card and delete or move some to make room")
+        manage.clicked.connect(self._open_manage)
+        wrow.addWidget(manage, 0, Qt.AlignmentFlag.AlignLeft)
+        wrow.addStretch(1)
+        self.warn_box.body.addLayout(wrow)
+        pl.addWidget(self.warn_box)
         row = QHBoxLayout()
         cancel = button("Cancel")
         cancel.clicked.connect(self.reject)
@@ -249,53 +279,99 @@ class SyncDialog(QDialog):
         hrow.addWidget(ss)
         card.body.addLayout(hrow)
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(8)
-        grid.setColumnMinimumWidth(1, TITLE_COL_W)
-        grid.setColumnMinimumWidth(2, GAME_COL_W)
-        grid.setColumnStretch(3, 1)
-        for c, text in ((1, "Game"), (2, "Game data"), (3, "Save data")):
+        show_saves = any(self._save_cell_kind(it, d) for it in items)
+        rows = QVBoxLayout()
+        rows.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        head.addSpacing(ICON_W)
+        for text, w in (("Game", TITLE_COL_W), ("Game data", GAME_COL_W), ("Save data", 0)):
             lbl = muted_label(text)
             lbl.setStyleSheet(lbl.styleSheet() + " font-weight: 600;")
-            grid.addWidget(lbl, 0, c)
-        show_saves = any(self._save_cell_kind(it, d) for it in items)
-        if not show_saves:
-            grid.itemAtPosition(0, 3).widget().hide()
-        for r, it in enumerate(items, start=1):
-            grid.addWidget(_icon_label(it.icon_path, it.icon_png), r, 0)
-            tcol = QVBoxLayout()
-            tcol.setSpacing(0)
-            t = QLabel(it.title)
-            t.setStyleSheet("font-weight: 600;")
-            t.setWordWrap(True)
-            t.setFixedWidth(TITLE_COL_W)
-            tcol.addWidget(t)
-            detail = []
-            if it.hand_copied and it.card_game is not None:
-                detail.append("copied to the PSP by hand")
-            if it.card_game is not None and it.card_game.path.is_dir():
-                detail.append(it.card_game.path.name)
-            if detail:
-                dl = muted_label(" · ".join(detail))
-                dl.setWordWrap(True)
-                dl.setFixedWidth(TITLE_COL_W)
-                tcol.addWidget(dl)
-            grid.addLayout(tcol, r, 1, Qt.AlignmentFlag.AlignTop)
-            grid.addWidget(self._game_cell(it, d), r, 2, Qt.AlignmentFlag.AlignTop)
-            if show_saves:
-                grid.addWidget(self._save_cell(it, d), r, 3, Qt.AlignmentFlag.AlignTop)
-        card.body.addLayout(grid)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            if w:
+                lbl.setFixedWidth(w)
+                head.addWidget(lbl)
+            else:
+                lbl.setVisible(show_saves)
+                head.addWidget(lbl, 1)
+        head.addStretch(1)   # fixed-width columns: without this the surplus would spread them apart
+        rows.addLayout(head)
+        for it in items:
+            rows.addWidget(self._row(it, d, show_saves))
+        card.body.addLayout(rows)
         return card
+
+    def _row(self, it: SyncItem, d: Direction, show_saves: bool) -> QWidget:
+        """One game: icon | title + where it is | game data cell | save data cell. Every column wraps and the
+        row takes the height its text needs (no fixed heights, no alignment that would freeze the hint)."""
+        row = QWidget()
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(14)
+        hl.addWidget(_icon_label(it.icon_path, it.icon_png), 0, Qt.AlignmentFlag.AlignTop)
+        tcol = QWidget()
+        tcol.setFixedWidth(TITLE_COL_W)
+        tl = QVBoxLayout(tcol)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(1)
+        t = WrapLabel(it.title)
+        t.setStyleSheet("font-weight: 600;")
+        tl.addWidget(t)
+        detail = []
+        if it.hand_copied and it.card_game is not None:
+            detail.append("copied to the PSP by hand")
+        if it.card_game is not None and it.card_game.path.is_dir():
+            detail.append(it.card_game.path.name)
+        if detail:
+            tl.addWidget(WrapLabel(" · ".join(detail), name="Muted"))
+        tl.addStretch(1)
+        hl.addWidget(tcol, 0)
+        gcell = self._game_cell(it, d)
+        gcell.setFixedWidth(GAME_COL_W)
+        hl.addWidget(gcell, 0, Qt.AlignmentFlag.AlignTop)
+        if show_saves:
+            hl.addWidget(self._save_cell(it, d), 1, Qt.AlignmentFlag.AlignTop)
+        else:
+            hl.addStretch(1)
+        return row
 
     def _game_cell(self, it: SyncItem, d: Direction) -> QWidget:
         if it.game_action != d:
-            return muted_label("Up to date" if it.game_action is None and d == Direction.TO_PSP and it.game_id else "")
-        cb = QCheckBox(f"{it.game_label}\n{human_size(it.game_bytes)}")
+            return WrapLabel("Up to date" if it.game_action is None and d == Direction.TO_PSP and it.game_id else "",
+                             name="Muted")
+        w = QWidget()
+        hl = QHBoxLayout(w)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        cb = QCheckBox()
         cb.setChecked(self.sel.game_on(it))
         cb.toggled.connect(lambda on, k=it.key: self._game_toggled(k, on))
         self.game_checks[it.key] = cb
-        return cb
+        hl.addWidget(cb, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        col.addWidget(ClickLabel(it.game_label, cb))
+        detail = WrapLabel(it.game_detail(), name="Muted")
+        detail.setToolTip(self._game_tip(it))
+        col.addWidget(detail)
+        hl.addLayout(col, 1)
+        return w
+
+    @staticmethod
+    def _game_tip(it: SyncItem) -> str:
+        if it.game_action != Direction.TO_PSP:
+            return ""
+        if it.whole_game:
+            return "The whole game is written to the memory stick."
+        parts = [f"Only files that differ are written: {it.game_files} of {it.game_files_total}."]
+        if it.game_net_bytes < 0:
+            parts.append(f"The card ends up with {human_size(-it.game_net_bytes)} more free space.")
+        elif it.game_net_bytes:
+            parts.append(f"The card ends up with {human_size(it.game_net_bytes)} less free space.")
+        if it.game_headroom:
+            parts.append(f"While copying, one file ({human_size(it.game_headroom)}) sits next to its old version.")
+        return " ".join(parts)
 
     def _save_cell_kind(self, it: SyncItem, d: Direction) -> str:
         if it.saves_with_game:
@@ -422,10 +498,44 @@ class SyncDialog(QDialog):
         need = selected_bytes(self.plan, self.sel)
         self.space.set_space(self.plan.free_bytes, self.plan.total_bytes or self.plan.free_bytes, need)
         ok = plan_fits(self.plan, self.sel)
-        self.warn.setVisible(not ok)
+        self.warn_box.setVisible(not ok)
+        if not ok:
+            self._explain_space(need)
         anything = bool(self.plan.remove) or any(self.sel.game_on(it) for it in self.plan.items) \
             or any(v is not None for v in self.sel.saves.values())
         self.start_btn.setEnabled(ok and anything)
+
+    def _explain_space(self, need: int) -> None:
+        """Say what would make it fit: which games to untick, or that the card needs clearing first."""
+        short = human_size(max(0, need - self.plan.free_bytes))
+        self.suggested = suggest_unticks(self.plan, self.sel)
+        ticked = [it for it in self.plan.items if self.sel.game_on(it) and it.game_action == Direction.TO_PSP]
+        if self.suggested and len(self.suggested) < len(ticked):
+            names = [f"“{it.title}”" for it in self.suggested]
+            who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+            self.warn.setText(f"There isn't enough free space on the memory stick: {short} short. "
+                              f"Unticking {who} would make the rest fit.")
+            self.untick_btn.setText(f"Untick {'it' if len(names) == 1 else 'them'}")
+            self.untick_btn.setVisible(True)
+        elif self.suggested:
+            self.warn.setText(f"There isn't enough free space on the memory stick: {short} short. Even one of these "
+                              "games on its own doesn't fit — make room first by removing something from the card.")
+            self.untick_btn.setVisible(False)
+        else:
+            self.warn.setText(f"There isn't enough free space on the memory stick: {short} short. Unticking games "
+                              "isn't enough — make room first by removing something from the card.")
+            self.untick_btn.setVisible(False)
+
+    def _apply_unticks(self) -> None:
+        for it in getattr(self, "suggested", []):
+            cb = self.game_checks.get(it.key)
+            if cb is not None:
+                cb.setChecked(False)
+        self._refresh_headers()
+
+    def _open_manage(self) -> None:
+        self.wants_manage = True
+        self.reject()
 
     # --- run ----------------------------------------------------------------
     def _start(self) -> None:

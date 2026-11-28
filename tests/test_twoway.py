@@ -177,7 +177,7 @@ def test_plan_two_way_proposes_both_directions(lib, card, world):
     assert ib.save_action == Direction.TO_PSP and not ib.save_clash and ib.psp_saves is None
     # Gamma: hand copy taken over + its PSP save backed up
     ig = by[g.id]
-    assert ig.game_action == Direction.TO_PSP and ig.hand_copied and "hand-copied" in ig.game_label
+    assert ig.game_action == Direction.TO_PSP and ig.hand_copied and "hand copy" in ig.game_label
     assert ig.save_action == Direction.TO_PC and ig.pc_saves is None
     # Stranger: PSP-only -> add to the library, saves come along
     (istr,) = [it for it in plan.items if it.game_id == ""]
@@ -187,7 +187,9 @@ def test_plan_two_way_proposes_both_directions(lib, card, world):
     assert {it.key for it in plan.section(Direction.TO_PSP)} == {a.id, b.id, g.id}
     assert {it.key for it in plan.section(Direction.TO_PC)} == {a.id, g.id, istr.key}
     sel = Selection.proposed(plan)
-    assert twoway.selected_bytes(plan, sel) >= ib.game_bytes + ig.game_bytes
+    # the net figure: Beta's whole copy + Gamma's differences minus what they replace, plus one file of headroom
+    beta_save = sum(f.stat().st_size for f in ib.pc_saves.files)
+    assert twoway.selected_bytes(plan, sel) == max(0, ib.game_bytes + ig.game_net_bytes + beta_save) + ig.game_headroom
     assert twoway.fits(plan, sel) and not plan.is_empty
 
 
