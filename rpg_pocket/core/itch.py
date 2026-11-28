@@ -41,7 +41,7 @@ from .library import GameRecord, Library, rmtree_force
 from .version import APP_VERSION
 
 # ------------------------------------------------------------------ constants
-ITCH_CLIENT_ID = ""   # empty = sign-in not set up in this build; env RPGP_ITCH_CLIENT_ID overrides
+ITCH_CLIENT_ID = "87ef4e78aa78fd3144cc70d15f435b9a"  # public: PKCE apps have no secret
 SCOPES = "profile:me profile:owned game:view:uploads"
 AUTH_URL = "https://itch.io/user/oauth"
 TOKEN_URL = "https://api.itch.io/oauth/token"
