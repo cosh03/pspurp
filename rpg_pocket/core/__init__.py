@@ -24,6 +24,6 @@ from .twoway import suggest_unticks
 from .manage import CardEntry, DeleteResult, delete_card_game, list_card_games, move_to_pc
 from .updates import UpdateCheck, check_for_updates, download_engine_update
 from .version import APP_NAME, APP_VERSION
-from . import rtp_install, translate
+from . import rtp_install, runlog, translate
 
 __all__ = [n for n in dir() if not n.startswith("_")]

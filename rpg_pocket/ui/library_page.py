@@ -8,7 +8,8 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
-from rpg_pocket.core import GameRecord, GameStatus, RPGPocketError, SyncState, human_size, systems, translate
+from rpg_pocket.core import (GameRecord, GameStatus, RPGPocketError, SyncState, human_size, runlog, systems,
+                             translate)
 
 from . import icons, theme
 from .context import AppContext
@@ -27,6 +28,7 @@ class LibraryModel(QAbstractListModel):
         self.icons: dict[str, QPixmap] = {}
         self.sync_states: dict[str, SyncState] = {}
         self.languages: dict[str, str] = {}   # game id → chip text ("ES", "2 languages") or ""
+        self.last_runs: dict[str, str] = {}   # game id → failed last run on the PSP ("Crashed", "Error", …) or ""
         ctx.library_changed.connect(self.reload)
         ctx.busy_changed.connect(lambda *_: self._refresh_all())
         self.reload()
@@ -39,10 +41,12 @@ class LibraryModel(QAbstractListModel):
             pass
         self.icons.clear()
         self.languages.clear()
+        self.last_runs.clear()
         self.endResetModel()
 
     def set_sync_states(self, states: dict[str, SyncState]) -> None:
         self.sync_states = dict(states)
+        self.last_runs.clear()   # a card read just copied the newest run logs
         self._refresh_all()
 
     def _refresh_all(self) -> None:
@@ -68,6 +72,17 @@ class LibraryModel(QAbstractListModel):
                 langs = []
             text = "" if not langs else (langs[0].code.upper() if len(langs) == 1 else f"{len(langs)} languages")
             self.languages[rec.id] = text
+        return text
+
+    def last_run_for(self, rec: GameRecord) -> str:
+        text = self.last_runs.get(rec.id)
+        if text is None:
+            try:
+                run = runlog.latest_run(self.ctx.library, rec.id)
+            except OSError:
+                run = None
+            text = run.summary.chip if run is not None else ""
+            self.last_runs[rec.id] = text
         return text
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
@@ -153,11 +168,18 @@ class GameDelegate(QStyledItemDelegate):
         label, kind = status_text(rec, rec.id in self.model.ctx.busy)
         sync = self.model.sync_states.get(rec.id)
         langs = self.model.languages_for(rec)
+        crash = self.model.last_run_for(rec)   # the last run on the PSP failed
         icon = self.model.icon_for(rec)
         font = QFont(option.font)
         if self.grid:
             ir = QRect(r.x() + 14, r.y() + 12, r.width() - 28, 80)
             self._draw_icon(p, icon, ir)
+            if crash:   # over the icon's top-right corner, where the chip row has no room left
+                fc = QFont(option.font)
+                fc.setPointSizeF(max(7.5, option.font.pointSizeF() - 1.5))
+                fc.setBold(True)
+                paint_chip(p, ir.right() - QFontMetrics(fc).horizontalAdvance(crash) - 16 - 4, ir.y() + 4, crash,
+                           "danger", option.font)
             font.setPointSizeF(option.font.pointSizeF() + 0.5)
             font.setBold(True)
             p.setFont(font)
@@ -226,6 +248,10 @@ class GameDelegate(QStyledItemDelegate):
                 sw = QFontMetrics(fchip).horizontalAdvance(stext) + 16
                 paint_chip(p, cx - sw, cy, stext, skind, option.font)
                 cx -= sw + 8
+            if crash:
+                kw = QFontMetrics(fchip).horizontalAdvance(crash) + 16
+                paint_chip(p, cx - kw, cy, crash, "danger", option.font)
+                cx -= kw + 8
             if langs:
                 lw = QFontMetrics(fchip).horizontalAdvance(langs) + 16
                 paint_chip(p, cx - lw, cy, langs, "accent", option.font)

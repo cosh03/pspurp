@@ -1153,6 +1153,9 @@ def resolve_card_layout(card_root: Path, default: Layout) -> tuple[Layout, Layou
 
 
 def card_status_with_layout(library: Library, card_root: Path, default: Layout):
-    """(layout, source, CardStatus) in one worker call."""
+    """(layout, source, CardStatus) in one worker call. Also copies the games' last-run logs into the library."""
     layout, source = resolve_card_layout(card_root, default)
-    return layout, source, card_status(library, card_root, layout)
+    status = card_status(library, card_root, layout)
+    from . import runlog
+    runlog.collect_quietly(library, status, card_root)
+    return layout, source, status

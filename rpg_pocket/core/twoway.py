@@ -262,6 +262,8 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     from .itch import fetch_pending_covers
     fetch_pending_covers(lib)
     status = sync.card_status(lib, card_root, layout, engine)
+    from . import runlog
+    runlog.collect_quietly(lib, status, card_root)
     todo = [gid for gid, gs in status.games.items() if gs.state != SyncState.SYNCED]
     byte_plan = sync.plan_sync(lib, card_root, layout, todo, engine=engine) if todo else None
     per_game = {a.game_id: a for a in byte_plan.actions} if byte_plan else {}

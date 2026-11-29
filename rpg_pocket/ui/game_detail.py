@@ -6,11 +6,12 @@ from typing import Optional
 
 from PIL import Image
 from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from rpg_pocket.core import (GameRecord, GameStatus, RPGPocketError, fill_rtp_for, human_size, rtp_install,
-                             translate)
+                             runlog, translate)
 
 from .context import AppContext
 from .image_tools import CropWidget, PspPreview, pil_to_pixmap
@@ -145,6 +146,12 @@ class GameDetailDialog(QDialog):
                 lb.setWordWrap(True)
                 self.psp_card.body.addWidget(lb)
             rl.addWidget(self.psp_card)
+        # what happened the last time it ran on the PSP (lastrun.log, copied when the card was read)
+        self.run_section = section_label("Last run on the PSP")
+        self.run_card = Card(margin=14, spacing=6)
+        rl.addWidget(self.run_section)
+        rl.addWidget(self.run_card)
+        self._fill_last_run()
         # the translator only knows RPG Maker games
         self.lang_section = section_label("Languages")
         self.lang_card = Card(margin=14, spacing=8)
@@ -191,6 +198,58 @@ class GameDetailDialog(QDialog):
         self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
         self._fill_compat()
         self._fill_languages()
+
+    def _fill_last_run(self) -> None:
+        try:
+            run = runlog.latest_run(self.lib, self.gid)
+        except OSError:
+            run = None
+        self.run_section.setVisible(run is not None)
+        self.run_card.setVisible(run is not None)
+        if run is None:
+            return
+        lay = self.run_card.body
+        sm = run.summary
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        kind = "danger" if sm.failed else ("ok" if sm.state == runlog.STATE_OK else "neutral")
+        dot = Chip("●", kind)
+        dot.setStyleSheet(dot.styleSheet() + "QLabel { padding: 0 4px; }")
+        row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+        text = QLabel("Last run on PSP: " + (sm.text if sm.state != runlog.STATE_NONE else "only the player's own log"))
+        text.setWordWrap(True)
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(text, 1)
+        holder = QWidget()
+        holder.setLayout(row)
+        lay.addWidget(holder)
+        more = [b for b in (sm.details, f"read from the card {run.collected.replace('T', ' ')}" if run.collected else "")
+                if b]
+        if more:
+            lay.addWidget(muted_label(" · ".join(more)))
+        self.run_log = QPlainTextEdit(run.full_text())
+        self.run_log.setReadOnly(True)
+        self.run_log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.run_log.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.run_log.setMinimumHeight(200)
+        self.run_log.setVisible(False)
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        tog = QPushButton("Show log")
+        tog.setObjectName("Flat")
+        tog.setCursor(Qt.CursorShape.PointingHandCursor)
+        tog.setStyleSheet("text-align: left; padding: 2px 4px; color: palette(link);")
+        tog.clicked.connect(lambda _=False, b=tog: (self.run_log.setVisible(not self.run_log.isVisible()),
+                                                   b.setText("Hide log" if self.run_log.isVisible() else "Show log")))
+        btns.addWidget(tog)
+        copy = button("Copy", kind="Flat")
+        copy.setToolTip("Copy the whole log (with the player's own logs) to the clipboard")
+        copy.clicked.connect(lambda _=False, b=copy, t=run.full_text(): (QGuiApplication.clipboard().setText(t),
+                                                                         b.setText("Copied")))
+        btns.addWidget(copy)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+        lay.addWidget(self.run_log)
 
     def _fill_languages(self) -> None:
         if self.rec.system != "rpgmaker":

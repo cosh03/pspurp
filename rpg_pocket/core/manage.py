@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import detect, importer, saves as savesmod, sync
+from . import detect, importer, runlog, saves as savesmod, sync
 from .errors import RPGPocketError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library
@@ -67,6 +67,7 @@ def list_card_games(lib: Library, card_root: Path, layout: Layout) -> list[CardE
     """Every game RPG Pocket can see on the card, library games first (by title)."""
     card_root = Path(card_root)
     status = sync.card_status(lib, card_root, layout)
+    runlog.collect_quietly(lib, status, card_root)
     by_path: dict[str, tuple[str, Optional[SyncState]]] = {}
     for gid, gs in status.games.items():
         if gs.card_game is not None and not gs.card_game.removed:

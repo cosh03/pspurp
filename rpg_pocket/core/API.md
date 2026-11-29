@@ -193,6 +193,19 @@ part of a TUPRP game's build hash. PICO-8 saves there: shared `players/pico8/cda
   (same `RPG_RT.ldb`, saves became the first backup), then delete from the card; on any doubt nothing is deleted.
   Call `ctx.refresh_card()` afterwards so the card status is recomputed.
 
+## Last-run logs from the PSP — `runlog.py` (`from rpg_pocket.core import runlog`)
+- Every player writes `lastrun.log` (format v1) into the game's folder on the card. Reading a card
+  (`card_status_with_layout`, `list_card_games`, `plan_two_way`) copies it, plus the players' own logs
+  (`native_log.txt`, `psp_log.txt`, `bitsy.log`, `EasyRPG-Player.log`, shared `players/pico8/pico.log` /
+  `players/easyrpg/EasyRPG-Player.log` → the game that ran last on that player; size-capped) into
+  `<library>/games/<id>/runlogs/<stamp>-<sha12>/`. Same content is stored once; the newest 5 runs stay.
+  The card is only read, never changed.
+- `parse(text|bytes) -> RunLog` (`header, title, mem, milestones, stats, errors, ooms, notes, has_exit, exit_reason,
+  exit_t, leave`); `summarise(log) -> RunSummary` (`state` none/ok/crashed/error/oom, `message`, `fps_avg`,
+  `mem_total_kb`, `.text` "error — …", `.chip`, `.failed`, `.details`). Garbage / truncated files never raise.
+- `latest_runs(lib) -> {id: StoredRun}` (newest run of every game: `files {name: text}`, `summary`, `collected`,
+  `full_text()`); `runs_for(lib, id)` (newest first), `latest_run(lib, id)`, `collect_from_status(lib, status)`.
+
 ## Saves — `saves.py`
 - `backup_saves(lib, id, card_root) -> SaveBackup | None`, `backup_all(lib, card_root)`,
   `list_backups(lib, id)` (newest first; `.id, .label, .files, .created`; `files` are labels that may hold a
