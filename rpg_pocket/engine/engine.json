@@ -1,1 +1,1 @@
-{"build": 2, "tag": "engine-2", "commit": "6e6e065", "note": "Bundled EasyRPG PSP engine (GPLv3, source: EasyRPG Player fork cosh03/Player psp-rpgpocket): quick save (Select+R), autosave, analog stick, ROM entries (GBA/GB/GBC/NES) in the game picker"}
+{"build": 3, "tag": "engine-3", "commit": "aae95ca", "note": "Bundled EasyRPG PSP engine (GPLv3, source: EasyRPG Player fork cosh03/Player psp-rpgpocket): quick save (Select+R), single autosave slot, analog stick, ROM entries (GBA/GB/GBC/NES) in the game picker"}
