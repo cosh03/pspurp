@@ -735,3 +735,71 @@ def test_pico8_pc_version_download_switches_to_the_carts(tmp_path, home):
     assert rec.system == "pico8" and rec.source == "itch.io: intoruins_offline_carts.zip" and rec.rom == "intoruins.p8.png"
     assert (lib.game_dir(rec.id) / "intoruins_main.p8.png").is_file()
     assert not [x for x in http.calls if x[0] == "STREAM" and "win.zip" in x[1]]
+
+
+# ------------------------------------------------------------------ itch's own search (signed in)
+def _search_http():
+    api = itch.API_BASE
+    return FakeHttp({
+        ("GET", api + "/search/games"): (200, {"per_page": 50, "page": 1, "games": [
+            {"id": 1, "url": "https://a.itch.io/dank-tomb", "title": "Dank Tomb", "min_price": 0, "type": "default"},
+            {"id": 2, "url": "https://b.itch.io/cart-only", "title": "Cart Only", "min_price": 0},
+            {"id": 3, "url": "https://c.itch.io/shooter", "title": "Shooter", "min_price": 500},
+            {"id": 4, "url": "https://d.itch.io/late", "title": "Late", "min_price": 0},
+        ]}),
+        ("GET", "https://a.itch.io/dank-tomb/data.json"): (200, {"id": 1, "tags": ["pico-8", "roguelike"]}),
+        ("GET", "https://b.itch.io/cart-only/data.json"): (200, {"id": 2, "tags": ["retro"]}),
+        ("GET", api + "/games/2/uploads"): (200, {"uploads": [{"id": 9, "filename": "cart.p8.png"}]}),
+        ("GET", "https://c.itch.io/shooter/data.json"): (200, {"id": 3, "tags": ["3d", "fps"]}),
+        ("GET", api + "/games/3/uploads"): (200, {"uploads": [{"id": 8, "filename": "shooter.zip", "p_windows": True,
+                                                               "launch_targets": [{"engine": {"engine": "unity"}}]}]}),
+    })
+
+
+def test_search_runnable_splits_results_and_caches_tags(home):
+    http = _search_http()
+    client = itch.ItchClient("TOK", http)
+    slept = []
+    res = itch.search_runnable(client, "dank", max_lookups=6, sleep=slept.append)
+    search_call = next(c for c in http.calls if c[1].startswith(itch.API_BASE + "/search/games"))
+    assert search_call[2] == {"query": "dank", "page": 1}
+    assert [g.title for g in res.runnable] == ["Dank Tomb", "Cart Only"]   # tags, then the files itch scanned
+    assert res.runnable[0].tags == ["pico-8", "roguelike"] and res.runnable[0].game_id == 1
+    assert [g.title for g in res.hidden] == ["Shooter"]
+    assert [g.title for g in res.unchecked] == ["Late"]   # data.json 404: not judged
+    assert slept and all(s == itch.SEARCH_LOOKUP_DELAY for s in slept)   # one lookup at a time, spaced out
+    lookups = [c for c in http.calls if "data.json" in c[1] or "/uploads" in c[1]]
+    assert len(lookups) == 6
+    # a second search uses the cached verdicts: no lookups for the games already judged
+    http.calls.clear()
+    res2 = itch.search_runnable(client, "dank", max_lookups=6, sleep=lambda s: None)
+    assert [g.title for g in res2.runnable] == ["Dank Tomb", "Cart Only"] and res2.runnable[0].tags[0] == "pico-8"
+    assert [c[1] for c in http.calls if "data.json" in c[1]] == ["https://d.itch.io/late/data.json"]
+
+
+def test_search_runnable_lookup_budget_and_cancel(home):
+    from rpg_pocket.core import CancelToken, Cancelled
+    http = _search_http()
+    client = itch.ItchClient("TOK", http)
+    res = itch.search_runnable(client, "x", max_lookups=1, sleep=lambda s: None)
+    assert [g.title for g in res.runnable] == ["Dank Tomb"]
+    assert [g.title for g in res.unchecked] == ["Cart Only", "Shooter", "Late"]
+    assert len([c for c in http.calls if "data.json" in c[1] or "/uploads" in c[1]]) == 1
+    tok = CancelToken()
+    tok.cancel()
+    with pytest.raises(Cancelled):
+        itch.search_runnable(client, "y", cancel=tok, sleep=lambda s: None)
+    # a sign-in itch no longer accepts is reported as such
+    http.routes[("GET", itch.API_BASE + "/search/games")] = (401, b"{}")
+    with pytest.raises(itch.ItchAuthError):
+        itch.search_runnable(client, "z")
+
+
+def test_runnable_system_tags_and_uploads():
+    assert itch.runnable_system(["RPG Maker 2003"]) == "RPG Maker 2003"
+    assert itch.runnable_system(["gb-studio"]) == "Game Boy"
+    assert itch.runnable_system(["nesmaker"]) == "NES"
+    assert itch.runnable_system(["horror"]) == ""
+    assert itch.runnable_system((), [itch.Upload(id=1, filename="game.gba")]) == "Game Boy Advance"
+    assert itch.runnable_system((), [itch.Upload(id=1, filename="game.zip", engines=["love"])]) == "LÖVE"
+    assert itch.runnable_system((), [itch.Upload(id=1, filename="game.zip")]) == ""

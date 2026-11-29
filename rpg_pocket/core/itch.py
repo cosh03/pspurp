@@ -1048,6 +1048,15 @@ class ItchClient:
                 break
         return out
 
+    def search_games(self, query: str, page: int = 1) -> list[ItchGame]:
+        """itch's own search (signed in only). Coverage is partial: some games it simply doesn't find."""
+        d = self.get("/search/games", {"query": query, "page": page}, what="search")
+        out = []
+        for g in d.get("games") or []:
+            if isinstance(g, dict) and g.get("url"):
+                out.append(game_from_api(g))
+        return out
+
     def uploads(self, game_id: int, download_key_id: Optional[int] = None) -> list[Upload]:
         params = {"download_key_id": download_key_id} if download_key_id else None
         d = self.get(f"/games/{game_id}/uploads", params, what="list the game's files")
@@ -1196,6 +1205,129 @@ def verdict_for(game: ItchGame, verdicts: Optional[dict] = None) -> str:
 
 def verdict_chip(engine: str) -> str:
     return "Browser game – won't run on PSP" if engine == detect.BROWSER_ONLY else f"{engine} – won't run on PSP"
+
+
+# ------------------------------------------------------------------ itch.io search results: which can run?
+# data.json tag (normalised by _tag_key) → the system RPG Pocket runs it on
+RUNNABLE_TAGS = {
+    "easyrpg": "EasyRPG", "madewitheasyrpg": "EasyRPG",
+    "rpgmaker2000": "RPG Maker 2000", "rpgmaker2003": "RPG Maker 2003", "rpgm2k": "RPG Maker 2000",
+    "rpgm2k3": "RPG Maker 2003", "rm2k": "RPG Maker 2000", "rm2k3": "RPG Maker 2003",
+    "pico8": "PICO-8", "madewithpico8": "PICO-8",
+    "bitsy": "Bitsy", "madewithbitsy": "Bitsy",
+    "love2d": "LÖVE", "löve": "LÖVE", "madewithlove2d": "LÖVE",
+    "gbstudio": "Game Boy", "madewithgbstudio": "Game Boy", "gameboy": "Game Boy", "gbc": "Game Boy",
+    "gameboycolor": "Game Boy",
+    "gba": "Game Boy Advance", "gameboyadvance": "Game Boy Advance",
+    "nes": "NES", "nesmaker": "NES", "famicom": "NES",
+}
+_EXT_SYSTEMS = {".p8": "PICO-8", ".p8.png": "PICO-8", ".love": "LÖVE", ".bitsy": "Bitsy", ".gba": "Game Boy Advance",
+                ".gb": "Game Boy", ".gbc": "Game Boy", ".nes": "NES"}
+SEARCH_LOOKUPS = 20          # data.json / uploads lookups per search, at most
+SEARCH_LOOKUP_DELAY = 0.3    # seconds between them (one at a time)
+
+
+def runnable_system(tags=(), uploads: list[Upload] = ()) -> str:
+    """The system an itch game runs on in RPG Pocket, from its tags or what itch found in its files; "" = none."""
+    for t in tags or ():
+        s = RUNNABLE_TAGS.get(_tag_key(t))
+        if s:
+            return s
+    for u in uploads or ():
+        if "pico8" in u.engines or "pico8-cart" in u.flavors:
+            return "PICO-8"
+        if "love" in u.engines:
+            return "LÖVE"
+        if u.ext in _EXT_SYSTEMS:
+            return _EXT_SYSTEMS[u.ext]
+    return ""
+
+
+def tags_cache_file() -> Path:
+    return paths.app_cache_dir() / "itch-tags.json"
+
+
+def _load_tags_cache() -> dict:
+    try:
+        d = json.loads(tags_cache_file().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_tags_cache(d: dict) -> None:
+    f = tags_cache_file()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass
+
+
+@dataclass
+class SearchResults:
+    runnable: list = field(default_factory=list)   # ItchGame, best first, ``tags`` filled in
+    hidden: list = field(default_factory=list)     # games RPG Pocket can't run
+    unchecked: list = field(default_factory=list)  # past the lookup budget (or the lookup failed)
+
+
+def search_runnable(client: ItchClient, query: str, http: Optional[Http] = None,
+                    max_lookups: int = SEARCH_LOOKUPS, delay: float = SEARCH_LOOKUP_DELAY,
+                    cancel: Optional[CancelToken] = None, sleep: Callable[[float], None] = time.sleep,
+                    progress: Optional[ProgressFn] = None) -> SearchResults:
+    """itch's search, split into games RPG Pocket can run and the rest. Each result's public data.json tags are
+    looked up (cached on disk), one at a time with a pause; when the tags say nothing, the files itch scanned are
+    peeked at. At most ``max_lookups`` network lookups per search."""
+    http = http or client.http
+    games = client.search_games(query)
+    cache = _load_tags_cache()
+    out = SearchResults()
+    lookups = 0
+    changed = False
+    for g in games:
+        check(cancel)
+        key = g.url.rstrip("/").lower()
+        entry = cache.get(key)
+        if entry is None:
+            if lookups >= max_lookups:
+                out.unchecked.append(g)
+                continue
+            if lookups:
+                sleep(delay)
+                check(cancel)
+            lookups += 1
+            try:
+                data = game_page_data(g.url, http)
+                tags = [str(t) for t in (data.get("tags") or [])]
+            except (ItchError, ValueError, AttributeError):
+                out.unchecked.append(g)
+                continue
+            if g.game_id is None and isinstance(data.get("id"), int):
+                g.game_id = data["id"]
+            system = runnable_system(tags)
+            if not system and g.game_id is not None:   # nothing in the tags: peek at the files itch scanned
+                if lookups >= max_lookups:
+                    g.tags = tags
+                    out.unchecked.append(g)
+                    continue
+                sleep(delay)
+                check(cancel)
+                lookups += 1
+                try:
+                    system = runnable_system((), client.uploads(g.game_id))
+                except ItchError:
+                    g.tags = tags
+                    out.unchecked.append(g)
+                    continue
+            entry = cache[key] = {"tags": tags, "system": system}
+            changed = True
+        g.tags = list(entry.get("tags") or [])
+        (out.runnable if entry.get("system") else out.hidden).append(g)
+    if changed:
+        _save_tags_cache(cache)
+    return out
 
 
 # ------------------------------------------------------------------ download + add

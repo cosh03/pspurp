@@ -225,6 +225,12 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
   the LÖVE / PICO-8 lists (or tags) as "Browser version – converted for PSP"; after a failed download the reason is
   shown once, in the warning box. `pick_uploads` falls back to the
   `type == "html"` zip when there is no Windows upload.
+- itch's own search (signed in): `ItchClient.search_games(query, page)` (`GET /search/games`, partial coverage) and
+  `search_runnable(client, query, http, max_lookups=SEARCH_LOOKUPS, delay=SEARCH_LOOKUP_DELAY, cancel=) ->
+  SearchResults(runnable, hidden, unchecked)`: each result's data.json tags (cache `itch-tags.json`), then the files
+  itch scanned when the tags say nothing; `runnable_system(tags, uploads)` maps tags / files to a system ("" = none).
+  Discover runs it beside the feed scan ("From itch.io search"); the feed scan of a search stops at
+  `DiscoverPage.SEARCH_UP_TO` games ("Search further" adds as many) and pauses while the page is hidden.
 - Covers: `cached_cover(url, http) -> Path | None` (disk cache in `paths.app_cache_dir()/itch-covers`); keep
   `COVER_WORKERS` (4) downloads at a time.
 - Game id without sign-in: `resolve_game_id(game_url, http)` (public `<page>/data.json`).

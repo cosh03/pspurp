@@ -532,3 +532,147 @@ def test_pick_upload_dialog_rows_fit_and_follow_the_system(ctx, qtbot, qapp, dar
         dlg.accept()
         assert dlg.choice is ups[1]
     theme.apply(qapp, dark=False)
+
+
+def _endless_feed(match_every: int = 0):
+    """A list that never ends: every page is 36 new games; with ``match_every`` every n-th one is a 'needle'."""
+    def route(url, _params, _data):
+        n = int(url.split("page=")[1]) if "page=" in url else 1
+        items = []
+        for i in range(36):
+            k = (n - 1) * 36 + i
+            title = f"Needle {k}" if match_every and k % match_every == 0 else f"Game {k}"
+            items.append(f"<item><title>{title}</title><plainTitle>{title}</plainTitle>"
+                         f"<link>https://dev{k}.itch.io/g{k}</link><price>$0.00</price></item>")
+        return (200, ("<rss><channel>" + "".join(items) + "</channel></rss>").encode())
+    return route
+
+
+def _feed_calls(http, src):
+    base = src.url(1, True)
+    return [c for c in http.calls if c[1].split("?")[0] == base]
+
+
+def test_discover_search_without_match_stops_at_the_cap(ctx, qtbot):
+    from test_itch import FakeHttp
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage
+    pico = next(s for s in itch.SOURCES if s.key == "pico8")
+    http = FakeHttp({("GET", pico.url(1, True)): _endless_feed()})
+    ctx.itch_http = http
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.prefetch_limit = 0
+    page.resize(1000, 650)
+    page.show()
+    page.select_source("pico8")
+    qtbot.waitUntil(lambda: page.model.rowCount() >= 36, timeout=10000)
+    page.search.setText("willio")
+    cap = page.SEARCH_UP_TO
+    qtbot.waitUntil(lambda: page.stack.currentWidget() is page.no_results, timeout=20000)
+    qtbot.wait(800)   # nothing more is fetched once it stopped
+    st = page._state()
+    pages = -(-cap // 36)
+    assert len(_feed_calls(http, pico)) == pages and len(st.games) == cap == page.model.rowCount()
+    assert page.status.text() == f"0 of {cap} games match" and not page.more_indicator.isVisible()
+    assert f"Stopped after {cap} games" in page.search_status_label.text()
+    assert page.search_further_btn.isVisible() and page.no_results_further.isVisible()
+    # the empty state can't page by "scrolling" either
+    page._scrolled()
+    page._maybe_load_more(from_scroll=True)
+    qtbot.wait(300)
+    assert len(_feed_calls(http, pico)) == pages
+    # not signed in: the hint to sign in for a broader search, no API call
+    assert page.api_box.isVisible() and page.api_sign_in.isVisible()
+    assert not [c for c in http.calls if "/search/games" in c[1]]
+    # "Search further" checks another cap's worth, then stops again
+    page.search_further_btn.click()
+    qtbot.waitUntil(lambda: len(page._state().games) == 2 * cap, timeout=20000)
+    qtbot.wait(800)
+    assert len(_feed_calls(http, pico)) == -(-2 * cap // 36)
+    assert f"Stopped after {2 * cap} games" in page.search_status_label.text()
+    # clearing the search shows the games held back past the cap
+    page.search.setText("")
+    assert page.model.rowCount() == len(page._state().games) > 2 * cap and not page._state().held
+
+
+def test_discover_search_with_few_matches_stops_and_cancels(ctx, qtbot):
+    from test_itch import FakeHttp
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage
+    pico = next(s for s in itch.SOURCES if s.key == "pico8")
+    bitsy = next(s for s in itch.SOURCES if s.key == "bitsy")
+    http = FakeHttp({("GET", pico.url(1, True)): _endless_feed(match_every=50),
+                     ("GET", bitsy.url(1, True)): _endless_feed()})
+    ctx.itch_http = http
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.prefetch_limit = 0
+    page.resize(1000, 650)
+    page.show()
+    page.select_source("pico8")
+    qtbot.waitUntil(lambda: page.model.rowCount() >= 36, timeout=10000)
+    page.search.setText("needle")
+    cap = page.SEARCH_UP_TO
+    qtbot.waitUntil(lambda: page.search_further_btn.isVisible(), timeout=20000)
+    qtbot.wait(800)
+    assert len(page._state().games) == cap and page.proxy.rowCount() == cap // 50
+    assert len(_feed_calls(http, pico)) == -(-cap // 36)
+    assert page.stack.currentWidget() is page.view
+    assert page.search_status_label.text().startswith(f"Stopped after {cap} games: {cap // 50} results")
+    # another list with no match starts paging; switching tabs (hiding the page) stops it at once
+    page.select_source("bitsy")
+    qtbot.waitUntil(lambda: len(_feed_calls(http, bitsy)) >= 2, timeout=10000)
+    qtbot.waitUntil(lambda: not page.jobs, timeout=10000)
+    page.hide()
+    n = len(_feed_calls(http, bitsy))
+    qtbot.wait(800)
+    assert len(_feed_calls(http, bitsy)) == n < -(-cap // 36)
+    # back on the tab: the search carries on; clearing it stops the search paging
+    page.show()
+    qtbot.waitUntil(lambda: len(_feed_calls(http, bitsy)) > n, timeout=10000)
+    page.search.setText("")
+    qtbot.waitUntil(lambda: not page.jobs, timeout=10000)
+    n = len(_feed_calls(http, bitsy))
+    qtbot.wait(800)
+    assert len(_feed_calls(http, bitsy)) == n   # the list fills the view: no more background pages
+
+
+def test_discover_itch_search_group_when_signed_in(ctx, qtbot):
+    from test_itch import FakeHttp
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage
+    api = itch.API_BASE
+    http = _feed_http()
+    http.routes[("GET", api + "/profile")] = (200, {"user": {"id": 1, "username": "lead"}})
+    http.routes[("GET", api + "/search/games")] = (200, {"games": [
+        {"id": 1, "url": "https://a.itch.io/dank-tomb", "title": "Dank Tomb", "min_price": 0},
+        {"id": 3, "url": "https://c.itch.io/shooter", "title": "Shooter", "min_price": 0},
+    ], "per_page": 50, "page": 1})
+    http.routes[("GET", "https://a.itch.io/dank-tomb/data.json")] = (200, {"id": 1, "tags": ["pico-8"]})
+    http.routes[("GET", "https://c.itch.io/shooter/data.json")] = (200, {"id": 3, "tags": ["fps"]})
+    http.routes[("GET", api + "/games/3/uploads")] = (200, {"uploads": [{"id": 8, "filename": "s.zip"}]})
+    ctx.itch_http = http
+    ctx.itch_token = "TOK"
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.API_SEARCH_DELAY_MS = 0
+    page.show()
+    qtbot.waitUntil(lambda: page.model.rowCount() == 36, timeout=10000)
+    page.search.setText("dank tomb")
+    qtbot.waitUntil(lambda: page.api_model.rowCount() == 1, timeout=10000)
+    assert page.api_box.isVisible() and page.api_view.isVisible() and not page.api_sign_in.isVisible()
+    assert page.api_model.games[0].title == "Dank Tomb"
+    assert "1 other result isn't a game" in page.api_status.text()
+    page.api_show_hidden.click()
+    assert [g.title for g in page.api_model.games] == ["Dank Tomb", "Shooter"]
+    assert page.api_model.dimmed.get("https://c.itch.io/shooter")
+    page.api_view.setCurrentIndex(page.api_model.index(0, 0))
+    assert page.details.isVisible() and page.details.title.text() == "Dank Tomb"
+    # clearing the search hides the group; the result is kept for the same query
+    page.search.setText("")
+    assert not page.api_box.isVisible()
+    n = len([c for c in http.calls if "/search/games" in c[1]])
+    page.search.setText("dank tomb")
+    qtbot.wait(200)
+    assert len([c for c in http.calls if "/search/games" in c[1]]) == n and page.api_model.rowCount() == 2

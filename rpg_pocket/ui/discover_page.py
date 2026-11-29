@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 
 from rpg_pocket.core import GameRecord, ItchAuthError, ItchGame, human_size, itch
 from rpg_pocket.core import detect
+from rpg_pocket.core.version import APP_NAME
 
 from . import icons, theme
 from .add_game import describe_result
@@ -90,6 +91,7 @@ class GamesModel(QAbstractListModel):
         self.failed: set[str] = set()
         self.in_library: dict[str, GameRecord] = {}
         self.verdicts: dict = itch.load_verdicts()   # games known not to run on the PSP (engine per game)
+        self.dimmed: dict[str, str] = {}   # url -> short reason, shown greyed (itch search results we can't run)
         covers.loaded.connect(self._cover_loaded)
         ctx.library_changed.connect(self.refresh_library_marks)
 
@@ -219,7 +221,8 @@ class GameCardDelegate(QStyledItemDelegate):
         p.setBrush(QColor(t.accent_soft if selected else (t.surface_alt if hover else t.surface)))
         p.drawRoundedRect(r, 10, 10)
         verdict = self.model.verdict(g)
-        dim = bool(verdict) or not g.downloadable
+        dimmed = self.model.dimmed.get(g.url, "")
+        dim = bool(verdict) or not g.downloadable or bool(dimmed)
         if dim:
             p.setOpacity(0.55)
         cr = QRect(r.x() + 12, r.y() + 12, self.COVER.width(), self.COVER.height())
@@ -246,6 +249,8 @@ class GameCardDelegate(QStyledItemDelegate):
         chips = []
         if verdict:
             chips.append((itch.verdict_chip(verdict), "neutral"))
+        elif dimmed:
+            chips.append((dimmed, "neutral"))
         elif dim:
             chips.append((g.availability, "neutral"))
         else:
@@ -823,6 +828,7 @@ class SourceState:
     exhausted: bool = False
     error: str = ""
     loaded: bool = False
+    held: list = field(default_factory=list)   # fetched past a search's cap: shown once the search ends or goes on
 
 
 class SegmentButton(QPushButton):
@@ -894,8 +900,10 @@ class FlowLayout(QLayout):
 class DiscoverPage(QWidget):
     PREFETCH_UP_TO = 200       # keep fetching pages in the background while the list is shorter than this
     PREFETCH_DELAY_MS = 350    # pause between background page fetches (be gentle with itch.io)
-    SEARCH_UP_TO = 400         # a search with no match keeps loading the list up to this many games
+    SEARCH_UP_TO = 400         # a search checks at most this many games of the list ("Search further" adds as many)
     SEARCH_DELAY_MS = 150      # itch's feeds have no text search, so the search is "load more and look"
+    SEARCH_ENOUGH = 24         # with this many matches a search stops looking on its own (scrolling still loads more)
+    API_SEARCH_DELAY_MS = 600  # typing pause before itch's own search runs (signed in only)
     SCROLL_MARGIN = GameCardDelegate.GRID.height() * 2   # px from the bottom that count as "near the end"
     FILTERS_SETTING = "discover_filters"
 
@@ -914,6 +922,17 @@ class DiscoverPage(QWidget):
         self.started = False
         self.prefetch_limit = self.PREFETCH_UP_TO
         self._filters_cache: Optional[itch.FeedFilters] = None
+        self.search_limit = self.SEARCH_UP_TO   # games of the list a search checks before it stops
+        self._more_timer = QTimer(self)         # the one pending background page fetch (owned: dies with the page)
+        self._more_timer.setSingleShot(True)
+        self._more_timer.timeout.connect(self._prefetch)
+        self._more_key: Optional[tuple] = None
+        self._api_timer = QTimer(self)          # itch's own search, after a pause in typing
+        self._api_timer.setSingleShot(True)
+        self._api_timer.timeout.connect(self._start_api_search)
+        self._api_job: Optional[Job] = None
+        self._api_results: dict[str, itch.SearchResults] = {}   # per query, this session
+        self._api_error = ""
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 20)
@@ -1012,6 +1031,11 @@ class DiscoverPage(QWidget):
         sl.setSpacing(8)
         self.search_status_label = WrapLabel()
         sl.addWidget(self.search_status_label, 1)
+        self.search_further_btn = button("Search further", "search", kind="Flat")
+        self.search_further_btn.setToolTip(f"Check the next {self.SEARCH_UP_TO} games of this list too")
+        self.search_further_btn.clicked.connect(self.search_further)
+        self.search_further_btn.setVisible(False)
+        sl.addWidget(self.search_further_btn, 0, Qt.AlignmentFlag.AlignTop)
         self.clear_search_btn = button("Clear search", "cross", kind="Flat")
         self.clear_search_btn.clicked.connect(self.search.clear)
         sl.addWidget(self.clear_search_btn, 0, Qt.AlignmentFlag.AlignTop)
@@ -1084,6 +1108,9 @@ class DiscoverPage(QWidget):
         self.no_results.button.setIcon(icons.icon("external", 18, theme.tokens().accent_text))
         self.no_results.button.clicked.connect(
             lambda: open_url("https://itch.io/search?q=" + QUrl.toPercentEncoding(self.search.text().strip()).data().decode()))
+        self.no_results_further = button("Search further", "search", kind="Flat")
+        self.no_results_further.clicked.connect(self.search_further)
+        self.no_results.layout().addWidget(self.no_results_further, 0, Qt.AlignmentFlag.AlignHCenter)
         self.stack.addWidget(self.no_results)
         self.no_match = EmptyState("search", "No games match these filters",
                                    "Try fewer tags, another genre or price, or a different list.", "Clear filters")
@@ -1091,6 +1118,7 @@ class DiscoverPage(QWidget):
         self.no_match.button.clicked.connect(self.clear_filters)
         self.stack.addWidget(self.no_match)
         ll.addWidget(self.stack, 1)
+        ll.addWidget(self._build_api_box())
         foot = QHBoxLayout()
         foot.setSpacing(10)
         self.status = muted_label("")
@@ -1133,6 +1161,59 @@ class DiscoverPage(QWidget):
             b.setChecked(k == self.current_key)
         self._restore_filters()
         self.stack.setCurrentWidget(self.loading)
+
+    def _build_api_box(self) -> QWidget:
+        """'From itch.io search': itch's own search (signed in), only games RPG Pocket can run, below the list."""
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 4, 0, 0)
+        bl.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        h = QLabel("From itch.io search")
+        h.setStyleSheet("font-weight: 600;")
+        h.setWordWrap(False)
+        head.addWidget(h)
+        self.api_status = muted_label("")
+        head.addWidget(self.api_status, 1)
+        self.api_show_hidden = button("Show them", "search", kind="Flat")
+        self.api_show_hidden.setCheckable(True)
+        self.api_show_hidden.toggled.connect(lambda *_: self._refresh_api_group(force=True))
+        head.addWidget(self.api_show_hidden)
+        bl.addLayout(head)
+        self.api_model = GamesModel(self.ctx, self.covers)
+        self.api_view = QListView()
+        self.api_view.setObjectName("LibraryView")
+        self.api_view.setModel(self.api_model)
+        self.api_view.setItemDelegate(GameCardDelegate(self.api_model, self.api_view))
+        self.api_view.setMouseTracking(True)
+        self.api_view.setViewMode(QListView.ViewMode.IconMode)
+        self.api_view.setFlow(QListView.Flow.LeftToRight)
+        self.api_view.setWrapping(False)
+        self.api_view.setMovement(QListView.Movement.Static)
+        self.api_view.setUniformItemSizes(True)
+        self.api_view.setGridSize(GameCardDelegate.GRID)
+        self.api_view.setHorizontalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.api_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.api_view.setFixedHeight(GameCardDelegate.GRID.height() + 22)
+        self.api_view.selectionModel().currentChanged.connect(self._api_current_changed)
+        bl.addWidget(self.api_view)
+        self.api_view.setVisible(False)
+        # not signed in: itch's search needs an account
+        self.api_sign_in = QWidget()
+        sil = QHBoxLayout(self.api_sign_in)
+        sil.setContentsMargins(0, 0, 0, 0)
+        sil.setSpacing(8)
+        sil.addWidget(muted_label(f"Sign in to itch.io for a broader search: {APP_NAME} then also asks itch's own "
+                                  "search and shows the games it can run."), 1)
+        self.api_sign_in_btn = button("Sign in", "user", kind="Flat")
+        self.api_sign_in_btn.clicked.connect(self.account.start_login)
+        sil.addWidget(self.api_sign_in_btn, 0, Qt.AlignmentFlag.AlignTop)
+        bl.addWidget(self.api_sign_in)
+        self.api_box = box
+        self.api_header = h
+        box.setVisible(False)
+        return box
 
     # --- filters ---------------------------------------------------------------
     @staticmethod
@@ -1232,6 +1313,8 @@ class DiscoverPage(QWidget):
         return next((s for s in itch.SOURCES if s.key == self.current_key), None)
 
     def select_source(self, key: str) -> None:
+        self._cancel_paging()
+        self.search_limit = self.SEARCH_UP_TO
         self.current_key = key
         for k, b in self.segments.items():
             b.setChecked(k == key)
@@ -1246,7 +1329,9 @@ class DiscoverPage(QWidget):
             self.model.set_games([])
             self.stack.setCurrentWidget(self.sign_in_prompt)
             self._update_footer()
+            self._schedule_api_search()
             return
+        self._release_held(st)
         self.model.set_games(st.games)
         if st.error and not st.games:
             set_empty_text(self.error, st.error)
@@ -1257,6 +1342,7 @@ class DiscoverPage(QWidget):
             self._show_list()
         self._update_footer()
         self._maybe_load_more()
+        self._schedule_api_search()
 
     def _show_list(self) -> None:
         st = self._state()
@@ -1270,22 +1356,59 @@ class DiscoverPage(QWidget):
             self.stack.setCurrentWidget(self.nothing)
         elif self.proxy.rowCount() == 0:
             q = self.search.text().strip()
+            capped = self._search_capped(st)
+            self.no_results_further.setVisible(capped)
             if self._can_search_more(st):
                 set_empty_text(self.searching, f"No “{q}” in the {len(st.games)} games loaded so far. "
                                                "RPG Pocket is loading more of this list.")
                 self.stack.setCurrentWidget(self.searching)
             else:
                 where = "your itch.io games" if self.current_key == OWNED_KEY else "these lists"
-                set_empty_text(self.no_results, f"No games named “{q}” in {where} ({len(st.games)} checked). "
-                                                "itch.io's own search covers every game on the site.")
+                first = f"the first {len(st.games)} games of {where}" if capped else f"{where} ({len(st.games)} checked)"
+                hint = ("itch.io's own search covers every game on the site." if self.ctx.itch_signed_in or
+                        not itch.login_available() else
+                        "Sign in to itch.io for a broader search, or use itch.io's own search.")
+                set_empty_text(self.no_results, f"No games named “{q}” in {first}. {hint}")
                 self.stack.setCurrentWidget(self.no_results)
         else:
             self.stack.setCurrentWidget(self.view)
 
+    def _searching(self) -> bool:
+        return bool(self.search.text().strip()) and self.current_key != OWNED_KEY
+
     def _can_search_more(self, st: SourceState) -> bool:
-        """A search with no match yet keeps loading the list (up to SEARCH_UP_TO games)."""
-        return (bool(self.search.text().strip()) and self.current_key != OWNED_KEY and not st.exhausted
-                and not st.error and len(st.games) < self.SEARCH_UP_TO)
+        """A search keeps loading the list while it has checked fewer than ``search_limit`` games."""
+        return (self._searching() and not st.exhausted and not st.error and not st.held
+                and len(st.games) < self.search_limit)
+
+    def _search_capped(self, st: SourceState) -> bool:
+        """The search stopped at its cap although the list has more ("Stopped after N games")."""
+        return (self._searching() and not st.error and (bool(st.held) or not st.exhausted)
+                and len(st.games) >= self.search_limit)
+
+    def _release_held(self, st: SourceState) -> list:
+        """Move games fetched past a search's cap into the list (all of them once no search is on)."""
+        if not st.held:
+            return []
+        room = max(0, self.search_limit - len(st.games)) if self._searching() else len(st.held)
+        moved, st.held = st.held[:room], st.held[room:]
+        st.games += moved
+        return moved
+
+    def search_further(self) -> None:
+        """'Search further': check another SEARCH_UP_TO games of the list."""
+        st = self._state()
+        self.search_limit = len(st.games) + self.SEARCH_UP_TO
+        self.model.append_games(self._release_held(st))
+        self._update_footer()
+        self._show_list()
+        self._maybe_load_more()
+
+    def _cancel_paging(self) -> None:
+        """Stop the background fetching for a search (the pending page and itch's own search)."""
+        self._more_timer.stop()
+        self._more_key = None
+        self._cancel_api()
 
     def retry(self) -> None:
         self._state().error = ""
@@ -1328,11 +1451,16 @@ class DiscoverPage(QWidget):
         st.loaded = True
         st.page += 1
         st.error = ""
-        known = {g.url for g in st.games}
+        known = {g.url for g in st.games} | {g.url for g in st.held}
         fresh = [g for g in games if g.url not in known]
-        st.games += fresh
         if key[0] == OWNED_KEY or len(games) < itch.PAGE_SIZE or not fresh:
             st.exhausted = True
+        if key == self._key() and self._searching():
+            # a search stops exactly at its cap; the rest of the page waits for "Search further" / the search's end
+            room = max(0, self.search_limit - len(st.games))
+            st.held += fresh[room:]
+            fresh = fresh[:room]
+        st.games += fresh
         if key == self._key():
             if st.page == 1:
                 self.model.set_games(st.games)
@@ -1363,29 +1491,48 @@ class DiscoverPage(QWidget):
             self._maybe_load_more(from_scroll=True)
 
     def _maybe_load_more(self, from_scroll: bool = False) -> None:
-        """Fetch the next page when the user is near the bottom, when the list doesn't fill the view,
-        or (background prefetch, with a small pause) while the list is still short."""
-        if self.current_key == OWNED_KEY or not self.started:
+        """Fetch the next page when the user scrolls near the bottom of the list, or (in the background, one page
+        at a time with a small pause) while the list is short or doesn't fill the view. A search fetches only up
+        to its cap, whether it found nothing, a few games or many."""
+        if self.current_key == OWNED_KEY or not self.started or not self.isVisible():
             return
         key = self._key()
         st = self.states.get(key)
         if st is None or not st.loaded or st.exhausted or st.error or key in self.jobs:
             return
-        if from_scroll:
-            self.load_more()
+        on_view = self.stack.currentWidget() is self.view   # never page from an empty state's "scroll"
+        if self._searching():
+            if not self._can_search_more(st):
+                return
+            if from_scroll:
+                if on_view:
+                    self.load_more()
+                return
+            if self.proxy.rowCount() < self.SEARCH_ENOUGH:   # none or few matches: look on, up to the cap
+                self._schedule_more(key, self.SEARCH_DELAY_MS)
             return
-        if self.proxy.rowCount() == 0 and self._can_search_more(st):
-            QTimer.singleShot(self.SEARCH_DELAY_MS, lambda: self._prefetch(key))
+        if from_scroll:
+            if on_view:
+                self.load_more()
             return
         fills = self.view.verticalScrollBar().maximum() > 0
         if not fills or len(st.games) < self.prefetch_limit:
-            QTimer.singleShot(self.PREFETCH_DELAY_MS, lambda: self._prefetch(key))
+            self._schedule_more(key, self.PREFETCH_DELAY_MS)
 
-    def _prefetch(self, key: tuple) -> None:
-        if key == self._key() and key not in self.jobs:
-            st = self.states.get(key)
-            if st is not None and not st.exhausted and not st.error:
-                self.load_more()
+    def _schedule_more(self, key: tuple, delay_ms: int) -> None:
+        self._more_key = key
+        self._more_timer.start(delay_ms)
+
+    def _prefetch(self) -> None:
+        key, self._more_key = self._more_key, None
+        if key is None or key != self._key() or key in self.jobs or not self.isVisible():
+            return
+        st = self.states.get(key)
+        if st is None or st.exhausted or st.error:
+            return
+        if self._searching() and not self._can_search_more(st):
+            return
+        self.load_more()
 
     def _update_footer(self, *_: object) -> None:
         st = self._state()
@@ -1398,7 +1545,7 @@ class DiscoverPage(QWidget):
             self.status.setText(f"Couldn't load more: {st.error}")
         elif shown != n:
             self.status.setText(f"{shown} of {n} games match")
-        elif st.exhausted:
+        elif st.exhausted and not st.held:
             self.status.setText(f"All {n} game" + ("s" if n != 1 else ""))
         else:
             self.status.setText(f"{n} games so far…")
@@ -1407,6 +1554,7 @@ class DiscoverPage(QWidget):
         self._update_search_status(shown, n, loading)
         if self.stack.currentWidget() in (self.view, self.nothing, self.searching, self.no_results) and n:
             self._show_list()
+        self._refresh_api_group()
 
     def _where_text(self) -> str:
         """'Made with EasyRPG · Free · horror' — the list and the filters a search runs in."""
@@ -1426,25 +1574,37 @@ class DiscoverPage(QWidget):
     def _update_search_status(self, shown: int, n: int, loading: bool) -> None:
         q = self.search.text().strip()
         self.search_status.setVisible(bool(q))
+        st = self._state()
+        capped = bool(q) and self._search_capped(st) and not loading
+        self.search_further_btn.setVisible(capped)
         if not q:
             return
         where = self._where_text()
-        if shown == 0 and (loading or self._can_search_more(self._state())):
+        results = f"{shown} result{'s' if shown != 1 else ''}"
+        if capped:
+            text = (f"Stopped after {n} games: " + (f"{results} for “{q}”" if shown else f"no “{q}”") +
+                    f" in {where} so far")
+        elif shown == 0 and (loading or self._can_search_more(st)):
             text = f"Searching for “{q}” in {where}… {n} games checked so far"
         elif shown == 0:
             text = f"No results for “{q}” in {where}"
         else:
-            text = f"Showing {shown} result{'s' if shown != 1 else ''} for “{q}” in {where}"
+            text = f"Showing {results} for “{q}” in {where}"
         self.search_status_label.setText(text)
 
     # --- search / selection ---------------------------------------------------
     def _search(self, text: str) -> None:
+        self._more_timer.stop()   # the next page (if any) is decided afresh below
+        if not text.strip():
+            self.search_limit = self.SEARCH_UP_TO
+            self.model.append_games(self._release_held(self._state()))
         self.proxy.set_text(text)
         self._update_footer()
         if self.stack.currentWidget() in (self.view, self.nothing, self.searching, self.no_results):
             self._show_list()
         self._scrolled()
         self._maybe_load_more()
+        self._schedule_api_search()
 
     def search_itch(self, query: str) -> None:
         """Search this page for ``query`` (used by the Library's “Search on itch.io” button)."""
@@ -1452,13 +1612,126 @@ class DiscoverPage(QWidget):
         self.search.setFocus()
 
     def _current_changed(self, current: QModelIndex, _prev: QModelIndex) -> None:
-        self.details.show_game(current.data(ROLE_GAME) if current.isValid() else None)
+        if current.isValid():
+            self.api_view.clearSelection()
+        self._show_details(current.data(ROLE_GAME) if current.isValid() else None, self.model)
+
+    def _api_current_changed(self, current: QModelIndex, _prev: QModelIndex) -> None:
+        if current.isValid():
+            self.view.clearSelection()
+            self._show_details(current.data(ROLE_GAME), self.api_model)
+
+    def _show_details(self, game: Optional[ItchGame], model: GamesModel) -> None:
+        if self.details.job is None:
+            self.details.model = model
+        self.details.show_game(game)
+
+    # --- itch.io's own search (signed in) ---------------------------------------
+    def _cancel_api(self) -> None:
+        self._api_timer.stop()
+        if self._api_job is not None:
+            self._api_job.cancel()
+            self._api_job = None
+
+    def _schedule_api_search(self) -> None:
+        self._cancel_api()
+        q = self.search.text().strip()
+        if (q and self._searching() and self.ctx.itch_signed_in and q not in self._api_results
+                and self.isVisible()):
+            self._api_error = ""
+            self._api_timer.start(self.API_SEARCH_DELAY_MS)
+        self._refresh_api_group(force=True)
+
+    def _start_api_search(self) -> None:
+        q = self.search.text().strip()
+        client = self.ctx.itch_client()
+        if not q or not self._searching() or client is None or not self.isVisible() or q in self._api_results:
+            return
+        job = Job(itch.search_runnable, client, q, http=self.http)
+        job.query = q
+        job.finished_ok.connect(self._api_done)
+        job.failed.connect(self._api_failed)
+        self._api_job = job
+        job.start()
+        self._refresh_api_group()
+
+    def _api_done(self, res) -> None:
+        job = self.sender()
+        if job is not self._api_job:
+            return   # cancelled or superseded
+        self._api_job = None
+        self._api_results[job.query] = res
+        self._refresh_api_group(force=True)
+
+    def _api_failed(self, message: str, _details: str) -> None:
+        if self.sender() is not self._api_job:
+            return
+        self._api_job = None
+        self._api_error = message
+        if "sign in again" in message:
+            self.ctx.itch_signed_out()
+        self._refresh_api_group(force=True)
+
+    def _refresh_api_group(self, force: bool = False) -> None:
+        """The 'From itch.io search' group below the list matches (or, signed out, the hint to sign in)."""
+        q = self.search.text().strip()
+        if not q or not self._searching():
+            self.api_box.setVisible(False)
+            return
+        signed = self.ctx.itch_signed_in
+        if not signed:
+            self.api_box.setVisible(itch.login_available())
+            for w in (self.api_header, self.api_status, self.api_show_hidden, self.api_view):
+                w.setVisible(False)
+            self.api_sign_in.setVisible(True)
+            return
+        self.api_box.setVisible(True)
+        self.api_sign_in.setVisible(False)
+        self.api_header.setVisible(True)
+        self.api_status.setVisible(True)
+        res = self._api_results.get(q)
+        games: list[ItchGame] = []
+        dimmed: dict[str, str] = {}
+        if res is None:
+            self.api_show_hidden.setVisible(False)
+            if self._api_job is not None or self._api_timer.isActive():
+                self.api_status.setText("Asking itch.io…")
+            else:
+                self.api_status.setText(self._api_error)
+        else:
+            matched = {self.proxy.index(i, 0).data(ROLE_GAME).url for i in range(self.proxy.rowCount())}
+            runnable = [g for g in res.runnable if g.url not in matched]
+            others = [g for g in res.hidden + res.unchecked if g.url not in matched]
+            if runnable:
+                bits = [f"{len(runnable)} game{'s' if len(runnable) != 1 else ''} {APP_NAME} can run"]
+            elif res.runnable:
+                bits = ["the games it found are already in the list above"]
+            else:
+                bits = [f"nothing {APP_NAME} can run" if others else "itch.io found nothing"]
+            if others:
+                verb = "isn't a game" if len(others) == 1 else "aren't games"
+                bits.append(f"{len(others)} other result{'s' if len(others) != 1 else ''} {verb} {APP_NAME} can run"
+                            + (" (or weren't checked)" if res.unchecked else ""))
+            self.api_status.setText(" · ".join(bits))
+            self.api_show_hidden.setVisible(bool(others))
+            self.api_show_hidden.setText("Hide them" if self.api_show_hidden.isChecked() else "Show them")
+            games = list(runnable)
+            if self.api_show_hidden.isChecked():
+                unchecked = {g.url for g in res.unchecked}
+                games += others
+                dimmed = {g.url: "Not checked" if g.url in unchecked else f"Not for {APP_NAME}" for g in others}
+        if force or [g.url for g in games] != [g.url for g in self.api_model.games]:
+            self.api_model.dimmed = dimmed
+            self.api_model.set_games(games)
+        self.api_view.setVisible(bool(games))
 
     # --- sign-in state ----------------------------------------------------------
     def _itch_changed(self) -> None:
         self.states.pop((OWNED_KEY, None), None)
         if self.current_key == OWNED_KEY:
             self.select_source(OWNED_KEY)
+        elif self.started:
+            self._schedule_api_search()
         if self.ctx.itch_signed_in and self.ctx.itch_user is None:
             self.verify_sign_in()
 
@@ -1488,4 +1761,12 @@ class DiscoverPage(QWidget):
         if not self.started:
             self.started = True
             self.select_source(self.current_key)
+        else:   # back on this tab: carry on where the search / the list left off
+            self._maybe_load_more()
+            self._schedule_api_search()
         self.verify_sign_in()
+
+    def hideEvent(self, e) -> None:  # noqa: N802
+        """Another tab (or the app closing): nothing more is fetched for the list or the search."""
+        self._cancel_paging()
+        super().hideEvent(e)
