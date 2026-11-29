@@ -229,6 +229,11 @@ def test_love_fix_registry_matches_by_hash_and_applies(tmp_path, lib, monkeypatc
     assert "pre-whitened" in main and main.rstrip().endswith('require("psp_shims")')
     assert Image.open(gd / "Textures" / "tileset.png").convert("RGB").getpixel((0, 0)) == (255, 255, 255)
     assert any("Spectral Slash" in n for n in rec.import_notes)
+    # an older import's copy of the per-game shim (same first line) is brought up to the bundled one
+    shim = gd / "psp_shims.lua"
+    fresh = shim.read_bytes()
+    shim.write_bytes(fresh.split(b"\n", 1)[0] + b"\n-- old version\n")
+    assert lovemod.refresh_wrapper(lib.game_dir(rec.id)) and shim.read_bytes() == fresh
 
 
 def test_love_fix_without_shim_keeps_general_shim_and_reaches_prepared_games(tmp_path, lib, monkeypatch):

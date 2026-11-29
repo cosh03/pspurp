@@ -618,6 +618,26 @@ def refresh_fixes(gdir: Path) -> bool:
                 changed = True
         except OSError:
             pass
+    # a per-game shim (FIXES "shim") is brought up to the bundled one too: a copy made by an older import keeps
+    # that import's version otherwise (Spectral Slash kept a shim without its virtual-screen opt-out and was
+    # drawn at half size in the top-left corner). The copy is matched to its source by the first line.
+    own = game / "psp_shims.lua"
+    if own.is_file():
+        try:
+            data = own.read_bytes()
+            head = data.split(b"\n", 1)[0].strip()
+            for fix in FIXES.values():
+                rel = fix.get("shim")
+                if not rel or not head:
+                    continue
+                src = bundled_runtime("love", "fixes", *rel.split("/"))
+                new = src.read_bytes()
+                if new.split(b"\n", 1)[0].strip() == head and new != data:
+                    shutil.copyfile(src, own)
+                    changed = True
+                    break
+        except OSError:
+            pass
     mark = Path(gdir) / FIX_MARK
     if shim.is_file() and not (game / "psp_shims.lua").is_file() and not mark.is_file():
         fix = find_fix(game)
