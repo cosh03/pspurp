@@ -202,6 +202,9 @@ class ItchGame:
     platforms: list = field(default_factory=list)   # "windows", "osx", "linux", "android", "html"
     tags: list = field(default_factory=list)        # the [bracket] tags from the feed title
     published: str = ""
+    created: str = ""               # RSS createDate (falls back to pubDate)
+    updated: str = ""               # RSS updateDate, when itch gives one
+    engines: list = field(default_factory=list)     # keys of the SOURCES lists this game was found in
     game_id: Optional[int] = None   # known for owned games; feed items resolve it on demand
     download_key_id: Optional[int] = None
     owned: bool = False
@@ -301,6 +304,8 @@ def parse_feed(data: bytes) -> list[ItchGame]:
             price_text=(item.findtext("price") or "").strip(), currency=(item.findtext("currency") or "USD").strip(),
             full_price_text=(item.findtext("fullPrice") or "").strip(), discount_percent=discount,
             platforms=platforms, tags=tags, published=(item.findtext("pubDate") or "").strip(),
+            created=(item.findtext("createDate") or item.findtext("pubDate") or "").strip(),
+            updated=(item.findtext("updateDate") or "").strip(),
         ))
     return out
 
@@ -309,6 +314,9 @@ def parse_feed(data: bytes) -> list[ItchGame]:
 # itch 301-redirects to its canonical order  <sort>/<price>/<genre>/<everything else alphabetically>.
 # Segments it doesn't know (e.g. genre-horror) are silently dropped, so only known values are offered.
 SORTS = (("", "Popular"), ("newest", "Newest"), ("top-rated", "Top rated"), ("top-sellers", "Top sellers"))
+# Orders itch's feeds don't have: the feeds are fetched in their default (popular) order and sorted here.
+LOCAL_SORTS = (("updated", "Recently updated"), ("price", "Price: low to high"), ("title", "Title A–Z"))
+ORDERS = SORTS[:2] + LOCAL_SORTS[:1] + SORTS[2:] + LOCAL_SORTS[1:]   # what the Discover sort control offers
 PRICES = (("", "Any price"), ("free", "Free"), ("on-sale", "On sale"), ("store", "Paid"))   # itch: paid → store
 GENRES = (("", "Any genre"), ("action", "Action"), ("adventure", "Adventure"), ("platformer", "Platformer"),
           ("puzzle", "Puzzle"), ("rpg", "Role playing"), ("shooter", "Shooter"), ("simulation", "Simulation"),
@@ -330,7 +338,7 @@ class FeedFilters:
     price: str = ""          # one of PRICES
     genre: str = ""          # one of GENRES
     tags: tuple = ()         # tag slugs, without "tag-"
-    sort: str = ""           # one of SORTS
+    sort: str = ""           # one of ORDERS (an itch sort segment, or a local one that adds none)
 
     @property
     def active(self) -> bool:
@@ -350,7 +358,7 @@ class FeedFilters:
             return cls()
         known_p = {k for k, _ in PRICES}
         known_g = {k for k, _ in GENRES}
-        known_s = {k for k, _ in SORTS}
+        known_s = {k for k, _ in ORDERS}
         price, genre, sort = str(d.get("price") or ""), str(d.get("genre") or ""), str(d.get("sort") or "")
         tags = tuple(dict.fromkeys(t for t in (slugify_tag(str(x)) for x in (d.get("tags") or [])) if t))
         return cls(windows_only=bool(d.get("windows_only", False)), price=price if price in known_p else "",
@@ -364,7 +372,8 @@ def feed_url(base_path: str, page: int = 1, filters: Optional[FeedFilters] = Non
     if f.windows_only:
         rest.add("platform-windows")
     rest.update(f"tag-{t}" for t in f.tags if t)
-    segs = [s for s in (f.sort, f.price, f"genre-{f.genre}" if f.genre else "") if s] + sorted(rest)
+    sort = f.sort if f.sort in dict(SORTS) else ""   # local orders fetch the popular feed
+    segs = [s for s in (sort, f.price, f"genre-{f.genre}" if f.genre else "") if s] + sorted(rest)
     url = "https://itch.io/games/" + "/".join(segs) + ".xml"
     return url if page <= 1 else f"{url}?page={page}"
 
@@ -376,6 +385,11 @@ class FeedSource:
     path: str   # itch.io/games/<path>
     system: str = "rpgmaker"   # the game system most of the list's games run on (for notes before downloading)
     group: str = "RPG Maker"
+    short: str = ""            # the engine chip on a Discover card
+
+    @property
+    def chip(self) -> str:
+        return self.short or self.label
 
     def url(self, page: int = 1, all_platforms: bool = False, filters: Optional[FeedFilters] = None) -> str:
         if filters is None:
@@ -384,17 +398,20 @@ class FeedSource:
 
 
 SOURCES = (
-    FeedSource("easyrpg", "Made with EasyRPG", "made-with-easyrpg"),
-    FeedSource("rm2003", "RPG Maker 2003", "tag-rpg-maker-2003"),
-    FeedSource("rm2000", "RPG Maker 2000", "tag-rpg-maker-2000"),
-    FeedSource("gbstudio", "GB Studio (Game Boy)", "made-with-gb-studio", "gb", "Retro"),
-    FeedSource("gba", "Game Boy Advance", "tag-gba", "gba", "Retro"),
-    FeedSource("nes", "NES", "tag-nes", "nes", "Retro"),
-    FeedSource("nesmaker", "NESmaker", "tag-nesmaker", "nes", "Retro"),
-    FeedSource("pico8", "PICO-8", "made-with-pico-8", "pico8", "Other systems"),
-    FeedSource("bitsy", "Bitsy", "made-with-bitsy", "bitsy", "Other systems"),
-    FeedSource("love2d", "LÖVE (experimental)", "made-with-love2d", "love", "Other systems"),
+    FeedSource("easyrpg", "Made with EasyRPG", "made-with-easyrpg", short="EasyRPG"),
+    FeedSource("rm2003", "RPG Maker 2003", "tag-rpg-maker-2003", short="RM2003"),
+    FeedSource("rm2000", "RPG Maker 2000", "tag-rpg-maker-2000", short="RM2000"),
+    FeedSource("gbstudio", "GB Studio (Game Boy)", "made-with-gb-studio", "gb", "Retro", "GB Studio"),
+    FeedSource("gba", "Game Boy Advance", "tag-gba", "gba", "Retro", "GBA"),
+    FeedSource("nes", "NES", "tag-nes", "nes", "Retro", "NES"),
+    FeedSource("nesmaker", "NESmaker", "tag-nesmaker", "nes", "Retro", "NESmaker"),
+    FeedSource("pico8", "PICO-8", "made-with-pico-8", "pico8", "Other systems", "PICO-8"),
+    FeedSource("bitsy", "Bitsy", "made-with-bitsy", "bitsy", "Other systems", "Bitsy"),
+    FeedSource("love2d", "LÖVE (experimental)", "made-with-love2d", "love", "Other systems", "LÖVE"),
 )
+
+
+SOURCES_BY_KEY = {s.key: s for s in SOURCES}
 
 
 def fetch_feed(source: FeedSource, page: int = 1, all_platforms: bool = False,

@@ -5,6 +5,7 @@ and are cached on disk by the core. Tests pass a fake ``http`` through ``AppCont
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -12,13 +13,14 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRect, QRu
                             QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLayout,
-                               QLayoutItem, QLineEdit, QListView, QListWidget, QListWidgetItem, QProgressBar,
+                               QLayoutItem, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QProgressBar,
                                QPushButton, QRadioButton, QScrollArea,
                                QSizePolicy, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
-                               QVBoxLayout, QWidget)
+                               QVBoxLayout, QWidget, QWidgetAction)
 
 from rpg_pocket.core import GameRecord, ItchAuthError, ItchGame, human_size, itch
 from rpg_pocket.core import detect
+from rpg_pocket.core.discover_merge import MergedFeed
 from rpg_pocket.core.version import APP_NAME
 
 from . import icons, theme
@@ -30,6 +32,7 @@ from .widgets import (Card, Chip, CoverView, EmptyState, ProgressPanel, ResultBa
 
 ROLE_GAME = Qt.ItemDataRole.UserRole + 1
 OWNED_KEY = "owned"
+ENGINES_VIEW = "engines"
 LOVE_DOWNLOAD_NOTE = ("Experimental: LÖVE games may need fixes to run well on the PSP. RPG Pocket checks the game after "
                       "downloading and lists what it found.")
 WEB_EXPORT_CHIP = "Browser version – converted for PSP"
@@ -40,6 +43,11 @@ NOT_SET_UP = ("itch.io sign-in isn't set up in this build yet. You can still bro
 def open_url(url: str) -> None:
     if url:
         QDesktopServices.openUrl(QUrl(url))
+
+
+def _engine_systems(g: ItchGame) -> set:
+    """The game systems of the lists a feed game was found in ("pico8", "love", …)."""
+    return {itch.SOURCES_BY_KEY[k].system for k in (g.engines or []) if k in itch.SOURCES_BY_KEY}
 
 
 def set_empty_text(empty: EmptyState, text: str) -> None:
@@ -167,7 +175,8 @@ class GamesModel(QAbstractListModel):
             return g
         if role == Qt.ItemDataRole.ToolTipRole:
             v = self.verdict(g)
-            bits = [g.title, f"by {g.author}" if g.author else "", g.price_label,
+            eng = ", ".join(itch.SOURCES_BY_KEY[k].label for k in (g.engines or []) if k in itch.SOURCES_BY_KEY)
+            bits = [g.title, f"by {g.author}" if g.author else "", f"In: {eng}" if eng else "", g.price_label,
                     itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build, Bitsy, LÖVE or PICO-8 game)" if g.browser_only else g.availability)]
             return "\n".join(b for b in bits if b)
         return None
@@ -227,6 +236,7 @@ class GameCardDelegate(QStyledItemDelegate):
             p.setOpacity(0.55)
         cr = QRect(r.x() + 12, r.y() + 12, self.COVER.width(), self.COVER.height())
         self._draw_cover(p, self.model.cover_for(g), cr, t)
+        self._draw_engines(p, g, cr, option.font)
         p.setOpacity(1.0 if not dim else 0.7)
         font = QFont(option.font)
         font.setPointSizeF(option.font.pointSizeF() + 0.5)
@@ -282,6 +292,37 @@ class GameCardDelegate(QStyledItemDelegate):
         p.setPen(QColor(fg))
         p.drawText(x, y, w, h, Qt.AlignmentFlag.AlignCenter, text)
         return w
+
+    MAX_ENGINE_CHIPS = 2
+
+    @classmethod
+    def _draw_engines(cls, p: QPainter, g: ItchGame, cover: QRect, font: QFont) -> None:
+        """Which engine list(s) the game came from: small dark chips over the cover's top-left corner."""
+        labels = [itch.SOURCES_BY_KEY[k].chip for k in (g.engines or []) if k in itch.SOURCES_BY_KEY]
+        if not labels:
+            return
+        if len(labels) > cls.MAX_ENGINE_CHIPS:
+            labels = labels[:cls.MAX_ENGINE_CHIPS - 1] + [f"+{len(labels) - cls.MAX_ENGINE_CHIPS + 1}"]
+        f = QFont(font)
+        f.setPointSizeF(max(7.0, font.pointSizeF() - 2))
+        f.setBold(True)
+        p.save()
+        p.setFont(f)
+        fm = p.fontMetrics()
+        x, y = cover.x() + 6, cover.y() + 6
+        h = fm.height() + 2
+        for text in labels:
+            text = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(cover.right() - 6 - x - 12, 16))
+            w = fm.horizontalAdvance(text) + 12
+            if x + w > cover.right() - 4:
+                break
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(12, 14, 20, 190))
+            p.drawRoundedRect(x, y, w, h, 4, 4)
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(x, y, w, h, Qt.AlignmentFlag.AlignCenter, text)
+            x += w + 4
+        p.restore()
 
     @staticmethod
     def _draw_cover(p: QPainter, pm: Optional[QPixmap], rect: QRect, t: theme.Tokens) -> None:
@@ -544,7 +585,6 @@ class GameDetails(QWidget):
 
     def __init__(self, ctx: AppContext, model: GamesModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.source_provider = None   # set by the page: () -> FeedSource | None (which list is shown)
         self.ctx = ctx
         self.model = model
         self.game: Optional[ItchGame] = None
@@ -711,16 +751,14 @@ class GameDetails(QWidget):
         """"LÖVE" / "PICO-8" when the browser version is a web export RPG Pocket converts (by list or tag), else ""."""
         if self.is_love(g):
             return "LÖVE"
-        src = self.source_provider() if self.source_provider else None
         tags = {str(t).lower().replace(" ", "").replace("-", "") for t in (g.tags or [])}
-        if (src is not None and getattr(src, "system", "") == "pico8") or tags & {"pico8"}:
+        if "pico8" in _engine_systems(g) or tags & {"pico8"}:
             return "PICO-8"
         return ""
 
     def is_love(self, g: ItchGame) -> bool:
-        """A LÖVE game: the current list is the LÖVE one, or the game is tagged so."""
-        src = self.source_provider() if self.source_provider else None
-        if src is not None and getattr(src, "system", "") == "love":
+        """A LÖVE game: it came from the LÖVE list, or it is tagged so."""
+        if "love" in _engine_systems(g):
             return True
         tags = {str(t).lower().replace(" ", "") for t in (g.tags or [])}
         return bool(tags & {"love2d", "love", "löve"})
@@ -822,13 +860,17 @@ class GameDetails(QWidget):
 
 # ---------------------------------------------------------------- the page
 @dataclass
-class SourceState:
+class ListState:
+    """One list as shown: the owned games, or one engine selection + filters (``merge`` does the bookkeeping)."""
     games: list = field(default_factory=list)
-    page: int = 0
-    exhausted: bool = False
-    error: str = ""
     loaded: bool = False
+    error: str = ""          # owned: the failure; merged: which engines failed (others may still load)
+    exhausted: bool = False  # owned only; a merged list asks ``merge``
     held: list = field(default_factory=list)   # fetched past a search's cap: shown once the search ends or goes on
+    merge: Optional[MergedFeed] = None
+    queue: list = field(default_factory=list)  # engines still to fetch in the round under way
+    round_total: int = 0
+    round_done: int = 0
 
 
 class SegmentButton(QPushButton):
@@ -897,15 +939,73 @@ class FlowLayout(QLayout):
         return y + line_h - r.y()
 
 
+class EnginePicker(QWidget):
+    """The Engines menu: one checkbox per itch.io list, grouped, with "Select all" / "None"."""
+
+    changed = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(4)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        head = QLabel("Show games made with")
+        head.setStyleSheet("font-weight: 600;")
+        head.setWordWrap(False)
+        top.addWidget(head)
+        top.addStretch(1)
+        self.all_btn = button("Select all", kind="Flat")
+        self.all_btn.clicked.connect(lambda: self._set_all(True))
+        top.addWidget(self.all_btn)
+        self.none_btn = button("None", kind="Flat")
+        self.none_btn.clicked.connect(lambda: self._set_all(False))
+        top.addWidget(self.none_btn)
+        lay.addLayout(top)
+        self.boxes: dict[str, QCheckBox] = {}
+        group = None
+        for src in itch.SOURCES:
+            if src.group != group:
+                group = src.group
+                gl = QLabel(group)
+                gl.setObjectName("Muted")
+                gl.setWordWrap(False)
+                gl.setStyleSheet("font-weight: 600; padding-top: 6px;")
+                lay.addWidget(gl)
+            cb = QCheckBox(src.label)
+            cb.setChecked(True)
+            cb.toggled.connect(lambda *_: self.changed.emit())
+            lay.addWidget(cb)
+            self.boxes[src.key] = cb
+
+    def selected(self) -> list[str]:
+        return [k for k, cb in self.boxes.items() if cb.isChecked()]
+
+    def set_selected(self, keys) -> None:
+        keys = set(keys)
+        for k, cb in self.boxes.items():
+            cb.blockSignals(True)
+            cb.setChecked(k in keys)
+            cb.blockSignals(False)
+
+    def _set_all(self, on: bool) -> None:
+        self.set_selected(self.boxes if on else ())
+        self.changed.emit()
+
+
 class DiscoverPage(QWidget):
-    PREFETCH_UP_TO = 200       # keep fetching pages in the background while the list is shorter than this
-    PREFETCH_DELAY_MS = 350    # pause between background page fetches (be gentle with itch.io)
-    SEARCH_UP_TO = 400         # a search checks at most this many games of the list ("Search further" adds as many)
+    PREFETCH_UP_TO = 200       # keep fetching rounds in the background while the list is shorter than this
+    FETCH_DELAY_MS = 350       # pause between two feed requests (be gentle with itch.io)
+    PREFETCH_DELAY_MS = 350    # pause before a background round starts
+    SEARCH_UP_TO = 400         # a search checks at most this many games, all engines together ("Search further" adds as many)
     SEARCH_DELAY_MS = 150      # itch's feeds have no text search, so the search is "load more and look"
     SEARCH_ENOUGH = 24         # with this many matches a search stops looking on its own (scrolling still loads more)
     API_SEARCH_DELAY_MS = 600  # typing pause before itch's own search runs (signed in only)
+    ENGINES_DELAY_MS = 450     # pause after ticking engines before the list reloads
     SCROLL_MARGIN = GameCardDelegate.GRID.height() * 2   # px from the bottom that count as "near the end"
     FILTERS_SETTING = "discover_filters"
+    ENGINES_SETTING = "discover_engines"
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -915,18 +1015,28 @@ class DiscoverPage(QWidget):
         self.model = GamesModel(ctx, self.covers)
         self.proxy = GamesFilter()
         self.proxy.setSourceModel(self.model)
-        self.states: dict[tuple, SourceState] = {}
-        self.jobs: dict[tuple, Job] = {}   # one list fetch per (source, filters) at a time
-        self.current_key = itch.SOURCES[0].key
+        self.states: dict[tuple, ListState] = {}
+        self.jobs: dict[tuple, Job] = {}    # the "Your itch games" fetch (itch's API, not a feed)
+        self.feed_cache: dict[str, list] = {}   # feed URL → its games, this session (shared by engine selections)
+        self._job: Optional[Job] = None     # the one feed request in flight (rounds fetch one page at a time)
+        self._last_request = 0.0
+        self.view_key = ENGINES_VIEW
+        self.engine_keys: tuple = tuple(s.key for s in itch.SOURCES)
         self.verified_user = False
         self.started = False
         self.prefetch_limit = self.PREFETCH_UP_TO
         self._filters_cache: Optional[itch.FeedFilters] = None
-        self.search_limit = self.SEARCH_UP_TO   # games of the list a search checks before it stops
-        self._more_timer = QTimer(self)         # the one pending background page fetch (owned: dies with the page)
+        self.search_limit = self.SEARCH_UP_TO   # games a search checks before it stops
+        self._more_timer = QTimer(self)         # the one pending background round (owned: dies with the page)
         self._more_timer.setSingleShot(True)
         self._more_timer.timeout.connect(self._prefetch)
         self._more_key: Optional[tuple] = None
+        self._pump_timer = QTimer(self)         # the polite pause before a round's next feed request
+        self._pump_timer.setSingleShot(True)
+        self._pump_timer.timeout.connect(self._pump)
+        self._engines_timer = QTimer(self)
+        self._engines_timer.setSingleShot(True)
+        self._engines_timer.timeout.connect(self._engines_picked)
         self._api_timer = QTimer(self)          # itch's own search, after a pause in typing
         self._api_timer.setSingleShot(True)
         self._api_timer.timeout.connect(self._start_api_search)
@@ -950,47 +1060,37 @@ class DiscoverPage(QWidget):
         head.addWidget(self.account, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(head)
 
-        # row 1: which list. Row 2: ordering + search. Row 3: tags (wraps). Nothing here can overflow sideways.
-        seg_row = QWidget()
-        bar = FlowLayout(seg_row, h_spacing=6, v_spacing=6)
-        self.segments: dict[str, SegmentButton] = {}
-        group = None
-        for src in itch.SOURCES:
-            if src.group != group:   # a small heading before each group of lists
-                group = src.group
-                gl = QLabel(group)
-                gl.setObjectName("Muted")
-                gl.setWordWrap(False)
-                gl.setStyleSheet("font-weight: 600; padding: 0 2px;")
-                gl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                bar.addWidget(gl)
-            b = SegmentButton(src.label)
-            b.clicked.connect(lambda _c=False, k=src.key: self.select_source(k))
-            bar.addWidget(b)
-            self.segments[src.key] = b
-        self.owned_btn = SegmentButton("Your itch games")
-        self.owned_btn.clicked.connect(lambda _c=False: self.select_source(OWNED_KEY))
-        bar.addWidget(self.owned_btn)
-        self.segments[OWNED_KEY] = self.owned_btn
-        lay.addWidget(seg_row)
-
+        # row 1: which view + the engines menu + search. Row 2 (wraps): ordering, price, genre, tags.
         row = QHBoxLayout()
-        row.setSpacing(8)
-        self.combos_box = QWidget()
-        cl = QHBoxLayout(self.combos_box)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(8)
-        self.sort_box = self._combo(itch.SORTS, "Order of the list")
-        self.price_box = self._combo(itch.PRICES, "Price")
-        self.genre_box = self._combo(itch.GENRES, "Genre, as the developer set it on itch.io")
-        for w in (self.sort_box, self.price_box, self.genre_box):
-            cl.addWidget(w)
-        row.addWidget(self.combos_box)
+        row.setSpacing(6)
+        self.segments: dict[str, SegmentButton] = {}
+        self.browse_btn = SegmentButton("itch.io games")
+        self.browse_btn.setToolTip("Games on itch.io for the engines you pick, in one list")
+        self.browse_btn.clicked.connect(lambda _c=False: self.show_view(ENGINES_VIEW))
+        self.owned_btn = SegmentButton("Your itch games")
+        self.owned_btn.clicked.connect(lambda _c=False: self.show_view(OWNED_KEY))
+        for k, b in ((ENGINES_VIEW, self.browse_btn), (OWNED_KEY, self.owned_btn)):
+            row.addWidget(b)
+            self.segments[k] = b
+        row.addSpacing(6)
+        self.engines_btn = QPushButton()
+        self.engines_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.engines_btn.setToolTip("Which kinds of games to show. Each one is an itch.io list; they're merged into one.")
+        self.engine_picker = EnginePicker()
+        self.engine_picker.changed.connect(self._engines_toggled)
+        menu = QMenu(self.engines_btn)
+        wa = QWidgetAction(menu)
+        wa.setDefaultWidget(self.engine_picker)
+        menu.addAction(wa)
+        menu.aboutToHide.connect(self._engines_menu_closed)
+        self.engines_btn.setMenu(menu)
+        self.engines_menu = menu
+        row.addWidget(self.engines_btn)
         row.addStretch(1)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search games")
         self.search.setToolTip("Looks through the games in this list. If nothing matches, RPG Pocket keeps loading "
-                               "more of the list for you.")
+                               "more of every engine's list for you.")
         self.search.setClearButtonEnabled(True)
         self.search.addAction(icons.icon("search", 16, theme.tokens().text_muted), QLineEdit.ActionPosition.LeadingPosition)
         self.search.setMinimumWidth(150)
@@ -999,9 +1099,20 @@ class DiscoverPage(QWidget):
         row.addWidget(self.search)
         lay.addLayout(row)
 
-        # --- filters (itch feed segments) -------------------------------------
+        # --- filters (itch feed segments) + the order -------------------------------
         self.filters_box = QWidget()
         self.tags_flow = FlowLayout(self.filters_box)
+        self.combos_box = QWidget()
+        cl = QHBoxLayout(self.combos_box)
+        cl.setContentsMargins(0, 0, 8, 0)
+        cl.setSpacing(8)
+        self.sort_box = self._combo(itch.ORDERS, "Order of the list. Popular, Top rated and Top sellers take turns "
+                                                 "between the engines, so no engine fills the top.")
+        self.price_box = self._combo(itch.PRICES, "Price")
+        self.genre_box = self._combo(itch.GENRES, "Genre, as the developer set it on itch.io")
+        for w in (self.sort_box, self.price_box, self.genre_box):
+            cl.addWidget(w)
+        self.tags_flow.addWidget(self.combos_box)
         self.tag_chips: dict[str, SegmentButton] = {}
         for slug in itch.POPULAR_TAGS:
             self._add_tag_chip(slug)
@@ -1032,7 +1143,7 @@ class DiscoverPage(QWidget):
         self.search_status_label = WrapLabel()
         sl.addWidget(self.search_status_label, 1)
         self.search_further_btn = button("Search further", "search", kind="Flat")
-        self.search_further_btn.setToolTip(f"Check the next {self.SEARCH_UP_TO} games of this list too")
+        self.search_further_btn.setToolTip(f"Check the next {self.SEARCH_UP_TO} games too")
         self.search_further_btn.clicked.connect(self.search_further)
         self.search_further_btn.setVisible(False)
         sl.addWidget(self.search_further_btn, 0, Qt.AlignmentFlag.AlignTop)
@@ -1073,10 +1184,10 @@ class DiscoverPage(QWidget):
         lo = QVBoxLayout(self.loading)
         lo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lo.setSpacing(12)
-        loading_text = muted_label("Getting the list from itch.io…")
-        loading_text.setWordWrap(False)   # a wrapped label in a centred layout is sized by sizeHint and gets clipped
-        loading_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lo.addWidget(loading_text, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.loading_text = muted_label("Getting the list from itch.io…")
+        self.loading_text.setWordWrap(False)   # a wrapped label in a centred layout is sized by sizeHint and gets clipped
+        self.loading_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lo.addWidget(self.loading_text, 0, Qt.AlignmentFlag.AlignHCenter)
         pb = QProgressBar()
         pb.setRange(0, 0)
         pb.setFixedSize(220, 10)
@@ -1093,10 +1204,14 @@ class DiscoverPage(QWidget):
         self.sign_in_prompt.button.setIcon(icons.icon("user", 18, theme.tokens().accent_text))
         self.sign_in_prompt.button.clicked.connect(self.account.start_login)
         self.stack.addWidget(self.sign_in_prompt)
+        self.no_engine = EmptyState("compass", "Pick at least one engine",
+                                    "Choose the kinds of games to show with the Engines button above.", "Select all")
+        self.no_engine.button.clicked.connect(lambda: self.set_engines([s.key for s in itch.SOURCES]))
+        self.stack.addWidget(self.no_engine)
         self.nothing = EmptyState("search", "Nothing here", "itch.io has no games in this list right now.")
         self.stack.addWidget(self.nothing)
         self.searching = EmptyState("search", "Searching more games…",
-                                    "Nothing in the games loaded so far. RPG Pocket is loading more of this list.")
+                                    "Nothing in the games loaded so far. RPG Pocket is loading more of these lists.")
         spb = QProgressBar()
         spb.setRange(0, 0)
         spb.setFixedSize(220, 10)
@@ -1113,7 +1228,7 @@ class DiscoverPage(QWidget):
         self.no_results.layout().addWidget(self.no_results_further, 0, Qt.AlignmentFlag.AlignHCenter)
         self.stack.addWidget(self.no_results)
         self.no_match = EmptyState("search", "No games match these filters",
-                                   "Try fewer tags, another genre or price, or a different list.", "Clear filters")
+                                   "Try fewer tags, another genre or price, or more engines.", "Clear filters")
         self.no_match.button.setIcon(icons.icon("cross", 18, theme.tokens().accent_text))
         self.no_match.button.clicked.connect(self.clear_filters)
         self.stack.addWidget(self.no_match)
@@ -1131,9 +1246,9 @@ class DiscoverPage(QWidget):
         mi = QHBoxLayout(self.more_indicator)
         mi.setContentsMargins(0, 0, 0, 0)
         mi.setSpacing(8)
-        more_text = muted_label("Loading more…")
-        more_text.setWordWrap(False)
-        mi.addWidget(more_text)
+        self.more_text = muted_label("Loading more…")
+        self.more_text.setWordWrap(False)
+        mi.addWidget(self.more_text)
         self.more_bar = QProgressBar()
         self.more_bar.setRange(0, 0)
         self.more_bar.setFixedSize(90, 6)
@@ -1144,7 +1259,6 @@ class DiscoverPage(QWidget):
         ll.addLayout(foot)
         split.addWidget(left)
         self.details = GameDetails(ctx, self.model)
-        self.details.source_provider = self._source
         self.details.sign_in_requested.connect(self.account.start_login)
         self.details.setVisible(False)
         split.addWidget(self.details)
@@ -1158,8 +1272,9 @@ class DiscoverPage(QWidget):
         self.proxy.rowsRemoved.connect(self._update_footer)
         self.proxy.modelReset.connect(self._update_footer)
         for k, b in self.segments.items():
-            b.setChecked(k == self.current_key)
+            b.setChecked(k == self.view_key)
         self._restore_filters()
+        self._restore_engines()
         self.stack.setCurrentWidget(self.loading)
 
     def _build_api_box(self) -> QWidget:
@@ -1278,17 +1393,20 @@ class DiscoverPage(QWidget):
         self._filters_cache = None
         self.clear_btn.setVisible(self._filters().active)
 
+    def _save_extra(self, name: str, value: object) -> None:
+        try:
+            self.ctx.settings.extra[name] = value
+            self.ctx.settings.save()
+        except (OSError, TypeError, AttributeError):
+            pass
+
     def _filters_changed(self, *_: object) -> None:
         self._filters_cache = None
         f = self._filters()
         self.clear_btn.setVisible(f.active)
-        try:
-            self.ctx.settings.extra[self.FILTERS_SETTING] = f.to_dict()
-            self.ctx.settings.save()
-        except (OSError, TypeError, AttributeError):
-            pass
+        self._save_extra(self.FILTERS_SETTING, f.to_dict())
         if self.started:
-            self.select_source(self.current_key)
+            self._activate()
 
     def clear_filters(self) -> None:
         widgets = [self.sort_box, self.price_box, self.genre_box, *self.tag_chips.values()]
@@ -1302,39 +1420,118 @@ class DiscoverPage(QWidget):
             w.blockSignals(False)
         self._filters_changed()
 
-    # --- sources --------------------------------------------------------------
+    # --- engines ----------------------------------------------------------------
+    def _restore_engines(self) -> None:
+        saved = (self.ctx.settings.extra or {}).get(self.ENGINES_SETTING)
+        known = [s.key for s in itch.SOURCES]
+        if isinstance(saved, list):
+            keys = tuple(k for k in known if k in {str(x) for x in saved})
+        else:
+            keys = tuple(known)   # first run: every engine
+        self.engine_keys = keys
+        self.engine_picker.set_selected(keys)
+        self._update_engines_button()
+
+    def _update_engines_button(self) -> None:
+        n, total = len(self.engine_keys), len(itch.SOURCES)
+        if n == total:
+            text = f"Engines: all {total}"
+        elif n == 1:
+            text = "Engine: " + itch.SOURCES_BY_KEY[self.engine_keys[0]].chip
+        elif n == 0:
+            text = "Engines: none"
+        else:
+            text = f"Engines: {n} of {total}"
+        self.engines_btn.setText(text)
+
+    def set_engines(self, keys) -> None:
+        """Show these engines' lists merged (remembered in the settings). Reloads at once."""
+        wanted = {str(k) for k in keys}
+        keys = tuple(s.key for s in itch.SOURCES if s.key in wanted)
+        self._engines_timer.stop()
+        self.engine_picker.set_selected(keys)
+        changed = keys != self.engine_keys
+        self.engine_keys = keys
+        self._update_engines_button()
+        self._save_extra(self.ENGINES_SETTING, list(keys))
+        if not changed and self.view_key == ENGINES_VIEW:
+            return
+        self.view_key = ENGINES_VIEW
+        if self.started:
+            self._activate()
+
+    def _engines_toggled(self) -> None:
+        """A box in the Engines menu changed: the list follows after a short pause (several boxes in a row)."""
+        self._engines_timer.start(self.ENGINES_DELAY_MS)
+
+    def _engines_menu_closed(self) -> None:
+        if self._engines_timer.isActive():
+            self._engines_timer.stop()
+            self._engines_picked()
+
+    def _engines_picked(self) -> None:
+        self.set_engines(self.engine_picker.selected())
+
+    def selected_sources(self) -> list[itch.FeedSource]:
+        return [itch.SOURCES_BY_KEY[k] for k in self.engine_keys]
+
+    # --- views ------------------------------------------------------------------
     def _key(self) -> tuple:
-        return (self.current_key, None if self.current_key == OWNED_KEY else self._filters())
+        if self.view_key == OWNED_KEY:
+            return (OWNED_KEY, None, ())
+        return (ENGINES_VIEW, self._filters(), self.engine_keys)
 
-    def _state(self) -> SourceState:
-        return self.states.setdefault(self._key(), SourceState())
+    def _state(self) -> ListState:
+        key = self._key()
+        st = self.states.get(key)
+        if st is None:
+            st = self.states[key] = ListState()
+            if key[0] == ENGINES_VIEW:
+                st.merge = MergedFeed(self.selected_sources(), key[1])
+        return st
 
-    def _source(self) -> Optional[itch.FeedSource]:
-        return next((s for s in itch.SOURCES if s.key == self.current_key), None)
+    def show_view(self, view: str) -> None:
+        """"engines" (the merged itch.io lists) or "owned" (Your itch games)."""
+        self.view_key = OWNED_KEY if view == OWNED_KEY else ENGINES_VIEW
+        self._activate()
 
     def select_source(self, key: str) -> None:
+        """Your itch games, or one engine's list on its own (tests, links)."""
+        if key == OWNED_KEY:
+            self.show_view(OWNED_KEY)
+        else:
+            self.set_engines([key])
+
+    def _activate(self) -> None:
+        """Show the current view's list (from memory when it was loaded before, else start loading it)."""
         self._cancel_paging()
         self.search_limit = self.SEARCH_UP_TO
-        self.current_key = key
+        key = self.view_key
         for k, b in self.segments.items():
             b.setChecked(k == key)
         owned = key == OWNED_KEY
-        self.combos_box.setVisible(not owned)
+        self.engines_btn.setVisible(not owned)
         self.filters_box.setVisible(not owned)
         self.filters_hint.setVisible(owned)
         self.view.clearSelection()
         self.details.show_game(None)
-        st = self._state()
         if owned and not self.ctx.itch_signed_in:
             self.model.set_games([])
             self.stack.setCurrentWidget(self.sign_in_prompt)
             self._update_footer()
             self._schedule_api_search()
             return
+        if not owned and not self.engine_keys:
+            self.model.set_games([])
+            self.stack.setCurrentWidget(self.no_engine)
+            self._update_footer()
+            self._schedule_api_search()
+            return
+        st = self._state()
         self._release_held(st)
         self.model.set_games(st.games)
-        if st.error and not st.games:
-            set_empty_text(self.error, st.error)
+        if self._blocked(st) and not st.games:
+            set_empty_text(self.error, self._error_text(st))
             self.stack.setCurrentWidget(self.error)
         elif not st.loaded:
             self.load_more()
@@ -1345,14 +1542,17 @@ class DiscoverPage(QWidget):
         self._schedule_api_search()
 
     def _show_list(self) -> None:
+        if self.view_key == ENGINES_VIEW and not self.engine_keys:
+            self.stack.setCurrentWidget(self.no_engine)
+            return
         st = self._state()
         if not st.games:
-            if self.current_key != OWNED_KEY and self._filters().active:
+            if self.view_key != OWNED_KEY and self._filters().active:
                 self.stack.setCurrentWidget(self.no_match)
                 return
             set_empty_text(self.nothing,
                 "You don't own any games on itch.io yet. Free games you “claim” on itch.io show up here too."
-                if self.current_key == OWNED_KEY else "itch.io has no games in this list right now.")
+                if self.view_key == OWNED_KEY else "itch.io has no games in these lists right now.")
             self.stack.setCurrentWidget(self.nothing)
         elif self.proxy.rowCount() == 0:
             q = self.search.text().strip()
@@ -1360,10 +1560,10 @@ class DiscoverPage(QWidget):
             self.no_results_further.setVisible(capped)
             if self._can_search_more(st):
                 set_empty_text(self.searching, f"No “{q}” in the {len(st.games)} games loaded so far. "
-                                               "RPG Pocket is loading more of this list.")
+                                               "RPG Pocket is loading more of these lists.")
                 self.stack.setCurrentWidget(self.searching)
             else:
-                where = "your itch.io games" if self.current_key == OWNED_KEY else "these lists"
+                where = "your itch.io games" if self.view_key == OWNED_KEY else "these lists"
                 first = f"the first {len(st.games)} games of {where}" if capped else f"{where} ({len(st.games)} checked)"
                 hint = ("itch.io's own search covers every game on the site." if self.ctx.itch_signed_in or
                         not itch.login_available() else
@@ -1373,20 +1573,53 @@ class DiscoverPage(QWidget):
         else:
             self.stack.setCurrentWidget(self.view)
 
-    def _searching(self) -> bool:
-        return bool(self.search.text().strip()) and self.current_key != OWNED_KEY
+    # --- list state helpers -------------------------------------------------------
+    def _more_possible(self, st: ListState) -> bool:
+        """More games can still be fetched for this list (a round under way counts)."""
+        if st.merge is None:
+            return not st.exhausted and not st.error
+        return bool(st.queue) or bool(st.merge.due())
 
-    def _can_search_more(self, st: SourceState) -> bool:
-        """A search keeps loading the list while it has checked fewer than ``search_limit`` games."""
-        return (self._searching() and not st.exhausted and not st.error and not st.held
+    def _blocked(self, st: ListState) -> bool:
+        """Nothing more loads without "Try again": the owned list failed, or every engine left failed."""
+        if st.merge is None:
+            return bool(st.error)
+        return not self._more_possible(st) and bool(st.merge.failed())
+
+    def _error_text(self, st: ListState) -> str:
+        if st.merge is None:
+            return st.error
+        failed = st.merge.failed()
+        if not failed:
+            return ""
+        if len(failed) == len(st.merge.engines):
+            return failed[0].error
+        names = ", ".join(e.source.chip for e in failed)
+        return f"{names} didn't load. {failed[0].error}"
+
+    def _loading(self, key: Optional[tuple] = None) -> bool:
+        key = key or self._key()
+        st = self.states.get(key)
+        return key in self.jobs or bool(st is not None and st.queue)
+
+    def busy(self) -> bool:
+        """Anything still being fetched for any list (tests wait on this)."""
+        return bool(self.jobs) or self._job is not None or self._pump_timer.isActive()
+
+    def _searching(self) -> bool:
+        return bool(self.search.text().strip()) and self.view_key != OWNED_KEY
+
+    def _can_search_more(self, st: ListState) -> bool:
+        """A search keeps loading while it has checked fewer than ``search_limit`` games (all engines together)."""
+        return (self._searching() and self._more_possible(st) and not st.held
                 and len(st.games) < self.search_limit)
 
-    def _search_capped(self, st: SourceState) -> bool:
-        """The search stopped at its cap although the list has more ("Stopped after N games")."""
-        return (self._searching() and not st.error and (bool(st.held) or not st.exhausted)
+    def _search_capped(self, st: ListState) -> bool:
+        """The search stopped at its cap although the lists have more ("Stopped after N games")."""
+        return (self._searching() and not self._blocked(st) and (bool(st.held) or self._more_possible(st))
                 and len(st.games) >= self.search_limit)
 
-    def _release_held(self, st: SourceState) -> list:
+    def _release_held(self, st: ListState) -> list:
         """Move games fetched past a search's cap into the list (all of them once no search is on)."""
         if not st.held:
             return []
@@ -1396,7 +1629,7 @@ class DiscoverPage(QWidget):
         return moved
 
     def search_further(self) -> None:
-        """'Search further': check another SEARCH_UP_TO games of the list."""
+        """'Search further': check another SEARCH_UP_TO games."""
         st = self._state()
         self.search_limit = len(st.games) + self.SEARCH_UP_TO
         self.model.append_games(self._release_held(st))
@@ -1405,39 +1638,155 @@ class DiscoverPage(QWidget):
         self._maybe_load_more()
 
     def _cancel_paging(self) -> None:
-        """Stop the background fetching for a search (the pending page and itch's own search)."""
+        """Stop the background fetching (the next round and itch's own search). A request already on its way
+        still lands in its list; the round goes on when that list is shown again."""
         self._more_timer.stop()
+        self._pump_timer.stop()
         self._more_key = None
         self._cancel_api()
 
     def retry(self) -> None:
-        self._state().error = ""
+        st = self._state()
+        st.error = ""
+        if st.merge is not None:
+            st.merge.clear_errors()
         self.load_more()
 
+    # --- loading: the owned list (one API call) or a round over the engines ---------
     def load_more(self) -> None:
         key = self._key()
         if key in self.jobs:
             return
-        st = self.states.setdefault(key, SourceState())
-        if st.exhausted:
+        if key[0] == ENGINES_VIEW and not key[2]:
             return
-        if not st.games:
-            self.stack.setCurrentWidget(self.loading)
-        if self.current_key == OWNED_KEY:
+        st = self._state()
+        if key[0] == OWNED_KEY:
+            if st.exhausted:
+                return
             client = self.ctx.itch_client()
             if client is None:
-                self.select_source(OWNED_KEY)
+                self.show_view(OWNED_KEY)
                 return
+            if not st.games:
+                self.stack.setCurrentWidget(self.loading)
             job = Job(client.owned_games, with_progress=False)
-        else:
-            job = Job(itch.fetch_feed, self._source(), st.page + 1, http=self.http, filters=key[1], with_progress=False)
-        job.key = key
-        self.jobs[key] = job
-        # bound-method slots: Qt drops them when this page is destroyed, so a late answer can't hit dead widgets
-        job.finished_ok.connect(self._page_loaded)
-        job.failed.connect(self._page_failed)
-        job.start()
+            job.key = key
+            self.jobs[key] = job
+            # bound-method slots: Qt drops them when this page is destroyed, so a late answer can't hit dead widgets
+            job.finished_ok.connect(self._owned_loaded)
+            job.failed.connect(self._owned_failed)
+            job.start()
+            self._update_footer()
+            return
+        if not st.queue:
+            due = st.merge.due()
+            if not due:
+                return
+            # one round: the next page of every engine whose last page was full, one request after the other
+            st.queue, st.round_total, st.round_done = list(due), len(due), 0
+        if not st.games:
+            self._set_loading_text(st)
+            self.stack.setCurrentWidget(self.loading)
+        self._pump()
         self._update_footer()
+
+    def _round_text(self, st: ListState) -> str:
+        if st.round_total <= 1:
+            return "Getting the list from itch.io…" if not st.games else "Loading more…"
+        n = min(st.round_done + 1, st.round_total)
+        return f"Loading {n} of {st.round_total} lists…"
+
+    def _set_loading_text(self, st: ListState) -> None:
+        self.loading_text.setText(self._round_text(st))
+        self.more_text.setText(self._round_text(st) if st.round_total > 1 else "Loading more…")
+
+    def _pump(self) -> None:
+        """Fetch the next feed page of the shown list's round: one request at a time, with a pause in between.
+        Pages fetched before (another engine selection, another local order) come from memory."""
+        if self._job is not None or not self.started or not self.isVisible():
+            return
+        key = self._key()
+        st = self.states.get(key)
+        if key[0] != ENGINES_VIEW or st is None or not st.queue:
+            return
+        src = st.queue[0]
+        page = st.merge.next_page(src.key)
+        url = src.url(page, filters=key[1])
+        self._set_loading_text(st)
+        if url in self.feed_cache:
+            self._engine_answered(key, src, self.feed_cache[url], "")
+            return
+        wait = self.FETCH_DELAY_MS - (time.monotonic() - self._last_request) * 1000
+        if wait > 0:
+            self._pump_timer.start(int(wait) + 1)
+            return
+        self._last_request = time.monotonic()
+        job = Job(itch.fetch_feed, src, page, http=self.http, filters=key[1], with_progress=False)
+        job.key, job.src, job.url = key, src, url
+        self._job = job
+        job.finished_ok.connect(self._feed_loaded)
+        job.failed.connect(self._feed_failed)
+        job.start()
+
+    def _feed_loaded(self, games: list) -> None:
+        job = self.sender()
+        if job is not self._job:
+            return
+        self._job = None
+        self._last_request = time.monotonic()
+        self.feed_cache[job.url] = list(games)
+        self._engine_answered(job.key, job.src, games, "")
+
+    def _feed_failed(self, message: str, _details: str) -> None:
+        job = self.sender()
+        if job is not self._job:
+            return
+        self._job = None
+        self._last_request = time.monotonic()
+        self._engine_answered(job.key, job.src, [], message or itch.OFFLINE_MSG)
+
+    def _engine_answered(self, key: tuple, src: itch.FeedSource, games: list, error: str) -> None:
+        st = self.states.get(key)
+        if st is not None and st.queue and st.queue[0].key == src.key:
+            st.queue.pop(0)
+            st.round_done += 1
+            if error:
+                st.merge.fail(src.key, error)
+            else:
+                st.merge.add_page(src.key, games)
+            if not st.queue:
+                self._round_finished(key)
+        self._update_footer()
+        self._pump()   # the shown list's round goes on (it may be another list's turn now)
+
+    def _round_finished(self, key: tuple) -> None:
+        st = self.states[key]
+        st.loaded = True
+        st.round_total = st.round_done = 0
+        batch = st.merge.take_batch()
+        st.error = self._error_text(st)
+        current = key == self._key()
+        if current and self._searching():
+            # a search stops exactly at its cap; the rest waits for "Search further" / the search's end
+            room = max(0, self.search_limit - len(st.games))
+            st.held += batch[room:]
+            batch = batch[:room]
+        first = not st.games
+        st.games += batch
+        if not current:
+            return
+        if first:
+            self.model.set_games(st.games)
+        else:
+            self.model.append_games(batch)
+            self.model.refresh_library_marks()   # repaints: shown games may have gained an engine chip
+        if self._blocked(st) and not st.games:
+            set_empty_text(self.error, self._error_text(st))
+            self.stack.setCurrentWidget(self.error)
+        else:
+            self._show_list()
+        self._update_footer()
+        self._maybe_load_more()
 
     def _finished_key(self) -> tuple:
         job = self.sender()
@@ -1445,44 +1794,27 @@ class DiscoverPage(QWidget):
         self.jobs.pop(key, None)
         return key
 
-    def _page_loaded(self, games: list) -> None:
+    def _owned_loaded(self, games: list) -> None:
         key = self._finished_key()
-        st = self.states.setdefault(key, SourceState())
-        st.loaded = True
-        st.page += 1
-        st.error = ""
-        known = {g.url for g in st.games} | {g.url for g in st.held}
-        fresh = [g for g in games if g.url not in known]
-        if key[0] == OWNED_KEY or len(games) < itch.PAGE_SIZE or not fresh:
-            st.exhausted = True
-        if key == self._key() and self._searching():
-            # a search stops exactly at its cap; the rest of the page waits for "Search further" / the search's end
-            room = max(0, self.search_limit - len(st.games))
-            st.held += fresh[room:]
-            fresh = fresh[:room]
-        st.games += fresh
+        st = self.states.setdefault(key, ListState())
+        st.loaded, st.exhausted, st.error = True, True, ""
+        known = {g.url for g in st.games}
+        st.games += [g for g in games if g.url not in known]
         if key == self._key():
-            if st.page == 1:
-                self.model.set_games(st.games)
-            else:
-                self.model.append_games(fresh)
+            self.model.set_games(st.games)
             self._show_list()
         self._update_footer()
-        if key == self._key():
-            self._maybe_load_more()
 
-    def _page_failed(self, message: str, details: str) -> None:
+    def _owned_failed(self, message: str, details: str) -> None:
         key = self._finished_key()
-        st = self.states.setdefault(key, SourceState())
+        st = self.states.setdefault(key, ListState())
         st.error = message
         if "sign in again" in message:
             self.ctx.itch_signed_out()
         if key == self._key() and not st.games:
             set_empty_text(self.error, message)
             self.stack.setCurrentWidget(self.error)
-        elif key == self._key() and self.stack.currentWidget() is self.searching:
-            self._show_list()   # the search can't go on; say so instead of spinning
-        self._update_footer()   # with games already shown the footer says what happened + "Try again"
+        self._update_footer()
 
     # --- infinite scroll + background prefetch ---------------------------------
     def _scrolled(self, *_: object) -> None:
@@ -1491,14 +1823,14 @@ class DiscoverPage(QWidget):
             self._maybe_load_more(from_scroll=True)
 
     def _maybe_load_more(self, from_scroll: bool = False) -> None:
-        """Fetch the next page when the user scrolls near the bottom of the list, or (in the background, one page
-        at a time with a small pause) while the list is short or doesn't fill the view. A search fetches only up
-        to its cap, whether it found nothing, a few games or many."""
-        if self.current_key == OWNED_KEY or not self.started or not self.isVisible():
+        """Start the next round when the user scrolls near the bottom of the list, or (in the background, with
+        a small pause) while the list is short or doesn't fill the view. A search fetches only up to its cap,
+        whether it found nothing, a few games or many."""
+        if self.view_key == OWNED_KEY or not self.engine_keys or not self.started or not self.isVisible():
             return
         key = self._key()
         st = self.states.get(key)
-        if st is None or not st.loaded or st.exhausted or st.error or key in self.jobs:
+        if st is None or not st.loaded or st.queue or not self._more_possible(st):
             return
         on_view = self.stack.currentWidget() is self.view   # never page from an empty state's "scroll"
         if self._searching():
@@ -1525,45 +1857,61 @@ class DiscoverPage(QWidget):
 
     def _prefetch(self) -> None:
         key, self._more_key = self._more_key, None
-        if key is None or key != self._key() or key in self.jobs or not self.isVisible():
+        if key is None or key != self._key() or not self.isVisible():
             return
         st = self.states.get(key)
-        if st is None or st.exhausted or st.error:
+        if st is None or st.queue or not self._more_possible(st):
             return
         if self._searching() and not self._can_search_more(st):
             return
         self.load_more()
 
     def _update_footer(self, *_: object) -> None:
+        if self.view_key == ENGINES_VIEW and not self.engine_keys:
+            self.status.setText("")
+            self.retry_btn.setVisible(False)
+            self.more_indicator.setVisible(False)
+            self._update_search_status(0, 0, False)
+            self._refresh_api_group()
+            return
         st = self._state()
         n = len(st.games)
         shown = self.proxy.rowCount()
-        loading = self._key() in self.jobs
+        loading = self._loading()
+        err = self._error_text(st)
         if n == 0:
             self.status.setText("")
-        elif st.error:
-            self.status.setText(f"Couldn't load more: {st.error}")
+        elif err and self._blocked(st):
+            self.status.setText(f"Couldn't load more: {err}")
         elif shown != n:
             self.status.setText(f"{shown} of {n} games match")
-        elif st.exhausted and not st.held:
+        elif not self._more_possible(st) and not st.held:
             self.status.setText(f"All {n} game" + ("s" if n != 1 else ""))
         else:
             self.status.setText(f"{n} games so far…")
-        self.retry_btn.setVisible(n > 0 and bool(st.error) and not loading)
+        if n and err and not self._blocked(st) and shown == n:
+            self.status.setText(self.status.text() + f" · {err}")
+        self.retry_btn.setVisible(n > 0 and bool(err) and not loading)
         self.more_indicator.setVisible(n > 0 and loading)
         self._update_search_status(shown, n, loading)
         if self.stack.currentWidget() in (self.view, self.nothing, self.searching, self.no_results) and n:
             self._show_list()
         self._refresh_api_group()
 
+    def _engines_text(self) -> str:
+        if len(self.engine_keys) == len(itch.SOURCES):
+            return "all engines"
+        if len(self.engine_keys) <= 2:
+            return " + ".join(itch.SOURCES_BY_KEY[k].chip for k in self.engine_keys)
+        return f"{len(self.engine_keys)} engines"
+
     def _where_text(self) -> str:
-        """'Made with EasyRPG · Free · horror' — the list and the filters a search runs in."""
-        if self.current_key == OWNED_KEY:
+        """'all engines · Newest · Free · horror': the lists and the filters a search runs in."""
+        if self.view_key == OWNED_KEY:
             return "your itch.io games"
-        src = self._source()
-        bits = [src.label if src else "itch.io"]
+        bits = [self._engines_text()]
         f = self._filters()
-        for value, options in ((f.sort, itch.SORTS), (f.price, itch.PRICES), (f.genre, itch.GENRES)):
+        for value, options in ((f.sort, itch.ORDERS), (f.price, itch.PRICES), (f.genre, itch.GENRES)):
             if value:
                 bits.append(dict(options).get(value, value))
         bits += [t.replace("-", " ") for t in f.tags]
@@ -1574,11 +1922,15 @@ class DiscoverPage(QWidget):
     def _update_search_status(self, shown: int, n: int, loading: bool) -> None:
         q = self.search.text().strip()
         self.search_status.setVisible(bool(q))
-        st = self._state()
-        capped = bool(q) and self._search_capped(st) and not loading
-        self.search_further_btn.setVisible(capped)
         if not q:
             return
+        if self.view_key == ENGINES_VIEW and not self.engine_keys:
+            self.search_further_btn.setVisible(False)
+            self.search_status_label.setText(f"Pick at least one engine to search for “{q}”")
+            return
+        st = self._state()
+        capped = self._search_capped(st) and not loading
+        self.search_further_btn.setVisible(capped)
         where = self._where_text()
         results = f"{shown} result{'s' if shown != 1 else ''}"
         if capped:
@@ -1594,8 +1946,8 @@ class DiscoverPage(QWidget):
 
     # --- search / selection ---------------------------------------------------
     def _search(self, text: str) -> None:
-        self._more_timer.stop()   # the next page (if any) is decided afresh below
-        if not text.strip():
+        self._more_timer.stop()   # the next round (if any) is decided afresh below
+        if not text.strip() and not (self.view_key == ENGINES_VIEW and not self.engine_keys):
             self.search_limit = self.SEARCH_UP_TO
             self.model.append_games(self._release_held(self._state()))
         self.proxy.set_text(text)
@@ -1727,9 +2079,9 @@ class DiscoverPage(QWidget):
 
     # --- sign-in state ----------------------------------------------------------
     def _itch_changed(self) -> None:
-        self.states.pop((OWNED_KEY, None), None)
-        if self.current_key == OWNED_KEY:
-            self.select_source(OWNED_KEY)
+        self.states.pop((OWNED_KEY, None, ()), None)
+        if self.view_key == OWNED_KEY:
+            self.show_view(OWNED_KEY)
         elif self.started:
             self._schedule_api_search()
         if self.ctx.itch_signed_in and self.ctx.itch_user is None:
@@ -1760,8 +2112,9 @@ class DiscoverPage(QWidget):
         super().showEvent(e)
         if not self.started:
             self.started = True
-            self.select_source(self.current_key)
-        else:   # back on this tab: carry on where the search / the list left off
+            self._activate()
+        else:   # back on this tab: carry on where the round / the search / the list left off
+            self._pump()
             self._maybe_load_more()
             self._schedule_api_search()
         self.verify_sign_in()

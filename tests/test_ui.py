@@ -178,6 +178,7 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
     monkeypatch.delenv("RPGP_ITCH_CLIENT_ID", raising=False)
     ctx.itch_http = _feed_http()
+    ctx.settings.extra["discover_engines"] = ["easyrpg"]
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
     page.show()
@@ -262,6 +263,7 @@ def test_discover_infinite_scroll_and_filters(ctx, qtbot):
         ("GET", easy.url(1, filters=free_adv)): (200, EMPTY_FEED),
     })
     ctx.itch_http = http
+    ctx.settings.extra["discover_engines"] = ["easyrpg"]
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
     page.prefetch_limit = 0   # only scrolling (or an unfilled view) loads more
@@ -308,6 +310,7 @@ def test_discover_marks_library_games_and_owned_list(ctx, qtbot, tmp_path):
     http.routes[("GET", itch.API_BASE + "/profile")] = (200, {"user": {"id": 1, "username": "lead", "display_name": "Lead"}})
     ctx.itch_http = http
     ctx.itch_token = "TOK"
+    ctx.settings.extra["discover_engines"] = ["easyrpg"]
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
     page.show()
@@ -560,6 +563,7 @@ def test_discover_search_without_match_stops_at_the_cap(ctx, qtbot):
     pico = next(s for s in itch.SOURCES if s.key == "pico8")
     http = FakeHttp({("GET", pico.url(1, True)): _endless_feed()})
     ctx.itch_http = http
+    ctx.settings.extra["discover_engines"] = ["pico8"]
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
     page.prefetch_limit = 0
@@ -605,6 +609,7 @@ def test_discover_search_with_few_matches_stops_and_cancels(ctx, qtbot):
     http = FakeHttp({("GET", pico.url(1, True)): _endless_feed(match_every=50),
                      ("GET", bitsy.url(1, True)): _endless_feed()})
     ctx.itch_http = http
+    ctx.settings.extra["discover_engines"] = ["pico8"]
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
     page.prefetch_limit = 0
@@ -623,7 +628,7 @@ def test_discover_search_with_few_matches_stops_and_cancels(ctx, qtbot):
     # another list with no match starts paging; switching tabs (hiding the page) stops it at once
     page.select_source("bitsy")
     qtbot.waitUntil(lambda: len(_feed_calls(http, bitsy)) >= 2, timeout=10000)
-    qtbot.waitUntil(lambda: not page.jobs, timeout=10000)
+    qtbot.waitUntil(lambda: not page.busy(), timeout=10000)
     page.hide()
     n = len(_feed_calls(http, bitsy))
     qtbot.wait(800)
@@ -632,7 +637,7 @@ def test_discover_search_with_few_matches_stops_and_cancels(ctx, qtbot):
     page.show()
     qtbot.waitUntil(lambda: len(_feed_calls(http, bitsy)) > n, timeout=10000)
     page.search.setText("")
-    qtbot.waitUntil(lambda: not page.jobs, timeout=10000)
+    qtbot.waitUntil(lambda: not page.busy(), timeout=10000)
     n = len(_feed_calls(http, bitsy))
     qtbot.wait(800)
     assert len(_feed_calls(http, bitsy)) == n   # the list fills the view: no more background pages
@@ -654,6 +659,7 @@ def test_discover_itch_search_group_when_signed_in(ctx, qtbot):
     http.routes[("GET", api + "/games/3/uploads")] = (200, {"uploads": [{"id": 8, "filename": "s.zip"}]})
     ctx.itch_http = http
     ctx.itch_token = "TOK"
+    ctx.settings.extra["discover_engines"] = ["easyrpg"]
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
     page.API_SEARCH_DELAY_MS = 0
@@ -676,3 +682,91 @@ def test_discover_itch_search_group_when_signed_in(ctx, qtbot):
     page.search.setText("dank tomb")
     qtbot.wait(200)
     assert len([c for c in http.calls if "/search/games" in c[1]]) == n and page.api_model.rowCount() == 2
+
+
+def _engine_feed(prefix: str, sizes: dict, shared: str = ""):
+    """FakeHttp route: page N holds ``sizes[N]`` games named <prefix><i> (plus a ``shared`` game on page 1)."""
+    def route(url, _params, _data):
+        n = int(url.split("page=")[1]) if "page=" in url else 1
+        start = sum(v for k, v in sizes.items() if k < n)
+        items = [f"{prefix}{start + i}" for i in range(sizes.get(n, 0))]
+        if shared and n == 1:
+            items[1] = shared
+        body = "".join(f"<item><title>{t}</title><plainTitle>{t}</plainTitle><link>https://dev.itch.io/{t}</link>"
+                       f"<price>$0.00</price></item>" for t in items)
+        return (200, f"<rss><channel>{body}</channel></rss>".encode())
+    return route
+
+
+def test_discover_merges_selected_engines_and_pages_each(ctx, qtbot):
+    from test_itch import FakeHttp
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage
+    src = {k: itch.SOURCES_BY_KEY[k] for k in ("pico8", "bitsy", "gba")}
+    http = FakeHttp({("GET", src["pico8"].url(1, True)): _engine_feed("p", {1: 36, 2: 36}, shared="both"),
+                     ("GET", src["bitsy"].url(1, True)): _engine_feed("b", {1: 5}, shared="both"),
+                     ("GET", src["gba"].url(1, True)): _engine_feed("g", {1: 36, 2: 4})})
+    ctx.itch_http = http
+    ctx.settings.extra["discover_engines"] = ["pico8", "bitsy", "gba"]
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.prefetch_limit = 0
+    page.FETCH_DELAY_MS = 120
+    page.resize(1000, 650)
+    page.show()
+    assert page.engines_btn.text() == "Engines: 3 of 10"
+    qtbot.waitUntil(lambda: page.loading_text.text() == "Loading 2 of 3 lists…", timeout=5000)
+    qtbot.waitUntil(lambda: page.model.rowCount() == 36 + 5 + 36 - 1, timeout=10000)
+    calls = lambda s: [c for c in http.calls if c[1].split("?")[0] == s.url(1, True)]  # noqa: E731
+    assert [len(calls(s)) for s in src.values()] == [1, 1, 1]
+    titles = [x.title for x in page.model.games]
+    assert titles[:3] == ["g0", "p0", "b0"]   # each engine's top game first, in turns (list order)
+    both = next(x for x in page.model.games if x.title == "both")
+    assert both.engines == ["pico8", "bitsy"] and titles.count("both") == 1
+    # scrolling fetches the next page of the full feeds only (bitsy ended); the batch is appended
+    sb = page.view.verticalScrollBar()
+    qtbot.waitUntil(lambda: sb.maximum() > 0, timeout=5000)
+    sb.setValue(sb.maximum())
+    qtbot.waitUntil(lambda: page.model.rowCount() == 76 + 36 + 4, timeout=10000)
+    assert [len(calls(s)) for s in src.values()] == [2, 1, 2]
+    assert [x.title for x in page.model.games][:76] == titles    # nothing already shown moved
+    sb.setValue(sb.maximum())
+    qtbot.waitUntil(lambda: page.status.text() == "All 116 games", timeout=10000)
+    assert [len(calls(s)) for s in src.values()] == [3, 1, 2]    # gba's short page 2 ended it
+    # a search counts every engine's games
+    page.search.setText("b4")
+    assert page.proxy.rowCount() == 1 and "3 engines" in page.search_status_label.text()
+    page.search.setText("")
+    # switching the order re-sorts locally from the cached pages: no new requests
+    n = len(http.calls)
+    page.sort_box.setCurrentIndex(page.sort_box.findData("title"))
+    qtbot.waitUntil(lambda: page.model.rowCount() >= 76, timeout=5000)
+    assert len(http.calls) == n and page.model.games[0].title == "b0"
+
+
+def test_discover_engine_selection_is_remembered(ctx, qtbot):
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    assert page.engine_keys == tuple(s.key for s in itch.SOURCES)          # first run: every engine
+    assert page.engines_btn.text() == f"Engines: all {len(itch.SOURCES)}"
+    assert all(cb.isChecked() for cb in page.engine_picker.boxes.values())
+    page.show()
+    page.engine_picker.none_btn.click()
+    page._engines_menu_closed()                                           # closing the menu applies at once
+    assert page.engine_keys == () and page.stack.currentWidget() is page.no_engine
+    assert ctx.settings.extra["discover_engines"] == []
+    page.engine_picker.boxes["bitsy"].setChecked(True)
+    page.engine_picker.boxes["pico8"].setChecked(True)
+    qtbot.waitUntil(lambda: page.engine_keys == ("pico8", "bitsy"), timeout=3000)
+    assert ctx.settings.extra["discover_engines"] == ["pico8", "bitsy"]
+    again = DiscoverPage(ctx)
+    qtbot.addWidget(again)
+    assert again.engine_keys == ("pico8", "bitsy") and again.engines_btn.text() == "Engines: 2 of 10"
+    assert again.engine_picker.selected() == ["pico8", "bitsy"]
+    again.show()
+    again.no_engine.button.click() if again.stack.currentWidget() is again.no_engine else None
+    again.engine_picker.all_btn.click()
+    again._engines_menu_closed()
+    assert len(again.engine_keys) == len(itch.SOURCES)

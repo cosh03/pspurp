@@ -218,11 +218,15 @@ part of a TUPRP game's build hash. PICO-8 saves there: shared `players/pico8/cda
 ## itch.io — `itch.py`
 Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wrapper; tests pass fakes with
 `get / post_form / stream`). Errors are `ItchError` (plain message, `.details`), `ItchAuthError` = sign in again.
-- Browse: `SOURCES` (`FeedSource.key/label/system/group/url(page, all_platforms, filters)`; RPG Maker, retro
+- Browse: `SOURCES` / `SOURCES_BY_KEY` (`FeedSource.key/label/system/group/short/chip/url(page, all_platforms, filters)`; RPG Maker, retro
   (GB Studio, GBA, NES, NESmaker) and other systems (PICO-8, Bitsy, LÖVE)), `fetch_feed(source, page,
   all_platforms, http, filters) -> [ItchGame]` (36 per page, fewer = no more), `parse_feed(xml)`. Filters:
   `FeedFilters(windows_only, price, genre, tags, sort)` (hashable; `.active`, `.cleared()`, `to_dict/from_dict`),
   `feed_url(base_path, page, filters)` builds itch's canonical segment order (sort/price/genre/rest alphabetical);
+  `ORDERS` = itch `SORTS` + `LOCAL_SORTS` (updated / price / title: popular feed, sorted locally). Feed items carry
+  `created`/`updated` dates and `engines` (source keys). `discover_merge.MergedFeed(sources, filters)` merges one
+  page per engine per round (`due()`, `add_page`, `fail`, `take_batch()`): de-duplicated by id/URL, sorted by date,
+  price or title, or (popular/top) interleaved by normalised feed rank; batches append, never reshuffle;
   option tables `SORTS, PRICES, GENRES, POPULAR_TAGS` are the segments verified live; `slugify_tag(text)`.
   `ItchGame`: `url, title, cover_url, description, price_text, platforms, tags, game_id?, download_key_id?, owned`;
   props `.author, .is_free, .price_label, .has_windows, .browser_only` (HTML5 build only: EasyRPG web builds are
