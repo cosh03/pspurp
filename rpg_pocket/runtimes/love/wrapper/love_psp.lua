@@ -21,7 +21,9 @@ end
 local floor, sin, cos, sqrt, abs, max, min = math.floor, math.sin, math.cos, math.sqrt, math.abs, math.max, math.min
 local unpack = unpack
 
-local W, H = 480, 272
+local W, H = 480, 272          -- the screen the game sees: 480x272, or its own window size on a virtual screen
+local SW, SH = 480, 272        -- the PSP's screen
+local VIEW_S = nil             -- scale of the virtual screen, nil when off
 local DEFAULT_FONT = (PSP_CONFIG or {}).font or "default.ttf"
 local GAME, SAVE = "game/", "save/"
 
@@ -196,8 +198,9 @@ if PSP_STEP then PSP_STEP("love_psp: window/mouse/touch/keyboard stubs") end
 love.window = {
     getMode = function() return W, H, { fullscreen = true, vsync = 1, resizable = false, display = 1, msaa = 0, minwidth = W, minheight = H, borderless = false, centered = true } end,
     -- the size a game asked for is kept (love.window._asked = {w, h}): the app's shim answers with love.resize(480, 272)
-    updateMode = function(w, h) if type(w) == "number" and type(h) == "number" then love.window._asked = { w, h } end return true end,
-    setMode = function(w, h) if type(w) == "number" and type(h) == "number" then love.window._asked = { w, h } end return true end,
+    -- on a virtual screen: see g._remode
+    updateMode = function(w, h) if type(w) == "number" and type(h) == "number" then love.window._asked = { w, h }; love.graphics._remode(w, h) end return true end,
+    setMode = function(w, h) if type(w) == "number" and type(h) == "number" then love.window._asked = { w, h }; love.graphics._remode(w, h) end return true end,
     getDesktopDimensions = function() return W, H end,
     getFullscreenModes = function() return { { width = W, height = H } } end,
     getDisplayCount = function() return 1 end,
@@ -240,6 +243,37 @@ local Font = {}; Font.__index = Font
 local Text = {}; Text.__index = Text
 local Stub = {}; Stub.__index = Stub
 
+-- Virtual screen: a game made for a fixed window larger than the PSP's (conf.lua t.window 800x600, not resizable)
+-- sees that size from getWidth/getDimensions/getMode, and the engine scales everything drawn to the screen by one
+-- uniform factor (480x272 fit, centred, black bars). Canvases keep their own pixels. Turned on by boot.lua from conf.lua;
+-- psp_config.lua virtual_screen = false turns it off for a game, = true forces it (800x600 when conf.lua gives no size).
+function g._setVirtual(w, h)
+    if not w or (w <= SW and h <= SH) then
+        local was = VIEW_S
+        VIEW_S = nil; W, H = SW, SH; N.view()
+        if was and g._reraster then g._reraster() end
+        return false
+    end
+    local s = math.min(SW / w, SH / h)
+    local rw, rh = math.floor(w * s + 0.5), math.floor(h * s + 0.5)
+    local ox, oy = math.floor((SW - rw) / 2), math.floor((SH - rh) / 2)
+    local was = VIEW_S
+    VIEW_S = s; W, H = w, h
+    N.view(s, ox, oy, ox, oy, rw, rh)
+    if was ~= s and g._reraster then g._reraster() end
+    return true
+end
+function g._getVirtual() if VIEW_S then return W, H, VIEW_S end end
+-- setMode / updateMode on a virtual screen: a game with love.resize adapts to whatever window it gets (resolution
+-- libraries such as push.lua), so it gets the real 480x272 screen and the app's shim sends love.resize(480, 272);
+-- a game without love.resize keeps a virtual screen of the new size.
+function g._remode(w, h)
+    if not VIEW_S then return end
+    if love.resize then
+        g._setVirtual(nil)
+        PSP_LOG(string.format("setMode %dx%d with love.resize: virtual screen off", w, h))
+    else g._setVirtual(w, h) end
+end
 function g.getWidth() return W end
 function g.getHeight() return H end
 function g.getDimensions() return W, H end
@@ -509,7 +543,7 @@ local Canvas = setmetatable({}, { __index = Image }); Canvas.__index = Canvas
 g._Canvas = Canvas
 local current_canvas = nil
 function g.newCanvas(w, h)
-    if type(w) ~= "number" then w, h = 480, 272 end
+    if type(w) ~= "number" then w, h = W, H end   -- the screen size the game sees
     h = type(h) == "number" and h or w
     local tex = N.canvas_new(w, h)
     if tex then N.tex_filter(tex, default_linear) end
@@ -567,6 +601,7 @@ end
 
 -- fonts
 local font_cache = {}
+local live_fonts = setmetatable({}, { __mode = "k" })
 function g.newFont(path, size)
     if type(path) == "number" then size = path; path = DEFAULT_FONT end
     size = size or 12
@@ -578,11 +613,26 @@ function g.newFont(path, size)
     if not p then error("Could not open font " .. tostring(path), 2) end
     -- Config font_raster_scale: glyphs are rasterised at size * scale and drawn at size, for games drawn under a
     -- global scale (a 320x180 game shown at 1.5x): the glyph texels then land 1:1 on screen pixels.
-    local rsize = size * (CFG.font_raster_scale or 1)
+    -- On a virtual screen the glyphs are rasterised at the size they appear on the PSP (an 800x600 game's 32 px text
+    -- is 14.5 px on screen), so they stay sharp instead of losing rows to nearest sampling.
+    local rsize = size * (CFG.font_raster_scale or VIEW_S or 1)
     if rsize > 40 then rsize = 40 end
     local nf, asc, desc, lh = N.font_load(p, size, rsize, default_linear)
     if not nf then error("font load failed: " .. tostring(asc), 2) end
-    return setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1, linear = default_linear }, Font)
+    local f = setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1, linear = default_linear, _path = p, _rsize = rsize }, Font)
+    live_fonts[f] = true
+    return f
+end
+-- the virtual screen changed scale (setMode): glyphs of the fonts made so far are rasterised again for it
+function g._reraster()
+    for f in pairs(live_fonts) do
+        local rsize = f.size * (CFG.font_raster_scale or VIEW_S or 1)
+        if rsize > 40 then rsize = 40 end
+        if rsize ~= f._rsize then
+            local nf = N.font_load(f._path, f.size, rsize, f.linear)
+            if nf then f._f = nf; f._rsize = rsize end
+        end
+    end
 end
 function g.setNewFont(path, size) cur_font = g.newFont(path, size); return cur_font end
 function g.setFont(f) cur_font = f end
@@ -848,10 +898,10 @@ local function flushScreenshots()
     if not rgba then return end
     for _, target in ipairs(list) do
         if type(target) == "string" then
-            local png = N.png_encode(W, H, rgba)
+            local png = N.png_encode(SW, SH, rgba)
             if png then love.filesystem.write(target, png) end
         else
-            target(ImageData._fromRGBA(W, H, rgba))
+            target(ImageData._fromRGBA(SW, SH, rgba))
         end
     end
 end

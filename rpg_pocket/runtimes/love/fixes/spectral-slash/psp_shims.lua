@@ -3,6 +3,8 @@
 -- whole game is drawn straight to the 480x272 screen with transforms.
 
 local SW, SH = 480, 272
+-- this shim fits the game to the real 480x272 screen itself: no engine virtual screen (conf.lua asks for 960x540)
+if love.graphics._setVirtual then love.graphics._setVirtual(nil) end
 local FIT = math.min(SW / canvasWidth, SH / canvasHeight)    -- 1.5: 320x180 fills the screen
 -- psp.ini next to the EBOOT: pixel_perfect=1 draws the game at exactly 1x (320x180, centred, black border).
 -- Select toggles it while playing and saves the choice.

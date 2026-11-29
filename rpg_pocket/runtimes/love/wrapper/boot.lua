@@ -206,7 +206,7 @@ local function default_run()
     end
 end
 
-local conf_version
+local conf_version, conf_window
 local ok, err = xpcall(function()
     if PSP_BOOT_ERROR then error(PSP_BOOT_ERROR, 0) end
     -- LÖVE order: conf.lua (love.conf) first, then main.lua
@@ -221,6 +221,23 @@ local ok, err = xpcall(function()
             love.conf(t)
             conf_version = t.version
             LR("title", (PSP_CONFIG or {}).title or (t.window and t.window.title) or t.title or "")
+            conf_window = t.window
+        end
+    end
+    -- Virtual screen (love_psp.lua g._setVirtual): a game whose conf.lua asks for a fixed window larger than 480x272
+    -- (not resizable, not fullscreen) is drawn at that size and scaled down to fit. psp_config.lua virtual_screen:
+    -- false = never (a game with its own PSP fix), true = always (800x600, LÖVE's default, when conf.lua gives none).
+    do
+        local vs = (PSP_CONFIG or {}).virtual_screen
+        local cw = conf_window or {}
+        local w, h = tonumber(cw.width), tonumber(cw.height)
+        local auto = w and h and (w > 480 or h > 272) and not cw.resizable and not cw.fullscreen
+        if vs == true or (vs == nil and auto) then
+            w, h = w or 800, h or 600
+            if love.graphics._setVirtual(w, h) then
+                local _, _, s = love.graphics._getVirtual()
+                PSP_LOG(string.format("virtual screen %dx%d at %.3f", w, h, s)); LR("note", string.format("virtual screen %dx%d scale %.3f", w, h, s))
+            end
         end
     end
     -- a game made for LÖVE 0.10 / 0.9 (conf.lua t.version, or psp_config.lua love_version from the app's check):

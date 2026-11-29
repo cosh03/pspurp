@@ -51,11 +51,14 @@ love.mouse.getSystemCursor = love.mouse.getSystemCursor or function() return {} 
 -- what a desktop would send when the window ends up another size: love.resize(480, 272) once love.load is done, so
 -- resolution libraries recompute their scale for the real screen instead of drawing past its edges. The wrapper
 -- records the request in love.window._asked (libraries keep their own reference to setMode, so no wrapping here).
+-- On the engine's virtual screen (a fixed window larger than the PSP, scaled to fit) the game's size is the screen
+-- it sees, so a request for that size needs no resize.
 local function resizeIfAsked()
     local a = love.window._asked
     if a and love.resize then
         love.window._asked = nil
-        if a[1] ~= SW or a[2] ~= SH then love.resize(SW, SH) end
+        local cw, ch = lg.getDimensions()
+        if a[1] ~= cw or a[2] ~= ch then love.resize(cw, ch) end
     end
 end
 local load = love.load
@@ -105,7 +108,7 @@ local newCanvas = lg.newCanvas
 lg.newCanvas = function(w, h, ...)
     local c = newCanvas(w, h, ...)
     if type(c) == "table" and rawget(c, "_null") then
-        virtual[c] = { w = c.w or (type(w) == "number" and w) or SW, h = c.h or (type(h) == "number" and h) or SH }
+        virtual[c] = { w = c.w or (type(w) == "number" and w) or lg.getWidth(), h = c.h or (type(h) == "number" and h) or lg.getHeight() }
     end
     return c
 end
@@ -123,8 +126,9 @@ lg.setCanvas = function(c, ...)
     setCanvas(c, ...)
     local v = virtual[unwrap(c)]
     if v then
-        local s = pixelPerfect and 1 or math.min(SW / v.w, SH / v.h)
-        local ox, oy = math.floor((SW - v.w * s) / 2), math.floor((SH - v.h * s) / 2)
+        local sw, sh = lg.getDimensions()   -- 480x272, or the game's size on the engine's virtual screen
+        local s = pixelPerfect and 1 or math.min(sw / v.w, sh / v.h)
+        local ox, oy = math.floor((sw - v.w * s) / 2), math.floor((sh - v.h * s) / 2)
         lg.push()
         lg.translate(ox, oy)
         lg.scale(s, s)
