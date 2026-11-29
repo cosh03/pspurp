@@ -270,13 +270,13 @@ local ok, err = xpcall(function()
         if now - tprev > worst then worst = now - tprev end
         tprev = now; stn = stn + 1
         if now - st0 >= 30 and native.stats then
-            native.stats(string.format("fps=%.1f worst_ms=%d lua_kb=%d free_kb=%d tex_kb=%d", stn / (now - st0), math.floor(worst * 1000),
-                collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
+            native.stats(string.format("fps=%.1f worst_ms=%d lua_kb=%d free_kb=%d tex_kb=%d files=%d", stn / (now - st0), math.floor(worst * 1000),
+                collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, native.files and native.files() or -1))
             st0, stn, worst = now, 0, 0
         end
         if frames == 3 then STEP("frame 3 done; boot trace off"); PSP_BOOT_DONE = true end
         if frames == 1 or frames % 300 == 0 then
-            PSP_LOG(string.format("frame %d t=%.1f lua=%dKB free=%dKB tex=%dKB", frames, love.timer.getTime(), collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
+            PSP_LOG(string.format("frame %d t=%.1f lua=%dKB free=%dKB tex=%dKB files=%d", frames, love.timer.getTime(), collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, native.files and native.files() or -1))
         end
         if r then break end
         -- HOME -> "Quit game? Yes": leave like love.event.quit (love.quit may save; it cannot cancel)

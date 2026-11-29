@@ -81,7 +81,8 @@ fs.isFused = function() return false end
 function fs.read(path, size)
     local p = resolve(path)
     if not p then return nil, "Could not open file " .. tostring(path) end
-    local f = io.open(p, "rb"); if not f then return nil, "Could not open file " .. p end
+    local f, err = io.open(p, "rb")
+    if not f then return nil, "Could not open file " .. p .. " (" .. tostring(err) .. ", " .. (N.files and N.files() or -1) .. " files open)" end
     local data = size and f:read(size) or f:read("*a")
     f:close()
     return data, #data
@@ -355,6 +356,22 @@ end
 
 -- images
 local ImageData = {}; ImageData.__index = ImageData
+-- Path-keyed image cache. Some games create an Image every time something happens (a jump, a hit): decoding the PNG
+-- from the Memory Stick each time stutters. A path loaded again shares the texture of an Image still alive (weak
+-- table) or of one of the last few loaded (kept for a while, at most IMAGE_KEEP_PIXELS in all). Textures cannot be
+-- changed after creation here (ImageData edits make a new texture), so sharing is invisible to the game; the one
+-- per-Image state, the filter, is applied at draw time for shared textures (_sf).
+local image_cache = setmetatable({}, { __mode = "v" })
+local IMAGE_KEEP_PIXELS = 512 * 1024
+local kept, kept_px = {}, 0
+local function image_keep(p, img)
+    for i = #kept, 1, -1 do if kept[i][1] == p then kept_px = kept_px - kept[i][3]; table.remove(kept, i) end end
+    local px = img.w * img.h
+    if px > IMAGE_KEEP_PIXELS / 2 then return end   -- large images (backgrounds) are loaded once anyway
+    kept[#kept + 1] = { p, img, px }
+    kept_px = kept_px + px
+    while kept_px > IMAGE_KEEP_PIXELS or #kept > 32 do kept_px = kept_px - kept[1][3]; table.remove(kept, 1) end
+end
 function g.newImage(path)
     if type(path) == "table" and getmetatable(path) == ImageData then  -- from love.image.newImageData (shares the texture)
         local d = path
@@ -367,12 +384,35 @@ function g.newImage(path)
         N.tex_filter(tex, default_linear)
         return setmetatable({ _tex = tex, w = d.w, h = d.h, linear = default_linear }, Image)
     end
-    local p = type(path) == "string" and (love.filesystem.getInfo(path) and (resolve(path))) or nil
-    if not p then error("Could not open file " .. tostring(path), 2) end
+    if type(path) ~= "string" then error("Could not open file " .. tostring(path), 2) end
+    local p = love.filesystem.getInfo(path) and resolve(path)
+    if not p then
+        -- not found, or the Memory Stick refused the query (no free handles): collect garbage (closes files and
+        -- frees textures the game dropped) and look again before giving up
+        collectgarbage("collect")
+        p = love.filesystem.getInfo(path) and resolve(path)
+        if not p then
+            local _, e = N.stat(GAME .. path:gsub("^/", ""))
+            error(("Could not open file %s (stat errno %s, %d files open)"):format(path, tostring(e), N.files and N.files() or -1), 2)
+        end
+    end
+    local hit = image_cache[p]
+    if hit and hit._tex then   -- Images are immutable: a path loaded again shares the texture (no decode)
+        hit._sf = true
+        image_keep(p, hit)
+        return setmetatable({ _tex = hit._tex, w = hit.w, h = hit.h, linear = default_linear, _sf = true }, Image)
+    end
     local tex, w, h = N.image_load(p)
+    if not tex then
+        collectgarbage("collect")
+        tex, w, h = N.image_load(p)
+    end
     if not tex then error("Could not load image " .. p .. ": " .. tostring(w), 2) end
     N.tex_filter(tex, default_linear)
-    return setmetatable({ _tex = tex, w = w, h = h, linear = default_linear }, Image)
+    local img = setmetatable({ _tex = tex, w = w, h = h, linear = default_linear }, Image)
+    image_cache[p] = img
+    image_keep(p, img)
+    return img
 end
 function ImageData:getWidth() return self.w end
 function ImageData:getHeight() return self.h end
@@ -586,6 +626,7 @@ function g.draw(obj, a, b, c, d, e, f, h, i)
     local mt = getmetatable(obj)
     if mt == Image or mt == Canvas then
         if obj._null then return end
+        if obj._sf then N.tex_filter(obj._tex, obj.linear) end   -- a texture shared by Images (image cache)
         if getmetatable(a) == Quad then
             nativedraw(obj._tex, a.x, a.y, a.w, a.h, b, c, d, e, f, h, i)
         else
@@ -1381,9 +1422,18 @@ do
     love.data.decode = function(_, fmt, data) if fmt == "hex" then return (data:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end return N.b64decode(data) end
 end
 
-love.handlers = setmetatable({}, { __index = function(_, name)
-    return function(...) local f = love[name]; if f then return f(...) end end
-end })
+-- love.handlers holds a real entry per LÖVE event, like LÖVE's boot.lua: libraries enumerate it with pairs() to learn the
+-- callback names (hump.gamestate registerEvents hooks only the names it finds, so an empty table left every scene
+-- without keypressed / gamepadpressed). Any other event name still dispatches through __index.
+local function handler(name) return function(...) local f = love[name]; if f then return f(...) end end end
+love.handlers = setmetatable({}, { __index = function(_, name) return handler(name) end })
+for _, name in ipairs({ "keypressed", "keyreleased", "textinput", "textedited", "mousemoved", "mousepressed", "mousereleased",
+    "wheelmoved", "touchpressed", "touchreleased", "touchmoved", "joystickpressed", "joystickreleased", "joystickaxis",
+    "joystickhat", "gamepadpressed", "gamepadreleased", "gamepadaxis", "joystickadded", "joystickremoved", "focus",
+    "mousefocus", "visible", "quit", "threaderror", "resize", "filedropped", "directorydropped", "lowmemory",
+    "displayrotated" }) do
+    love.handlers[name] = handler(name)
+end
 
 love.quit = nil
 function love.run_unused() end

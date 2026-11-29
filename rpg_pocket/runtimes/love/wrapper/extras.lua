@@ -795,3 +795,68 @@ do
         end
     end
 end
+
+-- ── love.graphics.push("all") ────────────────────────────────────
+-- The native push / pop keep only the transform. push("all") also saves the colour, background colour, blend mode,
+-- font, shader, canvas, scissor, line width / style / join, point size and colour mask, and pop puts back the ones
+-- that changed (LÖVE semantics). Without this a game that sets a colour inside push("all") ... pop() kept it, e.g.
+-- NEON PHASE's title fade left everything drawn afterwards black. The state is read and written through the
+-- current love.graphics functions, so the 0.10 colour mode and the app's canvas shim see the usual calls.
+do
+    local g = love.graphics
+    local npush, npop = g.push, g.pop
+    local saved, depth = {}, 0
+    local STATE = {   -- getter, setter (looked up at call time: later layers wrap them)
+        { "getColor", "setColor" }, { "getBackgroundColor", "setBackgroundColor" }, { "getBlendMode", "setBlendMode" },
+        { "getFont", "setFont" }, { "getShader", "setShader" }, { "getCanvas", "setCanvas" },
+        { "getScissor", "setScissor" }, { "getLineWidth", "setLineWidth" }, { "getLineStyle", "setLineStyle" },
+        { "getLineJoin", "setLineJoin" }, { "getPointSize", "setPointSize" }, { "getColorMask", "setColorMask" },
+    }
+    local function same(a, b)
+        if a.n ~= b.n then return false end
+        for i = 1, a.n do if a[i] ~= b[i] then return false end end
+        return true
+    end
+    local function pack(...) return { n = select("#", ...), ... } end
+    function g.push(kind)
+        if depth >= 64 then return npush() end   -- the native stack is full too (it ignores further pushes)
+        depth = depth + 1
+        if kind == "all" then
+            local s = {}
+            for i, k in ipairs(STATE) do
+                local get = g[k[1]]
+                if get and g[k[2]] then s[i] = pack(get()) end
+            end
+            saved[depth] = s
+        else
+            saved[depth] = false
+        end
+        return npush()
+    end
+    function g.pop()
+        if depth == 0 then return npop() end      -- lenient like the native stack (LÖVE would raise an error)
+        local s = saved[depth]
+        saved[depth] = nil
+        depth = depth - 1
+        npop()
+        if s then
+            for i, k in ipairs(STATE) do
+                local was = s[i]
+                if was then
+                    local now = pack(g[k[1]]())
+                    if not same(was, now) then g[k[2]](unpack(was, 1, was.n)) end
+                end
+            end
+        end
+    end
+    -- a frame starts with an empty stack (love.graphics.origin in the main loop does not pop in LÖVE either, but a
+    -- game that errors between push and pop must not keep growing the stack): resync with the native depth
+    local origin = g.origin
+    function g.origin()
+        local nd = N.stack_depth and N.stack_depth()
+        if nd and nd < depth then for i = nd + 1, depth do saved[i] = nil end; depth = nd end
+        return origin()
+    end
+    local reset = g.reset
+    if reset then function g.reset(...) depth = 0; saved = {}; return reset(...) end end
+end
