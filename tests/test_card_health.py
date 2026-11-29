@@ -98,3 +98,12 @@ def test_repair_linux_runs_unmount_fsck_mount(monkeypatch, tmp_path):
     summary, root = ch.repair_linux("/dev/sdz1", tmp_path, run=run)
     assert calls == [["udisksctl", "unmount"], ["pkexec", "/usr/bin/fsck.vfat"]]
     assert summary.ok and summary.fixed and root == tmp_path and "/dev/sdz1" in ch._repaired_at
+
+
+def test_unclean_flag_alone_is_a_note_not_damage(tmp_path):
+    from pspurp.core import card_health as ch
+    rep = ch.HealthReport(root=tmp_path, kernel_errors=["FAT-fs (sda1): Volume was not properly unmounted. Some data may be corrupt."])
+    assert rep.has_errors and not rep.real_errors
+    assert any("removed cleanly" in r for r in rep.reasons()) and not any("error(s)" in r for r in rep.reasons())
+    rep.kernel_errors.append("FAT-fs (sda1): error, fat_get_cluster: invalid cluster chain")
+    assert rep.real_errors and any("1 file system error(s)" in r for r in rep.reasons())

@@ -596,7 +596,14 @@ class PspPage(QWidget):
             self.health_banner.hide()
             return
         why = " ".join(rep.reasons())
-        self.health_text.setText(f"<b>This memory stick has file system errors.</b> {why} {card_health.CAUSES}")
+        if rep.real_errors:
+            self.health_text.setText(f"<b>This memory stick has file system errors.</b> {why} {card_health.CAUSES}")
+        else:   # only the "not removed cleanly" flag: usually harmless, a check is optional
+            self.health_text.setText("<b>The memory stick wasn't removed cleanly last time</b> (for example the PSP "
+                                     "was switched off while using it). Nothing looks damaged; a quick check is "
+                                     "optional.")
+        self.health_banner.setProperty("severity", "error" if rep.real_errors else "note")
+        self.repair_btn.setText("Repair" if rep.real_errors else "Check")
         self.repair_btn.setVisible(card_health.can_repair(rep.root))
         self.health_banner.show()
 

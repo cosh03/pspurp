@@ -39,18 +39,29 @@ class HealthReport:
     zero_manifests: list[Path] = field(default_factory=list)   # 0-byte pspurp.json
 
     @property
+    def unclean_only(self) -> list[str]:
+        """Kernel lines that only say the card wasn't unmounted cleanly (the FAT "dirty" flag): not damage."""
+        return [l for l in self.kernel_errors if "not properly unmounted" in l]
+
+    @property
+    def real_errors(self) -> bool:
+        """Actual damage: read-only switch, FAT/I-O errors, unreadable or emptied files."""
+        other = [l for l in self.kernel_errors if "not properly unmounted" not in l]
+        return bool(self.read_only or other or self.unreadable or self.zero_files or self.zero_manifests)
+
+    @property
     def has_errors(self) -> bool:
-        return bool(self.read_only or self.kernel_errors or self.dirty or self.unreadable
-                    or self.zero_files or self.zero_manifests)
+        return self.real_errors or bool(self.dirty or self.unclean_only)
 
     def reasons(self) -> list[str]:
         out = []
         if self.read_only:
             out.append("The computer switched the memory stick to read-only, so nothing can be written to it.")
-        if self.kernel_errors:
-            out.append(f"The computer reported {len(self.kernel_errors)} file system error(s) on it.")
-        if self.dirty:
-            out.append("It wasn't ejected properly the last time it was used.")
+        errs = [l for l in self.kernel_errors if "not properly unmounted" not in l]
+        if errs:
+            out.append(f"The computer reported {len(errs)} file system error(s) on it.")
+        if self.dirty or self.unclean_only:
+            out.append("It wasn't removed cleanly the last time it was used.")
         if self.unreadable:
             out.append(f"{len(self.unreadable)} file(s) can't be read.")
         if self.zero_files or self.zero_manifests:
