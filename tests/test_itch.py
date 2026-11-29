@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from rpg_pocket.core import Library, itch
-from rpg_pocket.core.errors import UnsupportedGameError
-from rpg_pocket.core.errors import Cancelled
-from rpg_pocket.core.jobs import CancelToken
+from pspurp.core import Library, itch
+from pspurp.core.errors import UnsupportedGameError
+from pspurp.core.errors import Cancelled
+from pspurp.core.jobs import CancelToken
 
 from conftest import make_game  # noqa: E402
 
@@ -87,7 +87,7 @@ class FakeHttp:
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
     return tmp_path / "home"
 
 
@@ -173,13 +173,13 @@ def test_pkce_pair():
 
 
 def test_auth_request_url_and_client_id(monkeypatch):
-    monkeypatch.delenv("RPGP_ITCH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("PSPURP_ITCH_CLIENT_ID", raising=False)
     monkeypatch.setattr(itch, "ITCH_CLIENT_ID", "")
     assert not itch.login_available()
     with pytest.raises(itch.ItchError) as ei:
         itch.new_auth_request(1234)
     assert "isn't set up" in str(ei.value)
-    monkeypatch.setenv("RPGP_ITCH_CLIENT_ID", "abc123")
+    monkeypatch.setenv("PSPURP_ITCH_CLIENT_ID", "abc123")
     assert itch.login_available()
     req = itch.new_auth_request(34567)
     assert req.redirect_uri == "http://127.0.0.1:34567/callback"
@@ -222,7 +222,7 @@ def test_callback_server_roundtrip():
     t.start()
     assert srv.wait(req, timeout=10) == "THE-CODE"
     t.join(5)
-    assert "RPG Pocket" in pages["body"] and "close this tab" in pages["body"]
+    assert "PSPURP" in pages["body"] and "close this tab" in pages["body"]
 
 
 def test_callback_server_state_mismatch_and_cancel():
@@ -240,7 +240,7 @@ def test_callback_server_state_mismatch_and_cancel():
 
 
 def test_exchange_code_and_finish_login(home, monkeypatch):
-    monkeypatch.setenv("RPGP_ITCH_CLIENT_ID", "cid1")
+    monkeypatch.setenv("PSPURP_ITCH_CLIENT_ID", "cid1")
 
     def token_ep(url, params, data):
         assert data == {"grant_type": "authorization_code", "code": "CODE", "code_verifier": "VER",
@@ -539,7 +539,7 @@ def test_zip_listing_over_range_requests():
 
 
 def test_engine_markers_from_listings():
-    from rpg_pocket.core import detect
+    from pspurp.core import detect
     assert detect.engine_from_names(UNREAL) == "Unreal Engine"
     assert detect.engine_from_names(["G/UnityPlayer.dll", "G/G_Data/globalgamemanagers"]) == "Unity"
     assert detect.engine_from_names(["Game/MyGame_Data/level0"]) == "Unity"
@@ -711,7 +711,7 @@ def test_prepare_download_reads_tags_for_the_system(tmp_path):
 
 def test_pico8_pc_version_download_switches_to_the_carts(tmp_path, home):
     from PIL import Image  # noqa: F401  (rom_to_png needs Pillow)
-    from rpg_pocket.core.systems import webexport
+    from pspurp.core.systems import webexport
     rom = bytearray(webexport.ROM_SIZE)
     code = b"--iNTO rUINS\n--BY ERIC\nload('intoruins_main')\n"
     rom[0x4300:0x4300 + len(code)] = code
@@ -778,7 +778,7 @@ def test_search_runnable_splits_results_and_caches_tags(home):
 
 
 def test_search_runnable_lookup_budget_and_cancel(home):
-    from rpg_pocket.core import CancelToken, Cancelled
+    from pspurp.core import CancelToken, Cancelled
     http = _search_http()
     client = itch.ItchClient("TOK", http)
     res = itch.search_runnable(client, "x", max_lookups=1, sleep=lambda s: None)
@@ -815,14 +815,14 @@ def _png(colour=(10, 120, 200), size=(64, 64)) -> bytes:
 
 def _labelled_cart(rom: bytes) -> bytes:
     from PIL import Image, ImageDraw
-    from rpg_pocket.core.systems import webexport
+    from pspurp.core.systems import webexport
     label = Image.new("RGB", (128, 128), (29, 43, 83))
     ImageDraw.Draw(label).rectangle((30, 30, 90, 60), fill=(255, 0, 77))
     return webexport.rom_to_png(rom, label)
 
 
 def test_pico8_from_itch_takes_the_cover_over_the_label(tmp_path, home):
-    from rpg_pocket.core.systems import webexport
+    from pspurp.core.systems import webexport
     rom = bytearray(webexport.ROM_SIZE)
     code = b"--wILLO\n--BY HAUNTPUN\n"
     rom[0x4300:0x4300 + len(code)] = code
@@ -847,8 +847,8 @@ def test_pico8_from_itch_takes_the_cover_over_the_label(tmp_path, home):
 def test_sprite_sheet_icons_are_replaced_and_the_cover_fetched_at_the_next_sync(tmp_path, home):
     """A PICO-8 game imported before the fix: its icon was cut from a rebuilt cart whose label is the sprite sheet."""
     from PIL import Image
-    from rpg_pocket.core.systems import webexport
-    from rpg_pocket.core.systems.pico8 import LABEL_BOX
+    from pspurp.core.systems import webexport
+    from pspurp.core.systems.pico8 import LABEL_BOX
     rom = bytearray(webexport.ROM_SIZE)
     for i in range(0x2000):
         rom[i] = (i * 7) % 256                    # a busy sprite sheet
@@ -857,7 +857,7 @@ def test_sprite_sheet_icons_are_replaced_and_the_cover_fetched_at_the_next_sync(
     src = tmp_path / "willo.p8.png"
     src.write_bytes(webexport.rom_to_png(bytes(rom)))
     lib = Library(tmp_path / "lib")
-    from rpg_pocket.core import import_game
+    from pspurp.core import import_game
     rec = import_game(src, lib)
     gdir = lib.game_dir(rec.id)
     # what the old rebuild wrote: the sprite sheet drawn as the label, and the icon cut from it
@@ -872,7 +872,7 @@ def test_sprite_sheet_icons_are_replaced_and_the_cover_fetched_at_the_next_sync(
     old.save(gdir / "willo.p8.png")
     assert rec.sys.placeholder_image(gdir, "willo.p8.png")
     assert rec.sys.title_screen(gdir) is None
-    from rpg_pocket.core import images
+    from pspurp.core import images
     images.make_icon0(sheet).save(lib.icon0_path(rec.id))
     images.make_pic1(sheet).save(lib.pic1_path(rec.id))
     rec.icon_source = rec.background_source = "willo.p8.png"
@@ -899,8 +899,8 @@ def test_sprite_sheet_icons_are_replaced_and_the_cover_fetched_at_the_next_sync(
 
 def test_pending_cover_is_tried_once(tmp_path, home):
     lib = Library(tmp_path / "lib")
-    from rpg_pocket.core import import_game
-    from rpg_pocket.core.systems import webexport
+    from pspurp.core import import_game
+    from pspurp.core.systems import webexport
     src = tmp_path / "x.p8.png"
     src.write_bytes(webexport.rom_to_png(bytes(webexport.ROM_SIZE)))
     rec = import_game(src, lib)

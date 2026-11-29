@@ -1,6 +1,6 @@
 """Engine sources also read their itch tag lists; pages are merged without duplicates (no network)."""
-from rpg_pocket.core import itch
-from rpg_pocket.core.discover_merge import MergedFeed
+from pspurp.core import itch
+from pspurp.core.discover_merge import MergedFeed
 
 
 def rss(*games) -> bytes:

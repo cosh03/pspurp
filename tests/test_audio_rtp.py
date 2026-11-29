@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from conftest import HAS_FFMPEG, make_game, make_rtp, needs_ffmpeg, write_wav
-from rpg_pocket.core import audio, rtp, paths
-from rpg_pocket.core.audio import WAVE_IMA_ADPCM, WAVE_PCM
+from pspurp.core import audio, rtp, paths
+from pspurp.core.audio import WAVE_IMA_ADPCM, WAVE_PCM
 
 
 def test_wav_info_and_rules(tmp_path):

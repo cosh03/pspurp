@@ -1,0 +1,535 @@
+"""Game detail dialog: title, icon & background with crop + PSP preview, compatibility notes, notes, remove."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PIL import Image
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QFontDatabase, QGuiApplication
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                               QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
+
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, human_size, rtp_install,
+                             runlog, translate)
+
+from .context import AppContext
+from .image_tools import CropWidget, PspPreview, pil_to_pixmap
+from .jobs import Job
+from .translate_dialog import TranslateDialog
+from .widgets import (Card, Chip, button, confirm, hline, muted_label, primary_button, section_label, show_error,
+                      status_chip_kind, subtitle_label, title_label)
+
+IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
+
+
+def systems_experimental_note(rec: GameRecord) -> str:
+    from pspurp.core.systems import love
+    return love.EXPERIMENTAL_NOTE
+
+
+class GameDetailDialog(QDialog):
+    sync_requested = Signal()
+    settings_requested = Signal()
+
+    def __init__(self, ctx: AppContext, game_id: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.gid = game_id
+        self.lib = ctx.library
+        self.rec: GameRecord = self.lib.get(game_id)
+        self.removed = False
+        self.setWindowTitle(self.rec.title)
+        self.resize(1080, 740)
+        self.setMinimumSize(900, 620)
+        self.current_image: Optional[Image.Image] = None
+        self.current_source: str = ""
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 18)
+        root.setSpacing(12)
+
+        # header
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        self.title_edit = QLineEdit(self.rec.title)
+        self.title_edit.setObjectName("Title")
+        self.title_edit.setStyleSheet("font-size: 16pt; font-weight: 600;")
+        self.title_edit.setToolTip("This is the name shown on the PSP. Click to change it.")
+        self.title_edit.editingFinished.connect(self._save_title)
+        self.title_edit.setCursorPosition(0)
+        head.addWidget(self.title_edit, 1)
+        self.status_chip = Chip()
+        head.addWidget(self.status_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.system_chip = Chip(self.rec.sys.label, "warn" if self.rec.experimental else "neutral")
+        self.system_chip.setToolTip(self.rec.sys.long_label or self.rec.kind)
+        head.addWidget(self.system_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        root.addLayout(head)
+        self.meta = subtitle_label("")
+        root.addWidget(self.meta)
+
+        split = QSplitter()
+        split.setChildrenCollapsible(False)
+        root.addWidget(split, 1)
+
+        # left: look on the PSP
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 8, 0)
+        ll.setSpacing(10)
+        ll.addWidget(section_label("How it looks on the PSP"))
+        self.preview = PspPreview()
+        self.preview.set_display_width(400)
+        # keep the PSP-screen preview at its real 480:272 shape; a short window scrolls instead of squeezing it
+        self.preview.setFixedSize(400, round(400 * 272 / 480))
+        pv_wrap = QHBoxLayout()
+        pv_wrap.addWidget(self.preview)
+        pv_wrap.addStretch(1)
+        ll.addLayout(pv_wrap)
+        pick_row = QHBoxLayout()
+        pick_row.setSpacing(8)
+        pick_row.addWidget(QLabel("Picture:"))
+        self.source_combo = QComboBox()
+        self.source_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.source_combo.currentIndexChanged.connect(self._source_changed)
+        pick_row.addWidget(self.source_combo, 1)
+        choose = button("Choose a file…", "image")
+        choose.clicked.connect(self._choose_file)
+        pick_row.addWidget(choose)
+        ll.addLayout(pick_row)
+        ll.addWidget(muted_label("Drag the box to choose which part becomes the icon. Drag the corner or scroll to resize."))
+        self.crop = CropWidget()
+        self.crop.box_changed.connect(self._box_changed)
+        self.crop.setMinimumHeight(180)
+        ll.addWidget(self.crop, 1)
+        act = QHBoxLayout()
+        act.setSpacing(8)
+        self.icon_preview = QLabel()
+        self.icon_preview.setFixedSize(72, 40)
+        self.icon_preview.setStyleSheet("background: #000; border-radius: 4px;")
+        self.icon_preview.setScaledContents(True)
+        act.addWidget(self.icon_preview)
+        self.use_icon = primary_button("Use as icon")
+        self.use_icon.clicked.connect(self._apply_icon)
+        act.addWidget(self.use_icon)
+        self.use_bg = button("Use as background")
+        self.use_bg.clicked.connect(self._apply_background)
+        act.addWidget(self.use_bg)
+        reset = button("Reset box", kind="Flat")
+        reset.clicked.connect(self.crop.reset_box)
+        act.addWidget(reset)
+        act.addStretch(1)
+        ll.addLayout(act)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        left_scroll.setWidget(left)
+        split.addWidget(left_scroll)
+
+        # right: notes & details
+        right = QScrollArea()
+        right.setWidgetResizable(True)
+        rw = QWidget()
+        rl = QVBoxLayout(rw)
+        rl.setContentsMargins(8, 0, 0, 0)
+        rl.setSpacing(12)
+        rl.addWidget(section_label("Will it run well?"))
+        self.compat_card = Card(margin=14, spacing=8)
+        rl.addWidget(self.compat_card)
+        hints = [h for h in (self.rec.sys.controls_hint, self.rec.sys.saves_hint, self.rec.sys.settings_hint) if h]
+        self.psp_card: Optional[Card] = None
+        if hints:
+            rl.addWidget(section_label("On the PSP"))
+            self.psp_card = Card(margin=14, spacing=6)
+            for h in hints[:3]:
+                lb = muted_label(h)
+                lb.setWordWrap(True)
+                self.psp_card.body.addWidget(lb)
+            rl.addWidget(self.psp_card)
+        # what happened the last time it ran on the PSP (lastrun.log, copied when the card was read)
+        self.run_section = section_label("Last run on the PSP")
+        self.run_card = Card(margin=14, spacing=6)
+        rl.addWidget(self.run_section)
+        rl.addWidget(self.run_card)
+        self._fill_last_run()
+        # the translator only knows RPG Maker games
+        self.lang_section = section_label("Languages")
+        self.lang_card = Card(margin=14, spacing=8)
+        self.lang_section.setVisible(self.rec.system == "rpgmaker")
+        self.lang_card.setVisible(self.rec.system == "rpgmaker")
+        rl.addWidget(self.lang_section)
+        rl.addWidget(self.lang_card)
+        rl.addWidget(section_label("Your notes"))
+        self.notes = QPlainTextEdit(self.rec.notes)
+        self.notes.setPlaceholderText("Anything you want to remember about this game (where you got it, cheats, progress…)")
+        self.notes.setMinimumHeight(110)
+        self.notes.textChanged.connect(self._notes_changed)
+        rl.addWidget(self.notes)
+        rl.addStretch(1)
+        right.setWidget(rw)
+        split.addWidget(right)
+        split.setSizes([560, 420])
+
+        # footer
+        foot = QHBoxLayout()
+        self.remove_btn = button("Remove from library", "trash", kind="Danger")
+        self.remove_btn.clicked.connect(self._remove)
+        foot.addWidget(self.remove_btn)
+        self.pc_only_check = QCheckBox("Keep on PC only (don't put it on the PSP)")
+        self.pc_only_check.setToolTip("Syncs leave this game unticked and list it last. "
+                                      "If it is on the memory stick, the sync offers to remove it there.")
+        self.pc_only_check.setChecked(not self.rec.psp_sync)
+        self.pc_only_check.toggled.connect(self._pc_only_changed)
+        foot.addWidget(self.pc_only_check)
+        foot.addStretch(1)
+        close = primary_button("Done")
+        close.clicked.connect(self.accept)
+        foot.addWidget(close)
+        root.addLayout(foot)
+
+        self._fill_sources()
+        self._refresh()
+
+    # --- data -------------------------------------------------------------
+    def _refresh(self) -> None:
+        self.rec = self.lib.get(self.gid)
+        label = {GameStatus.READY: "Ready", GameStatus.NEEDS_RTP: "Needs RTP files",
+                 GameStatus.WARNINGS: "Ready, with notes"}[self.rec.status]
+        self.status_chip.set(label, status_chip_kind(self.rec.status))
+        added = self.rec.added[:10] if self.rec.added else ""
+        self.meta.setText(f"{self.rec.kind} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
+                          + (f" · from “{self.rec.source}”" if self.rec.source else "")
+                          + (f' · <a href="{self.rec.itch_url}">Open on itch.io</a>' if self.rec.itch_url else ""))
+        self.meta.setOpenExternalLinks(True)
+        self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
+        self._fill_compat()
+        self._fill_languages()
+
+    def _fill_last_run(self) -> None:
+        try:
+            run = runlog.latest_run(self.lib, self.gid)
+        except OSError:
+            run = None
+        self.run_section.setVisible(run is not None)
+        self.run_card.setVisible(run is not None)
+        if run is None:
+            return
+        lay = self.run_card.body
+        sm = run.summary
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        kind = "danger" if sm.failed else ("ok" if sm.state == runlog.STATE_OK else "neutral")
+        dot = Chip("●", kind)
+        dot.setStyleSheet(dot.styleSheet() + "QLabel { padding: 0 4px; }")
+        row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+        text = QLabel("Last run on PSP: " + (sm.text if sm.state != runlog.STATE_NONE else "only the player's own log"))
+        text.setWordWrap(True)
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(text, 1)
+        holder = QWidget()
+        holder.setLayout(row)
+        lay.addWidget(holder)
+        more = [b for b in (sm.details, f"read from the card {run.collected.replace('T', ' ')}" if run.collected else "")
+                if b]
+        if more:
+            lay.addWidget(muted_label(" · ".join(more)))
+        self.run_log = QPlainTextEdit(run.full_text())
+        self.run_log.setReadOnly(True)
+        self.run_log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.run_log.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.run_log.setMinimumHeight(200)
+        self.run_log.setVisible(False)
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        tog = QPushButton("Show log")
+        tog.setObjectName("Flat")
+        tog.setCursor(Qt.CursorShape.PointingHandCursor)
+        tog.setStyleSheet("text-align: left; padding: 2px 4px; color: palette(link);")
+        tog.clicked.connect(lambda _=False, b=tog: (self.run_log.setVisible(not self.run_log.isVisible()),
+                                                   b.setText("Hide log" if self.run_log.isVisible() else "Show log")))
+        btns.addWidget(tog)
+        copy = button("Copy", kind="Flat")
+        copy.setToolTip("Copy the whole log (with the player's own logs) to the clipboard")
+        copy.clicked.connect(lambda _=False, b=copy, t=run.full_text(): (QGuiApplication.clipboard().setText(t),
+                                                                         b.setText("Copied")))
+        btns.addWidget(copy)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+        lay.addWidget(self.run_log)
+
+    def _fill_languages(self) -> None:
+        if self.rec.system != "rpgmaker":
+            self.translations = []
+            return
+        lay = self.lang_card.body
+        while lay.count():
+            it = lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self.translations = translate.list_translations(self.rec, lib=self.lib)
+        names = ["Original"] + [t.name for t in self.translations]
+        lay.addWidget(QLabel(" · ".join(names)))
+        if self.translations:
+            for t in self.translations:
+                row = QHBoxLayout()
+                row.setSpacing(8)
+                lb = QLabel(t.name + (" — made by PSPURP" if t.made_by_pspurp else ""))
+                lb.setObjectName("Muted")
+                row.addWidget(lb, 1)
+                rm = button("Remove", kind="Flat")
+                rm.clicked.connect(lambda _=False, tr=t: self._remove_translation(tr))
+                row.addWidget(rm)
+                holder = QWidget()
+                holder.setLayout(row)
+                lay.addWidget(holder)
+            lay.addWidget(muted_label("The PSP shows a language menu when the game starts."))
+        else:
+            lay.addWidget(muted_label("Claude can translate the whole game into another language. The new language "
+                                      "is added next to the original; you pick one when the game starts on the PSP."))
+        self.translate_btn = button("Translate…")
+        self.translate_btn.clicked.connect(self._translate)
+        lay.addWidget(self.translate_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _translate(self) -> None:
+        dlg = TranslateDialog(self.ctx, self.gid, self)
+        dlg.sync_requested.connect(self._relay_sync)
+        dlg.settings_requested.connect(self._relay_settings)
+        dlg.exec()
+        self._refresh()
+
+    def _relay_sync(self) -> None:
+        self.sync_requested.emit()
+        self.accept()
+
+    def _relay_settings(self) -> None:
+        self.settings_requested.emit()
+        self.accept()
+
+    def _remove_translation(self, t) -> None:
+        if not confirm(self, f"Remove {t.name}?",
+                       f"The {t.name} language files leave this game in your library. The next sync removes them "
+                       "from the PSP too. You can translate again later; finished work is kept, so it costs nothing.",
+                       "Remove", destructive=True):
+            return
+        try:
+            translate.remove_translation(self.rec, t.folder, lib=self.lib)
+        except (PSPURPError, OSError) as e:
+            show_error(self, "The language files couldn't be removed.", str(e))
+            return
+        self._refresh()
+        self.ctx.library_changed.emit()
+
+    def _memory_row(self) -> Optional[tuple[str, str, str]]:
+        """LÖVE: will the pictures fit the memory of the PSP of the connected stick (its report or picked model)?"""
+        info = getattr(self.ctx, "psp_info", None)
+        if self.rec.system != "love" or info is None or info.model is None:
+            return None
+        try:
+            from pspurp.core.psp_device import decoded_image_bytes, eboot_memsize, love_memory_verdict
+            v = love_memory_verdict(decoded_image_bytes(self.ctx.library.game_dir(self.rec.id)), info.model,
+                                    eboot_memsize(self.rec.sys.engine_eboot()))
+        except Exception:  # noqa: BLE001 - a nicety
+            return None
+        if v is None:
+            return None
+        return ("ok" if v.level == "ok" else "warn", v.text, "")
+
+    def _fill_compat(self) -> None:
+        lay = self.compat_card.body
+        while lay.count():
+            it = lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        rec = self.rec
+        rows: list[tuple[str, str, str]] = []  # kind, text, details
+        is_rpgmaker = rec.system == "rpgmaker"
+        issues = list(rec.compat.issues)
+        if rec.experimental:
+            # the "experimental" note always comes first, clearly visible
+            exp = next((i for i in issues if getattr(i, "code", "") == "love_experimental"), None)
+            rows.append(("warn", exp.message if exp else systems_experimental_note(rec), ""))
+            issues = [i for i in issues if getattr(i, "code", "") != "love_experimental"]
+        if rec.needs_rtp and is_rpgmaker:
+            rows.append(("warn", "This game needs the free RPG Maker RTP files (shared pictures and music it doesn't "
+                                 "include). Press “Add RTP files” below; PSPURP downloads the standard files if "
+                                 "they aren't on this computer yet.", ""))
+        for issue in issues:
+            kind = "warn" if issue.severity.value == "warning" else "info"
+            rows.append((kind, issue.message, "\n".join(issue.files[:40]) + ("\n…" if len(issue.files) > 40 else "")))
+        for note in (rec.import_notes or []):
+            rows.append(("info", note, ""))
+        if rec.audio_failed:
+            rows.append(("warn", f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted; they'll be silent on the PSP.",
+                         "\n".join(f"{k}: {v}" for k, v in list(rec.audio_failed.items())[:40])))
+        if rec.rtp_added:
+            rows.append(("info", f"{len(rec.rtp_added)} RTP file(s) were added so the game is complete.", "\n".join(rec.rtp_added[:40])))
+        mem = self._memory_row()
+        if mem is not None and mem[0] != "ok":
+            rows.append(mem)
+        if not rows:
+            rows.append(("ok", "Everything looks good. This game should run fine on the PSP.", ""))
+        if mem is not None and mem[0] == "ok":
+            rows.append(mem)
+        for kind, text, details in rows:
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            dot = Chip("●", kind)
+            dot.setStyleSheet(dot.styleSheet() + "QLabel { padding: 0 4px; }")
+            row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            lb = QLabel(text)
+            lb.setWordWrap(True)
+            col.addWidget(lb)
+            if details:
+                det = QLabel(details)
+                det.setObjectName("Muted")
+                det.setWordWrap(True)
+                det.setVisible(False)
+                det.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                tog = QPushButton("Show which files")
+                tog.setObjectName("Flat")
+                tog.setCursor(Qt.CursorShape.PointingHandCursor)
+                tog.setStyleSheet("text-align: left; padding: 2px 4px; color: palette(link);")
+                tog.clicked.connect(lambda _=False, d=det, b=tog: (d.setVisible(not d.isVisible()),
+                                                                  b.setText("Hide files" if d.isVisible() else "Show which files")))
+                col.addWidget(tog, 0, Qt.AlignmentFlag.AlignLeft)
+                col.addWidget(det)
+            row.addLayout(col, 1)
+            holder = QWidget()
+            holder.setLayout(row)
+            lay.addWidget(holder)
+        if rec.needs_rtp and is_rpgmaker:
+            have = rtp_install.rtp_dir_for(rec.kind, self.ctx.settings.rtp_path) is not None
+            self.rtp_btn = primary_button("Add RTP files" if have else "Download and add RTP files")
+            self.rtp_btn.setEnabled(have or self.ctx.settings.auto_rtp)
+            if not have and not self.ctx.settings.auto_rtp:
+                self.rtp_btn.setToolTip("Download the standard files in Settings first, or choose your RTP folder there.")
+            self.rtp_btn.clicked.connect(self._fill_rtp)
+            lay.addWidget(self.rtp_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _fill_sources(self) -> None:
+        self.source_combo.blockSignals(True)
+        self.source_combo.clear()
+        gdir = self.lib.game_dir(self.gid)
+        for p in self.lib.pickable_images(self.gid):
+            rel = p.relative_to(gdir).as_posix() if p.is_relative_to(gdir) else str(p)
+            self.source_combo.addItem(rel.replace("/", " › "), rel)
+        current = self.rec.icon_source
+        idx = self.source_combo.findData(current) if current else -1
+        if current and idx < 0 and Path(current).is_absolute():
+            self.source_combo.insertItem(0, Path(current).name, current)
+            idx = 0
+        self.source_combo.blockSignals(False)
+        if self.source_combo.count():
+            self.source_combo.setCurrentIndex(max(idx, 0))
+            self._source_changed(max(idx, 0), initial=True)
+        else:
+            self.crop.set_image(None)
+
+    def _source_changed(self, index: int, initial: bool = False) -> None:
+        src = self.source_combo.itemData(index)
+        if not src:
+            return
+        try:
+            img = self.lib.load_cover(self.gid, src)
+        except (OSError, ValueError, PSPURPError):
+            show_error(self, "That picture can't be opened.")
+            return
+        self.current_image, self.current_source = img, str(src)
+        box = tuple(self.rec.icon_box) if (initial and self.rec.icon_box and src == self.rec.icon_source) else None
+        self.crop.set_image(img, box)
+
+    def _choose_file(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "", IMAGE_FILTER)
+        if not f:
+            return
+        idx = self.source_combo.findData(f)
+        if idx < 0:
+            self.source_combo.insertItem(0, Path(f).name, f)
+            idx = 0
+        self.source_combo.setCurrentIndex(idx)
+
+    def _box_changed(self, _box) -> None:
+        img = self.crop.cropped()
+        if img is not None:
+            self.icon_preview.setPixmap(pil_to_pixmap(img))
+
+    # --- edits ------------------------------------------------------------
+    def _save_title(self) -> None:
+        t = self.title_edit.text().strip()
+        if not t or t == self.rec.title:
+            self.title_edit.setText(self.rec.title)
+            return
+        try:
+            self.lib.set_title(self.gid, t)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            return
+        self.setWindowTitle(t)
+        self._refresh()
+        self.ctx.library_changed.emit()
+
+    def _pc_only_changed(self, on: bool) -> None:
+        self.lib.set_psp_sync(self.gid, not on)
+        self.ctx.library_changed.emit()
+
+    def _notes_changed(self) -> None:
+        self.lib.set_notes(self.gid, self.notes.toPlainText())
+
+    def _apply_icon(self) -> None:
+        if self.current_image is None:
+            return
+        try:
+            self.lib.set_icon(self.gid, self.current_source, self.crop.box)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            return
+        self._refresh()
+        self.ctx.library_changed.emit()
+
+    def _apply_background(self) -> None:
+        if self.current_image is None:
+            return
+        try:
+            self.lib.set_background(self.gid, self.current_source)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            return
+        self._refresh()
+        self.ctx.library_changed.emit()
+
+    def _fill_rtp(self) -> None:
+        self.rtp_btn.setEnabled(False)
+        self.rtp_btn.setText("Adding RTP files…")
+        self.ctx.set_busy(self.gid, True)
+        self.job = Job(fill_rtp_for, self.lib, self.gid, self.ctx.settings.rtp_path,
+                       auto_download=self.ctx.settings.auto_rtp)
+        self.job.finished_ok.connect(self._rtp_done)
+        self.job.failed.connect(self._rtp_failed)
+        self.job.start()
+
+    def _rtp_done(self, _rec) -> None:
+        self.ctx.set_busy(self.gid, False)
+        self._refresh()
+        self._fill_sources()
+        self.ctx.library_changed.emit()
+
+    def _rtp_failed(self, msg: str, details: str) -> None:
+        self.ctx.set_busy(self.gid, False)
+        show_error(self, msg, details)
+        self._refresh()
+
+    def _remove(self) -> None:
+        if not confirm(self, f"Remove “{self.rec.title}”?",
+                       "The game and its save backups leave your library. Nothing on your PSP is changed. "
+                       "You can add the game again later from the original file.", "Remove", destructive=True):
+            return
+        try:
+            self.lib.remove(self.gid)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            return
+        self.removed = True
+        self.ctx.library_changed.emit()
+        self.accept()

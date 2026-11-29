@@ -10,12 +10,12 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from rpg_pocket.core import Settings, fix_all_rtp, games_needing_rtp, import_game, rtp, rtp_install
-from rpg_pocket.core.errors import RPGPocketError
+from pspurp.core import Settings, fix_all_rtp, games_needing_rtp, import_game, rtp, rtp_install
+from pspurp.core.errors import PSPURPError
 
 from conftest import make_game, write_wav
 
-REAL = Path.home() / ".cache" / "rpg-pocket-rtp-research"
+REAL = Path.home() / ".cache" / "pspurp-rtp-research"
 
 
 def fixture_zip(path: Path) -> bytes:
@@ -161,8 +161,8 @@ def test_fix_all_without_any_rtp_reports_plainly(lib, tmp_path):
     import_game(make_game(tmp_path / "g", refs=("Decision1",)), lib)
     res = fix_all_rtp(lib)
     assert list(res.failed) == ["Tiny Quest"] and "Settings" in res.failed["Tiny Quest"]
-    with pytest.raises(RPGPocketError):
-        from rpg_pocket.core import fill_rtp_for
+    with pytest.raises(PSPURPError):
+        from pspurp.core import fill_rtp_for
         fill_rtp_for(lib, lib.games()[0].id)
 
 
@@ -178,7 +178,7 @@ def test_settings_auto_rtp_round_trip(app_home):
                     reason="real vendor installers not in the cache")
 def test_real_vendor_installers_unpack(app_home, tmp_path):
     """The real NSIS installers (zip + exe) open with the bundled 7-Zip; nothing is executed."""
-    from rpg_pocket.core.jobs import Reporter
+    from pspurp.core.jobs import Reporter
     for key, name in (("2003-en", "rpg2003_rtp_installer.zip"), ("2000-en", "rpg2000_rtp_installer.exe")):
         pack = rtp_install.PACKS[key]
         tree = rtp_install._unpack(REAL / name, tmp_path / key, Reporter(None), None, pack.inner_name)

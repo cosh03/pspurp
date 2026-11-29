@@ -1,0 +1,752 @@
+"""Memory Stick page: auto-detected cards, manual pick, free space, per-game sync state, Sync."""
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QStackedWidget,
+                               QVBoxLayout, QWidget)
+
+from pspurp.core import (Card, CardError, CardStatus, PSPURPError, SyncState, card_from_path, card_status,
+                             human_size, looks_like_memory_stick, plan_two_way)
+from pspurp.core.settings import Layout
+from pspurp.core.sync import LayoutSource, card_status_with_layout, write_card_layout_choice
+from pspurp.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_dir, mount_drive,
+                                  scan_drives)
+
+from .context import AppContext
+from pspurp.core import card_health, systems
+from .jobs import Job
+from .manage_dialog import ManageDialog
+from .modding_dialog import YourPspPanel
+from .sync_dialog import SyncDialog
+from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
+                      primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
+
+POLL_MS = 3000
+STATUS_MS = 30000   # periodic full re-read of the card's games
+
+
+class GameRow(QWidget):
+    def __init__(self, title: str, icon_path: Path, state_text: str, state_kind: str, size: str,
+                 checkable: bool, parent: QWidget | None = None, icon_png: bytes = b"") -> None:
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(12)
+        self.check = QCheckBox()
+        sp = self.check.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)
+        self.check.setSizePolicy(sp)
+        self.check.setVisible(checkable)
+        lay.addWidget(self.check)
+        ic = QLabel()
+        ic.setFixedSize(72, 40)
+        ic.setScaledContents(True)
+        pm = QPixmap()
+        if icon_png:
+            pm.loadFromData(icon_png)
+        ic.setPixmap(pm if not pm.isNull() else pixmap_from_file(icon_path))
+        ic.setStyleSheet("background: #000; border-radius: 4px;")
+        lay.addWidget(ic)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        t = WrapLabel(title)
+        t.setStyleSheet("font-weight: 600;")
+        col.addWidget(t)
+        col.addWidget(muted_label(size))
+        lay.addLayout(col, 1)
+        lay.addWidget(Chip(state_text, state_kind), 0, Qt.AlignmentFlag.AlignVCenter)
+
+
+class PspPage(QWidget):
+    states_changed = Signal(object)   # dict[id, SyncState] | None
+
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.cards: list[Card] = []
+        self.manual: Optional[Card] = None
+        self.status: Optional[CardStatus] = None
+        self.poll_job: Job | None = None
+        self.status_job: Job | None = None
+        self.unmounted: list[UnmountedDrive] = []
+        self._mounting = ""
+        self.mount_job: Job | None = None
+        self.eject_job: Job | None = None
+        self.rows: dict[str, GameRow] = {}
+        self.remove_checks: dict[str, QCheckBox] = {}
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 20)
+        lay.setSpacing(14)
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(title_label("Memory Stick"))
+        col.addWidget(subtitle_label("Connect the PSP with its USB cable (Settings › USB Connection) or put the memory stick in a card reader."))
+        head.addLayout(col, 1)
+        lay.addLayout(head)
+
+        pick = QHBoxLayout()
+        pick.setSpacing(10)
+        pick.addWidget(QLabel("Memory stick:"))
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(260)
+        self.combo.currentIndexChanged.connect(self._combo_changed)
+        pick.addWidget(self.combo)
+        choose = button("Choose location…", "folder")
+        choose.clicked.connect(self._choose)
+        pick.addWidget(choose)
+        pick.addStretch(1)
+        lay.addLayout(pick)
+
+        # A drive is plugged in but not opened yet (Linux desktops without automount)
+        self.mount_banner = CardFrame(margin=12)
+        mrow = QHBoxLayout()
+        self.mount_text = QLabel()
+        self.mount_text.setWordWrap(True)
+        mrow.addWidget(self.mount_text, 1)
+        self.mount_btn = primary_button("Open memory stick", "card")
+        self.mount_btn.clicked.connect(self._mount_first)
+        mrow.addWidget(self.mount_btn)
+        self.mount_banner.body.addLayout(mrow)
+        self.mount_banner.hide()
+        lay.addWidget(self.mount_banner)
+
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+        self.empty = EmptyState("card", "No memory stick found",
+                                "PSPURP looks for a connected PSP every few seconds. If yours doesn't show up, "
+                                "use “Choose location…” and pick the top folder of the memory stick.")
+        self.stack.addWidget(self.empty)
+        self.found = EmptyState("card", "Memory stick plugged in",
+                                "It's connected but not opened yet. Open it so PSPURP can see your games.",
+                                "Open memory stick")
+        if self.found.button is not None:
+            self.found.button.setIcon(QIcon())
+            self.found.button.clicked.connect(self._mount_first)
+        self.stack.addWidget(self.found)
+
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(12)
+        top = CardFrame(margin=14)
+        trow = QHBoxLayout()
+        self.card_name = QLabel()
+        self.card_name.setObjectName("SectionTitle")
+        trow.addWidget(self.card_name, 1)
+        self.eject_btn = button("Eject", "eject")
+        self.eject_btn.setToolTip("Finish writing and unmount the memory stick so it can be unplugged safely")
+        self.eject_btn.clicked.connect(self._eject)
+        trow.addWidget(self.eject_btn)
+        self.manage_btn = button("Manage games…", "list")
+        self.manage_btn.setToolTip("See every game on the card; delete games or move them to this PC to make room")
+        self.manage_btn.clicked.connect(self.manage)
+        trow.addWidget(self.manage_btn)
+        self.sync_btn = primary_button("Sync", "sync")
+        self.sync_btn.clicked.connect(self._sync)
+        trow.addWidget(self.sync_btn)
+        top.body.addLayout(trow)
+        self.space = SpaceBar()
+        top.body.addWidget(self.space)
+        # How games appear on THIS stick: found on it, chosen for it, or the Settings default
+        lrow = QHBoxLayout()
+        lrow.setSpacing(10)
+        lrow.addWidget(QLabel("On the PSP:"))
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItem("One icon per game", Layout.PER_GAME.value)
+        self.layout_combo.addItem("One “PSPURP” icon with game covers", Layout.PSPURP.value)
+        self.layout_combo.setEnabled(False)
+        self.layout_combo.currentIndexChanged.connect(self._layout_picked)
+        lrow.addWidget(self.layout_combo)
+        self.layout_note = muted_label("")
+        lrow.addWidget(self.layout_note, 1)
+        top.body.addLayout(lrow)
+        bl.addWidget(top)
+        # File-system damage found on the card (read-only mount, kernel FAT errors, emptied files…)
+        self.health_banner = CardFrame(margin=12)
+        hrow = QHBoxLayout()
+        self.health_text = WrapLabel("")
+        hrow.addWidget(self.health_text, 1)
+        self.repair_btn = primary_button("Repair", "sync")
+        self.repair_btn.clicked.connect(self._repair)
+        hrow.addWidget(self.repair_btn)
+        self.health_banner.body.addLayout(hrow)
+        self.health_banner.hide()
+        self.health = None
+        self.health_job: Job | None = None
+        self.repair_job: Job | None = None
+        self.psp_panel = YourPspPanel(ctx)
+        self.psp_panel.changed.connect(self.refresh_psp)
+        self.psp_job: Job | None = None
+        bl.addWidget(self.psp_panel)
+        self.summary = muted_label("")
+        bl.addWidget(self.summary)
+        self.runtime_hint = muted_label("")
+        self.runtime_hint.setVisible(False)
+        bl.addWidget(self.runtime_hint)
+        self.list_host = QWidget()
+        self.list_layout = QVBoxLayout(self.list_host)
+        self.list_layout.setContentsMargins(0, 0, 6, 0)
+        self.list_layout.setSpacing(6)
+        self.list_layout.addWidget(self.health_banner)   # top of the scrolling list: fits small windows
+        scroll = VScrollArea(self.list_host)
+        bl.addWidget(scroll, 1)
+        self.stack.addWidget(body)
+        self.body = body
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(POLL_MS)
+        self.timer.timeout.connect(lambda: self.poll(periodic=True))
+        self.timer.start()
+        ctx.library_changed.connect(self.refresh_status)
+        ctx.card_contents_changed.connect(self.refresh_status)
+        ctx.settings_changed.connect(self.refresh_status)
+        ctx.engine_changed.connect(self.refresh_status)
+        if ctx.settings.last_card:
+            try:
+                self.manual = card_from_path(Path(ctx.settings.last_card))
+            except CardError:
+                self.manual = None
+        self.poll()
+
+    # --- detection --------------------------------------------------------
+    def poll(self, periodic: bool = False) -> None:
+        if self.poll_job is not None or self.eject_job is not None:
+            return
+        self._periodic = periodic
+        self.poll_job = Job(scan_drives, with_progress=False)
+        self.poll_job.finished_ok.connect(self._scan_done)
+        self.poll_job.failed.connect(lambda *_: self._scan_done(([], [])))
+        self.poll_job.start()
+
+    def _scan_done(self, result) -> None:
+        cards, unmounted = result
+        self.unmounted = list(unmounted)
+        self._cards_found(cards)
+        self._update_mount_ui()
+
+    def _update_mount_ui(self) -> None:
+        busy = self.mount_job is not None
+        n = len(self.unmounted)
+        has_cards = bool(self.cards)
+        if n and has_cards:
+            d = self.unmounted[0]
+            more = f" (and {n - 1} more)" if n > 1 else ""
+            self.mount_text.setText(f"Another drive is plugged in but not opened: <b>{d.title}</b>, "
+                                    f"{human_size(d.size_bytes)}{more}.")
+            self.mount_banner.show()
+        else:
+            self.mount_banner.hide()
+        self.mount_btn.setEnabled(not busy)
+        if self.found.button is not None:
+            self.found.button.setEnabled(not busy)
+            self.found.button.setText("Opening…" if busy else "Open memory stick")
+        if not has_cards:
+            self.stack.setCurrentWidget(self.found if n else self.empty)
+        if self.ctx.card is not None:
+            self.eject_btn.setVisible(can_eject(self.ctx.card))
+
+    def _mount_first(self) -> None:
+        if not self.unmounted or self.mount_job is not None:
+            return
+        drive = self.unmounted[0]
+        self._mounting = drive.device
+        self.mount_job = Job(mount_drive, drive.device, with_progress=False)
+        self.mount_job.finished_ok.connect(self._mounted)
+        self.mount_job.failed.connect(self._mount_failed)
+        self.mount_job.start()
+        self._update_mount_ui()
+
+    def _mounted(self, root) -> None:
+        self.mount_job = None
+        if find_psp_dir(Path(root)) is None:
+            show_error(self, "This drive opened, but it has no PSP folder, so it doesn't look like a PSP memory "
+                             f"stick:\n{root}\n\nIf it is a freshly formatted card, use “Choose location…” to set it up.",
+                       title="Not a PSP memory stick")
+        self.unmounted = [d for d in self.unmounted if d.device != self._mounting]
+        self._update_mount_ui()
+        self.poll()
+
+    def _mount_failed(self, msg: str, details: str) -> None:
+        self.mount_job = None
+        self._update_mount_ui()
+        show_error(self, msg, details, title="Couldn't open the memory stick")
+
+    def _eject(self) -> None:
+        card = self.ctx.card
+        if card is None or self.eject_job is not None:
+            return
+        self.eject_btn.setEnabled(False)
+        self.eject_btn.setText("Ejecting…")
+        self.timer.stop()
+        busy = [j for j in (self.poll_job, self.status_job, self.psp_job) if j is not None]
+        self.eject_job = Job(_eject_after, busy, card, with_progress=False)
+        self.eject_job.finished_ok.connect(self._ejected)
+        self.eject_job.failed.connect(self._eject_failed)
+        self.eject_job.start()
+
+    def _eject_done_ui(self) -> None:
+        self.eject_job = None
+        self.timer.start()
+        self.eject_btn.setEnabled(True)
+        self.eject_btn.setText("Eject")
+
+    def _ejected(self, _res) -> None:
+        self._eject_done_ui()
+        if self.manual is not None and self.ctx.card is not None and Path(self.manual.root) == Path(self.ctx.card.root):
+            self.manual = None
+        self.poll()
+        show_info(self, "Safe to unplug", "The memory stick is ejected. You can unplug it now.")
+
+    def _eject_failed(self, msg: str, details: str) -> None:
+        self._eject_done_ui()
+        show_error(self, msg, details, title="Couldn't eject")
+
+    @staticmethod
+    def _combo_text(c: Card) -> str:
+        return f"{c.label}  —  {human_size(c.free_bytes)} free"
+
+    def _show_layout(self, layout: Layout, source: LayoutSource) -> None:
+        self.layout_combo.blockSignals(True)
+        self.layout_combo.setCurrentIndex(self.layout_combo.findData(layout.value))
+        self.layout_combo.blockSignals(False)
+        self.layout_combo.setEnabled(True)
+        self.layout_note.setText({
+            LayoutSource.CHOSEN: "Chosen for this memory stick.",
+            LayoutSource.DETECTED: "Found on this memory stick.",
+            LayoutSource.DEFAULT: "Your default from Settings (the memory stick has no games yet).",
+        }[source])
+
+    def _layout_picked(self, index: int) -> None:
+        card = self.ctx.card
+        if card is None or index < 0:
+            return
+        new = Layout(self.layout_combo.itemData(index))
+        if new == self.ctx.layout:
+            return
+        if self.status is not None and self.status.games and not confirm(
+                self, "Change how games appear on this PSP?",
+                ("Games on this memory stick will each get their own icon in the PSP menu."
+                 if new == Layout.PER_GAME else
+                 "Every game on this memory stick will move into one “PSPURP” icon that shows them as covers.")
+                + "\n\nNothing changes until you press Sync. The games are moved then, and their saves move with them.",
+                "Change"):
+            self._show_layout(self.ctx.layout, self.ctx.card_layout_source or LayoutSource.DEFAULT)
+            return
+        try:
+            write_card_layout_choice(card.root, new)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            self._show_layout(self.ctx.layout, self.ctx.card_layout_source or LayoutSource.DEFAULT)
+            return
+        self.ctx.card_layout = new
+        self.ctx.card_layout_source = LayoutSource.CHOSEN
+        self.refresh_status()
+
+    def _update_card_labels(self, card: Card) -> None:
+        """Keep the dropdown text and the space bar in step with the card's free space."""
+        self.space.set_space(card.free_bytes, card.total_bytes)
+        for i in range(self.combo.count()):
+            if self.combo.itemData(i) == str(card.root):
+                self.combo.setItemText(i, self._combo_text(card))
+
+    def _cards_found(self, cards: list[Card]) -> None:
+        self.poll_job = None
+        if self.manual is not None:
+            if Path(self.manual.root).is_dir():
+                if not any(Path(c.root) == Path(self.manual.root) for c in cards):
+                    try:
+                        cards = [self.manual.refresh()] + cards
+                    except CardError:
+                        self.manual = None
+            else:
+                self.manual = None
+        roots = [str(c.root) for c in cards]
+        old_roots = [str(c.root) for c in self.cards]
+        self.cards = cards
+        if roots != old_roots:
+            cur = self.combo.currentData()
+            self.combo.blockSignals(True)
+            self.combo.clear()
+            for c in cards:
+                self.combo.addItem(self._combo_text(c), str(c.root))
+            idx = self.combo.findData(cur) if cur else -1
+            if idx < 0 and self.ctx.settings.last_card:
+                idx = self.combo.findData(self.ctx.settings.last_card)
+            self.combo.setCurrentIndex(max(idx, 0) if cards else -1)
+            self.combo.blockSignals(False)
+            self._combo_changed(self.combo.currentIndex())
+        elif self.ctx.card is not None:
+            # same card: refresh free space (dropdown text and bar together)
+            for c in cards:
+                if str(c.root) == str(self.ctx.card.root):
+                    self.ctx.card = c
+                    self._update_card_labels(c)
+
+    def _combo_changed(self, index: int) -> None:
+        card = self.cards[index] if 0 <= index < len(self.cards) else None
+        self.ctx.set_card(card)
+        self._show_card(card)
+        self.refresh_status()
+
+    def _choose(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Pick the top folder of the memory stick")
+        if not d:
+            return
+        folder = Path(d)
+        looks_ok, why = looks_like_memory_stick(folder)
+        if not looks_ok and not confirm(
+                self, "This doesn't look like a PSP memory stick",
+                f"{why}\n\n{folder}\n\nA PSP memory stick is the top folder of the card, with a PSP folder in it. "
+                "Continue only if you are sure this is the right place (for example a test folder).",
+                "Continue anyway"):
+            return
+        if find_psp_dir(folder) is None:
+            if not confirm(self, "Create the PSP folder?",
+                           "PSPURP will create PSP/GAME in this folder so games can be copied there "
+                           "(fine for a freshly formatted card).", "Create it"):
+                return
+            try:
+                (folder / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+            except OSError:
+                show_error(self, "PSPURP can't create a folder there. Is it write-protected?")
+                return
+        try:
+            card = card_from_path(folder)
+        except CardError as e:
+            show_error(self, str(e))
+            return
+        self.manual = card
+        self.ctx.settings.last_card = str(card.root)
+        self.ctx.settings.save()
+        self.cards = []  # force a rebuild of the combo, with the picked folder selected
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        self.combo.blockSignals(False)
+        self._cards_found([c for c in self.cards])
+        self.poll()
+
+    # --- status -----------------------------------------------------------
+    def _show_card(self, card: Optional[Card]) -> None:
+        if card is None:
+            self.stack.setCurrentWidget(self.found if self.unmounted else self.empty)
+            self.states_changed.emit(None)
+            return
+        self.stack.setCurrentWidget(self.body)
+        self.eject_btn.setVisible(can_eject(card))
+        self.card_name.setText(f"{card.label}  ·  {card.root}")
+        self._update_card_labels(card)
+
+    def refresh_status(self) -> None:
+        card = self.ctx.card
+        if card is None:
+            self.status = None
+            self.states_changed.emit(None)
+            return
+        self._update_card_labels(card)   # after a sync the card object was refreshed: show its new free space
+        if self.eject_job is not None:
+            return
+        # Reading every game on a slow memory stick takes seconds, so the timer only re-reads the card
+        # every STATUS_MS (or when a different card appears); explicit refreshes always re-read it.
+        now = time.monotonic()
+        if (getattr(self, "_periodic", False) and getattr(self, "_status_root", None) == card.root
+                and now - getattr(self, "_status_at", 0.0) < STATUS_MS / 1000):
+            return
+        self.refresh_psp()
+        if self.status_job is not None:
+            return
+        self._status_root, self._status_at = card.root, now
+        self.status_job = Job(card_status_with_layout, self.ctx.library, card.root, self.ctx.settings.layout,
+                              with_progress=False)
+        self.status_job.finished_ok.connect(self._status_ready)
+        self.status_job.failed.connect(self._status_failed)
+        self.status_job.start()
+
+    # --- your PSP ---------------------------------------------------------
+    def refresh_psp(self) -> None:
+        card = self.ctx.card
+        if card is None or self.psp_job is not None:
+            return
+        self.psp_job = Job(_psp_survey, card.root, self.ctx.library, with_progress=False)
+        self.psp_job.finished_ok.connect(self._psp_ready)
+        self.psp_job.failed.connect(lambda *_: setattr(self, "psp_job", None))
+        self.psp_job.start()
+
+    def _psp_ready(self, result) -> None:
+        self.psp_job = None
+        root, info, conn, warnings = result
+        card = self.ctx.card
+        if card is None or Path(card.root) != Path(root):
+            return
+        self.ctx.psp_info = info
+        self.psp_panel.show_info(root, info, conn)
+        if warnings:
+            names = ", ".join(t for t, _ in warnings[:4]) + (" …" if len(warnings) > 4 else "")
+            self.psp_panel.line3.setText(self.psp_panel.line3.text() + f"  May run out of memory on this "
+                                         f"{info.model.name}: {names}.")
+
+    def _status_failed(self, msg: str, details: str) -> None:
+        self.status_job = None
+        self.summary.setText("Couldn't read the memory stick: " + msg)
+
+    def _status_ready(self, result) -> None:
+        layout, source, status = result
+        self.ctx.card_layout = layout
+        self.ctx.card_layout_source = source
+        self._show_layout(layout, source)
+        self.status_job = None
+        self.status = status
+        self.states_changed.emit({gid: gs.state for gid, gs in status.games.items()})
+        while self.list_layout.count():
+            it = self.list_layout.takeAt(0)
+            if it.widget() and it.widget() is not self.health_banner:
+                it.widget().deleteLater()
+        self.list_layout.addWidget(self.health_banner)
+        self.rows.clear()
+        self.remove_checks.clear()
+        lib = self.ctx.library
+        counts = {s: 0 for s in SyncState}
+        hand = status.hand_copied
+        for rec in lib.games():
+            gs = status.games.get(rec.id)
+            if gs is None:
+                continue
+            counts[gs.state] += 1
+            text, kind = sync_chip(gs.state)
+            size = human_size(rec.size_bytes)
+            if rec.id in hand:
+                size += "  ·  copied to the PSP by hand — Sync takes the folder over"
+            elif gs.damaged:
+                size += f"  ·  {gs.damaged} damaged file{'s' if gs.damaged != 1 else ''} on the card — Sync repairs them"
+            row = GameRow(rec.title, lib.icon0_path(rec.id), text, kind, size, checkable=False)
+            frame = CardFrame(margin=6, spacing=0)
+            frame.body.addWidget(row)
+            self.rows[rec.id] = row
+            self.list_layout.addWidget(frame)
+        if status.only_on_psp or status.unmanaged:
+            self.list_layout.addWidget(section_label("Only on the PSP"))
+            self.list_layout.addWidget(muted_label("Games on the memory stick that aren't in your library. Sync can add them "
+                                                   "to the library. Games PSPURP put there stay unless you tick them for "
+                                                   "removal (saves are kept). Other homebrew is left alone."))
+            for cg in status.only_on_psp:
+                row = GameRow(cg.title, Path("/nonexistent"), "Only on PSP", "info",
+                              "put there by PSPURP, no longer in the library", checkable=True,
+                              icon_png=self._eboot_icon(cg.path))
+                row.check.setChecked(False)
+                row.check.setToolTip("Tick to remove this game from the memory stick at the next sync")
+                row.check.setText("Remove")
+                frame = CardFrame(margin=6, spacing=0)
+                frame.body.addWidget(row)
+                self.remove_checks[cg.game_id] = row.check
+                self.list_layout.addWidget(frame)
+            for cg in status.unmanaged:
+                where = "in the game picker folder" if cg.in_launcher else cg.path.name
+                sys_label = systems.get(getattr(cg, "system", "rpgmaker")).label
+                row = GameRow(cg.title, Path("/nonexistent"), "Only on PSP", "info",
+                              f"{sys_label}  ·  {human_size(cg.size_bytes)}  ·  copied by hand ({where})", checkable=False,
+                              icon_png=cg.icon0_png)
+                frame = CardFrame(margin=6, spacing=0)
+                frame.body.addWidget(row)
+                self.list_layout.addWidget(frame)
+        self.list_layout.addStretch(1)
+        self.runtime_hint.setText(status.runtime_note if status.runtime_needed else "")
+        self.runtime_hint.setVisible(bool(status.runtime_needed and status.runtime_note))
+        todo = counts[SyncState.NOT_ON_PSP] + counts[SyncState.OUTDATED]
+        extra = len(status.unmanaged) + len(status.only_on_psp)
+        if not lib.games() and not extra:
+            self.summary.setText("Your library is empty. Add a game first.")
+        elif todo == 0 and not extra:
+            self.summary.setText("Everything in your library is on the PSP and up to date. Sync also checks saves.")
+        else:
+            parts = []
+            if counts[SyncState.NOT_ON_PSP]:
+                parts.append(f"{counts[SyncState.NOT_ON_PSP]} not on the PSP yet")
+            if counts[SyncState.OUTDATED]:
+                parts.append(f"{counts[SyncState.OUTDATED]} need an update")
+            if extra:
+                parts.append(f"{extra} only on the PSP")
+            self.summary.setText(", ".join(parts) + ". Press Sync to choose what to copy in each direction.")
+        self.sync_btn.setEnabled(bool(lib.games()) or bool(extra))
+        self._check_health()
+
+    # --- card health ------------------------------------------------------
+    def _check_health(self) -> None:
+        card = self.ctx.card
+        if card is None or self.health_job is not None or self.repair_job is not None:
+            return
+        self.health_job = Job(card_health.check_health, self.ctx.library, card.root, with_progress=False)
+        self.health_job.finished_ok.connect(self._health_ready)
+        self.health_job.failed.connect(lambda *_: setattr(self, "health_job", None))
+        self.health_job.start()
+
+    def _health_ready(self, rep) -> None:
+        self.health_job = None
+        card = self.ctx.card
+        if card is None or Path(card.root) != Path(rep.root):
+            return
+        self.health = rep
+        if not rep.has_errors:
+            self.health_banner.hide()
+            return
+        why = " ".join(rep.reasons())
+        self.health_text.setText(f"<b>This memory stick has file system errors.</b> {why} {card_health.CAUSES}")
+        self.repair_btn.setVisible(card_health.can_repair(rep.root))
+        self.health_banner.show()
+
+    def _repair(self) -> None:
+        rep, card = self.health, self.ctx.card
+        if rep is None or card is None or self.repair_job is not None:
+            return
+        win = sys.platform == "win32"
+        how = ("Windows will ask for permission, then check the drive. The drive is locked while this runs, "
+               "so close any window that shows it." if win else
+               "The memory stick is closed, your computer asks for your password, the file system is checked "
+               "and fixed, then it is opened again.")
+        if not confirm(self, "Repair the memory stick?",
+                       f"{' '.join(rep.reasons())}\n\n{card_health.CAUSES}\n\n{how}\n\n"
+                       f"{card_health.DONT_UNPLUG}\n\nEmptied game files are deleted afterwards so the next sync "
+                       "copies them again. Saves are not touched.", "Repair"):
+            return
+        if not win and not rep.device:
+            show_error(self, "PSPURP can't find which drive this is. Eject it, plug it in again and retry.")
+            return
+        self.repair_btn.setEnabled(False)
+        self.repair_btn.setText("Repairing… don't unplug")
+        self.timer.stop()
+        busy = [j for j in (self.poll_job, self.status_job, self.psp_job, self.health_job) if j is not None]
+        self.repair_job = Job(_repair_worker, busy, rep.device, rep.root, with_progress=False)
+        self.repair_job.finished_ok.connect(self._repaired)
+        self.repair_job.failed.connect(self._repair_failed)
+        self.repair_job.start()
+
+    def _repair_ui_done(self) -> None:
+        self.repair_job = None
+        self.timer.start()
+        self.repair_btn.setEnabled(True)
+        self.repair_btn.setText("Repair")
+
+    def _repair_failed(self, msg: str, details: str) -> None:
+        self._repair_ui_done()
+        self.poll()
+        show_error(self, msg, details, title="Couldn't repair the memory stick")
+
+    def _repaired(self, result) -> None:
+        summary, root = result
+        self._repair_ui_done()
+        if root is None:
+            self.poll()
+            again = "\n\nThe memory stick couldn't be opened again by itself. Unplug it, plug it in and come back."
+            if summary.ok:
+                show_info(self, "Repair finished", summary.text + again)
+            else:
+                show_error(self, summary.text + again, summary.details, title="Repair")
+            return
+        if not summary.ok:
+            show_error(self, summary.text, summary.details, title="Repair")
+            self.poll()
+            return
+        recs = card_health.leftover_recovery_files(root)
+        drop = bool(recs) and confirm(
+            self, "Delete recovered fragments?",
+            f"{summary.text}\n\nThe repair left {len(recs)} recovered fragment(s) in the top folder of the memory "
+            f"stick ({', '.join(p.name for p in recs[:3])}{' …' if len(recs) > 3 else ''}). They hold pieces of "
+            "damaged files that can't be put back together. Delete them?", "Delete them", destructive=True)
+        try:
+            res = card_health.cleanup_after_repair(self.ctx.library, root, drop)
+        except OSError as e:
+            res = None
+            show_error(self, f"Cleaning up emptied files didn't work: {e}")
+        try:
+            self.ctx.set_card(card_from_path(root))
+        except CardError:
+            pass
+        self.ctx.refresh_card()
+        self.health_banner.hide()
+        msg = summary.text
+        if res is not None and res.removed_empty:
+            msg += f"\n\n{res.removed_empty} emptied game file(s) were deleted; Sync copies them again."
+        if confirm(self, "Repair finished", msg + "\n\nSync now to put back anything that was damaged?", "Sync now"):
+            self._sync()
+
+    @staticmethod
+    def _eboot_icon(folder: Path) -> bytes:
+        from pspurp.core.sync import _eboot_info
+        return _eboot_info(folder)[1]
+
+    # --- sync -------------------------------------------------------------
+    def _sync(self) -> None:
+        card = self.ctx.card
+        if card is None or self.status is None:
+            return
+        remove = [gid for gid, cb in self.remove_checks.items() if cb.isChecked()]
+        if remove and not confirm(self, "Remove games from the memory stick?",
+                                  f"{len(remove)} game(s) will be removed from the PSP. Their saves stay on the card.",
+                                  "Remove them", destructive=True):
+            return
+        self.sync_btn.setEnabled(False)
+        self.sync_btn.setText("Preparing…")
+        self.plan_job = Job(plan_two_way, self.ctx.library, card.root, self.ctx.layout, remove, with_progress=False)
+        self.plan_job.finished_ok.connect(self._plan_ready)
+        self.plan_job.failed.connect(self._plan_failed)
+        self.plan_job.start()
+
+    def _plan_ready(self, plan) -> None:
+        self.sync_btn.setEnabled(True)
+        self.sync_btn.setText("Sync")
+        if plan.is_empty:
+            show_info(self, "Nothing to do", "Your library and the memory stick already match, saves included.")
+            return
+        dlg = SyncDialog(self.ctx, plan, self)
+        dlg.exec()
+        self.ctx.refresh_card()
+        if dlg.wants_manage:
+            self.manage()
+
+    def manage(self) -> None:
+        if self.ctx.card is None:
+            return
+        dlg = ManageDialog(self.ctx, self)
+        dlg.exec()
+        self.ctx.refresh_card()
+
+    def _plan_failed(self, msg: str, details: str) -> None:
+        self.sync_btn.setEnabled(True)
+        self.sync_btn.setText("Sync")
+        show_error(self, msg, details)
+
+
+def _psp_survey(root: Path, library):
+    """Worker thread: the PSP's report / picked model, how the stick is connected, memory warnings."""
+    from pspurp.core.psp_device import detect_connection, library_memory_warnings, psp_info
+    info = psp_info(root)
+    conn = detect_connection(root)
+    try:
+        warnings = library_memory_warnings(library, info.model)
+    except Exception:  # noqa: BLE001 - a nicety
+        warnings = []
+    return root, info, conn, warnings
+
+
+def _repair_worker(busy, device: str, root: Path):
+    """Worker thread: let card scans finish, then repair (Linux: unmount + fsck + mount; Windows: chkdsk)."""
+    for job in busy:
+        job.wait()
+    if sys.platform == "win32":
+        return card_health.repair_windows(root), Path(root)
+    return card_health.repair_linux(device, Path(root))
+
+
+def _eject_after(busy, card) -> None:
+    """Worker thread: let any card scan that is still running finish, then eject (step times go to the log)."""
+    t0 = time.monotonic()
+    for job in busy:
+        job.wait()
+    print(f"eject: waited {time.monotonic() - t0:.1f}s for {len(busy)} card scan(s)", file=sys.stderr, flush=True)
+    eject_card(card)

@@ -1,0 +1,432 @@
+"""Manage games on the memory stick: everything PSPURP can see on the card, with Delete / Add to library /
+Update per game, multi-select delete, and a confirmation that says what happens to the saves."""
+from __future__ import annotations
+
+from typing import Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
+
+from pspurp.core import (CardEntry, DeleteResult, PSPURPError, SyncState, delete_card_game, human_size,
+                             import_from_card, list_card_games, move_to_pc, plan_two_way)
+from pspurp.core.jobs import Reporter
+
+from .context import AppContext
+from pspurp.core import systems
+from .jobs import Job
+from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label,
+                      primary_button, show_error, subtitle_label, title_label)
+
+ICON_W = 54
+
+
+def _entry_detail(e: CardEntry) -> str:
+    parts = [human_size(e.size_bytes)]
+    parts.append(f"{e.saves} save file{'s' if e.saves != 1 else ''}" if e.saves else "no saves")
+    if e.in_library:
+        where = "In your library"
+        if e.hand_copied:
+            where += " · copied to the PSP by hand"
+        elif e.state == SyncState.OUTDATED:
+            where += " · needs an update"
+        parts.append(where)
+    else:
+        parts.append("Only on the PSP")
+    return " · ".join(parts)
+
+
+def _wrapped(text: str, muted: bool = False) -> QLabel:
+    lbl = QLabel(text)
+    lbl.setWordWrap(True)
+    if muted:
+        lbl.setObjectName("Muted")
+    return lbl
+
+
+class DeleteConfirm(QDialog):
+    """Explains what goes and what happens to saves. ``choice`` is "move", "delete" or "" (cancelled)."""
+
+    def __init__(self, entries: list[CardEntry], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.choice = ""
+        self.entries = entries
+        n = len(entries)
+        strangers = [e for e in entries if not e.in_library]
+        with_saves = [e for e in entries if e.saves]
+        lib_saves = [e for e in with_saves if e.in_library]
+        total = sum(e.size_bytes for e in entries)
+        self.setWindowTitle("Delete from the memory stick?")
+        self.setFixedWidth(540)      # plain wrapped labels at a known width: the dialog grows to fit its text
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(12)
+        lay.addWidget(title_label(f"Delete {n} game{'s' if n != 1 else ''} from the memory stick?"
+                                  if n != 1 else f"Delete “{entries[0].title}” from the memory stick?"))
+        lines = [f"• {e.title} — {human_size(e.size_bytes)}" + (f", {e.saves} save file{'s' if e.saves != 1 else ''}"
+                                                                 if e.saves else "") for e in entries]
+        lay.addWidget(_wrapped("\n".join(lines)))
+        what = f"The game files are deleted from the card, freeing {human_size(total)}. "
+        if strangers:
+            names = ", ".join(f"“{e.title}”" for e in strangers)
+            what += (f"{names} {'is' if len(strangers) == 1 else 'are'} not in your library yet: the safe choice is "
+                     "to move it to this PC first, so you can put it back later.") if len(strangers) == 1 else (
+                     f"{names} are not in your library yet: the safe choice is to move them to this PC first, "
+                     "so you can put them back later.")
+        lay.addWidget(_wrapped(what, muted=True))
+        self.backup = QCheckBox("Back up saves to this PC first")
+        self.backup.setChecked(True)
+        self.keep = QCheckBox("Keep the saves on the memory stick")
+        self.keep.setToolTip("Only the game files go; the folder stays with just the save files in it")
+        if with_saves:
+            if lib_saves:
+                lay.addWidget(self.backup)
+            lay.addWidget(self.keep)
+            if strangers and any(e.saves for e in strangers):
+                lay.addWidget(_wrapped("Saves of a game that isn't in your library can only be backed up by moving "
+                                       "the game to this PC first.", muted=True))
+        else:
+            self.backup.setChecked(False)
+        row = QHBoxLayout()
+        cancel = button("Cancel")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        row.addStretch(1)
+        if strangers:
+            anyway = button("Delete anyway", "trash", kind="Danger")
+            anyway.setToolTip("Delete without copying anything to this PC — the game and its saves are gone")
+            anyway.clicked.connect(lambda: self._pick("delete"))
+            row.addWidget(anyway)
+            move = primary_button("Move to PC, then delete", "library")
+            move.clicked.connect(lambda: self._pick("move"))
+            row.addWidget(move)
+        else:
+            delete = primary_button("Delete", "trash")
+            delete.setObjectName("Danger")
+            delete.clicked.connect(lambda: self._pick("delete"))
+            row.addWidget(delete)
+        lay.addLayout(row)
+        self.adjustSize()
+        self.setMinimumHeight(max(self.sizeHint().height(), lay.heightForWidth(self.width())))   # never squashed
+
+    def _pick(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
+
+
+def _run_batch(entries: list[CardEntry], card_root, lib, choice: str, backup: bool, keep: bool,
+               progress=None, cancel=None) -> tuple[list[DeleteResult], dict[str, str]]:
+    """Worker: move / delete each entry in turn. Never stops at the first problem."""
+    rep = Reporter(progress)
+    done: list[DeleteResult] = []
+    failed: dict[str, str] = {}
+    for i, e in enumerate(entries):
+        r = rep.sub(i / len(entries), (i + 1) / len(entries))
+        try:
+            if choice == "move" and not e.in_library:
+                done.append(move_to_pc(e.card_game, card_root, lib, r, cancel))
+            else:
+                r(0.0, f"Deleting “{e.title}”…")
+                done.append(delete_card_game(e.card_game, card_root, lib, backup_saves=backup, keep_saves=keep))
+        except (OSError, PSPURPError) as ex:
+            failed[e.title] = str(ex) if isinstance(ex, PSPURPError) else (
+                "Deleting failed. Is the memory stick still connected and not write-protected?")
+    rep(1.0, "Done.")
+    return done, failed
+
+
+class ManageDialog(QDialog):
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.entries: list[CardEntry] = []
+        self.checks: dict[str, QCheckBox] = {}
+        self.job: Job | None = None
+        self.last_done: list[DeleteResult] = []
+        self.last_failed: dict[str, str] = {}
+        self.setWindowTitle("Games on the memory stick")
+        self.setMinimumSize(720, 520)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(12)
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+
+        # page 0: list
+        page = QWidget()
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(10)
+        pl.addWidget(title_label("Games on the memory stick"))
+        pl.addWidget(subtitle_label("Every game PSPURP can see on this card. Other homebrew isn't listed "
+                                    "and is never touched. Deleting frees space right away."))
+        self.space = SpaceBar()
+        pl.addWidget(self.space)
+        self.inner = QWidget()
+        self.il = QVBoxLayout(self.inner)
+        self.il.setContentsMargins(0, 0, 6, 0)
+        self.il.setSpacing(6)
+        pl.addWidget(VScrollArea(self.inner, frame=True), 1)
+        self.note = WrapLabel("", name="Muted")
+        pl.addWidget(self.note)
+        row = QHBoxLayout()
+        close = button("Close")
+        close.clicked.connect(self.reject)
+        row.addWidget(close)
+        row.addStretch(1)
+        self.all_cb = QCheckBox("Select all")
+        self.all_cb.clicked.connect(self._select_all)
+        row.addWidget(self.all_cb)
+        self.delete_btn = button("Delete selected", "trash", kind="Danger")
+        self.delete_btn.clicked.connect(self._delete_selected)
+        row.addWidget(self.delete_btn)
+        pl.addLayout(row)
+        self.stack.addWidget(page)
+
+        # page 1: progress
+        prog = QWidget()
+        gl = QVBoxLayout(prog)
+        gl.setContentsMargins(0, 0, 0, 0)
+        self.prog_title = title_label("Working…")
+        gl.addWidget(self.prog_title)
+        gl.addWidget(subtitle_label("Please keep the PSP connected."))
+        gl.addStretch(1)
+        card = Card()
+        self.progress = ProgressPanel()
+        self.progress.cancel_requested.connect(lambda: self.job and self.job.cancel())
+        card.body.addWidget(self.progress)
+        gl.addWidget(card)
+        gl.addStretch(2)
+        self.stack.addWidget(prog)
+
+        # page 2: result
+        done = QWidget()
+        dl = QVBoxLayout(done)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(12)
+        self.done_title = title_label("Done")
+        dl.addWidget(self.done_title)
+        card = Card()
+        self.banner = ResultBanner()
+        card.body.addWidget(self.banner)
+        dl.addWidget(card)
+        self.steps = WrapLabel()
+        self.steps.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        dl.addWidget(VScrollArea(self.steps), 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        back = primary_button("Back to the list")
+        back.clicked.connect(self.reload)
+        row.addWidget(back)
+        dl.addLayout(row)
+        self.stack.addWidget(done)
+        self.reload()
+
+    # --- list ---------------------------------------------------------------
+    def reload(self) -> None:
+        self.stack.setCurrentIndex(0)
+        card = self.ctx.card
+        if card is None:
+            self.note.setText("No memory stick is connected.")
+            return
+        self.space.set_space(card.free_bytes, card.total_bytes)
+        self.note.setText("Reading the memory stick…")
+        self.list_job = Job(list_card_games, self.ctx.library, card.root, self.ctx.layout, with_progress=False)
+        self.list_job.finished_ok.connect(self.show_entries)
+        self.list_job.failed.connect(lambda m, d: self.note.setText("Couldn't read the memory stick: " + m))
+        self.list_job.start()
+
+    def show_entries(self, entries: list[CardEntry]) -> None:
+        self.entries = list(entries)
+        while self.il.count():
+            w = self.il.takeAt(0).widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self.checks.clear()
+        for e in self.entries:
+            self.il.addWidget(self._row(e))
+        if not self.entries:
+            self.il.addWidget(muted_label("No games on this memory stick."))
+        self.il.addStretch(1)
+        n_lib = sum(1 for e in self.entries if e.in_library)
+        n_only = len(self.entries) - n_lib
+        total = sum(e.size_bytes for e in self.entries)
+        parts = [f"{len(self.entries)} game{'s' if len(self.entries) != 1 else ''} · {human_size(total)}"]
+        if n_only:
+            parts.append(f"{n_only} only on the PSP")
+        self.note.setText(" · ".join(parts) if self.entries else "")
+        self._selection_changed()
+
+    def _row(self, e: CardEntry) -> QWidget:
+        frame = Card(margin=10, spacing=0)
+        hl = QHBoxLayout()
+        hl.setSpacing(12)
+        cb = QCheckBox()
+        cb.setToolTip("Select for “Delete selected”")
+        cb.toggled.connect(self._selection_changed)
+        self.checks[e.key] = cb
+        hl.addWidget(cb, 0, Qt.AlignmentFlag.AlignTop)
+        ic = QLabel()
+        ic.setFixedSize(ICON_W, 30)
+        ic.setScaledContents(True)
+        pm = QPixmap()
+        if e.icon_png:
+            pm.loadFromData(e.icon_png)
+        if pm.isNull() and e.in_library:
+            from .widgets import pixmap_from_file
+            pm = pixmap_from_file(self.ctx.library.icon0_path(e.game_id))
+        ic.setPixmap(pm)
+        ic.setStyleSheet("background: #000; border-radius: 3px;")
+        hl.addWidget(ic, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        t = WrapLabel(e.title)
+        t.setStyleSheet("font-weight: 600;")
+        col.addWidget(t)
+        col.addWidget(WrapLabel(_entry_detail(e), name="Muted"))
+        hl.addLayout(col, 1)
+        sys_id = getattr(e.card_game, "system", "rpgmaker") or "rpgmaker"
+        if e.in_library:
+            try:
+                sys_id = self.ctx.library.get(e.game_id).system
+            except Exception:  # noqa: BLE001 - the record may have gone meanwhile; the card's own kind is fine
+                pass
+        hl.addWidget(Chip(systems.get(sys_id).label, "warn" if systems.get(sys_id).experimental else "neutral"),
+                     0, Qt.AlignmentFlag.AlignTop)
+        chip = Chip("In your library", "ok") if e.in_library else Chip("Only on the PSP", "info")
+        hl.addWidget(chip, 0, Qt.AlignmentFlag.AlignTop)
+        acts = QHBoxLayout()
+        acts.setSpacing(6)
+        if not e.in_library:
+            add = button("Add to library", "library")
+            add.setToolTip("Copy this game to your library on this PC (it stays on the card)")
+            add.clicked.connect(lambda _c, e=e: self._add(e))
+            acts.addWidget(add)
+        elif e.state == SyncState.OUTDATED:
+            upd = button("Update", "sync")
+            upd.setToolTip("Bring the copy on the PSP up to date with your library")
+            upd.clicked.connect(lambda _c, e=e: self._update(e))
+            acts.addWidget(upd)
+        delete = button("Delete", "trash", kind="Danger")
+        delete.clicked.connect(lambda _c, e=e: self._delete([e]))
+        acts.addWidget(delete)
+        hl.addLayout(acts)
+        frame.body.addLayout(hl)
+        return frame
+
+    def selected(self) -> list[CardEntry]:
+        return [e for e in self.entries if self.checks.get(e.key) is not None and self.checks[e.key].isChecked()]
+
+    def _selection_changed(self, *_a) -> None:
+        sel = self.selected()
+        n = len(sel)
+        self.delete_btn.setEnabled(n > 0)
+        self.delete_btn.setText(f"Delete selected ({n}) · frees {human_size(sum(e.size_bytes for e in sel))}"
+                                if n else "Delete selected")
+        self.all_cb.blockSignals(True)
+        self.all_cb.setChecked(bool(self.entries) and n == len(self.entries))
+        self.all_cb.setEnabled(bool(self.entries))
+        self.all_cb.blockSignals(False)
+
+    def _select_all(self) -> None:
+        on = self.all_cb.isChecked()
+        for cb in self.checks.values():
+            cb.setChecked(on)
+
+    # --- actions ------------------------------------------------------------
+    def _delete_selected(self) -> None:
+        self._delete(self.selected())
+
+    def _delete(self, entries: list[CardEntry]) -> None:
+        if not entries or self.ctx.card is None:
+            return
+        dlg = DeleteConfirm(entries, self)
+        dlg.exec()
+        if not dlg.choice:
+            return
+        self._start(_run_batch, entries, self.ctx.card.root, self.ctx.library, dlg.choice,
+                    dlg.backup.isChecked(), dlg.keep.isChecked(),
+                    title="Moving to this PC…" if dlg.choice == "move" else "Deleting…")
+
+    def _add(self, e: CardEntry) -> None:
+        def run(progress=None, cancel=None):
+            rec = import_from_card(e.card_game, self.ctx.library, progress, cancel)
+            r = DeleteResult(e.title)
+            r.moved_to_pc = rec
+            r.notes.append("the game stays on the memory stick")
+            return [r], {}
+        self._start(run, title="Adding to the library…")
+
+    def _update(self, e: CardEntry) -> None:
+        card = self.ctx.card
+        if card is None:
+            return
+        from .sync_dialog import SyncDialog
+        try:
+            plan = plan_two_way(self.ctx.library, card.root, self.ctx.layout)
+        except PSPURPError as ex:
+            show_error(self, str(ex))
+            return
+        dlg = SyncDialog(self.ctx, plan, self, only_keys={e.game_id})
+        dlg.exec()
+        self.ctx.refresh_card()
+        self.reload()
+
+    def _start(self, fn, *args, title: str) -> None:
+        self.prog_title.setText(title)
+        self.stack.setCurrentIndex(1)
+        self.progress.reset()
+        self.job = Job(fn, *args)
+        self.job.progress.connect(self.progress.update_progress)
+        self.job.finished_ok.connect(self._finished)
+        self.job.failed.connect(self._failed)
+        self.job.cancelled.connect(lambda: self._finished(([], {"Stopped": "Nothing more was changed."})))
+        self.job.start()
+
+    def _finished(self, result) -> None:
+        self.job = None
+        done, failed = result
+        self.last_done, self.last_failed = list(done), dict(failed)
+        freed = sum(r.freed_bytes for r in done)
+        moved = [r for r in done if r.moved_to_pc is not None]
+        lines = []
+        for r in done:
+            if r.moved_to_pc is not None and r.freed_bytes:
+                lines.append(f"✓ “{r.title}” moved to this PC and deleted from the card")
+            elif r.moved_to_pc is not None:
+                lines.append(f"✓ “{r.title}” added to the library")
+            else:
+                lines.append(f"✓ “{r.title}” deleted from the card")
+            lines += [f"    {n}" for n in r.notes]
+        self.steps.setText("\n".join(lines))
+        if failed:
+            self.done_title.setText("Finished, with problems")
+            self.banner.show_result("warn", f"{len(done)} done, {len(failed)} failed",
+                                    "\n".join(f"• {t}: {m}" for t, m in failed.items()))
+        elif freed:
+            self.done_title.setText("Done")
+            self.banner.show_result("ok", f"{human_size(freed)} freed on the memory stick",
+                                    f"{len(done)} game{'s' if len(done) != 1 else ''} removed from the card.")
+        else:
+            self.done_title.setText("Done")
+            self.banner.show_result("ok", "Added to the library", "")
+        self.stack.setCurrentIndex(2)
+        if moved:
+            self.ctx.library_changed.emit()
+        self.ctx.refresh_card()
+
+    def _failed(self, msg: str, details: str) -> None:
+        self.job = None
+        self.done_title.setText("That didn't work")
+        self.banner.show_result("danger", msg, details)
+        self.steps.setText("")
+        self.stack.setCurrentIndex(2)
+        self.ctx.refresh_card()
+
+    def reject(self) -> None:
+        if self.job is not None:
+            self.job.cancel()
+            return
+        super().reject()

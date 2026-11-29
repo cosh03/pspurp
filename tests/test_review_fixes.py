@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 
 from conftest import make_game, needs_ffmpeg, write_wav
-from rpg_pocket.core import audio, card as cardmod, images, names, saves, sync
-from rpg_pocket.core.errors import Cancelled, RPGPocketError
-from rpg_pocket.core.importer import import_game
-from rpg_pocket.core.jobs import CancelToken
-from rpg_pocket.core.library import Library
-from rpg_pocket.core.settings import Layout
-from rpg_pocket.core.sync import SyncState
+from pspurp.core import audio, card as cardmod, images, names, saves, sync
+from pspurp.core.errors import Cancelled, PSPURPError
+from pspurp.core.importer import import_game
+from pspurp.core.jobs import CancelToken
+from pspurp.core.library import Library
+from pspurp.core.settings import Layout
+from pspurp.core.sync import SyncState
 
-PG, LA = Layout.PER_GAME, Layout.LAUNCHER
+PG, LA = Layout.PER_GAME, Layout.PSPURP
 
 
 @pytest.fixture
@@ -62,14 +62,15 @@ def test_interrupted_update_never_keeps_a_stale_same_size_file(lib, card, game):
 
 @pytest.mark.parametrize("first,second", [(PG, LA), (LA, PG)])
 def test_interrupted_layout_switch_does_not_strand_saves(lib, card, game, first, second):
-    where = {PG: card / "PSP/GAME/AlphaGame", LA: card / "PSP/GAME/RPGPocket/Alpha Game"}
+    from pspurp.core import pspurp
+    where = {PG: card / "PSP/GAME/AlphaGame", LA: card / "PSP/GAME/PSPURP/games" / pspurp.card_id(game.id)}
     old, new = where[first], where[second]
     sync.run_sync(sync.plan_sync(lib, card, first, [game.id]))
     (old / "Save01.lsd").write_bytes(b"progress")
     # stop the switch part-way through copying into the new folder
     plan = sync.plan_sync(lib, card, second, [game.id])
     t = CancelToken()
-    sync.run_sync(plan, progress=lambda f, m: t.cancel() if f > 0.6 else None, cancel=t)
+    sync.run_sync(plan, progress=lambda f, m: t.cancel() if f > 0.6 and m.startswith("Copying") else None, cancel=t)
     assert new.is_dir() and (old / "Save01.lsd").exists()
     # the same game now has two folders; it must show as needing a sync, and the sync must bring the save
     assert _state(lib, card, game.id, second) == SyncState.OUTDATED
@@ -78,18 +79,19 @@ def test_interrupted_layout_switch_does_not_strand_saves(lib, card, game, first,
     assert (new / "Save01.lsd").read_bytes() == b"progress"
     assert not old.exists()
     assert _state(lib, card, game.id, second) == SyncState.SYNCED
-    # back on one icon per game, the empty game picker is cleaned up too
-    assert (card / "PSP/GAME/RPGPocket").exists() == (second == LA)
+    # back on one icon per game, the unused cover launcher is cleaned up too
+    assert (card / "PSP/GAME/PSPURP").exists() == (second == LA)
 
 
 def test_saves_use_the_live_folder_not_a_removed_leftover(lib, card, game):
     sync.run_sync(sync.plan_sync(lib, card, LA, [game.id]))
-    live = card / "PSP/GAME/RPGPocket/Alpha Game"
+    from pspurp.core import pspurp
+    live = card / "PSP/GAME/PSPURP/games" / pspurp.card_id(game.id)
     (live / "Save01.lsd").write_bytes(b"new")
     left = card / "PSP/GAME/AAAOld"   # sorts first
     left.mkdir()
     (left / "Save01.lsd").write_bytes(b"old")
-    sync.write_manifest(left, {"app": "RPG Pocket", "kind": "game", "game_id": game.id, "title": "x",
+    sync.write_manifest(left, {"app": "PSPURP", "kind": "game", "game_id": game.id, "title": "x",
                                "removed": True, "files": {}})
     b = saves.backup_saves(lib, game.id, card)
     assert (b.path / "Save01.lsd").read_bytes() == b"new"
@@ -155,7 +157,7 @@ def test_library_move_keeps_other_files(lib, game, tmp_path):
 def test_library_on_missing_drive_is_a_plain_error(tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("x")
-    with pytest.raises(RPGPocketError):
+    with pytest.raises(PSPURPError):
         Library(blocker / "Library")
 
 
@@ -169,7 +171,7 @@ def test_looks_like_memory_stick(tmp_path, card):
 def test_stale_import_leftovers_are_cleared(tmp_path):
     import os
     import time
-    from rpg_pocket.core.library import Library
+    from pspurp.core.library import Library
     root = tmp_path / "lib"
     old = root / "tmp" / "import-old" / "x"
     old.mkdir(parents=True)

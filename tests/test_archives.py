@@ -9,9 +9,9 @@ import py7zr
 import pytest
 
 from conftest import PSP_EASYRPG, make_game, rar4_stored
-from rpg_pocket.core import archives, detect, lzh
-from rpg_pocket.core.archives import ArchiveKind
-from rpg_pocket.core.errors import ArchiveError
+from pspurp.core import archives, detect, lzh
+from pspurp.core.archives import ArchiveKind
+from pspurp.core.errors import ArchiveError
 
 MZ_STUB = b"MZ" + b"\x90" * 4000  # fake installer code; never executed
 
@@ -147,8 +147,8 @@ def test_unknown_file(tmp_path):
 
 
 def test_cancel_extract(tmp_path, game_dir):
-    from rpg_pocket.core.errors import Cancelled
-    from rpg_pocket.core.jobs import CancelToken
+    from pspurp.core.errors import Cancelled
+    from pspurp.core.jobs import CancelToken
     z = _zip_game(game_dir, tmp_path / "g.zip")
     t = CancelToken()
     t.cancel()

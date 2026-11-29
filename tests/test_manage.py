@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 
 from conftest import make_game
-from rpg_pocket.core import manage, saves, sync, twoway
-from rpg_pocket.core.errors import RPGPocketError
-from rpg_pocket.core.importer import import_game
-from rpg_pocket.core.settings import Layout
-from rpg_pocket.core.sync import SyncState
-from rpg_pocket.core.twoway import Direction, Selection
+from pspurp.core import manage, saves, sync, twoway
+from pspurp.core.errors import PSPURPError
+from pspurp.core.importer import import_game
+from pspurp.core.settings import Layout
+from pspurp.core.sync import SyncState
+from pspurp.core.twoway import Direction, Selection
 from test_twoway import game_src, hand_copy, homebrew
 
-PG, LA = Layout.PER_GAME, Layout.LAUNCHER
+PG, LA = Layout.PER_GAME, Layout.PSPURP
 
 
 def sizes(folder: Path) -> dict[str, int]:
@@ -71,10 +71,10 @@ def test_hand_copy_in_other_layout_is_renamed_into_place_not_recopied(lib, card,
     (d / "my_notes.txt").write_text("keep me")
     before = sizes(d)
     plan = sync.plan_sync(lib, card, LA, [a.id])
-    acts = [x for x in plan.actions if x.kind != sync.ActionKind.LAUNCHER]
+    acts = [x for x in plan.actions if x.kind not in (sync.ActionKind.PSPURP, sync.ActionKind.RUNTIME)]
     assert len(acts) == 1
     act = acts[0]
-    assert act.adopt_from == d and act.dest.parent.name == "RPGPocket" and act.kind == sync.ActionKind.UPDATE
+    assert act.adopt_from == d and act.dest.parent.name == "games" and act.kind == sync.ActionKind.UPDATE
     assert set(act.copy) <= {"EasyRPG.ini"} and act.delete == ["EBOOT.PBP"]      # engine comes from the picker now
     assert act.bytes_to_write < 4096 and act.bytes_freed >= before["EBOOT.PBP"] and act.net_bytes < 0
     assert not act.whole_game
@@ -100,7 +100,7 @@ def test_game_added_from_psp_is_not_copied_back_in_the_same_sync(lib, card):
     assert not res.failed and len(res.added_ids) == 1
     # nothing was written to the card: no manifest, no second folder, same files
     assert sync.read_manifest(sd) is None and len(sync.scan_all_games(card)) == 1
-    assert not list(card.rglob("*.rpgp-part"))
+    assert not list(card.rglob("*.pspurp-part"))
     assert not any("copied to the PSP" in s for s in res.done)
     # next time: a take-over of the differences only, never a whole copy
     plan2 = twoway.plan_two_way(lib, card, PG)
@@ -161,16 +161,16 @@ def test_delete_can_keep_saves_on_the_card(lib, card, stick):
 def test_delete_refuses_non_games_links_and_outside_paths(lib, card, stick, tmp_path):
     hb = stick["hb"]
     fake = sync.CardGame("", "Emu", hb, {})
-    with pytest.raises(RPGPocketError, match="doesn't look like a game RPG Pocket knows"):
+    with pytest.raises(PSPURPError, match="doesn't look like a game PSPURP knows"):
         manage.delete_card_game(fake, card)
     assert hb.exists()
     outside = make_game(tmp_path / "elsewhere" / "Real", title="Real")
-    with pytest.raises(RPGPocketError, match="isn't inside"):
+    with pytest.raises(PSPURPError, match="isn't inside"):
         manage.delete_card_game(sync.CardGame("", "Real", outside, {}), card)
     assert outside.exists()
     link = card / "PSP" / "GAME" / "Linked"
     os.symlink(outside, link)
-    with pytest.raises(RPGPocketError, match="is a link"):
+    with pytest.raises(PSPURPError, match="is a link"):
         manage.delete_card_game(sync.CardGame("", "Linked", link, {}), card)
     assert outside.exists() and (outside / "RPG_RT.ldb").exists()
     # a link inside a game folder is removed as a link; its target is untouched
@@ -200,6 +200,6 @@ def test_move_to_pc_keeps_the_card_copy_when_the_check_fails(lib, card, stick, m
     sd = stick["sd"]
     e = next(e for e in manage.list_card_games(lib, card, PG) if not e.in_library)
     monkeypatch.setattr(manage.sync, "_cached_sha", lambda p: "not-the-same")
-    with pytest.raises(RPGPocketError, match="nothing was deleted"):
+    with pytest.raises(PSPURPError, match="nothing was deleted"):
         manage.move_to_pc(e.card_game, card, lib)
     assert sd.exists() and (sd / "RPG_RT.ldb").exists()

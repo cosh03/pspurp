@@ -51,7 +51,7 @@ The older belief "cIPL only on the 1000 and early 2000" is about the *Classic* (
 - GitHub's API publishes the digests for the FasterARK and ARK-4 assets. Infinity's old upload has none, so
   its hash was computed from the downloaded file on 2026-11-29.
 - Do **not** use FasterARK's `releases/latest`: it is a rolling tag whose files CI re-uploads, so their
-  checksums change. The app pins `TimeMachine-R1` (`rpg_pocket/core/modding.py`).
+  checksums change. The app pins `TimeMachine-R1` (`pspurp/core/modding.py`).
 
 What `FasterARK_psp_lite.zip` contains (it mirrors the memory stick root):
 
@@ -87,7 +87,7 @@ Chronoswitch. Holding HOME at power-on starts without CFW. [P] [Infinity README]
 It overwrites `flash0:/kd/usersystemlib.prx` (backup `usersystemlib.inf`) and writes its own files to
 flash0 and `flash1:/config.inf`. [P] [installupdate.cpp][inf-install]
 
-TUPRP shows both as **Start › System › Make CFW permanent** when the app has copied the installer and the
+PSPURP shows both as **Start › System › Make CFW permanent** when the app has copied the installer and the
 launcher's report says the CFW isn't permanent yet. The launcher starts the installer only with the charger
 connected and the battery at 75 % or more; the installer then asks again on its own screens.
 
@@ -122,7 +122,7 @@ Check the version on the PSP in **Settings › System Settings › System Inform
 - Go: sliding screen, no UMD drive, battery not removable; its label is reportedly behind the sliding screen
   (UNCERTAIN).
 - 1000: thickest, infrared window. 2000: thinner, no infrared. 3000: microphone, brighter screen.
-- On the PSP, TUPRP's launcher reads the generation with `kuKernelGetModel()` (0 = 01g … 4 = Go, 10 = Street).
+- On the PSP, PSPURP's launcher reads the generation with `kuKernelGetModel()` (0 = 01g … 4 = Go, 10 = Street).
 
 ## 8. Connection detection (PC side)
 
@@ -135,7 +135,7 @@ Check the version on the PSP in **Settings › System Settings › System Inform
   `lsblk -s -o VENDOR,MODEL,TRAN` as fallback. Windows: `Win32_PnPEntity` (USB\VID_054C&PID_…) and
   `Win32_DiskDrive` → partition → logical disk (USBSTOR\DISK&VEN_SONY&PROD_PSP…).
 
-## 9. What the PSP reports (TUPRP launcher, `PSP/GAME/TUPRP/device.json`)
+## 9. What the PSP reports (PSPURP launcher, `PSP/GAME/PSPURP/device.json`)
 
 - Model: `kuKernelGetModel()` (KUBridge, exported by ARK's and PRO's SystemControl; PPSSPP emulates it).
 - Firmware: `sceKernelDevkitVersion()` (0x06060110 = 6.61).

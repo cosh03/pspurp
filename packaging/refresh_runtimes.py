@@ -1,4 +1,4 @@
-"""Refresh rpg_pocket/runtimes/runtimes.json from the files in rpg_pocket/runtimes/<name>/.
+"""Refresh pspurp/runtimes/runtimes.json from the files in pspurp/runtimes/<name>/.
 
 Usage:  python packaging/refresh_runtimes.py [name ...]     (no names = every runtime listed in runtimes.json)
 
@@ -37,7 +37,7 @@ def runtime_files(folder: Path) -> dict:
 
 
 def refresh(runtimes_dir: Path, names: list[str] = ()) -> dict:
-    from rpg_pocket.core import pbp
+    from pspurp.core import pbp
     meta_file = runtimes_dir / "runtimes.json"
     meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.is_file() else {}
     for name in list(names) or list(meta):
@@ -57,7 +57,7 @@ def refresh(runtimes_dir: Path, names: list[str] = ()) -> dict:
 
 
 if __name__ == "__main__":
-    meta = refresh(ROOT / "rpg_pocket" / "runtimes", sys.argv[1:])
+    meta = refresh(ROOT / "pspurp" / "runtimes", sys.argv[1:])
     for n in sys.argv[1:] or meta:
         e = meta[n]
         print(f"{n}: version {e.get('version') or '-'}, {len(e.get('files', {}))} file(s)")

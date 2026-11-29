@@ -7,15 +7,15 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("RPG_POCKET_THEME", "light")
+os.environ.setdefault("PSPURP_THEME", "light")
 
 from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QComboBox, QLabel, QLineEdit, QScrollArea  # noqa: E402
 
-from rpg_pocket.core import ItchGame, Library, Settings, import_game  # noqa: E402
-from rpg_pocket.ui import theme  # noqa: E402
-from rpg_pocket.ui.context import AppContext  # noqa: E402
-from rpg_pocket.ui.main_window import MainWindow  # noqa: E402
-from rpg_pocket.ui.translate_dialog import TranslateDialog  # noqa: E402
+from pspurp.core import ItchGame, Library, Settings, import_game  # noqa: E402
+from pspurp.ui import theme  # noqa: E402
+from pspurp.ui.context import AppContext  # noqa: E402
+from pspurp.ui.main_window import MainWindow  # noqa: E402
+from pspurp.ui.translate_dialog import TranslateDialog  # noqa: E402
 
 from conftest import make_game  # noqa: E402
 
@@ -28,7 +28,7 @@ URL_DESC = ("Averyveryverylongunbrokenwordthatshouldnotforcehorizontalscrolling 
 
 @pytest.fixture
 def ctx(tmp_path, qapp, monkeypatch):
-    monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
     theme.apply(qapp, dark=False)
     s = Settings()
     s.library_dir = str(tmp_path / "lib")

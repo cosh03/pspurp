@@ -7,20 +7,20 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("RPG_POCKET_THEME", "light")
+os.environ.setdefault("PSPURP_THEME", "light")
 
-from rpg_pocket.core import Layout, Library, Settings, rtp_install  # noqa: E402
-from rpg_pocket.ui import theme  # noqa: E402
-from rpg_pocket.ui.context import AppContext  # noqa: E402
-from rpg_pocket.ui.main_window import MainWindow  # noqa: E402
-from rpg_pocket.ui.onboarding import STEPS, OnboardingDialog, onboarding_needed  # noqa: E402
+from pspurp.core import Layout, Library, Settings, rtp_install  # noqa: E402
+from pspurp.ui import theme  # noqa: E402
+from pspurp.ui.context import AppContext  # noqa: E402
+from pspurp.ui.main_window import MainWindow  # noqa: E402
+from pspurp.ui.onboarding import STEPS, OnboardingDialog, onboarding_needed  # noqa: E402
 
 from test_layout_guard import MIN_SIZE, layout_problems  # noqa: E402
 
 
 @pytest.fixture
 def ctx(tmp_path, qapp, monkeypatch):
-    monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
     theme.apply(qapp, dark=False)
     s = Settings()
     s.library_dir = str(tmp_path / "lib")
@@ -75,7 +75,7 @@ def test_resume_then_done_actions(ctx, qtbot):
     assert dlg2.step == 0
     dlg2.go(1)
     dlg2.choice_launcher.radio.setChecked(True)
-    assert Settings.load().layout == Layout.LAUNCHER
+    assert Settings.load().layout == Layout.PSPURP
     dlg2.go(6)
     dlg2.discover_btn.click()
     assert dlg2.action == "discover"

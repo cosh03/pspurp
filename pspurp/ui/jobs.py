@@ -1,0 +1,86 @@
+"""Run core jobs on a worker thread; progress and results arrive on the UI thread as signals."""
+from __future__ import annotations
+
+import traceback
+from typing import Any, Callable
+
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
+
+from pspurp.core import CancelToken, Cancelled, PSPURPError
+
+
+class Job(QThread):
+    """``Job(fn, *args, **kw)``: runs ``fn(*args, progress=..., cancel=..., **kw)`` off the UI thread.
+
+    Signals: ``progress(fraction, message)``, ``finished_ok(result)``, ``failed(message, details)``,
+    ``cancelled()``. Call ``cancel()`` from the UI; the core raises ``Cancelled`` at the next step.
+    """
+
+    progress = Signal(float, str)
+    finished_ok = Signal(object)
+    failed = Signal(str, str)
+    cancelled = Signal()
+
+    _live: set = set()   # keep running jobs alive until they finish
+
+    def __init__(self, fn: Callable[..., Any], *args: Any, with_progress: bool = True, **kwargs: Any) -> None:
+        super().__init__()
+        self._fn, self._args, self._kwargs = fn, args, kwargs
+        self._with_progress = with_progress
+        self.token = CancelToken()
+        self.result: Any = None
+        self.error: BaseException | None = None
+        Job._live.add(self)
+        self.finished.connect(self._cleanup)
+
+    def _cleanup(self) -> None:
+        # Dropping the last reference deletes the QThread. Doing that inside this slot (or before the
+        # thread has fully exited) can free it while Qt still uses it - a random segfault, since the
+        # memory stick poll runs a job every few seconds. Wait for the thread, then release it later.
+        self.wait()
+        QTimer.singleShot(0, lambda: Job._live.discard(self))
+
+    def cancel(self) -> None:
+        self.token.cancel()
+
+    def run(self) -> None:  # worker thread
+        try:
+            kw = dict(self._kwargs)
+            if self._with_progress:
+                kw.setdefault("progress", self._emit_progress)
+                kw.setdefault("cancel", self.token)
+            self.result = self._fn(*self._args, **kw)
+        except Cancelled:
+            self.cancelled.emit()
+            return
+        except PSPURPError as e:
+            self.error = e
+            self.failed.emit(str(e), "")
+            return
+        except Exception as e:  # noqa: BLE001 - shown to the user with details
+            self.error = e
+            self.failed.emit("Something unexpected went wrong.", traceback.format_exc())
+            return
+        self.finished_ok.emit(self.result)
+
+    def _emit_progress(self, fraction: float, message: str) -> None:
+        self.progress.emit(float(fraction), str(message))
+
+
+def run_job(fn: Callable[..., Any], *args: Any, on_done: Callable[[Any], None] | None = None,
+            on_fail: Callable[[str, str], None] | None = None, on_progress: Callable[[float, str], None] | None = None,
+            on_cancel: Callable[[], None] | None = None, parent: QObject | None = None, **kwargs: Any) -> Job:
+    """Fire-and-forget helper."""
+    job = Job(fn, *args, **kwargs)
+    if parent is not None:
+        job.setParent(parent)
+    if on_done:
+        job.finished_ok.connect(on_done)
+    if on_fail:
+        job.failed.connect(on_fail)
+    if on_progress:
+        job.progress.connect(on_progress)
+    if on_cancel:
+        job.cancelled.connect(on_cancel)
+    job.start()
+    return job

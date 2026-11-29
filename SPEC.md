@@ -1,4 +1,4 @@
-# RPG Pocket — spec (lean)
+# PSPURP — spec (lean)
 
 Desktop app (Windows + Linux) that turns EasyRPG games (RPG Maker 2000/2003) into PSP-ready
 games for our fixed EasyRPG PSP port, keeps a library, and syncs it with a PSP memory stick.
@@ -7,16 +7,16 @@ Target users have no technical knowledge: every message is plain language, nothi
 ## Owner decisions (fixed)
 - Python 3.11+ + PySide6 (Qt Widgets, native look). Packaged: Windows one-file .exe, Linux AppImage (PyInstaller).
 - PSP layout: user setting. Default **per-game** (each game = own XMB entry, own EBOOT with title + ICON0 144x80
-  + PIC1 480x272). Alternative **launcher**: one `PSP/GAME/RPGPocket/EBOOT.PBP` + games in subfolders,
+  + PIC1 480x272). Alternative **launcher** (removed in 0.3.0, replaced by the PSPURP cover launcher): one `PSP/GAME/RPGPocket/EBOOT.PBP` + games in subfolders,
   picked in the engine's built-in game browser (engine falls back to it when no game sits next to the EBOOT).
-- Bundled audio-only ffmpeg (static, per-OS) in `rpg_pocket/bin/`; fall back to system ffmpeg in dev.
+- Bundled audio-only ffmpeg (static, per-OS) in `pspurp/bin/`; fall back to system ffmpeg in dev.
 - RTP: user picks an RTP folder once (link to the free official RTP download); per game, copy in only the RTP
   files the game references and lacks.
 - Imports: folder, .zip, .7z, .rar, .lzh, .exe self-extracting installers (extract, never run). Libraries:
   py7zr, rarfile (+ bundled unrar/7z if needed), lhafile or own LZH decoder; for .exe try 7z/zip/lzh payload sniffing.
 - Published on GitHub (cosh03/rpg-pocket, made public only after owner OK). App checks GitHub releases for app
   and engine updates (offer, never auto-install silently).
-- Name: RPG Pocket.
+- Name: PSPURP.
 
 ## Engine facts
 - Engine EBOOT = `~/psp-easyrpg/rel-EBOOT.PBP` (GPLv3, source ~/psp-easyrpg/player). Game data sits NEXT to
@@ -41,7 +41,7 @@ Target users have no technical knowledge: every message is plain language, nothi
    progress: extract → detect → convert audio → RTP fill → size check → brand. Cancelable. Errors in plain words.
 3. **PSP connection**: auto-detect memory sticks (Windows drive letters, Linux /run/media, /media, /mnt) by
    `PSP/` folder; manual pick too. Show free space, PSP model unknown is fine.
-   Per game: Synced / Not on PSP / Outdated on PSP / Only on PSP. A manifest `rpgpocket.json` in each game
+   Per game: Synced / Not on PSP / Outdated on PSP / Only on PSP. A manifest `pspurp.json` in each game
    folder on the card (game id, content hash, engine version, app version).
 4. **Sync**: select games → plan view (copy/update/remove, space needed vs free) → run with progress, verify
    by size+hash, safe eject hint at the end. Never delete saves; never delete unknown folders.
@@ -55,13 +55,13 @@ Target users have no technical knowledge: every message is plain language, nothi
    app data; games marked Outdated after an engine update.
 
 ## Repo layout
-`rpg_pocket/core/` (no Qt: library, importers, audio, rtp, pbp/sfo, card, sync, saves, export, updates),
-`rpg_pocket/ui/` (Qt), `rpg_pocket/engine/EBOOT.PBP` (bundled engine), `tests/` (pytest, core only, use tiny
+`pspurp/core/` (no Qt: library, importers, audio, rtp, pbp/sfo, card, sync, saves, export, updates),
+`pspurp/ui/` (Qt), `pspurp/engine/EBOOT.PBP` (bundled engine), `tests/` (pytest, core only, use tiny
 synthetic games + one real small game from ~/psp-easyrpg/dl if available), `packaging/` (PyInstaller specs,
 AppImage script, ffmpeg fetch script), `.github/workflows/release.yml`.
 
 ## Tasks
-1. **Core** (Opus): everything in rpg_pocket/core with a typed API + pytest suite. Progress callbacks +
+1. **Core** (Opus): everything in pspurp/core with a typed API + pytest suite. Progress callbacks +
    cancel tokens for long jobs.
 2. **UI** (Fable): Qt app on top of core: main window, library, add-game flow, PSP panel, sync plan,
    saves, export, settings, update dialog. Light/dark following the system. Jobs on QThreads.
@@ -76,9 +76,9 @@ Besides RPG Maker 2000/2003, the app puts on the PSP: **GBA / GB / GBC / NES** R
 kernel_functions.prx — with OUR rebuilt gpSP/Gambatte/QuickNES cores that return to the game picker, and a 150 KB
 loader EBOOT per game), **PICO-8** carts (our FAKE-08 port), **Bitsy** games (our native player; extracted from the
 exported HTML) and, **experimentally**, **LÖVE** games (LOVE-WrapLua native engine; automatic fixes + a per-game fix
-registry + a compatibility check shown before install). One `GameSystem` per system in `rpg_pocket/core/systems/`
+registry + a compatibility check shown before install). One `GameSystem` per system in `pspurp/core/systems/`
 (detection, library layout, branding keeping each player's SFO flags, game-picker entry, saves, settings); proven
-PSP binaries are bundled under `rpg_pocket/runtimes/` with licences (~15 MB). RetroArch is installed on the card on the
+PSP binaries are bundled under `pspurp/runtimes/` with licences (~15 MB). RetroArch is installed on the card on the
 first sync of a ROM (official files: pinned buildbot download, bundled fallback) with the hardware-tested settings
 merged into `PSP/RETROARCH/retroarch.cfg` (+ gpSP remap, no gpSP.opt). PICO-8 / Bitsy / LÖVE games always get their own
 XMB icon (the game picker can't start them yet); ROMs follow the stick's layout.

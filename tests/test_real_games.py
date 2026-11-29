@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 
 from conftest import PSP_EASYRPG, HAS_FFMPEG
-from rpg_pocket.core import audio, detect, pbp, sync
-from rpg_pocket.core.importer import import_game
-from rpg_pocket.core.library import GameStatus
-from rpg_pocket.core.settings import Layout
+from pspurp.core import audio, detect, pbp, sync
+from pspurp.core.importer import import_game
+from pspurp.core.library import GameStatus
+from pspurp.core.settings import Layout
 
 SF_ZIP = PSP_EASYRPG / "dl" / "spacefuneral" / "upload-5062406.bin"
 SF_STAGED = PSP_EASYRPG / "release" / "PSP" / "GAME" / "SpaceFuneral"

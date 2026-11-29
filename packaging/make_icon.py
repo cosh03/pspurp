@@ -1,5 +1,5 @@
-"""Draw the RPG Pocket app icon (original artwork): a blue tile, a white handheld with a pixel-art
-sword on its screen. Writes rpg_pocket/assets/icon-256.png, icon-512.png and icon.ico.
+"""Draw the PSPURP app icon (original artwork): a blue tile, a white handheld with a pixel-art
+sword on its screen. Writes pspurp/assets/icon-256.png, icon-512.png and icon.ico.
 
     python packaging/make_icon.py
 """
@@ -80,7 +80,7 @@ def draw(size: int = 1024) -> Image.Image:
 
 
 def main() -> None:
-    out = Path(__file__).resolve().parent.parent / "rpg_pocket" / "assets"
+    out = Path(__file__).resolve().parent.parent / "pspurp" / "assets"
     out.mkdir(parents=True, exist_ok=True)
     big = draw(1024)
     for n in (256, 512):

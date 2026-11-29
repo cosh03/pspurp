@@ -14,7 +14,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from rpg_pocket.core import lcf, pbp  # noqa: E402
+from pspurp.core import lcf, pbp  # noqa: E402
 
 PSP_EASYRPG = Path.home() / "psp-easyrpg"
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
@@ -72,7 +72,7 @@ def make_game(dest: Path, title: str = "Tiny Quest", is_2003: bool = False, refs
     img = Image.new("RGB", (320, 240), (200, 30, 30))
     img.paste((20, 20, 200), (100, 60, 220, 180))
     if title_ext == ".xyz":
-        from rpg_pocket.core.images import encode_xyz
+        from pspurp.core.images import encode_xyz
         (dest / "Title" / "TitleScr.xyz").write_bytes(encode_xyz(img.convert("P")))
     else:
         img.save(dest / "Title" / f"TitleScr{title_ext}")
@@ -106,21 +106,21 @@ def make_fake_engine(path: Path) -> Path:
 def _never_touch_real_home(tmp_path_factory, monkeypatch):
     """Every test gets its own app home: no test may read or write the owner's real settings or library
     (a UI test once saved its fake card and library into the real settings.json)."""
-    if not os.environ.get("RPG_POCKET_HOME", "").startswith(str(tmp_path_factory.getbasetemp())):
-        monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path_factory.mktemp("isolated-home")))
+    if not os.environ.get("PSPURP_HOME", "").startswith(str(tmp_path_factory.getbasetemp())):
+        monkeypatch.setenv("PSPURP_HOME", str(tmp_path_factory.mktemp("isolated-home")))
 
 
 @pytest.fixture
 def app_home(tmp_path, monkeypatch):
     home = tmp_path / "apphome"
-    monkeypatch.setenv("RPG_POCKET_HOME", str(home))
+    monkeypatch.setenv("PSPURP_HOME", str(home))
     make_fake_engine(home / "engine" / "EBOOT.PBP")
     return home
 
 
 @pytest.fixture
 def lib(app_home, tmp_path):
-    from rpg_pocket.core.library import Library
+    from pspurp.core.library import Library
     return Library(tmp_path / "Library")
 
 

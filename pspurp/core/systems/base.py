@@ -1,0 +1,311 @@
+"""The "game system" abstraction: everything that differs between an RPG Maker game and a GBA ROM, a PICO-8
+cart, a Bitsy game or a LÖVE game on the PSP, in one place per system.
+
+A :class:`GameSystem` knows how to
+
+* **detect** a game of its kind in an unpacked download (``detect``) or in a zip listing (``detect_names``),
+* **prepare** it into a library game folder (``prepare``: copy the ROM, extract the Bitsy data, apply the
+  LÖVE fixes…) and describe how well it will run (``report``),
+* make the **standalone EBOOT** for its player (``engine_eboot`` + ``brand``) and the extra keys the PSP game
+  picker reads from ``pspurp.json`` (``launcher_entry``),
+* find the game's **saves and settings** on the card (``save_files`` / ``save_target`` / ``is_user_file``),
+* recognise a **hand-installed folder** of its kind on a memory stick (``detect_card_folder``).
+
+The library game folder holds the game exactly as it goes onto the card, minus EBOOT.PBP and pspurp.json.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Optional
+
+from .. import paths, pbp
+from ..jobs import CancelToken, Reporter
+from ..report import CompatReport
+from ..settings import Layout
+
+LAUNCH_FILE = "pspurp-launch.txt"          # read by the retro loader and the PICO-8 / TIC-80 players next to their EBOOT
+LEGACY_LAUNCH_FILE = "rpgp-launch.txt"     # before the PSPURP rename; still read here and by every player
+SKIP_DIRS = {"__macosx", ".git", "node_modules"}
+# left behind by our own installs / players: never game data when a card folder is imported back
+CARD_EXTRAS = {"eboot.pbp", "pspurp.json", "rpgpocket.json", LAUNCH_FILE, LEGACY_LAUNCH_FILE, "psp.ini", "pico.log", "bitsy.log", "native_log.txt",
+               "psp_log.txt", "spectral.log", "settings.ini"}
+
+
+@dataclass
+class Detected:
+    """A game found in an unpacked folder."""
+    system: str
+    root: Path                 # folder the game files are taken from
+    title: str
+    main_file: str = ""        # relative to root: the ROM / cart / HTML / main.lua ("" = whole folder)
+    notes: list[str] = field(default_factory=list)   # plain notes about the import (shown as info)
+    extra: dict = field(default_factory=dict)        # system-specific details (e.g. the fused .exe path)
+    title_auto: bool = False   # the title is only a guess from a file name (a better one is adopted when found)
+
+
+@dataclass
+class Prepared:
+    """Result of putting a detected game into a library game folder."""
+    title: str
+    rom: str = ""                                      # main file inside the game folder (relative)
+    notes: list[str] = field(default_factory=list)
+    audio_failed: dict = field(default_factory=dict)   # file -> plain reason
+    title_auto: bool = False
+
+
+@dataclass
+class SaveFile:
+    """One save/progress file: ``label`` is its name inside a backup (may hold a sub-folder)."""
+    label: str
+    path: Path
+
+
+@dataclass
+class CardFolderInfo:
+    """A hand-installed game folder of this system on a memory stick."""
+    system: str
+    title: str
+    rom: str = ""              # main file: relative to the folder, or an absolute path (shared cart elsewhere)
+    content_sha: str = ""      # fingerprint of the main file, to match a library game
+    size_bytes: int = 0        # game files, without EBOOT / saves / logs
+    has_eboot: bool = False
+
+
+def _skip(parts: Iterable[str]) -> bool:
+    return any(p.lower() in SKIP_DIRS for p in parts)
+
+
+def walk_files(root: Path, max_depth: int = 6, limit: int = 20000) -> list[Path]:
+    """Every regular file under ``root`` (depth-limited, junk folders skipped), shallow ones first."""
+    root = Path(root)
+    out: list[Path] = []
+    base = len(root.parts)
+    for dirpath, dirnames, filenames in os.walk(root):
+        d = Path(dirpath)
+        if len(d.parts) - base > max_depth or _skip(d.relative_to(root).parts):
+            dirnames[:] = []
+            continue
+        dirnames.sort()
+        for f in sorted(filenames):
+            if f.startswith("._"):
+                continue
+            p = d / f
+            if p.is_file() and not p.is_symlink():
+                out.append(p)
+                if len(out) >= limit:
+                    return out
+    out.sort(key=lambda p: (len(p.parts), str(p).lower()))
+    return out
+
+
+_NOISE_WORDS = {"release", "final", "build", "rom", "cart", "win", "windows", "win32", "win64", "x86", "x64",
+                "pc", "en", "us", "eu", "jp", "ja", "de", "fr", "es", "it", "pt", "zh", "ar", "usa", "europe", "english",
+                "gba", "gb", "gbc", "nes", "p8", "love", "html", "html5", "web", "zip", "v", "ver", "version"}
+
+
+def humanise_name(stem: str) -> str:
+    """``dankrelease`` → ``Dank``, ``goodboy-galaxy-demo-gba`` → ``Goodboy Galaxy Demo``, ``my_game v1.2`` → ``My Game``.
+    Version numbers, platform tags and words like "release"/"final" are dropped; a bare suffix glued to one word
+    ("dankrelease", "gamefinal") is cut off too."""
+    s = re.sub(r"\.(p8|png|gba|gb|gbc|nes|love|html?|zip|exe)$", "", stem, flags=re.I)
+    s = re.sub(r"\s*[\[(][A-Za-z0-9!+ ,]{1,6}[\])]", " ", s)      # ROM set tags: (U) [!] (E) (v1.1)
+    s = re.sub(r"[_\-\.]+", " ", s)
+    s = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", s)           # camelCase → camel Case
+    s = re.sub(r"(?<=[a-z])V\d+\w*$", "", s)                  # SpectralSlash_WindowsV1 → … Windows
+    s = re.sub(r"\bv?\d+(\.\d+)+\w*\b", " ", s, flags=re.I)  # 1.2 / v1.2.3
+    s = re.sub(r"\b(v|ver|version|build|rev)\s*\d+\w*\b", " ", s, flags=re.I)
+    words = [w for w in s.split() if w.lower() not in _NOISE_WORDS and not re.fullmatch(r"\(?\d+\)?", w)]
+    if len(words) == 1:
+        words = [re.sub(r"(?<=\w{3})(release|final|build|demo)$", "", words[0], flags=re.I) or words[0]]
+    while len(words) > 1 and words[-1].lower() in ("is", "the", "a", "an", "of", "and", "for", "in", "to"):
+        words.pop()
+    if not words:
+        words = [w for w in s.split() if not re.fullmatch(r"\d+", w)] or ["Game"]
+    return " ".join(w if (w.isupper() and len(w) <= 4) else w[:1].upper() + w[1:] for w in words).strip() or "Game"
+
+
+def tidy_title(text: str, limit: int = 40) -> str:
+    """A sentence used as a title ("In the pines, in the pines, where the sun never shines") → its first clause,
+    capitalised; long ones are cut at a word boundary."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    if len(t) > limit:
+        first = re.split(r"[,;:–—|(]| - ", t, 1)[0].strip(" .!?")
+        t = first if len(first) >= 3 else t
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "…"
+    return (t[:1].upper() + t[1:]) if t else ""
+
+
+def read_launch_file(folder: Path) -> dict[str, str]:
+    """``pspurp-launch.txt`` (or the older ``rpgp-launch.txt``) next to a player EBOOT: ``kind=``, ``rom=``, ``return=``…"""
+    p = Path(folder) / LAUNCH_FILE
+    if not p.is_file():
+        p = Path(folder) / LEGACY_LAUNCH_FILE
+    out: dict[str, str] = {}
+    try:
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            out[k.strip().lower()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def write_launch_file(folder: Path, kind: str, rom: str, ret: str = "none", extra: Optional[dict] = None) -> None:
+    lines = ["# PSPURP game launcher", f"kind={kind}", f"rom={rom}", f"return={ret}"]
+    for k, v in (extra or {}).items():
+        lines.append(f"{k}={v}")
+    (Path(folder) / LAUNCH_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    (Path(folder) / LEGACY_LAUNCH_FILE).unlink(missing_ok=True)
+
+
+def resolve_card_path(value: str, folder: Path, card_root: Optional[Path]) -> Optional[Path]:
+    """A path from a launch file: relative to the game folder, or ``ms0:/…`` on the card."""
+    if not value:
+        return None
+    v = value.replace("\\", "/")
+    if ":" in v.split("/", 1)[0]:
+        rest = v.split(":", 1)[1].lstrip("/")
+        return (Path(card_root) / rest) if card_root is not None else None
+    if v.startswith("/"):
+        return Path(v)
+    return Path(folder) / v
+
+
+def folder_game_size(folder: Path, user_file) -> int:
+    n = 0
+    try:
+        for p in Path(folder).rglob("*"):
+            if not p.is_file() or p.is_symlink():
+                continue
+            rel = p.relative_to(folder).as_posix()
+            if rel.lower() in CARD_EXTRAS or user_file(rel):
+                continue
+            n += p.stat().st_size
+    except OSError:
+        pass
+    return n
+
+
+class GameSystem:
+    """Base class; every system overrides what differs. Instances are stateless."""
+
+    id: str = ""
+    label: str = ""              # chip text: "GBA", "PICO-8", "LÖVE (experimental)"
+    long_label: str = ""         # "Game Boy Advance" (the record's ``kind``)
+    experimental: bool = False
+    standalone_only: bool = False   # the player is the EBOOT: own XMB icon even in the launcher layout
+    runtime: Optional[str] = None   # shared runtime the card needs ("retroarch")
+    extensions: tuple = ()          # main-file extensions this system imports as a single file
+    manifest_kind: str = ""         # "kind" in pspurp.json ("game" = RPG Maker, for older cards)
+    controls_hint: str = ""
+    saves_hint: str = ""
+    settings_hint: str = ""
+    keep_sfo_flags: bool = True     # branding keeps the player's own SFO flags
+    sfo_memsize: Optional[bool] = None   # None = as the player ships it
+
+    # ---- detection ----------------------------------------------------------------------------
+    def detect(self, root: Path) -> Optional[Detected]:
+        return None
+
+    def detect_names(self, names: Iterable[str]) -> bool:
+        """True when a file listing (zip table of contents) holds a game of this system."""
+        return False
+
+    def detect_card_folder(self, folder: Path, card_root: Optional[Path] = None) -> Optional[CardFolderInfo]:
+        """A hand-installed folder of this system (no pspurp.json) on a memory stick."""
+        return None
+
+    # ---- import ---------------------------------------------------------------------------------
+    def prepare(self, det: Detected, gdir: Path, rep: Reporter, cancel: Optional[CancelToken]) -> Prepared:
+        raise NotImplementedError
+
+    def report(self, gdir: Path, rom: str = "") -> CompatReport:
+        rep = CompatReport()
+        for p in Path(gdir).rglob("*"):
+            if p.is_file():
+                rep.total_bytes += p.stat().st_size
+                rep.file_count += 1
+        return rep
+
+    def pickable_images(self, gdir: Path) -> list[Path]:
+        return []
+
+    def title_screen(self, gdir: Path, title_name: str = "") -> Optional[Path]:
+        return None
+
+    def load_cover(self, path: Path):
+        """PIL image for icons: the whole picture by default."""
+        from .. import images
+        return images.load_image(path)
+
+    def after_install(self, folder: Path) -> None:
+        """Called after the game's files are on the card (e.g. make the save folder)."""
+
+    # ---- PSP side ----------------------------------------------------------------------------
+    def engine_eboot(self) -> Path:
+        raise NotImplementedError
+
+    def engine_version(self) -> str:
+        return pbp.engine_version(self.engine_eboot())
+
+    def brand(self, title: str, disc_id: str, icon0: Optional[bytes], pic1: Optional[bytes],
+              engine: Optional[Path] = None) -> bytes:
+        return pbp.brand_eboot(engine or self.engine_eboot(), title, disc_id, icon0, pic1,
+                               keep_flags=self.keep_sfo_flags, memsize=self.sfo_memsize)
+
+    def effective_layout(self, layout: Layout) -> Layout:
+        """The PSPURP launcher starts every system's shared player, so every game follows the stick's layout."""
+        return layout
+
+    def launcher_entry(self, title: str, rom: str) -> dict:
+        """Keys the PSP game picker reads from the top of pspurp.json (first 4 KB)."""
+        return {"kind": self.manifest_kind, "title": title}
+
+    # ---- saves & settings ----------------------------------------------------------------------
+    def save_files(self, folder: Path, card_root: Optional[Path], rom: str = "") -> list[SaveFile]:
+        return []
+
+    def save_target(self, folder: Path, card_root: Optional[Path], rom: str, label: str) -> Path:
+        return Path(folder) / label
+
+    def is_user_file(self, rel: str) -> bool:
+        """Files in the game folder that belong to the player (saves, settings, logs): never deleted."""
+        return False
+
+    def is_card_extra(self, rel: str) -> bool:
+        return rel.lower() in CARD_EXTRAS or self.is_user_file(rel)
+
+    def saves_moved(self, folder: Path, labels: list[str]) -> None:
+        """Called after saves with these labels were moved to the game in ``folder`` (layout switch)."""
+
+
+def pspurp_player_dir(folder: Path, player: str) -> Optional[Path]:
+    """``PSP/GAME/PSPURP/players/<player>`` when ``folder`` is a game folder of the PSPURP launcher layout
+    (``PSP/GAME/PSPURP/games/<id>``), else None. Shared players keep some saves next to their EBOOT."""
+    f = Path(folder)
+    if f.parent.name.lower() == "games" and f.parent.parent.name.lower() == "pspurp":
+        return f.parent.parent / "players" / player
+    return None
+
+
+def bundled_runtime(*parts: str) -> Path:
+    return paths.package_dir() / "runtimes" / Path(*parts)
+
+
+def file_sha256(path: Path, bufsize: int = 1 << 20) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(bufsize)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()

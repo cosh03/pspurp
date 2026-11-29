@@ -1,6 +1,6 @@
 """Public game data for the Discover details panel (data.json + the developer's games feed). No network."""
-from rpg_pocket.core import game_info, itch
-from rpg_pocket.core.itch import ItchGame
+from pspurp.core import game_info, itch
+from pspurp.core.itch import ItchGame
 
 from test_itch import FakeHttp
 

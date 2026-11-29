@@ -1,0 +1,258 @@
+"""Saves page: back up saves from the PSP, list backups per game, restore, export as zip."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QSplitter, QVBoxLayout,
+                               QWidget)
+
+from pspurp.core import (PSPURPError, SaveBackup, backup_all, backup_saves, delete_backup, export_backup_zip,
+                             list_backups, restore_backup, restore_conflicts, saves_on_card)
+
+from .context import AppContext
+from .jobs import Job
+from .widgets import (Card, EmptyState, WrapLabel, button, confirm, muted_label, pixmap_from_file, primary_button, section_label,
+                      show_error, show_info, subtitle_label, title_label)
+
+
+class SavesPage(QWidget):
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.current: Optional[str] = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 20)
+        lay.setSpacing(14)
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(title_label("Saves"))
+        col.addWidget(subtitle_label("Keep copies of your PSP save files in the library. Sync only moves saves when you "
+                                     "tick it, and backs up the PSP copy first; a backup is also handy before swapping "
+                                     "memory sticks."))
+        head.addLayout(col, 1)
+        self.backup_all_btn = primary_button("Back up all from PSP", "save")
+        self.backup_all_btn.clicked.connect(self._backup_all)
+        head.addWidget(self.backup_all_btn, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(head)
+        self.card_note = muted_label("")
+        lay.addWidget(self.card_note)
+
+        self.split = QSplitter()
+        self.split.setChildrenCollapsible(False)
+        self.games = QListWidget()
+        self.games.setIconSize(pixmap_from_file(Path("/nonexistent")).size().scaled(72, 40, Qt.AspectRatioMode.KeepAspectRatio))
+        self.games.currentItemChanged.connect(self._game_changed)
+        self.games.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.games.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.games.setMinimumWidth(200)
+        self.split.addWidget(self.games)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(12, 0, 0, 0)
+        rl.setSpacing(10)
+        self.game_title = WrapLabel(name="SectionTitle")
+        rl.addWidget(self.game_title)
+        self.on_card = muted_label("")
+        rl.addWidget(self.on_card)
+        actions = QHBoxLayout()
+        self.backup_btn = button("Back up this game's saves from PSP", "save")
+        self.backup_btn.clicked.connect(self._backup_one)
+        actions.addWidget(self.backup_btn)
+        actions.addStretch(1)
+        rl.addLayout(actions)
+        rl.addWidget(section_label("Backups"))
+        self.backups = QListWidget()
+        self.backups.currentItemChanged.connect(lambda *_: self._update_buttons())
+        self.backups.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.backups.setTextElideMode(Qt.TextElideMode.ElideRight)
+        rl.addWidget(self.backups, 1)
+        brow = QHBoxLayout()
+        self.restore_btn = primary_button("Restore to PSP…")
+        self.restore_btn.clicked.connect(self._restore)
+        self.export_btn = button("Export as .zip…", "export")
+        self.export_btn.clicked.connect(self._export)
+        self.delete_btn = button("Delete backup", "trash", kind="Danger")
+        self.delete_btn.clicked.connect(self._delete)
+        brow.addWidget(self.restore_btn)
+        brow.addWidget(self.export_btn)
+        brow.addStretch(1)
+        brow.addWidget(self.delete_btn)
+        rl.addLayout(brow)
+        self.split.addWidget(right)
+        self.split.setSizes([300, 600])
+        self.empty = EmptyState("save", "No games yet", "Add a game to the library first; its save backups will show up here.")
+        lay.addWidget(self.split, 1)
+        lay.addWidget(self.empty, 1)
+        ctx.library_changed.connect(self.reload)
+        ctx.card_changed.connect(lambda *_: self._card_changed())
+        ctx.card_contents_changed.connect(self._card_changed)
+        self.reload()
+
+    # --- lists ------------------------------------------------------------
+    def reload(self) -> None:
+        cur = self.current
+        self.games.blockSignals(True)
+        self.games.clear()
+        recs = self.ctx.library.games()
+        for rec in recs:
+            it = QListWidgetItem(rec.title)
+            it.setIcon(pixmap_from_file(self.ctx.library.icon0_path(rec.id)))
+            it.setData(Qt.ItemDataRole.UserRole, rec.id)
+            n = len(list_backups(self.ctx.library, rec.id))
+            it.setToolTip(f"{rec.title}\n{n} backup(s)")
+            self.games.addItem(it)
+        self.games.blockSignals(False)
+        self.split.setVisible(bool(recs))
+        self.empty.setVisible(not recs)
+        self.backup_all_btn.setVisible(bool(recs))
+        if recs:
+            idx = next((i for i in range(self.games.count()) if self.games.item(i).data(Qt.ItemDataRole.UserRole) == cur), 0)
+            self.games.setCurrentRow(idx)
+            self._game_changed(self.games.currentItem(), None)
+        self._card_changed()
+
+    def _card_changed(self) -> None:
+        card = self.ctx.card
+        has = card is not None
+        self.backup_all_btn.setEnabled(has)
+        self.backup_btn.setEnabled(has and self.current is not None)
+        self.card_note.setText(f"Memory stick: {card.label}" if has else
+                               "No memory stick connected: you can look at and export backups, but not back up or restore.")
+        self._refresh_on_card()
+        self._update_buttons()
+
+    def _game_changed(self, item: Optional[QListWidgetItem], _prev) -> None:
+        self.current = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if self.current is None:
+            return
+        rec = self.ctx.library.get(self.current)
+        self.game_title.setText(rec.title)
+        self._refresh_on_card()
+        self._fill_backups()
+        self.backup_btn.setEnabled(self.ctx.card is not None)
+
+    def _refresh_on_card(self) -> None:
+        if self.current is None:
+            self.on_card.setText("")
+            return
+        if self.ctx.card is None:
+            self.on_card.setText("")
+            return
+        try:
+            saves = saves_on_card(self.ctx.library, self.current, self.ctx.card.root)
+        except PSPURPError:
+            saves = []
+        self.on_card.setText(f"{len(saves)} save file(s) on the memory stick right now." if saves
+                             else "No saves for this game on the memory stick (or the game isn't on it).")
+
+    def _fill_backups(self) -> None:
+        self.backups.clear()
+        if self.current is None:
+            return
+        for b in list_backups(self.ctx.library, self.current):
+            it = QListWidgetItem(f"{b.label}   ·   {len(b.files)} file(s)")
+            it.setData(Qt.ItemDataRole.UserRole, b.id)
+            self.backups.addItem(it)
+        if self.backups.count():
+            self.backups.setCurrentRow(0)
+        self._update_buttons()
+
+    def _selected_backup(self) -> Optional[str]:
+        it = self.backups.currentItem()
+        return it.data(Qt.ItemDataRole.UserRole) if it else None
+
+    def _update_buttons(self) -> None:
+        has_b = self._selected_backup() is not None
+        self.restore_btn.setEnabled(has_b and self.ctx.card is not None)
+        self.export_btn.setEnabled(has_b)
+        self.delete_btn.setEnabled(has_b)
+
+    # --- actions ----------------------------------------------------------
+    def _backup_one(self) -> None:
+        if self.current is None or self.ctx.card is None:
+            return
+        self.backup_btn.setEnabled(False)
+        job = Job(backup_saves, self.ctx.library, self.current, self.ctx.card.root, with_progress=False)
+        job.finished_ok.connect(self._backup_one_done)
+        job.failed.connect(lambda m, d: (self.backup_btn.setEnabled(True), show_error(self, m, d)))
+        job.start()
+
+    def _backup_one_done(self, b: Optional[SaveBackup]) -> None:
+        self.backup_btn.setEnabled(True)
+        if b is None:
+            show_info(self, "No saves to back up", "There are no save files for this game on the memory stick.")
+        self._fill_backups()
+        self.reload()
+
+    def _backup_all(self) -> None:
+        if self.ctx.card is None:
+            return
+        self.backup_all_btn.setEnabled(False)
+        job = Job(backup_all, self.ctx.library, self.ctx.card.root, with_progress=False)
+        job.finished_ok.connect(self._backup_all_done)
+        job.failed.connect(lambda m, d: (self.backup_all_btn.setEnabled(True), show_error(self, m, d)))
+        job.start()
+
+    def _backup_all_done(self, result: dict) -> None:
+        self.backup_all_btn.setEnabled(True)
+        n = sum(1 for v in result.values() if v is not None)
+        show_info(self, "Backup finished", f"Saves of {n} game(s) were copied into the library." if n
+                  else "No saves were found on the memory stick for your games.")
+        self.reload()
+
+    def _restore(self) -> None:
+        bid = self._selected_backup()
+        if bid is None or self.current is None or self.ctx.card is None:
+            return
+        lib, gid, root = self.ctx.library, self.current, self.ctx.card.root
+        try:
+            conflicts = restore_conflicts(lib, gid, bid, root)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            return
+        if conflicts:
+            if not confirm(self, "Replace the saves on the PSP?",
+                           f"The memory stick already has {len(conflicts)} save file(s) for this game. They will be replaced "
+                           "by this backup. Back them up first if you still want them.", "Replace", destructive=True):
+                return
+        else:
+            if not confirm(self, "Restore this backup?", "The save files will be copied to the game's folder on the memory stick.", "Restore"):
+                return
+        try:
+            files = restore_backup(lib, gid, bid, root, overwrite=True)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            return
+        show_info(self, "Saves restored", f"{len(files)} save file(s) are back on the memory stick.")
+        self.ctx.refresh_card()
+
+    def _export(self) -> None:
+        bid = self._selected_backup()
+        if bid is None or self.current is None:
+            return
+        rec = self.ctx.library.get(self.current)
+        f, _ = QFileDialog.getSaveFileName(self, "Save the backup as", f"{rec.title} saves {bid}.zip", "Zip files (*.zip)")
+        if not f:
+            return
+        try:
+            export_backup_zip(self.ctx.library, self.current, bid, Path(f))
+        except (PSPURPError, OSError) as e:
+            show_error(self, str(e))
+            return
+        show_info(self, "Exported", f"The backup was saved to {f}.")
+
+    def _delete(self) -> None:
+        bid = self._selected_backup()
+        if bid is None or self.current is None:
+            return
+        if not confirm(self, "Delete this backup?", "The backup is removed from the library. Saves on the PSP are not affected.",
+                       "Delete", destructive=True):
+            return
+        try:
+            delete_backup(self.ctx.library, self.current, bid)
+        except PSPURPError as e:
+            show_error(self, str(e))
+        self._fill_backups()

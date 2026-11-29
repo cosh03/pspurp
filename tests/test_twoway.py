@@ -7,19 +7,19 @@ from pathlib import Path
 import pytest
 
 from conftest import ROOT, make_game
-from rpg_pocket.core import pbp, saves, sync, twoway
-from rpg_pocket.core.importer import import_game
-from rpg_pocket.core.settings import Layout
-from rpg_pocket.core.sync import SyncState
-from rpg_pocket.core.twoway import Direction, Selection
+from pspurp.core import pbp, saves, sync, twoway
+from pspurp.core.importer import import_game
+from pspurp.core.settings import Layout
+from pspurp.core.sync import SyncState
+from pspurp.core.twoway import Direction, Selection
 
-PG, LA = Layout.PER_GAME, Layout.LAUNCHER
-REAL_EBOOT = ROOT / "rpg_pocket" / "engine" / "EBOOT.PBP"
+PG, LA = Layout.PER_GAME, Layout.PSPURP
+REAL_EBOOT = ROOT / "pspurp" / "engine" / "EBOOT.PBP"
 
 
 def hand_copy(card: Path, name: str, title: str, src: Path | None = None, eboot_title: str | None = None,
               launcher: bool = False, saves_: dict | None = None) -> Path:
-    """A game folder copied to the card by hand: game data + a branded EBOOT, no rpgpocket.json."""
+    """A game folder copied to the card by hand: game data + a branded EBOOT, no pspurp.json."""
     parent = card / "PSP" / "GAME" / ("RPGPocket" if launcher else "")
     d = parent / name
     if src is None:
@@ -74,7 +74,7 @@ def test_scan_all_games_finds_hand_copies_and_hides_other_homebrew(card):
     assert yn.ldb_sha and yn.size_bytes > 0 and yn.layout == PG
     assert found["NoEboot"].title == "Ini Game" and not found["NoEboot"].has_eboot
     assert found["Bare"].title == "Bare"
-    assert found["InLauncher"].in_launcher and found["InLauncher"].layout == LA
+    assert found["InLauncher"].in_launcher and found["InLauncher"].layout == PG
     assert sync.scan_card(card) == []     # nothing managed yet
 
 
@@ -120,7 +120,7 @@ def test_sync_takes_over_hand_copied_folder(lib, card, tmp_path):
     untouched = {k for k in before if k not in ("EBOOT.PBP",)}
     assert all(before[k] == after[k] for k in untouched)
     assert sync.card_status(lib, card, PG).games[a.id].state == SyncState.SYNCED
-    assert not list(card.rglob("*.rpgp-part"))
+    assert not list(card.rglob("*.pspurp-part"))
     assert len(sync.scan_all_games(card)) == 1
 
 
@@ -216,7 +216,7 @@ def test_run_two_way_proposed_selection(lib, card, world):
     assert lib.icon0_path(rec.id).read_bytes().startswith(b"\x89PNG-icon")
     assert lib.pic1_path(rec.id).read_bytes().startswith(b"\x89PNG-pic")
     files = {p.name.lower() for p in lib.game_dir(rec.id).rglob("*")}
-    assert "eboot.pbp" not in files and "rpgpocket.json" not in files and "save01.lsd" not in files
+    assert "eboot.pbp" not in files and "pspurp.json" not in files and "save01.lsd" not in files
     assert saves.list_backups(lib, rec.id)[0].files == ["Save01.lsd"]
     # everything now agrees: the plan is empty except the new game's hand copy (taken over next time)
     plan2 = twoway.plan_two_way(lib, card, PG)
@@ -267,7 +267,7 @@ def test_identical_saves_need_nothing_and_removal_is_kept(lib, card, world):
 
 
 def test_plan_two_way_cancel_is_clean(lib, card, world):
-    from rpg_pocket.core.jobs import CancelToken
+    from pspurp.core.jobs import CancelToken
     plan = twoway.plan_two_way(lib, card, PG)
     tok = CancelToken()
     tok.cancel()

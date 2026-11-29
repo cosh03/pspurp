@@ -1,0 +1,15 @@
+RetroArch 1.21.0 for PSP (official/) and the three libretro cores in cores/ are free software under the
+GNU General Public License, version 3 or later (https://www.gnu.org/licenses/gpl-3.0.html).
+
+official/EBOOT.PBP, kernel_functions.prx, ICON0.PNG, PIC1.PNG and info/ are the unmodified files of the
+RetroArch 1.21.0 PSP release (https://buildbot.libretro.com/stable/1.21.0/playstation/psp/RetroArch.7z,
+sha256 995116d70a331cd75fd9360e497720fddf96d5ef2fd510e9d06cf5d9183e1a9b). Source: https://github.com/libretro/RetroArch
+(tag v1.21.0). The app downloads this archive itself when it can and only falls back to this copy.
+
+cores/gpsp_libretro.PBP, gambatte_libretro.PBP and quicknes_libretro.PBP are OUR rebuilds of the 1.21.0-era
+cores with one small patch to RetroArch's frontend/drivers/platform_psp.c: when the game is quit, the core
+starts the EBOOT given as argv[2] (so the PSP returns to the PSPURP game picker instead of the XMB).
+Built with pspdev v20230818 (GCC 11.2). Core sources: https://github.com/libretro/gpsp,
+https://github.com/libretro/gambatte-libretro, https://github.com/libretro/libretro-quicknes (pinned to the
+revisions that shipped with 1.21.0). The patch and build script are published with the app's source
+(cosh03/rpg-pocket, folder psp/retroarch, to be published) so the GPL's source requirement is met.

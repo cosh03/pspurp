@@ -1,5 +1,5 @@
 """Your PSP panel, model picker, modding wizard and Discover's "In library" by title (offscreen). Screenshots go
-to ~/.cache/rpg-pocket-shots/modding/."""
+to ~/.cache/pspurp-shots/modding/."""
 import json
 import os
 from pathlib import Path
@@ -9,16 +9,16 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("RPG_POCKET_THEME", "light")
+os.environ.setdefault("PSPURP_THEME", "light")
 
-from rpg_pocket.core import modding  # noqa: E402
-from rpg_pocket.core.psp_device import READER, USB, Connection, psp_info  # noqa: E402
+from pspurp.core import modding  # noqa: E402
+from pspurp.core.psp_device import READER, USB, Connection, psp_info  # noqa: E402
 
 from test_modding import LAUNCHER_JSON, _zip  # noqa: E402
 from test_ui import _feed_http, ctx  # noqa: E402,F401
 from conftest import make_game  # noqa: E402
 
-SHOTS = Path.home() / ".cache" / "rpg-pocket-shots" / "modding"
+SHOTS = Path.home() / ".cache" / "pspurp-shots" / "modding"
 
 
 def shot(widget, name):
@@ -31,7 +31,7 @@ def shot(widget, name):
 
 def _card(tmp_path, report=True):
     root = tmp_path / "card"
-    t = root / "PSP" / "GAME" / "TUPRP"
+    t = root / "PSP" / "GAME" / "PSPURP"
     t.mkdir(parents=True)
     if report:
         (t / "device.json").write_text(LAUNCHER_JSON)
@@ -39,8 +39,8 @@ def _card(tmp_path, report=True):
 
 
 def test_psp_page_your_psp_from_report(ctx, qtbot, tmp_path, monkeypatch):
-    from rpg_pocket.core import psp_device
-    from rpg_pocket.ui import psp_page
+    from pspurp.core import psp_device
+    from pspurp.ui import psp_page
     monkeypatch.setattr(psp_device, "detect_connection", lambda root: Connection(USB, "PSP Type A", "Sony PSP Type A"))
     root = _card(tmp_path)
     ctx.settings.last_card = str(root)
@@ -59,9 +59,9 @@ def test_psp_page_your_psp_from_report(ctx, qtbot, tmp_path, monkeypatch):
 
 
 def test_psp_page_unknown_model_and_picker(ctx, qtbot, tmp_path, monkeypatch):
-    from rpg_pocket.core import psp_device
-    from rpg_pocket.ui import psp_page
-    from rpg_pocket.ui.modding_dialog import ModelDialog
+    from pspurp.core import psp_device
+    from pspurp.ui import psp_page
+    from pspurp.ui.modding_dialog import ModelDialog
     monkeypatch.setattr(psp_device, "detect_connection", lambda root: Connection(READER, "", "Generic reader"))
     root = _card(tmp_path, report=False)
     ctx.settings.last_card = str(root)
@@ -88,7 +88,7 @@ def test_psp_page_unknown_model_and_picker(ctx, qtbot, tmp_path, monkeypatch):
 
 
 def test_wizard_unmodded_pages(ctx, qtbot, tmp_path):
-    from rpg_pocket.ui.modding_dialog import ModdingDialog
+    from pspurp.ui.modding_dialog import ModdingDialog
     root = _card(tmp_path, report=False)
     dlg = ModdingDialog(ctx, root, psp_info(root), Connection(READER))
     qtbot.addWidget(dlg)
@@ -99,7 +99,7 @@ def test_wizard_unmodded_pages(ctx, qtbot, tmp_path):
     dlg.wiz.accept_risk()
     dlg._next()
     assert dlg.title.text() == "Which PSP is it?" and not dlg.next_btn.isEnabled()
-    dlg.wiz.set_model(next(m for m in __import__("rpg_pocket.core.psp_device", fromlist=["MODELS"]).MODELS if m.key == "2000"))
+    dlg.wiz.set_model(next(m for m in __import__("pspurp.core.psp_device", fromlist=["MODELS"]).MODELS if m.key == "2000"))
     dlg._render()
     shot(dlg, "wizard-2-model")
     dlg._next()
@@ -123,7 +123,7 @@ def test_wizard_unmodded_pages(ctx, qtbot, tmp_path):
     dlg._next()
     assert dlg.title.text() == "Check the result" and dlg.next_btn.text() == "Done"
     assert dlg.verify_label.text() == "No report from the PSP yet."
-    (root / "PSP/GAME/TUPRP/device.json").write_text(
+    (root / "PSP/GAME/PSPURP/device.json").write_text(
         LAUNCHER_JSON.replace('"name": "PRO", "family": "pro"', '"name": "ARK-5 5.2.3", "family": "ark"')
         .replace('"permanent": false', '"permanent": true'))
     dlg._verify()
@@ -132,7 +132,7 @@ def test_wizard_unmodded_pages(ctx, qtbot, tmp_path):
 
 
 def test_wizard_owner_persistence_copies_infinity(ctx, qtbot, tmp_path, monkeypatch):
-    from rpg_pocket.ui.modding_dialog import ModdingDialog
+    from pspurp.ui.modding_dialog import ModdingDialog
     root = _card(tmp_path)
     archive = tmp_path / "infinity.zip"
     archive.write_bytes(_zip({"infinity-2.0.3/standard/EBOOT.PBP": b"STD", "infinity-2.0.3/pspgo/EBOOT.PBP": b"GO"}))
@@ -148,7 +148,7 @@ def test_wizard_owner_persistence_copies_infinity(ctx, qtbot, tmp_path, monkeypa
     dlg.go_btn.click()
     qtbot.waitUntil(lambda: dlg.wiz.prepared, timeout=10000)
     assert (root / "PSP/GAME/UPDATE/EBOOT.PBP").read_bytes() == b"STD"
-    staged = json.loads((root / "PSP/GAME/TUPRP/staged.json").read_text())
+    staged = json.loads((root / "PSP/GAME/PSPURP/staged.json").read_text())
     assert staged["items"][0]["tool"] == "Infinity"
     assert "Start › System" in dlg.result.text()
     shot(dlg, "owner-1-prepared")
@@ -158,9 +158,9 @@ def test_wizard_owner_persistence_copies_infinity(ctx, qtbot, tmp_path, monkeypa
 
 
 def test_discover_in_library_by_title_and_link(ctx, qtbot, tmp_path, monkeypatch):
-    from rpg_pocket.core import import_game
-    from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
-    monkeypatch.delenv("RPGP_ITCH_CLIENT_ID", raising=False)
+    from pspurp.core import import_game
+    from pspurp.ui.discover_page import DiscoverPage, ROLE_GAME
+    monkeypatch.delenv("PSPURP_ITCH_CLIENT_ID", raising=False)
     ctx.itch_http = _feed_http()
     ctx.settings.extra["discover_engines"] = ["easyrpg"]
     page = DiscoverPage(ctx)

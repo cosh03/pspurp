@@ -2,7 +2,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from rpg_pocket.core import extensions as X
+from pspurp.core import extensions as X
 
 
 def _game(tmp_path: Path) -> Path:

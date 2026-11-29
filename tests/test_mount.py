@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from rpg_pocket.core import card as C
-from rpg_pocket.core.errors import CardError
+from pspurp.core import card as C
+from pspurp.core.errors import CardError
 
 LSBLK = json.dumps({"blockdevices": [
     {"path": "/dev/nvme0n1", "type": "disk", "fstype": None, "label": None, "size": 256, "rm": False,
