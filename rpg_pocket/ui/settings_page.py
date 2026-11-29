@@ -40,6 +40,7 @@ SYSTEM_HOW = {
     "rpgmaker": "through our EasyRPG engine.",
     "retro": "through RetroArch 1.21.0, installed on the memory stick when you sync the first ROM.",
     "pico8": "with our FAKE-08 player.",
+    "tic80": "with our TIC-80 player (Lua carts).",
     "bitsy": "with our Bitsy player.",
     "love": "experimental — may need fixes.",
 }

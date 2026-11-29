@@ -250,7 +250,7 @@ class GamesModel(QAbstractListModel):
             v = self.verdict(g)
             eng = ", ".join(itch.SOURCES_BY_KEY[k].label for k in (g.engines or []) if k in itch.SOURCES_BY_KEY)
             bits = [g.title, f"by {g.author}" if g.author else "", f"In: {eng}" if eng else "", g.price_label,
-                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build, Bitsy, LÖVE or PICO-8 game)" if g.browser_only else g.availability)]
+                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build, Bitsy, LÖVE, PICO-8 or TIC-80 game)" if g.browser_only else g.availability)]
             return "\n".join(b for b in bits if b)
         return None
 
@@ -1156,12 +1156,14 @@ class GameDetails(QWidget):
         self._refresh_actions()
 
     def web_export_system(self, g: ItchGame) -> str:
-        """"LÖVE" / "PICO-8" when the browser version is a web export RPG Pocket converts (by list or tag), else ""."""
+        """"LÖVE" / "PICO-8" / "TIC-80" when the browser version is a web export RPG Pocket converts (by list or tag), else ""."""
         if self.is_love(g):
             return "LÖVE"
         tags = {str(t).lower().replace(" ", "").replace("-", "") for t in (g.tags or [])}
         if "pico8" in _engine_systems(g) or tags & {"pico8"}:
             return "PICO-8"
+        if "tic80" in _engine_systems(g) or tags & {"tic80"}:
+            return "TIC-80"
         return ""
 
     def is_love(self, g: ItchGame) -> bool:
@@ -1194,7 +1196,7 @@ class GameDetails(QWidget):
         have = self.ctx.downloads.item_for(g.url)
         if have is not None and have.active:
             return
-        system = {"PICO-8": "pico8", "LÖVE": "love"}.get(self.web_export_system(g), "")
+        system = {"PICO-8": "pico8", "LÖVE": "love", "TIC-80": "tic80"}.get(self.web_export_system(g), "")
         self.job = Job(itch.prepare_download, client, g, system=system, with_progress=False)
         self.job.game = g
         self.job.finished_ok.connect(self._prepared)

@@ -10,11 +10,11 @@ Card layout (contract: ~/psp-easyrpg/tuprp-launcher/DESIGN.md, sections 1-2)::
     PSP/GAME/TUPRP/staged.json                CFW installers the modding wizard copied (modding.py writes it)
     PSP/GAME/TUPRP/library/index.json         the library, written here only
     PSP/GAME/TUPRP/library/covers/<id>.png    144x80 RGB
-    PSP/GAME/TUPRP/players/<player>/…         shared players: easyrpg, pico8 (+ cdata/ saves), bitsy, love
+    PSP/GAME/TUPRP/players/<player>/…         shared players: easyrpg, pico8 (+ cdata/ saves), tic80, bitsy, love
     PSP/GAME/TUPRP/games/<id>/…               one folder per game, with its rpgpocket.json like every layout
     PSP/GAME/RetroArch/                       RetroArch stays where it is (runtimes.py), cores are started directly
 
-Every player gets argv[1] = the game (folder, or the file for ROMs / PICO-8 carts) and argv[2] = the launcher
+Every player gets argv[1] = the game (folder, or the file for ROMs / PICO-8 / TIC-80 carts) and argv[2] = the launcher
 (appended by the launcher itself). Started this way, EasyRPG reads its settings from
 ``players/easyrpg/config.ini`` (seeded from ``PSP/GAME/EasyRPG/config.ini``; engine_config.py writes both).
 """
@@ -57,8 +57,8 @@ COVER_CACHE = "tuprp-cover.png"
 WIDE_ENOUGH = 1.3          # a picture at least this wide (w/h) makes a cover without losing much to the crop
 
 # system id (library) → shared player folder under players/. RetroArch systems have none (their core is the EBOOT).
-PLAYERS = {"rpgmaker": "easyrpg", "pico8": "pico8", "bitsy": "bitsy", "love": "love"}
-INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "bitsy", "love")
+PLAYERS = {"rpgmaker": "easyrpg", "pico8": "pico8", "tic80": "tic80", "bitsy": "bitsy", "love": "love"}
+INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "tic80", "bitsy", "love")
 _ID_BAD = re.compile(r"[^a-z0-9-]+")
 
 
@@ -121,6 +121,8 @@ def player_sources(player: str, engine: Path) -> dict[str, Path]:
         return {"EBOOT.PBP": Path(engine)}
     if player == "pico8":
         return {"EBOOT.PBP": bundled_runtime("pico8", "EBOOT.PBP")}
+    if player == "tic80":
+        return {"EBOOT.PBP": bundled_runtime("tic80", "EBOOT.PBP")}
     if player == "bitsy":
         out = {"EBOOT.PBP": bundled_runtime("bitsy", "EBOOT.PBP")}
         fonts = bundled_runtime("bitsy", "fonts")
@@ -201,7 +203,7 @@ def launch_entry(system: str, gid: str, rom: str = "") -> dict:
                 "argv0": f"{MS0_RETROARCH}/EBOOT.PBP", "args": [ms0_game(gid, rom)]}
     player = PLAYERS.get(system, system)
     eb = f"{MS0_BASE}/{PLAYERS_DIR}/{player}/EBOOT.PBP"
-    arg = ms0_game(gid, rom) if system == "pico8" else ms0_game(gid)
+    arg = ms0_game(gid, rom) if system in ("pico8", "tic80") else ms0_game(gid)
     return {"eboot": eb, "argv0": eb, "args": [arg]}
 
 
@@ -217,6 +219,8 @@ def saves_hint(system: str, gid: str, rom: str = "", folder: Optional[Path] = No
         from .systems.pico8 import cartdata_keys
         keys = cartdata_keys(folder)
         return f"{MS0_BASE}/{PLAYERS_DIR}/pico8/cdata/{keys[0]}.p8d.txt" if keys else None
+    if system == "tic80" and rom:
+        return ms0_game(gid, Path(rom).stem + ".pmem")
     return None   # Bitsy: no saves
 
 

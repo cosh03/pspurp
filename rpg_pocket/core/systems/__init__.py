@@ -1,7 +1,8 @@
 """Game systems RPG Pocket puts on the PSP. ``get(id)`` → :class:`GameSystem`; ``detect(folder)`` finds a game.
 
 Ids: ``rpgmaker`` (RPG Maker 2000/2003 through EasyRPG), ``gba`` / ``gb`` / ``gbc`` / ``nes`` (RetroArch),
-``pico8`` (FAKE-08), ``bitsy`` (our Bitsy player), ``love`` (LOVE-WrapLua, experimental).
+``pico8`` (FAKE-08), ``bitsy`` (our Bitsy player), ``love`` (LOVE-WrapLua, experimental), ``tic80`` (our TIC-80
+player, Lua carts).
 """
 from __future__ import annotations
 
@@ -16,18 +17,20 @@ from .love import LOVE, EXPERIMENTAL_NOTE, LoveSystem
 from .pico8 import Pico8System
 from .retro import GB, GBA, GBC, NES, RetroSystem
 from .rpgmaker import RpgMakerSystem
+from .tic80 import Tic80System
 
 RPGMAKER = RpgMakerSystem()
 PICO8 = Pico8System()
 BITSY = BitsySystem()
+TIC80 = Tic80System()
 
-SYSTEMS: dict[str, GameSystem] = {s.id: s for s in (RPGMAKER, GBA, GB, GBC, NES, PICO8, BITSY, LOVE)}
+SYSTEMS: dict[str, GameSystem] = {s.id: s for s in (RPGMAKER, GBA, GB, GBC, NES, PICO8, TIC80, BITSY, LOVE)}
 RETRO_IDS = ("gba", "gb", "gbc", "nes")
 MANIFEST_KINDS = {s.manifest_kind: s.id for s in SYSTEMS.values()}   # "game" → rpgmaker, "gba" → gba …
 
 NO_GAME_MSG = ("No game RPG Pocket knows was found here. It takes RPG Maker 2000/2003 games (RPG_RT.ldb + "
                "RPG_RT.lmt), Game Boy / Game Boy Color / Game Boy Advance / NES ROMs, PICO-8 carts (.p8 / .p8.png), "
-               "Bitsy games (the exported .html page) and LÖVE games (.love, a folder with main.lua, or the game's .exe).")
+               "TIC-80 carts (.tic, Lua), Bitsy games (the exported .html page) and LÖVE games (.love, a folder with main.lua, or the game's .exe).")
 
 
 def get(system_id: str) -> GameSystem:
@@ -101,8 +104,8 @@ def single_file_extensions() -> tuple:
     return tuple(dict.fromkeys(out))
 
 
-__all__ = ["SYSTEMS", "RETRO_IDS", "RPGMAKER", "GBA", "GB", "GBC", "NES", "PICO8", "BITSY", "LOVE", "GameSystem",
+__all__ = ["SYSTEMS", "RETRO_IDS", "RPGMAKER", "GBA", "GB", "GBC", "NES", "PICO8", "TIC80", "BITSY", "LOVE", "GameSystem",
            "Detected", "Prepared", "SaveFile", "CardFolderInfo", "LAUNCH_FILE", "CARD_EXTRAS", "EXPERIMENTAL_NOTE",
            "get", "by_manifest_kind", "labels", "detect", "detect_from_names", "detect_card_folder",
            "single_file_extensions", "bundled_runtime", "humanise_name", "read_launch_file", "walk_files",
-           "RetroSystem", "LoveSystem", "Pico8System", "BitsySystem", "RpgMakerSystem"]
+           "RetroSystem", "LoveSystem", "Pico8System", "Tic80System", "BitsySystem", "RpgMakerSystem"]

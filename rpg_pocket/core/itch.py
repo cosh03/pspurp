@@ -406,6 +406,7 @@ SOURCES = (
     FeedSource("nes", "NES", "tag-nes", "nes", "Retro", "NES"),
     FeedSource("nesmaker", "NESmaker", "tag-nesmaker", "nes", "Retro", "NESmaker"),
     FeedSource("pico8", "PICO-8", "made-with-pico-8", "pico8", "Other systems", "PICO-8"),
+    FeedSource("tic80", "TIC-80", "made-with-tic-80", "tic80", "Other systems", "TIC-80"),
     FeedSource("bitsy", "Bitsy", "made-with-bitsy", "bitsy", "Other systems", "Bitsy"),
     FeedSource("love2d", "LÖVE (experimental)", "made-with-love2d", "love", "Other systems", "LÖVE"),
 )
@@ -737,7 +738,7 @@ UPLOAD_TYPE_SKIP = {"soundtrack", "book", "video", "documentation", "mod", "audi
                     "sourcecode", "other"}
 ARCHIVE_PREFERENCE = (".zip", ".7z", ".rar", ".lzh", ".lha", ".exe")
 # single-file games: ROMs, PICO-8 carts, LÖVE games, Bitsy pages (ranked after archives)
-GAME_FILE_EXTS = (".gba", ".gb", ".gbc", ".nes", ".p8", ".p8.png", ".love", ".html", ".htm", ".bitsy")
+GAME_FILE_EXTS = (".gba", ".gb", ".gbc", ".nes", ".p8", ".p8.png", ".tic", ".love", ".html", ".htm", ".bitsy")
 
 
 @dataclass
@@ -835,6 +836,7 @@ def parse_upload(d: dict) -> Upload:
 
 # ------------------------------------------------------------------ which upload, per game system
 PICO8_TAGS = {"pico8", "madewithpico8"}
+TIC80_TAGS = {"tic80", "madewithtic80"}
 LOVE_TAGS = {"love2d", "löve", "madewithlove2d"}     # not "love": on itch that is as often a romance tag
 _NATIVE_NAME = re.compile(r"(?:^|[_\-. ])(?:win|win32|win64|windows|osx|mac|macos|linux|linux64|raspi|rpi|pi)(?:[_\-. ]|$)",
                           re.I)
@@ -848,12 +850,14 @@ def _tag_key(t: str) -> str:
 def guess_system(uploads: list[Upload], tags=(), hint: str = "") -> str:
     """"pico8" / "love" when the game is one (the list it came from, its itch tags, or what itch found inside
     its uploads), else "" (RPG Maker or a ROM: the usual Windows-first choice)."""
-    if hint in ("pico8", "love"):
+    if hint in ("pico8", "love", "tic80"):
         return hint
     keys = {_tag_key(t) for t in tags or ()}
     if keys & PICO8_TAGS or any("pico8" in u.engines or "pico8-cart" in u.flavors or u.ext in CART_EXTS
                                 for u in uploads):
         return "pico8"
+    if keys & TIC80_TAGS or any(u.ext == ".tic" for u in uploads):
+        return "tic80"
     if keys & {_tag_key(t) for t in LOVE_TAGS} or any("love" in u.engines or u.ext == ".love" for u in uploads):
         return "love"
     return ""
@@ -920,6 +924,11 @@ def pick_uploads(uploads: list[Upload], system: str = "") -> list[Upload]:
         tiers = [(t, u) for u in uploads if (t := _pico8_tier(u)) is not None]
         best = [(t, u) for t, u in tiers if t < 4] or tiers
         return [u for t, u in sorted(best, key=lambda x: (x[0], x[1].demo, -x[1].size if x[0] < 3 else x[1].rank))]
+    if system == "tic80":
+        # the .tic cart, then the browser version (its cart.tic is taken out); PC builds hide the cart in the .exe
+        picked = [u for u in uploads if u.ext == ".tic" and u.storage != "external"]
+        picked += [u for u in uploads if u.is_html and u.ext == ".zip" and _hosted(u)]
+        return sorted(picked, key=lambda u: (u.ext != ".tic", u.demo, u.rank))
     if system == "love":
         picked = [u for u in uploads if u.suitable]
         picked += [u for u in uploads if u.is_html and u.ext == ".zip" and _hosted(u) and u not in picked]
@@ -975,6 +984,10 @@ def upload_kind(u: Upload, system: str = "") -> str:
             kind = "PICO-8 PC version"
         else:
             kind = _TYPE_NAMES.get(u.type, "Game")
+    elif u.ext == ".tic":
+        kind = "TIC-80 cart"
+    elif system == "tic80" and u.is_html:
+        kind = "Browser version (holds the cart)"
     elif u.ext == ".love":
         kind = "LÖVE game file"
     elif u.is_html:
@@ -999,6 +1012,10 @@ def recommend_reason(u: Upload, system: str = "") -> str:
         if t == 3:
             return "The browser version carries the game's carts; RPG Pocket takes them out for the PSP."
         return "Only the PC version is offered; RPG Pocket takes the game's carts out of it."
+    if system == "tic80":
+        if u.ext == ".tic":
+            return "The game's own TIC-80 cart: the PSP's TIC-80 player runs it as it is (Lua carts)."
+        return "The browser version carries the game's cart; RPG Pocket takes it out for the PSP."
     if system == "love":
         if u.ext == ".love":
             return "The .love file is the game itself: the same on every system, with no Windows program around it."
@@ -1017,6 +1034,9 @@ def pick_hint(system: str = "") -> str:
     if system == "pico8":
         return ("This is a PICO-8 game. The carts (.p8 / .p8.png) are best; the browser version also works, since "
                 "the carts are inside it. The Windows / Mac / Linux versions are only a last resort.")
+    if system == "tic80":
+        return ("This is a TIC-80 game. The .tic cart is best; the browser version also works, since the cart is "
+                "inside it. The PSP player runs carts written in Lua.")
     if system == "love":
         return ("This is a LÖVE game. The .love file is best: it is the game itself, the same on every system. A "
                 "Windows zip also works (RPG Pocket takes the game out of the .exe).")
@@ -1265,6 +1285,7 @@ RUNNABLE_TAGS = {
     "rpgmaker2000": "RPG Maker 2000", "rpgmaker2003": "RPG Maker 2003", "rpgm2k": "RPG Maker 2000",
     "rpgm2k3": "RPG Maker 2003", "rm2k": "RPG Maker 2000", "rm2k3": "RPG Maker 2003",
     "pico8": "PICO-8", "madewithpico8": "PICO-8",
+    "tic80": "TIC-80", "madewithtic80": "TIC-80",
     "bitsy": "Bitsy", "madewithbitsy": "Bitsy",
     "love2d": "LÖVE", "löve": "LÖVE", "madewithlove2d": "LÖVE",
     "gbstudio": "Game Boy", "madewithgbstudio": "Game Boy", "gameboy": "Game Boy", "gbc": "Game Boy",
@@ -1272,7 +1293,7 @@ RUNNABLE_TAGS = {
     "gba": "Game Boy Advance", "gameboyadvance": "Game Boy Advance",
     "nes": "NES", "nesmaker": "NES", "famicom": "NES",
 }
-_EXT_SYSTEMS = {".p8": "PICO-8", ".p8.png": "PICO-8", ".love": "LÖVE", ".bitsy": "Bitsy", ".gba": "Game Boy Advance",
+_EXT_SYSTEMS = {".p8": "PICO-8", ".p8.png": "PICO-8", ".tic": "TIC-80", ".love": "LÖVE", ".bitsy": "Bitsy", ".gba": "Game Boy Advance",
                 ".gb": "Game Boy", ".gbc": "Game Boy", ".nes": "NES"}
 SEARCH_LOOKUPS = 20          # data.json / uploads lookups per search, at most
 SEARCH_LOOKUP_DELAY = 0.3    # seconds between them (one at a time)

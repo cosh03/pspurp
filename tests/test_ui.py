@@ -717,7 +717,7 @@ def test_discover_merges_selected_engines_and_pages_each(ctx, qtbot):
     page.FETCH_DELAY_MS = 120
     page.resize(1000, 650)
     page.show()
-    assert page.engines_btn.text() == "Engines: 3 of 10"
+    assert page.engines_btn.text() == "Engines: 3 of 11"
     qtbot.waitUntil(lambda: page.loading_text.text() == "Loading 2 of 3 lists…", timeout=5000)
     qtbot.waitUntil(lambda: page.model.rowCount() == 36 + 5 + 36 - 1, timeout=10000)
     calls = lambda s: [c for c in http.calls if c[1].split("?")[0] == s.url(1, True)]  # noqa: E731
@@ -766,7 +766,7 @@ def test_discover_engine_selection_is_remembered(ctx, qtbot):
     assert ctx.settings.extra["discover_engines"] == ["pico8", "bitsy"]
     again = DiscoverPage(ctx)
     qtbot.addWidget(again)
-    assert again.engine_keys == ("pico8", "bitsy") and again.engines_btn.text() == "Engines: 2 of 10"
+    assert again.engine_keys == ("pico8", "bitsy") and again.engines_btn.text() == "Engines: 2 of 11"
     assert again.engine_picker.selected() == ["pico8", "bitsy"]
     again.show()
     again.no_engine.button.click() if again.stack.currentWidget() is again.no_engine else None

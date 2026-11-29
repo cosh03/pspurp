@@ -192,10 +192,19 @@
  "tuprp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    408036,
-    "1da03c41c1d8683c52f9e5abdf276da4b750b44b250c1bc2898b0e16353fbe8d"
+    408132,
+    "a15e2b6e11b9db70ece7588d5bd0e28741292cc3ca15db48acde67562b093cd6"
    ]
   },
-  "version": "9b445bf6ec6a"
+  "version": "d47effb572af"
+ },
+ "tic80": {
+  "files": {
+   "EBOOT.PBP": [
+    956228,
+    "820850c12faf2dfd3466827d89aa8f00655dbf7624dcb346720744ecf959cd96"
+   ]
+  },
+  "version": "722b74be6468"
  }
 }
