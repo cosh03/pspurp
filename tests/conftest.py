@@ -1,3 +1,4 @@
+import os
 import io
 import math
 import shutil
@@ -99,6 +100,14 @@ def make_fake_engine(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(p.build())
     return path
+
+
+@pytest.fixture(autouse=True)
+def _never_touch_real_home(tmp_path_factory, monkeypatch):
+    """Every test gets its own app home: no test may read or write the owner's real settings or library
+    (a UI test once saved its fake card and library into the real settings.json)."""
+    if not os.environ.get("RPG_POCKET_HOME", "").startswith(str(tmp_path_factory.getbasetemp())):
+        monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path_factory.mktemp("isolated-home")))
 
 
 @pytest.fixture
