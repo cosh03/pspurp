@@ -557,6 +557,10 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                 res.failed[it.title] = _msg(e)
     except Cancelled:
         res.cancelled = True
+    # Linux keeps written data in memory and writes it to the (slow) memory stick later; wait for that here so
+    # "finished" means it is really on the card and Eject is quick afterwards (it took 20+ s after a big sync).
+    rep(-1, "Finishing writing to the memory stick…")
+    cardmod._sync_card(plan.card_root)
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
 
