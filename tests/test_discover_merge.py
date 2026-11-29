@@ -1,7 +1,7 @@
 """The merged multi-engine Discover list: de-duplication, cross-engine ordering, paging per engine. No network."""
-from rpg_pocket.core import itch
-from rpg_pocket.core.discover_merge import MergedFeed, date_of, game_key
-from rpg_pocket.core.itch import FeedFilters, ItchGame
+from pspurp.core import itch
+from pspurp.core.discover_merge import MergedFeed, date_of, game_key
+from pspurp.core.itch import FeedFilters, ItchGame
 
 A, B, C = (itch.SOURCES_BY_KEY[k] for k in ("pico8", "bitsy", "gba"))
 

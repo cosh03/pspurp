@@ -1,0 +1,152 @@
+"""Shared app state for all pages: settings, library, the chosen memory stick, busy games."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import QObject, Signal
+
+from pspurp.core import Card, ItchClient, Library, Settings
+from pspurp.core import itch
+
+
+class AppContext(QObject):
+    library_changed = Signal()            # games added/removed/edited: views refresh
+    busy_changed = Signal(str, bool)      # game id, busy ("Converting…" chip while a job touches it)
+    card_changed = Signal(object)         # Card | None
+    card_contents_changed = Signal()      # after a sync / restore: recompute per-game states
+    settings_changed = Signal()
+    engine_changed = Signal()             # engine EBOOT updated
+    itch_changed = Signal()               # signed in / out of itch.io
+    rtp_changed = Signal()                # RTP packs installed / removed, or the download job started/ended
+    rtp_progress = Signal(float, str)     # progress of the shared RTP download job
+
+    def __init__(self, settings: Optional[Settings] = None, library: Optional[Library] = None) -> None:
+        super().__init__()
+        self.settings = settings or Settings.load()
+        self.library = library or Library(self.settings.library_path)
+        self.card: Optional[Card] = None
+        self.card_layout = None          # Layout used on the connected stick (None until it has been read)
+        self.card_layout_source = None   # LayoutSource: chosen / detected / default
+        self.busy: set[str] = set()
+        self.itch_http = itch.Http()                     # tests swap in a fake
+        self.itch_token: Optional[str] = itch.load_token()
+        self.itch_user: Optional[itch.ItchUser] = None   # filled in once the Discover page checks the token
+        self.itch_login_job = None                       # the running sign-in Job, if any
+        self.rtp_job = None                              # the running RTP download Job, if any
+        self.rtp_error: str = ""                         # plain message of the last failed RTP download
+        from .download_queue import DownloadQueue
+        self.downloads = DownloadQueue(self)             # itch.io downloads in the background, one at a time
+
+    # --- RTP packs ----------------------------------------------------------
+    def download_rtp(self, keys: Optional[list[str]] = None, force: bool = False) -> None:
+        """Download the official RTP packs in the background (shared by onboarding and Settings).
+        Failures never block anything: ``rtp_error`` holds a plain message, Settings shows it."""
+        from pspurp.core import rtp_install
+        from .jobs import Job
+        if self.rtp_job is not None:
+            return
+        keys = list(keys or rtp_install.PACKS)
+        if not force:
+            keys = [k for k in keys if not rtp_install.is_installed(k)]
+        if not keys:
+            self.rtp_changed.emit()
+            return
+
+        def run(progress=None, cancel=None):
+            out = []
+            n = len(keys)
+            for i, k in enumerate(keys):
+                def sub(f, m, i=i):
+                    if progress:
+                        progress((i + max(f, 0)) / n if f >= 0 else -1, m)
+                out.append(rtp_install.install_pack(k, sub, cancel, force=force))
+            return out
+
+        self.rtp_error = ""
+        job = Job(run)
+        job.progress.connect(self.rtp_progress)
+        job.finished_ok.connect(lambda _r: self._rtp_job_ended(""))
+        job.failed.connect(lambda m, _d: self._rtp_job_ended(m))
+        job.cancelled.connect(lambda: self._rtp_job_ended(""))
+        self.rtp_job = job
+        self.rtp_changed.emit()
+        job.start()
+
+    def cancel_rtp_download(self) -> None:
+        if self.rtp_job is not None:
+            self.rtp_job.cancel()
+
+    def _rtp_job_ended(self, error: str) -> None:
+        self.rtp_job = None
+        self.rtp_error = error
+        self.rtp_changed.emit()
+
+    # --- settings ---------------------------------------------------------
+    def save_settings(self) -> None:
+        self.settings.save()
+        self.settings_changed.emit()
+
+    @property
+    def layout(self):
+        """Layout for the connected memory stick (found on it / chosen for it), else the Settings default."""
+        if self.card is not None and self.card_layout is not None:
+            return self.card_layout
+        return self.settings.layout
+
+    # --- card -------------------------------------------------------------
+    def set_card(self, card: Optional[Card]) -> None:
+        same = (card is None and self.card is None) or (
+            card is not None and self.card is not None and Path(card.root) == Path(self.card.root))
+        self.card = card
+        if not same:
+            self.card_layout = None
+            self.card_layout_source = None
+        if card is not None:
+            self.settings.last_card = str(card.root)
+            self.settings.save()
+        if not same:
+            self.card_changed.emit(card)
+
+    def refresh_card(self) -> None:
+        if self.card is not None:
+            try:
+                self.card = self.card.refresh()
+            except Exception:  # noqa: BLE001 - card unplugged
+                self.card = None
+                self.card_changed.emit(None)
+                return
+        self.card_contents_changed.emit()
+
+    # --- itch.io ------------------------------------------------------------
+    @property
+    def itch_signed_in(self) -> bool:
+        return bool(self.itch_token)
+
+    def itch_client(self) -> Optional[ItchClient]:
+        return ItchClient(self.itch_token, self.itch_http) if self.itch_token else None
+
+    def itch_signed_in_as(self, token: str, user: Optional[itch.ItchUser]) -> None:
+        self.itch_token = token
+        self.itch_user = user
+        self.itch_changed.emit()
+
+    def itch_signed_out(self) -> None:
+        itch.delete_token()
+        self.itch_token = None
+        self.itch_user = None
+        self.itch_changed.emit()
+
+    # --- library ----------------------------------------------------------
+    def set_busy(self, game_id: str, busy: bool) -> None:
+        if busy:
+            self.busy.add(game_id)
+        else:
+            self.busy.discard(game_id)
+        self.busy_changed.emit(game_id, busy)
+
+    def replace_library(self, lib: Library) -> None:
+        self.library = lib
+        self.settings.library_dir = str(lib.root)
+        self.save_settings()
+        self.library_changed.emit()

@@ -6,16 +6,16 @@ from pathlib import Path
 import pytest
 
 from conftest import make_fake_engine, make_game
-from rpg_pocket.core import card as cardmod
-from rpg_pocket.core import engine_config, pbp, saves, sync, updates
-from rpg_pocket.core.errors import CardError, RPGPocketError, SyncError
-from rpg_pocket.core.export import export_for_psp
-from rpg_pocket.core.importer import import_game
-from rpg_pocket.core.jobs import CancelToken
-from rpg_pocket.core.settings import Layout
-from rpg_pocket.core.sync import ActionKind, SyncState
+from pspurp.core import card as cardmod
+from pspurp.core import engine_config, pbp, saves, sync, updates
+from pspurp.core.errors import CardError, PSPURPError, SyncError
+from pspurp.core.export import export_for_psp
+from pspurp.core.importer import import_game
+from pspurp.core.jobs import CancelToken
+from pspurp.core.settings import Layout
+from pspurp.core.sync import ActionKind, SyncState
 
-PG, LA = Layout.PER_GAME, Layout.LAUNCHER
+PG, LA = Layout.PER_GAME, Layout.PSPURP
 
 
 @pytest.fixture
@@ -63,9 +63,9 @@ def test_sync_per_game_roundtrip(lib, card, two_games):
     for d, t in ((ga, "Alpha Game"), (gb, "Beta: The Sequel?")):
         assert (d / "RPG_RT.ldb").exists()
         assert pbp.Pbp.read(d / "EBOOT.PBP").sfo.values["TITLE"] == t
-        m = json.loads((d / "rpgpocket.json").read_text())
+        m = json.loads((d / "pspurp.json").read_text())
         assert m["build_hash"] and m["engine_version"] and m["app_version"]
-    assert not list(card.rglob("*.rpgp-part"))
+    assert not list(card.rglob("*.pspurp-part"))
     assert set(_status(lib, card).values()) == {SyncState.SYNCED}
     assert sync.plan_sync(lib, card, PG, [a.id, b.id]).is_empty
     assert max(prog) == 1.0
@@ -141,7 +141,7 @@ def test_remove_keeps_saves_and_unknown_files(lib, card, two_games):
     assert [x.kind for x in plan.actions] == [ActionKind.REMOVE] * 2 and plan.bytes_freed > 0
     sync.run_sync(plan)
     assert (da / "Save02.lsd").read_bytes() == b"keep me"
-    assert sorted(p.name for p in da.iterdir()) == ["Save02.lsd", "rpgpocket.json"]
+    assert sorted(p.name for p in da.iterdir()) == ["Save02.lsd", "pspurp.json"]
     assert not db.exists()
     st = sync.card_status(lib, card, PG)
     assert st.games[a.id].state == SyncState.NOT_ON_PSP and not st.only_on_psp
@@ -187,34 +187,35 @@ def test_cancel_sync(lib, card, two_games):
     plan = sync.plan_sync(lib, card, PG, [a.id, b.id])
     res = sync.run_sync(plan, progress=lambda f, m: t.cancel(), cancel=t)
     assert res.cancelled
-    assert not list(card.rglob("*.rpgp-part"))
+    assert not list(card.rglob("*.pspurp-part"))
 
 
 def test_no_psp_folder(lib, tmp_path, two_games):
     (tmp_path / "blank").mkdir()
-    with pytest.raises(RPGPocketError):
+    with pytest.raises(PSPURPError):
         sync.plan_sync(lib, tmp_path / "blank", PG, [two_games[0].id])
 
 
-# ---- launcher layout ------------------------------------------------------
+# ---- PSPURP cover launcher layout -------------------------------------------
 def test_launcher_layout_and_switching_moves_saves(lib, card, two_games):
+    from pspurp.core import pspurp
     a, b = two_games
     sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
     (card / "PSP/GAME/AlphaGame/Save01.lsd").write_bytes(b"save")
     assert _status(lib, card, LA)[a.id] == SyncState.OUTDATED
     plan = sync.plan_sync(lib, card, LA, [a.id, b.id])
-    assert plan.actions[0].kind == ActionKind.LAUNCHER
+    assert ActionKind.PSPURP in [x.kind for x in plan.actions]
     res = sync.run_sync(plan)
     assert not res.failed
-    root = card / "PSP/GAME/RPGPocket"
-    assert pbp.Pbp.read(root / "EBOOT.PBP").sfo.values["TITLE"] == "RPG Pocket"
-    assert (root / "Alpha Game" / "RPG_RT.ldb").exists()
-    assert not (root / "Alpha Game" / "EBOOT.PBP").exists()
-    assert (root / "Beta The Sequel" / "RPG_RT.ldb").exists()
-    assert (root / "Alpha Game" / "Save01.lsd").read_bytes() == b"save"
+    root = card / "PSP/GAME/PSPURP"
+    assert pbp.Pbp.read(root / "EBOOT.PBP").sfo.values["TITLE"] == "PSPURP"
+    ga, gb = root / "games" / pspurp.card_id(a.id), root / "games" / pspurp.card_id(b.id)
+    assert (ga / "RPG_RT.ldb").exists() and not (ga / "EBOOT.PBP").exists()
+    assert (gb / "RPG_RT.ldb").exists()
+    assert (ga / "Save01.lsd").read_bytes() == b"save"
     assert not (card / "PSP/GAME/AlphaGame").exists()
     assert set(_status(lib, card, LA).values()) == {SyncState.SYNCED}
-    # launcher EBOOT is not reinstalled when current
+    # the launcher is not reinstalled when current
     assert sync.plan_sync(lib, card, LA, [a.id, b.id]).is_empty
 
 
@@ -232,7 +233,7 @@ def test_save_backup_restore_export(lib, card, two_games, tmp_path):
     assert [x.id for x in saves.list_backups(lib, a.id)] == [b2.id, b1.id]
     (d / "Save01.lsd").write_bytes(b"changed")
     assert saves.restore_conflicts(lib, a.id, b1.id, card) == ["Save01.lsd", "Save02.lsd"]
-    with pytest.raises(RPGPocketError):
+    with pytest.raises(PSPURPError):
         saves.restore_backup(lib, a.id, b1.id, card)
     saves.restore_backup(lib, a.id, b1.id, card, overwrite=True)
     assert (d / "Save01.lsd").read_bytes() == b"one"
@@ -249,16 +250,17 @@ def test_export_folder_and_zip(lib, card, two_games, tmp_path):
     out = export_for_psp(lib, [a.id, b.id], tmp_path / "exp", PG)
     assert (out / "READ-ME.txt").read_text().count("PSP") >= 2
     assert (out / "PSP/GAME/AlphaGame/EBOOT.PBP").exists()
-    assert (out / "PSP/GAME/BetaTheSequel/rpgpocket.json").exists()
+    assert (out / "PSP/GAME/BetaTheSequel/pspurp.json").exists()
     z = export_for_psp(lib, [a.id], tmp_path / "exp2", LA, as_zip=True)
     names = zipfile.ZipFile(z).namelist()
     assert z.suffix == ".zip" and "READ-ME.txt" in names
-    assert "PSP/GAME/RPGPocket/EBOOT.PBP" in names and "PSP/GAME/RPGPocket/Alpha Game/RPG_RT.ldb" in names
+    from pspurp.core import pspurp
+    assert "PSP/GAME/PSPURP/EBOOT.PBP" in names and f"PSP/GAME/PSPURP/games/{pspurp.card_id(a.id)}/RPG_RT.ldb" in names
     # an exported folder copied to a card counts as synced
     import shutil
     shutil.copytree(out / "PSP", card / "PSP", dirs_exist_ok=True)
     assert set(_status(lib, card).values()) == {SyncState.SYNCED}
-    with pytest.raises(RPGPocketError):
+    with pytest.raises(PSPURPError):
         export_for_psp(lib, [], tmp_path / "x", PG)
 
 
@@ -315,7 +317,7 @@ def test_engine_config_new_file(card):
 
 # ---- updates ---------------------------------------------------------------------
 RELEASES = json.dumps([
-    {"tag_name": "v0.2.0", "name": "RPG Pocket 0.2", "body": "New stuff", "html_url": "https://x/v0.2.0",
+    {"tag_name": "v0.2.0", "name": "PSPURP 0.2", "body": "New stuff", "html_url": "https://x/v0.2.0",
      "assets": [{"name": "RPGPocket-windows.exe", "browser_download_url": "https://x/w.exe", "size": 5},
                 {"name": "RPGPocket-x86_64.AppImage", "browser_download_url": "https://x/l.AppImage", "size": 6}]},
     {"tag_name": "v9.0.0", "prerelease": True, "assets": []},
@@ -353,7 +355,7 @@ def test_download_engine_update(app_home, tmp_path, lib, card, two_games):
     assert path == app_home / "engine" / "EBOOT.PBP"
     assert updates.installed_engine_info()["build"] == 3
     assert _status(lib, card)[a.id] == SyncState.OUTDATED
-    with pytest.raises(RPGPocketError):
+    with pytest.raises(PSPURPError):
         updates.download_engine_update(rel, fetch=lambda url: b"garbage")
 
 
@@ -364,7 +366,7 @@ def test_version_parsing():
 
 def test_zeroed_files_on_the_card_are_repaired(lib, card, two_games):
     """A FAT repair emptied files: the build hash still matches, but sizes don't — re-copy them."""
-    from rpg_pocket.core import twoway
+    from pspurp.core import twoway
     a, _ = two_games
     sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
     d = card / "PSP" / "GAME" / "AlphaGame"

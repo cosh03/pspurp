@@ -1,9 +1,9 @@
-"""TUPRP "<id>-2" duplicates (a folder that lost its manifest got a second copy) and readable folder names."""
+"""PSPURP "<id>-2" duplicates (a folder that lost its manifest got a second copy) and readable folder names."""
 import json
 import shutil
 
-from rpg_pocket.core import Library, card_health, names, sync, tuprp
-from test_tuprp import TU, _base, _index, _sync, launcher, mixed  # noqa: F401  (fixtures)
+from pspurp.core import Library, card_health, names, sync, pspurp
+from test_pspurp import TU, _base, _index, _sync, launcher, mixed  # noqa: F401  (fixtures)
 
 
 def _games(card):
@@ -13,13 +13,13 @@ def _games(card):
 def _love_on_card(lib, card, mixed):
     rec = mixed["love"]
     _sync(lib, card, TU, [rec.id])
-    g = _games(card) / tuprp.card_id(rec.id)
+    g = _games(card) / pspurp.card_id(rec.id)
     assert (g / sync.MANIFEST).is_file()
     return rec, g
 
 
 def _dirs(card, gid):
-    return sorted(d.name for d in _games(card).iterdir() if d.name.startswith(tuprp.card_id(gid)))
+    return sorted(d.name for d in _games(card).iterdir() if d.name.startswith(pspurp.card_id(gid)))
 
 
 def test_lost_manifest_is_taken_over_in_place_not_copied_to_dash_2(lib, card, mixed, launcher):
@@ -53,7 +53,7 @@ def test_owner_card_state_dash_2_managed_base_orphan_is_cleaned(lib, card, mixed
     (dup / "save" / "same").write_text("x")
     (g / "save" / "same").write_text("x")
     (dup / "native_log.txt").write_text("new log")
-    tuprp.write_index(lib, card)
+    pspurp.write_index(lib, card)
     assert [e["id"] for e in _index(card)["games"]] == [dup.name]
     assert sync.card_status(lib, card, TU).games[rec.id].state == sync.SyncState.OUTDATED
     _sync(lib, card, TU, [rec.id])

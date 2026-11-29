@@ -4,6 +4,6 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
-rpg_pocket/bin/*
-!rpg_pocket/bin/README.txt
+pspurp/bin/*
+!pspurp/bin/README.txt
 .pytest-tmp/

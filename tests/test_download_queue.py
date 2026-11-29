@@ -8,15 +8,15 @@ pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from rpg_pocket.core import Cancelled, ItchError, Library, Settings, itch  # noqa: E402
-from rpg_pocket.ui import theme  # noqa: E402
-from rpg_pocket.ui.context import AppContext  # noqa: E402
-from rpg_pocket.ui.download_queue import CONVERTING, DONE, FAILED, QUEUED, DownloadQueue  # noqa: E402
+from pspurp.core import Cancelled, ItchError, Library, Settings, itch  # noqa: E402
+from pspurp.ui import theme  # noqa: E402
+from pspurp.ui.context import AppContext  # noqa: E402
+from pspurp.ui.download_queue import CONVERTING, DONE, FAILED, QUEUED, DownloadQueue  # noqa: E402
 
 
 @pytest.fixture
 def ctx(tmp_path, qapp, monkeypatch):
-    monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
     theme.apply(qapp, dark=False)
     s = Settings()
     s.library_dir = str(tmp_path / "lib")
@@ -139,8 +139,8 @@ def test_waiting_games_survive_a_restart(ctx, qtbot):
 
 
 def test_discover_card_panel_and_sidebar_follow_the_queue(ctx, qtbot, monkeypatch):
-    from rpg_pocket.ui import main_window
-    from rpg_pocket.ui.main_window import MainWindow
+    from pspurp.ui import main_window
+    from pspurp.ui.main_window import MainWindow
     monkeypatch.setattr(main_window, "confirm", lambda *a, **k: True)
     r = Runner()
     ctx.downloads.runner = r

@@ -51,7 +51,7 @@ jobs:
         run: |
           APP=$(ls dist/*.AppImage)
           APPIMAGE_EXTRACT_AND_RUN=1 "$APP" --selftest
-          export RPG_POCKET_HOME=$RUNNER_TEMP/home
+          export PSPURP_HOME=$RUNNER_TEMP/home
           set +e
           APPIMAGE_EXTRACT_AND_RUN=1 timeout 10 xvfb-run -a "$APP"
           rc=$?
@@ -77,18 +77,18 @@ jobs:
       - name: Build exe
         shell: bash
         run: |
-          python -m PyInstaller --noconfirm packaging/rpg-pocket.spec
-          VERSION=$(python -c "from rpg_pocket.core.version import APP_VERSION; print(APP_VERSION)")
-          mv dist/RPG-Pocket.exe "dist/RPG-Pocket-$VERSION-windows.exe"
+          python -m PyInstaller --noconfirm packaging/pspurp.spec
+          VERSION=$(python -c "from pspurp.core.version import APP_VERSION; print(APP_VERSION)")
+          mv dist/PSPURP.exe "dist/PSPURP-$VERSION-windows.exe"
           ls -la dist
       - name: Smoke test
         shell: bash
         run: |
           EXE=$(ls dist/*-windows.exe)
-          # windowed exe has no console: the self-test writes rpg-pocket-selftest.log
+          # windowed exe has no console: the self-test writes pspurp-selftest.log
           set +e
           "$EXE" --selftest; rc=$?
-          cat rpg-pocket-selftest.log
+          cat pspurp-selftest.log
           exit $rc
       - uses: actions/upload-artifact@v4
         with:
@@ -113,6 +113,6 @@ jobs:
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" out/* -R "$GITHUB_REPOSITORY" --latest --title "RPG Pocket ${TAG#v}" \
-              --notes "Download **RPG-Pocket-${TAG#v}-windows.exe** (Windows 10/11) or **RPG-Pocket-${TAG#v}-linux-x86_64.AppImage** (Linux). See the README for the quick start."
+            gh release create "$TAG" out/* -R "$GITHUB_REPOSITORY" --latest --title "PSPURP ${TAG#v}" \
+              --notes "Download **PSPURP-${TAG#v}-windows.exe** (Windows 10/11) or **PSPURP-${TAG#v}-linux-x86_64.AppImage** (Linux). See the README for the quick start."
           fi

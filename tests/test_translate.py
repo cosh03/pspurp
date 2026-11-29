@@ -9,14 +9,14 @@ from pathlib import Path
 import pytest
 
 from conftest import PSP_EASYRPG, chunk, lcf_str, make_game
-from rpg_pocket.core import lcf
-from rpg_pocket.core.errors import Cancelled
-from rpg_pocket.core.jobs import CancelToken
-from rpg_pocket.core.translate import checks, extract as ex, po, prompts
-from rpg_pocket.core.translate import (AnthropicProvider, ClaudeCodeProvider, OpenAICompatProvider, Options,
+from pspurp.core import lcf
+from pspurp.core.errors import Cancelled
+from pspurp.core.jobs import CancelToken
+from pspurp.core.translate import checks, extract as ex, po, prompts
+from pspurp.core.translate import (AnthropicProvider, ClaudeCodeProvider, OpenAICompatProvider, Options,
                                        ProgressText, UnsupportedLanguageError, estimate, list_translations,
                                        target_language, translate_game)
-from rpg_pocket.core.translate.providers import LLMRequest, LLMResponse, SystemBlock, Usage, parse_json_answer
+from pspurp.core.translate.providers import LLMRequest, LLMResponse, SystemBlock, Usage, parse_json_answer
 
 SPACE_FUNERAL = PSP_EASYRPG / "release" / "PSP" / "GAME" / "SpaceFuneral"
 
@@ -174,7 +174,7 @@ def test_write_language_and_list(tmp_path):
                       po.render_meta("Español", "es", "Auto"))
     assert not (g / "Language").exists() or (g / "language").samefile(g / "Language")
     out = list_translations(g)
-    assert len(out) == 1 and out[0].name == "Español" and out[0].code == "es" and out[0].made_by_rpg_pocket
+    assert len(out) == 1 and out[0].name == "Español" and out[0].code == "es" and out[0].made_by_pspurp
     meta = (g / "language" / "Espanol" / "meta.ini").read_text("utf-8")
     assert "[Language]" in meta and "Name=Español" in meta and "Code=es" in meta
     # re-writing replaces the folder (no leftovers)
@@ -338,9 +338,9 @@ def test_pipeline_cancel_and_resume(tmp_path, app_home):
 
 
 def test_pipeline_library_hook(lib, tmp_path):
-    from rpg_pocket.core.importer import import_game
-    from rpg_pocket.core.settings import Layout
-    from rpg_pocket.core.sync import staged_files
+    from pspurp.core.importer import import_game
+    from pspurp.core.settings import Layout
+    from pspurp.core.sync import staged_files
     src = make_text_game(tmp_path / "src" / "Text Quest")
     rec = import_game(src, lib)
     res = translate_game(rec, "es", FakeProvider(), lib=lib, options=Options(review=False))
@@ -460,7 +460,7 @@ def test_openai_compatible_shape():
 
 
 def test_keys_file_private(app_home):
-    from rpg_pocket.core.translate import providers
+    from pspurp.core.translate import providers
     providers.save_api_key("anthropic", " sk-abc ")
     assert providers.load_api_key("anthropic") == "sk-abc"
     if sys.platform != "win32":
@@ -502,7 +502,7 @@ def test_claude_code_isolation_flags_and_old_cli_fallback():
 
 
 def test_claude_code_timeout_kills(tmp_path):
-    from rpg_pocket.core.translate.providers import ProviderError, subprocess_runner
+    from pspurp.core.translate.providers import ProviderError, subprocess_runner
     import sys as _sys
     with pytest.raises(ProviderError) as e:
         subprocess_runner([_sys.executable, "-c", "import time; time.sleep(30)"], "", dict(os.environ),
@@ -543,7 +543,7 @@ def test_live_projection(tmp_path, app_home):
 
 
 def test_estimate_claude_code_writes_prefix_once(tmp_path, app_home):
-    from rpg_pocket.core.translate.providers import CLAUDE_BASE_TOKENS
+    from pspurp.core.translate.providers import CLAUDE_BASE_TOKENS
     g = make_text_game(tmp_path / "g")
     o = Options(batch_units=2)
     cc = estimate(g, "es", ClaudeCodeProvider(executable="x"), o)

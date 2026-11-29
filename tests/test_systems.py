@@ -10,10 +10,10 @@ import pytest
 from PIL import Image
 
 from conftest import make_game
-from rpg_pocket.core import Layout, export_for_psp, import_game, pbp, saves, sync, systems, twoway
-from rpg_pocket.core import runtimes
-from rpg_pocket.core.errors import NoGameFoundError, RPGPocketError, UnsupportedGameError
-from rpg_pocket.core.systems import love as lovemod
+from pspurp.core import Layout, export_for_psp, import_game, pbp, saves, sync, systems, twoway
+from pspurp.core import runtimes
+from pspurp.core.errors import NoGameFoundError, PSPURPError, UnsupportedGameError
+from pspurp.core.systems import love as lovemod
 
 SCRATCH = Path("/tmp/claude-1000/-home-lish/51fd4fea-2a09-416e-a73b-2f94b3fb2b4c/scratchpad")
 
@@ -165,13 +165,13 @@ def test_unknown_folder_and_other_engines_still_refused(tmp_path, lib):
 # ---- library layout ------------------------------------------------------------------------------------
 def test_library_layouts_per_system(src, lib):
     gba = import_game(src / "goodboy-demo-en.gba", lib)
-    assert sorted(lib.file_index(gba.id)) == ["goodboy-demo-en.gba", "rpgp-launch.txt"]
+    assert sorted(lib.file_index(gba.id)) == ["goodboy-demo-en.gba", "pspurp-launch.txt"]
     launch = systems.read_launch_file(lib.game_dir(gba.id))
     assert launch == {"kind": "gba", "rom": "goodboy-demo-en.gba", "return": "none"}
     assert gba.kind == "Game Boy Advance" and not gba.needs_rtp and gba.ext_checked
 
     p8 = import_game(src / "dankrelease.p8.png", lib)
-    assert sorted(lib.file_index(p8.id)) == ["dankrelease.p8.png", "rpgp-launch.txt"]
+    assert sorted(lib.file_index(p8.id)) == ["dankrelease.p8.png", "pspurp-launch.txt"]
     assert systems.read_launch_file(lib.game_dir(p8.id))["kind"] == "pico8"
     # the icon comes from the cart label, not the whole cart picture
     assert p8.icon_source == "dankrelease.p8.png"
@@ -278,28 +278,30 @@ def test_branding_keeps_player_flags_and_love_asks_for_large_memory(src, lib):
 
 
 def test_launcher_entries_in_first_4kb(src, lib, card):
+    from pspurp.core import pspurp
     gba = import_game(src / "goodboy-demo-en.gba", lib)
     rm = import_game(src / "rm" / "Tiny", lib)
     p8 = import_game(src / "dankrelease.p8.png", lib)
-    plan = sync.plan_sync(lib, card, Layout.LAUNCHER, [gba.id, rm.id, p8.id])
+    plan = sync.plan_sync(lib, card, Layout.PSPURP, [gba.id, rm.id, p8.id])
     kinds = [a.kind for a in plan.actions]
-    assert kinds[0] == sync.ActionKind.RUNTIME and sync.ActionKind.LAUNCHER in kinds
+    assert kinds[0] == sync.ActionKind.RUNTIME and sync.ActionKind.PSPURP in kinds
     res = sync.run_sync(plan)
     assert not res.failed
-    folder = card / "PSP" / "GAME" / "RPGPocket" / gba.launcher_folder
-    raw = (folder / "rpgpocket.json").read_bytes()
+    games = card / "PSP" / "GAME" / "PSPURP" / "games"
+    folder = games / pspurp.card_id(gba.id)
+    raw = (folder / "pspurp.json").read_bytes()
     head = json.loads(raw[:4096].decode("utf-8", "ignore").rsplit(",", 1)[0] + "}") if len(raw) > 4096 else json.loads(raw)
     assert list(head)[:5] == ["app", "kind", "title", "rom", "core"]
     assert head["kind"] == "gba" and head["rom"] == "goodboy-demo-en.gba" and head["core"] == "gpsp"
     assert (folder / "goodboy-demo-en.gba").is_file() and not (folder / "EBOOT.PBP").exists()
-    rmm = json.loads((card / "PSP" / "GAME" / "RPGPocket" / rm.launcher_folder / "rpgpocket.json").read_text())
-    assert rmm["kind"] == "game" and rmm["system"] == "rpgmaker"
-    # PICO-8 is its own player: own icon even in the launcher layout
-    p8dir = card / "PSP" / "GAME" / p8.folder
-    assert (p8dir / "EBOOT.PBP").is_file() and json.loads((p8dir / "rpgpocket.json").read_text())["layout"] == "per-game"
-    st = sync.card_status(lib, card, Layout.LAUNCHER)
+    rmm = json.loads((games / pspurp.card_id(rm.id) / "pspurp.json").read_text())
+    assert rmm["kind"] == "game" and rmm["system"] == "rpgmaker" and rmm["app"] == "PSPURP"
+    # PICO-8 too: the cover launcher starts the shared player
+    p8dir = games / pspurp.card_id(p8.id)
+    assert not (p8dir / "EBOOT.PBP").exists() and json.loads((p8dir / "pspurp.json").read_text())["layout"] == "pspurp"
+    st = sync.card_status(lib, card, Layout.PSPURP)
     assert {gs.state for gs in st.games.values()} == {sync.SyncState.SYNCED}
-    assert sync.plan_sync(lib, card, Layout.LAUNCHER, [gba.id, rm.id, p8.id]).is_empty
+    assert sync.plan_sync(lib, card, Layout.PSPURP, [gba.id, rm.id, p8.id]).is_empty
 
 
 def test_per_game_layout_and_status_roundtrip(src, lib, card):
@@ -308,7 +310,7 @@ def test_per_game_layout_and_status_roundtrip(src, lib, card):
     assert not sync.run_sync(plan).failed
     for r in recs:
         d = card / "PSP" / "GAME" / r.folder
-        assert (d / "EBOOT.PBP").is_file() and (d / "rpgpocket.json").is_file()
+        assert (d / "EBOOT.PBP").is_file() and (d / "pspurp.json").is_file()
     assert (card / "PSP" / "GAME" / recs[3].folder / "save").is_dir()   # LÖVE save folder made
     st = sync.card_status(lib, card, Layout.PER_GAME)
     assert {gs.state for gs in st.games.values()} == {sync.SyncState.SYNCED} and not st.runtime_needed
@@ -330,12 +332,12 @@ def test_runtime_install_idempotent_and_merges_config(card):
     ra = card / "PSP" / "GAME" / "RetroArch"
     for rel in runtimes.OFFICIAL_FILES + runtimes.CORE_FILES:
         assert (ra / rel).is_file(), rel
-    m = json.loads((ra / "rpgpocket.json").read_text())
+    m = json.loads((ra / "pspurp.json").read_text())
     assert m["kind"] == "runtime" and m["runtime"] == "retroarch" and m["version"].startswith("1.21.0")
     cfg = (cfgdir / "retroarch.cfg").read_text()
     assert 'video_smooth = "false"' in cfg and 'menu_swap_ok_cancel_buttons = "true"' in cfg
     assert 'audio_out_rate = "48000"' in cfg and 'menu_driver = "rgui"' in cfg      # user's line kept
-    assert (cfgdir / "retroarch.cfg.rpgp-backup").read_text().count("video_smooth") == 1
+    assert (cfgdir / "retroarch.cfg.pspurp-backup").read_text().count("video_smooth") == 1
     rmp = (cfgdir / "CONFIG" / "gpSP" / "gpSP.rmp").read_text()
     assert 'input_player1_btn_b = "8"' in rmp and 'input_player1_btn_a = "0"' in rmp
     assert not (cfgdir / "CONFIG" / "gpSP" / "gpSP.opt").exists() and (cfgdir / "CONFIG" / "gpSP" / "gpSP.opt.disabled").exists()
@@ -345,11 +347,11 @@ def test_runtime_install_idempotent_and_merges_config(card):
     assert not again.needed and not again.files and not again.config_changes
     # a foreign (older) RetroArch EBOOT is replaced and kept as a backup
     (ra / "EBOOT.PBP").write_bytes(b"\0PBP" + b"\0" * 100)
-    (ra / "rpgpocket.json").unlink()
+    (ra / "pspurp.json").unlink()
     plan3 = runtimes.plan_install(card)
     assert list(plan3.files) == ["EBOOT.PBP"] and not plan3.first_install
     runtimes.install(plan3)
-    assert (ra / "EBOOT.PBP.rpgp-backup").is_file() and not runtimes.plan_install(card).needed
+    assert (ra / "EBOOT.PBP.pspurp-backup").is_file() and not runtimes.plan_install(card).needed
 
 
 def test_merge_cfg_text_keeps_other_lines():
@@ -428,14 +430,14 @@ def test_hand_installed_folders_are_recognised_and_matched(src, lib, card):
     g = game_root / "GoodboyGalaxy"
     g.mkdir()
     (g / "goodboy-demo-en.gba").write_bytes(gba_rom())
-    (g / "rpgp-launch.txt").write_text("kind=gba\nrom=goodboy-demo-en.gba\nreturn=none\n")
+    (g / "pspurp-launch.txt").write_text("kind=gba\nrom=goodboy-demo-en.gba\nreturn=none\n")
     (g / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.GBA.engine_eboot(), "Goodboy Galaxy (demo)", "RPGP00001", None, None, keep_flags=True))
-    picker = game_root / "TUPRP-PICO8" / "roms"
+    picker = game_root / "PSPURP-PICO8" / "roms"
     picker.mkdir(parents=True)
     p8_png(picker / "dankrelease.p8.png")
     dt = game_root / "DankTomb"
     dt.mkdir()
-    (dt / "rpgp-launch.txt").write_text("kind=pico8\nrom=ms0:/PSP/GAME/TUPRP-PICO8/roms/dankrelease.p8.png\nreturn=none\n")
+    (dt / "pspurp-launch.txt").write_text("kind=pico8\nrom=ms0:/PSP/GAME/PSPURP-PICO8/roms/dankrelease.p8.png\nreturn=none\n")
     (dt / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.PICO8.engine_eboot(), "Dank Tomb (PICO-8)", "RPGP00002", None, None, keep_flags=True))
     bt = game_root / "InThePines"
     bt.mkdir()
@@ -461,7 +463,7 @@ def test_hand_installed_folders_are_recognised_and_matched(src, lib, card):
     assert not sync.run_sync(plan).failed
     assert sync.card_status(lib, card, Layout.PER_GAME).games[gba.id].state == sync.SyncState.SYNCED
     # the hand-installed Dank Tomb comes into the library from its shared cart
-    from rpg_pocket.core import import_from_card
+    from pspurp.core import import_from_card
     rec = import_from_card(found["DankTomb"], lib)
     assert rec.system == "pico8" and rec.rom == "dankrelease.p8.png" and rec.title == "Dank Tomb (PICO-8)"
     rec2 = import_from_card(found["InThePines"], lib)
@@ -470,13 +472,13 @@ def test_hand_installed_folders_are_recognised_and_matched(src, lib, card):
 
 def test_layout_detection_ignores_standalone_players(src, lib, card):
     p8 = import_game(src / "dankrelease.p8.png", lib)
-    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.LAUNCHER, [p8.id])).failed
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [p8.id])).failed
     assert sync.detect_card_layout(card) is None     # a PICO-8 game alone says nothing about the stick's layout
 
 
 # ---- titles --------------------------------------------------------------------------------------------------
 def test_humanise_name_cleans_file_names():
-    from rpg_pocket.core.systems.base import humanise_name, tidy_title
+    from pspurp.core.systems.base import humanise_name, tidy_title
     assert humanise_name("dankrelease") == "Dank"
     assert humanise_name("goodboy-galaxy-demo-gba") == "Goodboy Galaxy Demo"
     assert humanise_name("SpectralSlash_WindowsV1") == "Spectral Slash"
@@ -489,7 +491,7 @@ def test_humanise_name_cleans_file_names():
 
 
 def test_pico8_titles_from_cart_metadata(tmp_path, lib):
-    from rpg_pocket.core.systems import p8png, pico8
+    from pspurp.core.systems import p8png, pico8
     # .p8 text cart with the usual "-- title / -- by" header
     p8 = tmp_path / "mygame_final.p8"
     p8.write_text("pico-8 cartridge // http://www.pico-8.com\nversion 41\n__lua__\n-- dank tomb\n-- by krajzeg\nprint(1)\n")
@@ -574,7 +576,7 @@ def test_hand_copy_title_is_adopted_for_guessed_titles(tmp_path, lib, card):
     g = card / "PSP" / "GAME" / "GoodboyGalaxy"
     g.mkdir()
     (g / "goodboy-demo-en.gba").write_bytes(gba_rom(b"GOODBOY0"))
-    (g / "rpgp-launch.txt").write_text("kind=gba\nrom=goodboy-demo-en.gba\nreturn=none\n")
+    (g / "pspurp-launch.txt").write_text("kind=gba\nrom=goodboy-demo-en.gba\nreturn=none\n")
     (g / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.GBA.engine_eboot(), "Goodboy Galaxy (demo)", "RPGP00001", None, None, keep_flags=True))
     single = tmp_path / "goodboy-demo-en.gba"
     single.write_bytes(gba_rom(b"GOODBOY0"))
@@ -592,7 +594,7 @@ def test_hand_copy_title_is_adopted_for_guessed_titles(tmp_path, lib, card):
 
 
 def test_bundled_pico8_picker_title():
-    assert pbp.Pbp.read(systems.PICO8.engine_eboot()).sfo.values["TITLE"] == "TUPRP PICO-8"
+    assert pbp.Pbp.read(systems.PICO8.engine_eboot()).sfo.values["TITLE"] == "PSPURP PICO-8"
 
 
 # ---- LÖVE 0.10 / 0.9 games: compatibility mode ------------------------------------------------------------------
@@ -635,7 +637,7 @@ def test_love_010_game_runs_in_compatibility_mode(tmp_path, lib):
 
 
 def test_love_wrapper_has_the_010_compatibility_layer():
-    from rpg_pocket.core.systems.base import bundled_runtime
+    from pspurp.core.systems.base import bundled_runtime
     wrapper = bundled_runtime("love", "wrapper")
     extras = (wrapper / "extras.lua").read_text(encoding="utf-8")
     boot = (wrapper / "boot.lua").read_text(encoding="utf-8")
@@ -652,7 +654,7 @@ def test_love_compat_layer_runs_in_lua(tmp_path):
     """extras.lua's compatibility layer under a tiny stand-in for the engine (colours, filesystem, random)."""
     import shutil
     import subprocess
-    from rpg_pocket.core.systems.base import bundled_runtime
+    from pspurp.core.systems.base import bundled_runtime
     shutil.copyfile(bundled_runtime("love", "wrapper", "extras.lua"), tmp_path / "extras.lua")
     (tmp_path / "t.lua").write_text(r'''
 local col, bg = {1, 1, 1, 1}, {0, 0, 0, 1}
@@ -707,7 +709,7 @@ print("ok")
 def test_love_games_already_in_the_library_get_the_new_wrapper_and_compat_mode(tmp_path, lib):
     """A 0.10 game without a conf.lua version (Soulstice: colours written 0-255, the tiled library's isFile), added
     before the compatibility mode: on the next start its wrapper copy is refreshed and love_version is set."""
-    from rpg_pocket.core.library import Library
+    from pspurp.core.library import Library
     game = love_folder(tmp_path / "soul", title="Soulstice", with_wav=False, shader=False)
     (game / "conf.lua").write_text('function love.conf(t) t.title = "Soulstice" end\n')
     (game / "game.lua").write_text("love.graphics.setColor(400, 400, 400)\nlove.graphics.setColor(0, 0, 0)\n"
@@ -716,7 +718,7 @@ def test_love_games_already_in_the_library_get_the_new_wrapper_and_compat_mode(t
     rec = import_game(game, lib)
     gdir = lib.game_dir(rec.id)
     assert 'love_version = "0.10"' in (gdir / "psp_config.lua").read_text()
-    # as an older RPG Pocket left it: no love_version, an old extras.lua, never checked
+    # as an older PSPURP left it: no love_version, an old extras.lua, never checked
     (gdir / "psp_config.lua").write_text('return { identity = "soulstice", title = "Soulstice", font = "default.ttf" }\n')
     (gdir / "extras.lua").write_text("-- old\n")
     rec.love_checked = 0

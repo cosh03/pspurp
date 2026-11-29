@@ -2,10 +2,10 @@
 from types import SimpleNamespace
 
 from conftest import make_game
-from rpg_pocket.core import card_health as ch
-from rpg_pocket.core import sync
-from rpg_pocket.core.importer import import_game
-from rpg_pocket.core.settings import Layout
+from pspurp.core import card_health as ch
+from pspurp.core import sync
+from pspurp.core.importer import import_game
+from pspurp.core.settings import Layout
 
 LOG = """\
 [100.000001] r kernel: FAT-fs (sdb1): error, fat_get_cluster: invalid cluster chain (i_pos 1)
@@ -66,11 +66,11 @@ def test_damage_scan_and_cleanup(lib, card, tmp_path, monkeypatch):
     da, db = card / "PSP" / "GAME" / "AlphaGame", card / "PSP" / "GAME" / "Beta"
     (da / "Map0001.lmu").write_bytes(b"")
     (da / "Save01.lsd").write_bytes(b"")          # empty saves are left alone
-    (db / "rpgpocket.json").write_bytes(b"")
+    (db / "pspurp.json").write_bytes(b"")
     (card / "FSCK0000.REC").write_bytes(b"x")
     (card / "FOUND.000").mkdir()
     rep = ch.check_health(lib, card)
-    assert rep.has_errors and rep.zero_files == [da / "Map0001.lmu"] and rep.zero_manifests == [db / "rpgpocket.json"]
+    assert rep.has_errors and rep.zero_files == [da / "Map0001.lmu"] and rep.zero_manifests == [db / "pspurp.json"]
     assert any("emptied" in r for r in rep.reasons())
     assert [p.name for p in ch.leftover_recovery_files(card)] == ["FOUND.000", "FSCK0000.REC"]
     res = ch.cleanup_after_repair(lib, card, delete_recovery=False)

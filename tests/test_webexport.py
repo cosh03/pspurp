@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from rpg_pocket.core import detect, import_game, itch, systems
-from rpg_pocket.core.errors import UnsupportedGameError
-from rpg_pocket.core.systems import p8png, webexport
-from rpg_pocket.core.systems.pico8 import Pico8System
+from pspurp.core import detect, import_game, itch, systems
+from pspurp.core.errors import UnsupportedGameError
+from pspurp.core.systems import p8png, webexport
+from pspurp.core.systems.pico8 import Pico8System
 
 CONF = b'function love.conf(t)\n  t.identity = "webgame"\n  t.window.title = "Web Bunny"\nend\n'
 MAIN = b"function love.draw() love.graphics.print('hi', 10, 10) end\n"
@@ -117,7 +117,7 @@ def test_pico8_web_export_rebuilt_as_png_cart(tmp_path, lib):
     rec = import_game(z, lib)
     gdir = lib.game_dir(rec.id)
     assert rec.system == "pico8" and rec.rom == "tiny.p8.png" and rec.title == "Tiny Cart"
-    assert (gdir / "level2.p8.png").is_file() and "rom=tiny.p8.png" in (gdir / "rpgp-launch.txt").read_text()
+    assert (gdir / "level2.p8.png").is_file() and "rom=tiny.p8.png" in (gdir / "pspurp-launch.txt").read_text()
     rom = p8png.rom_from_png(gdir / "tiny.p8.png")
     assert rom[:webexport.ROM_SIZE] == main            # FAKE-08 reads exactly these bytes back
     assert p8png.code_from_png(gdir / "level2.p8.png").startswith("-- level two")
@@ -187,7 +187,7 @@ MAIN_CART = pico_rom(b"--iNTO rUINS cART 2\n--\nfunction _draw() cls() end\n")
 
 
 def test_pico8_title_case():
-    from rpg_pocket.core.systems.pico8 import pico8_title_case
+    from pspurp.core.systems.pico8 import pico8_title_case
     assert pico8_title_case("iNTO rUINS") == "Into Ruins"            # PICO-8 swaps the case of its letters
     assert pico8_title_case("dank tomb") == "Dank Tomb"
     assert pico8_title_case("DANK TOMB") == "Dank Tomb"
@@ -198,7 +198,7 @@ def test_pico8_title_case():
 
 
 def test_pico8_carts_zip_keeps_every_cart_and_starts_from_the_starter(tmp_path, lib, card):
-    from rpg_pocket.core import Layout, sync
+    from pspurp.core import Layout, sync
     z = tmp_path / "intoruins_offline_carts.zip"
     # the loaded cart sorts first by name and is bigger: still the starter (the one nobody loads) is the entry
     from PIL import Image, ImageDraw
@@ -209,17 +209,17 @@ def test_pico8_carts_zip_keeps_every_cart_and_starts_from_the_starter(tmp_path, 
     rec = import_game(z, lib)
     gdir = lib.game_dir(rec.id)
     assert rec.system == "pico8" and rec.rom == "intoruins.p8.png" and rec.title == "Into Ruins"
-    assert (gdir / "intoruins_main.p8.png").is_file() and "rom=intoruins.p8.png" in (gdir / "rpgp-launch.txt").read_text()
+    assert (gdir / "intoruins_main.p8.png").is_file() and "rom=intoruins.p8.png" in (gdir / "pspurp-launch.txt").read_text()
     assert any("2 carts" in n for n in rec.import_notes)
     assert systems.PICO8.title_screen(gdir).name == "intoruins.p8.png"
-    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.LAUNCHER, [rec.id])).failed
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [rec.id])).failed
     dest = card / "PSP" / "GAME" / rec.folder
     assert (dest / "intoruins.p8.png").is_file() and (dest / "intoruins_main.p8.png").is_file()
-    assert "rom=intoruins.p8.png" in (dest / "rpgp-launch.txt").read_text()
+    assert "rom=intoruins.p8.png" in (dest / "pspurp-launch.txt").read_text()
 
 
 def test_pico8_entry_cart_choice():
-    from rpg_pocket.core.systems.pico8 import cart_key, loaded_carts, pick_entry_cart
+    from pspurp.core.systems.pico8 import cart_key, loaded_carts, pick_entry_cart
     assert cart_key("#Level2.P8.png") == "level2" and cart_key("carts/x.p8") == "x"
     assert loaded_carts("load('#lvl2') load(\"lvl3.p8\", 'x') reload(0,0,1)") == {"lvl2", "lvl3"}
     assert pick_entry_cart([("game_level2.p8", "print(1)"), ("game.p8", "load('game_level2')")]) == 1

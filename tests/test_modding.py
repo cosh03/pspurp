@@ -8,16 +8,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from rpg_pocket.core import modding, psp_device
-from rpg_pocket.core.library_match import TITLE, URL, GAME_ID, link_to_itch, match_game, normalise_title
-from rpg_pocket.core.modding import PlanKind, Step, Wizard, make_plan
-from rpg_pocket.core.psp_device import (READER, UNKNOWN, USB, classify_linux, classify_windows, model_by_key,
+from pspurp.core import modding, psp_device
+from pspurp.core.library_match import TITLE, URL, GAME_ID, link_to_itch, match_game, normalise_title
+from pspurp.core.modding import PlanKind, Step, Wizard, make_plan
+from pspurp.core.psp_device import (READER, UNKNOWN, USB, classify_linux, classify_windows, model_by_key,
                                         parse_device_json, parse_udev_properties, parse_windows_report)
 
-# what the TUPRP launcher wrote in the emulator (tests/test_device.c in the launcher has the C side)
+# what the PSPURP launcher wrote in the emulator (tests/test_device.c in the launcher has the C side)
 LAUNCHER_JSON = """{
   "version": 1,
-  "writer": "TUPRP Launcher 1.1",
+  "writer": "PSPURP Launcher 1.1",
   "time": "2026-11-29T14:05:00",
   "unix_time": 1795949946,
   "model": {"code": 10, "generation": "11g", "name": "PSP Street (E1000)", "ram_mb": 64},
@@ -57,7 +57,7 @@ def test_device_json_lenient():
 
 
 def test_read_device_report_from_card(tmp_path):
-    t = tmp_path / "PSP" / "GAME" / "TUPRP"
+    t = tmp_path / "PSP" / "GAME" / "PSPURP"
     t.mkdir(parents=True)
     assert psp_device.read_device_report(tmp_path) is None
     (t / "device.json").write_text(LAUNCHER_JSON)
@@ -69,13 +69,13 @@ def test_read_device_report_from_card(tmp_path):
 
 def test_model_remembered_per_card(tmp_path):
     (tmp_path / "PSP").mkdir()
-    (tmp_path / "PSP" / "RPGPOCKET.JSON").write_text(json.dumps({"layout": "tuprp"}))
+    (tmp_path / "PSP" / "PSPURP.JSON").write_text(json.dumps({"layout": "pspurp"}))
     assert psp_device.read_card_model(tmp_path) == (None, "")
     psp_device.write_card_model(tmp_path, model_by_key("3000"), " 6.61 ")
     m, fw = psp_device.read_card_model(tmp_path)
     assert m.key == "3000" and fw == "6.61"
-    data = json.loads((tmp_path / "PSP" / "RPGPOCKET.JSON").read_text())
-    assert data["layout"] == "tuprp"            # the layout choice stays
+    data = json.loads((tmp_path / "PSP" / "PSPURP.JSON").read_text())
+    assert data["layout"] == "pspurp"            # the layout choice stays
     info = psp_device.psp_info(tmp_path)
     assert info.picked and info.model.key == "3000" and info.report is None
 
@@ -255,11 +255,11 @@ def test_download_checks_sha(tmp_path):
     assert not (tmp_path / "x" / Path(bad.url).name).exists()
 
 
-def _card(tmp_path, tuprp=True):
+def _card(tmp_path, pspurp=True):
     root = tmp_path / "card"
     (root / "PSP" / "GAME").mkdir(parents=True)
-    if tuprp:
-        (root / "PSP" / "GAME" / "TUPRP").mkdir()
+    if pspurp:
+        (root / "PSP" / "GAME" / "PSPURP").mkdir()
     return root
 
 
@@ -270,7 +270,7 @@ def test_stage_infinity_for_owner(tmp_path):
     plan = make_plan(None, None, parse_device_json(LAUNCHER_JSON))
     res = modding.stage(plan, root, archive, model_by_key("street"))
     assert (root / "PSP/GAME/UPDATE/EBOOT.PBP").read_bytes() == b"STD"
-    staged = json.loads((root / "PSP/GAME/TUPRP/staged.json").read_text())
+    staged = json.loads((root / "PSP/GAME/PSPURP/staged.json").read_text())
     assert staged["items"][0]["action"] == "persist" and staged["items"][0]["min_battery"] == 75
     assert res.copied == ["PSP/GAME/UPDATE/EBOOT.PBP"]
     # a different UPDATE EBOOT is in the way: nothing is written until the user agrees
@@ -284,7 +284,7 @@ def test_stage_infinity_for_owner(tmp_path):
 
 
 def test_stage_fasterark(tmp_path):
-    root = _card(tmp_path, tuprp=False)
+    root = _card(tmp_path, pspurp=False)
     (root / "PSP" / "SAVEDATA").mkdir()
     archive = tmp_path / "fa.zip"
     archive.write_bytes(_zip({"PSP/GAME/FasterARK/EBOOT.PBP": b"FA", "PSP/GAME/CustomIPL/EBOOT.PBP": b"CI",
@@ -292,7 +292,7 @@ def test_stage_fasterark(tmp_path):
     plan = make_plan(model_by_key("3000"), (6, 61), None)
     res = modding.stage(plan, root, archive, model_by_key("3000"))
     assert len(res.copied) == 3 and (root / "PSP/SAVEDATA/ARK_01234/FLASH0.ARK").read_bytes() == b"F0"
-    assert not (root / "PSP/GAME/TUPRP").exists()               # no launcher on this stick: no staged.json
+    assert not (root / "PSP/GAME/PSPURP").exists()               # no launcher on this stick: no staged.json
     again = modding.stage(plan, root, archive, model_by_key("3000"))
     assert again.copied == []                                   # same files: nothing rewritten
     evil = tmp_path / "evil.zip"

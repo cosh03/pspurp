@@ -7,25 +7,25 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("RPG_POCKET_THEME", "light")
+os.environ.setdefault("PSPURP_THEME", "light")
 
 from PySide6.QtCore import Qt  # noqa: E402
 
-from rpg_pocket.core import Layout, Library, Settings, SyncState, card_from_path, plan_two_way  # noqa: E402
-from rpg_pocket.ui import theme  # noqa: E402
-from rpg_pocket.ui.add_game import AddGameDialog  # noqa: E402
-from rpg_pocket.ui.context import AppContext  # noqa: E402
-from rpg_pocket.ui.export_dialog import ExportDialog  # noqa: E402
-from rpg_pocket.ui.game_detail import GameDetailDialog  # noqa: E402
-from rpg_pocket.ui.main_window import MainWindow  # noqa: E402
-from rpg_pocket.ui.sync_dialog import SyncDialog  # noqa: E402
+from pspurp.core import Layout, Library, Settings, SyncState, card_from_path, plan_two_way  # noqa: E402
+from pspurp.ui import theme  # noqa: E402
+from pspurp.ui.add_game import AddGameDialog  # noqa: E402
+from pspurp.ui.context import AppContext  # noqa: E402
+from pspurp.ui.export_dialog import ExportDialog  # noqa: E402
+from pspurp.ui.game_detail import GameDetailDialog  # noqa: E402
+from pspurp.ui.main_window import MainWindow  # noqa: E402
+from pspurp.ui.sync_dialog import SyncDialog  # noqa: E402
 
 from conftest import make_game  # noqa: E402
 
 
 @pytest.fixture
 def ctx(tmp_path, qapp, monkeypatch):
-    monkeypatch.setenv("RPG_POCKET_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
     theme.apply(qapp, dark=False)
     s = Settings()
     s.library_dir = str(tmp_path / "lib")
@@ -71,7 +71,7 @@ def test_add_game_refuses_non_game(ctx, qtbot, tmp_path):
 
 
 def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):
-    from rpg_pocket.core import import_game
+    from pspurp.core import import_game
     rec = import_game(make_game(tmp_path / "src2", "Sync Quest", full_package=True), ctx.library)
     ctx.library_changed.emit()
     # detail dialog: title edit + icon crop apply
@@ -98,7 +98,7 @@ def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):
         s._start()
     assert s.result is not None and not s.result.failed
     assert (card_root / "PSP" / "GAME" / rec.folder / "EBOOT.PBP").exists()
-    from rpg_pocket.core import card_status
+    from pspurp.core import card_status
     assert card_status(ctx.library, card_root, Layout.PER_GAME).games[rec.id].state == SyncState.SYNCED
     # export as zip on a worker
     e = ExportDialog(ctx, None)
@@ -106,8 +106,8 @@ def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):
     e.zip_rb.setChecked(True)
     e.as_zip = True
     e.dest = tmp_path / "out.zip"
-    from rpg_pocket.core import export_for_psp
-    from rpg_pocket.ui.jobs import Job
+    from pspurp.core import export_for_psp
+    from pspurp.ui.jobs import Job
     e.job = Job(export_for_psp, ctx.library, [rec.id], e.dest, Layout.PER_GAME, as_zip=True)
     e.job.finished_ok.connect(e._done)
     with qtbot.waitSignal(e.job.finished_ok, timeout=60000):
@@ -129,7 +129,7 @@ def test_psp_page_picks_manual_card(ctx, qtbot, tmp_path):
 
 
 def test_choose_location_warns_when_not_a_memory_stick(ctx, qtbot, tmp_path, monkeypatch):
-    from rpg_pocket.ui import psp_page
+    from pspurp.ui import psp_page
     plain = tmp_path / "Documents"
     plain.mkdir()
     asked = []
@@ -152,7 +152,7 @@ def test_choose_location_warns_when_not_a_memory_stick(ctx, qtbot, tmp_path, mon
 # ---------------------------------------------------------------- Discover (itch.io), no network
 def _feed_http():
     from test_itch import FakeHttp
-    from rpg_pocket.core import itch
+    from pspurp.core import itch
     fix = Path(__file__).parent / "fixtures"
     win = (fix / "itch_easyrpg_windows.xml").read_bytes()
     allp = (fix / "itch_rm2003_all.xml").read_bytes()
@@ -174,9 +174,9 @@ def paged(pages: dict):
 
 
 def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
-    monkeypatch.delenv("RPGP_ITCH_CLIENT_ID", raising=False)
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage, ROLE_GAME
+    monkeypatch.delenv("PSPURP_ITCH_CLIENT_ID", raising=False)
     ctx.itch_http = _feed_http()
     ctx.settings.extra["discover_engines"] = ["easyrpg"]
     page = DiscoverPage(ctx)
@@ -213,14 +213,14 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     assert page.details.primary.isVisible() and page.details.state_chip.text() == "Browser version"
     assert "browser version" in page.details.note.text()
     # a browser-only LÖVE / PICO-8 game: the web export is converted, said in one small note
-    from rpg_pocket.ui.discover_page import WEB_EXPORT_CHIP
+    from pspurp.ui.discover_page import WEB_EXPORT_CHIP
     saved_tags = browser_only[0].tags
     browser_only[0].tags = ["pico-8"]
     page.details.show_game(browser_only[0])
     assert page.details.state_chip.text() == WEB_EXPORT_CHIP and "PICO-8 game" in page.details.note.text()
     browser_only[0].tags = saved_tags
     page.details.show_game(browser_only[0])
-    # a game that lists platforms but none RPG Pocket can use is greyed out (games with no platform flags at
+    # a game that lists platforms but none PSPURP can use is greyed out (games with no platform flags at
     # all — ROMs, carts — are downloadable, so the fixture may hold none of these)
     none = next((x for x in page.model.games if x.platforms and not x.downloadable), None)
     if none is not None:
@@ -237,7 +237,7 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     assert page.details.state_chip.text() == "Unreal Engine – won't run on PSP" and not page.details.primary.isEnabled()
     assert "modern PCs" in page.details.note.text()
     # after a failed download the warning box holds the reason: it is not repeated as body text
-    from rpg_pocket.ui.download_queue import FAILED, DownloadItem
+    from pspurp.ui.download_queue import FAILED, DownloadItem
     detect_msg = "PAUSED is an Unreal Engine game. It's made for modern PCs."
     ctx.downloads.items.append(DownloadItem(browser_only[0], itch.Upload(1, "paused.zip"), state=FAILED, error=detect_msg))
     ctx.downloads.changed.emit()
@@ -255,8 +255,8 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
 
 def test_discover_infinite_scroll_and_filters(ctx, qtbot):
     from test_itch import FakeHttp
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage
     fix = Path(__file__).parent / "fixtures"
     easy = itch.SOURCES[0]
     free_adv = itch.FeedFilters(price="free", genre="adventure", tags=("horror",))
@@ -301,10 +301,10 @@ def test_discover_infinite_scroll_and_filters(ctx, qtbot):
 
 def test_discover_marks_library_games_and_owned_list(ctx, qtbot, tmp_path):
     from test_itch import FakeHttp, OWNED_P1
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage
     src = make_game(tmp_path / "src", "Owned Quest")
-    from rpg_pocket.core import import_game
+    from pspurp.core import import_game
     rec = import_game(src, ctx.library)
     rec.itch_url = "https://dev.itch.io/paid-one"
     ctx.library.save()
@@ -339,8 +339,8 @@ def test_settings_has_itch_account_card(ctx, qtbot):
     assert win.settings.itch_account.sign_in.isVisibleTo(win.settings)
     assert [b.text().strip() for b in win.nav][1] == "Discover"
 def test_psp_page_offers_to_open_unmounted_stick(ctx, qtbot, monkeypatch):
-    from rpg_pocket.core.card import UnmountedDrive
-    import rpg_pocket.ui.psp_page as P
+    from pspurp.core.card import UnmountedDrive
+    import pspurp.ui.psp_page as P
     monkeypatch.setattr(P, "scan_drives", lambda: ([], []))
     win = MainWindow(ctx)
     qtbot.addWidget(win)
@@ -361,8 +361,8 @@ def test_two_way_sync_dialog_sections_and_toggles(ctx, qtbot, tmp_path):
     """PC → PSP and PSP → PC sections, save clash with flip, PSP-only game, section/global tri-states."""
     import os
     import time
-    from rpg_pocket.core import Direction, import_game, saves
-    from rpg_pocket.core.sync import plan_sync, run_sync
+    from pspurp.core import Direction, import_game, saves
+    from pspurp.core.sync import plan_sync, run_sync
     from test_twoway import game_src, hand_copy
     a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
     b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
@@ -417,8 +417,8 @@ def test_two_way_sync_dialog_sections_and_toggles(ctx, qtbot, tmp_path):
 
 
 def test_psp_page_lists_hand_copies_and_refreshes_free_space_text(ctx, qtbot, tmp_path, monkeypatch):
-    from rpg_pocket.core import Card
-    from rpg_pocket.ui import psp_page
+    from pspurp.core import Card
+    from pspurp.ui import psp_page
     from test_twoway import hand_copy
     card_root = tmp_path / "card"
     (card_root / "PSP" / "GAME").mkdir(parents=True)
@@ -446,10 +446,10 @@ def test_psp_page_lists_hand_copies_and_refreshes_free_space_text(ctx, qtbot, tm
 
 
 def test_manage_dialog_lists_deletes_and_moves(ctx, qtbot, tmp_path):
-    from rpg_pocket.core import import_game, saves
-    from rpg_pocket.core.manage import list_card_games
-    from rpg_pocket.core.sync import plan_sync, run_sync
-    from rpg_pocket.ui.manage_dialog import DeleteConfirm, ManageDialog, _run_batch
+    from pspurp.core import import_game, saves
+    from pspurp.core.manage import list_card_games
+    from pspurp.core.sync import plan_sync, run_sync
+    from pspurp.ui.manage_dialog import DeleteConfirm, ManageDialog, _run_batch
     from test_twoway import game_src, hand_copy, homebrew
     a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
     card_root = tmp_path / "card"
@@ -488,8 +488,8 @@ def test_manage_dialog_lists_deletes_and_moves(ctx, qtbot, tmp_path):
 
 
 def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):
-    from rpg_pocket.core import import_game
-    from rpg_pocket.core.sync import SPACE_MARGIN
+    from pspurp.core import import_game
+    from pspurp.core.sync import SPACE_MARGIN
     from test_twoway import game_src
     a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
     b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
@@ -517,8 +517,8 @@ def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):
 
 @pytest.mark.parametrize("dark", [False, True])
 def test_pick_upload_dialog_rows_fit_and_follow_the_system(ctx, qtbot, qapp, dark):
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import PickUploadDialog
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import PickUploadDialog
     from test_itch import INTO_RUINS, SOULSTICE
     theme.apply(qapp, dark=dark)
     for raw, sysid, first in ((SOULSTICE, "love", "soulstice.love"), (INTO_RUINS, "pico8", "intoruins_offline_carts.zip")):
@@ -561,8 +561,8 @@ def _feed_calls(http, src):
 
 def test_discover_search_without_match_stops_at_the_cap(ctx, qtbot):
     from test_itch import FakeHttp
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage
     pico = next(s for s in itch.SOURCES if s.key == "pico8")
     http = FakeHttp({("GET", pico.url(1, True)): _endless_feed()})
     ctx.itch_http = http
@@ -605,8 +605,8 @@ def test_discover_search_without_match_stops_at_the_cap(ctx, qtbot):
 
 def test_discover_search_with_few_matches_stops_and_cancels(ctx, qtbot):
     from test_itch import FakeHttp
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage
     pico = next(s for s in itch.SOURCES if s.key == "pico8")
     bitsy = next(s for s in itch.SOURCES if s.key == "bitsy")
     http = FakeHttp({("GET", pico.url(1, True)): _endless_feed(match_every=50),
@@ -648,8 +648,8 @@ def test_discover_search_with_few_matches_stops_and_cancels(ctx, qtbot):
 
 def test_discover_itch_search_group_when_signed_in(ctx, qtbot):
     from test_itch import FakeHttp
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage
     api = itch.API_BASE
     http = _feed_http()
     http.routes[("GET", api + "/profile")] = (200, {"user": {"id": 1, "username": "lead"}})
@@ -703,8 +703,8 @@ def _engine_feed(prefix: str, sizes: dict, shared: str = ""):
 
 def test_discover_merges_selected_engines_and_pages_each(ctx, qtbot):
     from test_itch import FakeHttp
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage
     src = {k: itch.SOURCES_BY_KEY[k] for k in ("pico8", "bitsy", "gba")}
     http = FakeHttp({("GET", src["pico8"].url(1, True)): _engine_feed("p", {1: 36, 2: 36}, shared="both"),
                      ("GET", src["bitsy"].url(1, True)): _engine_feed("b", {1: 5}, shared="both"),
@@ -748,8 +748,8 @@ def test_discover_merges_selected_engines_and_pages_each(ctx, qtbot):
 
 
 def test_discover_engine_selection_is_remembered(ctx, qtbot):
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
     assert page.engine_keys == tuple(s.key for s in itch.SOURCES)          # first run: every engine
@@ -789,8 +789,8 @@ def _png(w=40, h=30, color="#3366cc") -> bytes:
 
 def test_discover_details_show_screenshots_tags_and_more_by_developer(ctx, qtbot):
     from PySide6.QtCore import Qt
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage, ROLE_GAME
     http = _feed_http()
     ctx.itch_http = http
     ctx.settings.extra["discover_engines"] = ["easyrpg"]
@@ -852,8 +852,8 @@ def _animated_gif(path, frames=3):
 def test_discover_gif_cover_animates_only_under_the_pointer(ctx, qtbot, tmp_path):
     pytest.importorskip("PIL")
     from PySide6.QtCore import QEvent
-    from rpg_pocket.core import itch
-    from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
+    from pspurp.core import itch
+    from pspurp.ui.discover_page import DiscoverPage, ROLE_GAME
     ctx.settings.extra["discover_engines"] = ["easyrpg"]
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
@@ -893,7 +893,7 @@ def test_discover_gif_cover_animates_only_under_the_pointer(ctx, qtbot, tmp_path
 
 
 def test_space_bar_shows_what_a_sync_adds_and_frees(qtbot):
-    from rpg_pocket.ui.widgets import SpaceBar
+    from pspurp.ui.widgets import SpaceBar
     bar = SpaceBar()
     qtbot.addWidget(bar)
     bar.resize(500, 40)
@@ -907,8 +907,8 @@ def test_space_bar_shows_what_a_sync_adds_and_frees(qtbot):
 
 
 def test_sync_dialog_kept_on_pc_only_section(ctx, qtbot, tmp_path):
-    from rpg_pocket.core import Direction, import_game
-    from rpg_pocket.core.sync import plan_sync, run_sync
+    from pspurp.core import Direction, import_game
+    from pspurp.core.sync import plan_sync, run_sync
     from test_twoway import game_src
     a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
     b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)

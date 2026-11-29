@@ -7,12 +7,12 @@ import pytest
 from PIL import Image
 
 from conftest import make_game, make_rtp, needs_ffmpeg
-from rpg_pocket.core import names, pbp
-from rpg_pocket.core.errors import Cancelled, RPGPocketError, UnsupportedGameError
-from rpg_pocket.core.importer import fill_rtp_for, import_game
-from rpg_pocket.core.jobs import CancelToken
-from rpg_pocket.core.library import GameStatus, Library
-from rpg_pocket.core.settings import Layout, Settings
+from pspurp.core import names, pbp
+from pspurp.core.errors import Cancelled, PSPURPError, UnsupportedGameError
+from pspurp.core.importer import fill_rtp_for, import_game
+from pspurp.core.jobs import CancelToken
+from pspurp.core.library import GameStatus, Library
+from pspurp.core.settings import Layout, Settings
 
 
 def test_folder_names():
@@ -30,11 +30,11 @@ def test_folder_names():
 def test_settings_roundtrip(app_home, tmp_path):
     s = Settings.load()
     assert s.layout == Layout.PER_GAME and s.check_updates
-    s.layout = Layout.LAUNCHER
+    s.layout = Layout.PSPURP
     s.rtp_dir = str(tmp_path)
     s.save()
     s2 = Settings.load()
-    assert s2.layout == Layout.LAUNCHER and s2.rtp_path == tmp_path
+    assert s2.layout == Layout.PSPURP and s2.rtp_path == tmp_path
     assert (app_home / "settings.json").exists()
 
 
@@ -160,7 +160,7 @@ def test_edit_title_icon_background_notes(lib, game_dir):
     assert eb2.build() != eb1
     lib.set_notes(rec.id, "great")
     assert Library(lib.root).get(rec.id).notes == "great"
-    with pytest.raises(RPGPocketError):
+    with pytest.raises(PSPURPError):
         lib.set_title(rec.id, "  ")
 
 
@@ -173,7 +173,7 @@ def test_game_without_title_screen_gets_text_icon(lib, tmp_path):
 
 
 def test_list_game_images(lib, game_dir):
-    from rpg_pocket.core.images import list_game_images
+    from pspurp.core.images import list_game_images
     rec = import_game(game_dir, lib)
     imgs = [p.relative_to(lib.game_dir(rec.id)).as_posix() for p in list_game_images(lib.game_dir(rec.id))]
     assert imgs[0] == "Title/TitleScr.png" and "CharSet/Own.png" in imgs
@@ -187,7 +187,7 @@ def test_remove_and_move(lib, game_dir, tmp_path):
     new = lib.move_to(tmp_path / "moved")
     assert new.get(b.id).title == "Tiny Quest" and new.game_dir(b.id).is_dir()
     assert not lib.root.exists()
-    with pytest.raises(RPGPocketError):
+    with pytest.raises(PSPURPError):
         new.move_to(new.root / "inside")
 
 
@@ -195,5 +195,5 @@ def test_move_to_nonempty_refused(lib, tmp_path):
     d = tmp_path / "full"
     d.mkdir()
     (d / "x").write_text("x")
-    with pytest.raises(RPGPocketError):
+    with pytest.raises(PSPURPError):
         lib.move_to(d)

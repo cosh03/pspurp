@@ -1,4 +1,4 @@
-"""Download the helper programs bundled with RPG Pocket into rpg_pocket/bin/ (pinned versions, sha256-checked).
+"""Download the helper programs bundled with PSPURP into pspurp/bin/ (pinned versions, sha256-checked).
 
     python packaging/fetch-tools.py            # for the current OS
     python packaging/fetch-tools.py --os windows
@@ -23,8 +23,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "rpg_pocket" / "bin"
-CACHE = Path(os.environ.get("RPGP_TOOLS_CACHE", Path.home() / ".cache" / "rpg-pocket-tools"))
+BIN = ROOT / "pspurp" / "bin"
+CACHE = Path(os.environ.get("PSPURP_TOOLS_CACHE", Path.home() / ".cache" / "pspurp-tools"))
 
 SEVENZIP = "https://github.com/ip7z/7zip/releases/download/26.06/"
 DOWNLOADS = {
@@ -52,7 +52,7 @@ def fetch(key: str) -> Path:
     for url in urls:
         try:
             print("downloading", url, flush=True)
-            req = urllib.request.Request(url, headers={"User-Agent": "rpg-pocket-build"})
+            req = urllib.request.Request(url, headers={"User-Agent": "pspurp-build"})
             with urllib.request.urlopen(req, timeout=60) as r, open(dest.with_suffix(".part"), "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
             got = hashlib.sha256(dest.with_suffix(".part").read_bytes()).hexdigest()

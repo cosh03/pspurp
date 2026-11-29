@@ -1,12 +1,12 @@
-"""TIC-80 carts: detection (bare .tic, HTML5 export), language check, cover, TUPRP launch entry, itch picks."""
+"""TIC-80 carts: detection (bare .tic, HTML5 export), language check, cover, PSPURP launch entry, itch picks."""
 import struct
 
 import pytest
 
-from rpg_pocket.core import import_game, itch, tuprp
-from rpg_pocket.core.errors import UnsupportedGameError
-from rpg_pocket.core.systems import tic80
-from rpg_pocket.core.systems.base import read_launch_file
+from pspurp.core import import_game, itch, pspurp
+from pspurp.core.errors import UnsupportedGameError
+from pspurp.core.systems import tic80
+from pspurp.core.systems.base import read_launch_file
 
 LUA = b"-- title:  Star Hop\n-- author: me\n-- script: lua\nfunction TIC() cls(0) end\n"
 
@@ -71,12 +71,12 @@ def test_other_languages_are_refused(tmp_path):
         tic80.Tic80System().detect(tmp_path)
 
 
-def test_tuprp_entry_and_saves(tmp_path):
-    e = tuprp.launch_entry("tic80", "abc", "Star_Hop.tic")
+def test_pspurp_entry_and_saves(tmp_path):
+    e = pspurp.launch_entry("tic80", "abc", "Star_Hop.tic")
     assert e["eboot"].endswith("/players/tic80/EBOOT.PBP")
-    assert e["args"] == ["ms0:/PSP/GAME/TUPRP/games/abc/Star_Hop.tic"]
-    assert tuprp.saves_hint("tic80", "abc", "Star_Hop.tic").endswith("/games/abc/Star_Hop.pmem")
-    assert tuprp.player_sources("tic80", tmp_path)["EBOOT.PBP"].is_file()
+    assert e["args"] == ["ms0:/PSP/GAME/PSPURP/games/abc/Star_Hop.tic"]
+    assert pspurp.saves_hint("tic80", "abc", "Star_Hop.tic").endswith("/games/abc/Star_Hop.pmem")
+    assert pspurp.player_sources("tic80", tmp_path)["EBOOT.PBP"].is_file()
     (tmp_path / "Star_Hop.pmem").write_bytes(b"\0" * 1024)
     s = tic80.Tic80System()
     assert [f.label for f in s.save_files(tmp_path, None)] == ["Star_Hop.pmem"]

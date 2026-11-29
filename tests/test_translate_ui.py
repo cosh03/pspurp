@@ -9,16 +9,16 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("RPG_POCKET_THEME", "light")
+os.environ.setdefault("PSPURP_THEME", "light")
 
-from rpg_pocket.core import Library, Settings, import_game, translate  # noqa: E402
-from rpg_pocket.core.translate.providers import ProviderConfig  # noqa: E402
-from rpg_pocket.ui import theme  # noqa: E402
-from rpg_pocket.ui.context import AppContext  # noqa: E402
-from rpg_pocket.ui.game_detail import GameDetailDialog  # noqa: E402
-from rpg_pocket.ui.library_page import LibraryModel  # noqa: E402
-from rpg_pocket.ui.settings_page import TranslationSettings  # noqa: E402
-from rpg_pocket.ui.translate_dialog import TranslateDialog, language_choices  # noqa: E402
+from pspurp.core import Library, Settings, import_game, translate  # noqa: E402
+from pspurp.core.translate.providers import ProviderConfig  # noqa: E402
+from pspurp.ui import theme  # noqa: E402
+from pspurp.ui.context import AppContext  # noqa: E402
+from pspurp.ui.game_detail import GameDetailDialog  # noqa: E402
+from pspurp.ui.library_page import LibraryModel  # noqa: E402
+from pspurp.ui.settings_page import TranslationSettings  # noqa: E402
+from pspurp.ui.translate_dialog import TranslateDialog, language_choices  # noqa: E402
 
 from test_translate import FakeProvider, make_text_game  # noqa: E402
 
@@ -107,7 +107,7 @@ def test_translate_dialog_stop_resume_done_and_remove(ctx, qtbot, tmp_path, monk
     qtbot.addWidget(d)
     d.show()
     assert d.translations and d.lang_card.body.itemAt(0).widget().text() == "Original · Español"
-    monkeypatch.setattr("rpg_pocket.ui.game_detail.confirm", lambda *a, **k: True)
+    monkeypatch.setattr("pspurp.ui.game_detail.confirm", lambda *a, **k: True)
     d._remove_translation(d.translations[0])
     assert translate.list_translations(rec, lib=ctx.library) == []
     assert d.lang_card.body.itemAt(0).widget().text() == "Original"

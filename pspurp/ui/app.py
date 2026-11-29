@@ -1,0 +1,84 @@
+"""Application entry: theme, context, first-run guide, main window, update check."""
+from __future__ import annotations
+
+import sys
+
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QFont, QIcon
+from PySide6.QtWidgets import QApplication
+
+from pspurp.core import APP_NAME, PSPURPError
+from pspurp.core import paths
+
+from . import theme
+from .context import AppContext
+from .main_window import MainWindow
+from .onboarding import OnboardingDialog, onboarding_needed
+from .widgets import show_error
+
+
+def app_icon() -> QIcon:
+    icon = QIcon()
+    for n in (256, 512):
+        p = paths.package_dir() / "assets" / f"icon-{n}.png"
+        if p.is_file():
+            icon.addFile(str(p))
+    return icon
+
+
+def create_app(argv: list[str] | None = None) -> QApplication:
+    app = QApplication.instance() or QApplication(argv or sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("PSPURP")
+    app.setApplicationDisplayName(APP_NAME)
+    app.setDesktopFileName("pspurp")
+    app.setWindowIcon(app_icon())
+    f = QFont(app.font())
+    if f.pointSizeF() < 10:
+        f.setPointSizeF(10)
+    app.setFont(f)
+    theme.apply(app)
+    theme.watch_system(app)
+    return app
+
+
+def _enable_crash_log() -> None:
+    """A hard crash (segfault) skips Python's error handling; faulthandler still writes every thread's
+    stack to crash.log in the app data folder, so a crash report can say where it happened."""
+    import faulthandler
+    from pspurp.core.paths import app_data_dir
+    try:
+        d = app_data_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        f = open(d / "crash.log", "a", encoding="utf-8")
+        f.write(f"--- PSPURP started {__import__('datetime').datetime.now():%Y-%m-%d %H:%M:%S}\n")
+        f.flush()
+        faulthandler.enable(file=f, all_threads=True)
+        _enable_crash_log.file = f   # keep the file open for the whole run
+    except OSError:
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    from pspurp.core.paths import migrate_app_data
+    migrated = migrate_app_data()       # first start after the RPG Pocket → PSPURP rename (before anything writes)
+    _enable_crash_log()
+    f = getattr(_enable_crash_log, "file", None)
+    if migrated and f is not None:
+        f.write("".join(f"data folder: {m}\n" for m in migrated))
+        f.flush()
+    app = create_app(argv)
+    try:
+        ctx = AppContext()
+    except PSPURPError as e:
+        show_error(None, str(e), title="PSPURP can't start")
+        return 1
+    win = MainWindow(ctx)
+    win.show()
+    if onboarding_needed(ctx.settings):
+        dlg = OnboardingDialog(ctx, win)
+        dlg.exec()
+        win.after_onboarding(dlg.action)
+    if ctx.settings.check_updates:
+        QTimer.singleShot(1500, win.check_updates)
+    return app.exec()

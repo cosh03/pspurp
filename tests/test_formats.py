@@ -5,8 +5,8 @@ import pytest
 from PIL import Image
 
 from conftest import make_game, make_ldb, make_fake_engine, PSP_EASYRPG
-from rpg_pocket.core import detect, images, lcf, pbp, report
-from rpg_pocket.core.errors import NoGameFoundError, UnsupportedGameError
+from pspurp.core import detect, images, lcf, pbp, report
+from pspurp.core.errors import NoGameFoundError, UnsupportedGameError
 
 
 def test_ber_roundtrip():

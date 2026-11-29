@@ -5,17 +5,17 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import make_game
-from rpg_pocket.core import runlog, sync
-from rpg_pocket.core.importer import import_game
-from rpg_pocket.core.settings import Layout
+from pspurp.core import runlog, sync
+from pspurp.core.importer import import_game
+from pspurp.core.settings import Layout
 
 EXAMPLE = """lastrun=1
 player=love
 version=506e126
 build=Nov 29 2026 14:02:11
 game=NEON PHASE
-game_dir=ms0:/PSP/GAME/TUPRP/games/67ff4d683323
-return=ms0:/PSP/GAME/TUPRP/EBOOT.PBP
+game_dir=ms0:/PSP/GAME/PSPURP/games/67ff4d683323
+return=ms0:/PSP/GAME/PSPURP/EBOOT.PBP
 start=2026-11-29 12:01:44
 mem=free_kb=764 max_kb=512 total_kb=23300 heap_kb=22540
 milestone=booted t=0.3
@@ -23,7 +23,7 @@ error=game/main.lua:63: attempt to call field 'isFile' (a nil value)
   stack traceback:
   \tgame/main.lua:63: in function 'load'
 exit=error t=12.4
-leave=launcher ms0:/PSP/GAME/TUPRP/EBOOT.PBP
+leave=launcher ms0:/PSP/GAME/PSPURP/EBOOT.PBP
 """
 
 HEAD = "lastrun=1\nplayer=pico8\nversion=1\nbuild=x\ngame=Cart\nstart=2026-11-29 10:00:00\nmem=free_kb=900 max_kb=800\n"
@@ -43,7 +43,7 @@ def test_parse_example():
     assert lg.errors == ["game/main.lua:63: attempt to call field 'isFile' (a nil value)\nstack traceback:\n"
                          "\tgame/main.lua:63: in function 'load'"]
     assert lg.has_exit and lg.exit_reason == "error" and lg.exit_t == 12.4
-    assert lg.leave == "launcher ms0:/PSP/GAME/TUPRP/EBOOT.PBP"
+    assert lg.leave == "launcher ms0:/PSP/GAME/PSPURP/EBOOT.PBP"
 
 
 def test_parse_stats_unknown_keys_and_notes():
@@ -190,8 +190,8 @@ def test_collect_from_card_read_never_touches_card(lib, card, tmp_path):
 def test_collect_shared_player_log_goes_to_the_last_game(lib, card, tmp_path):
     a = import_game(make_game(tmp_path / "s1" / "Alpha", title="Alpha"), lib).id
     b = import_game(make_game(tmp_path / "s2" / "Beta", title="Beta"), lib).id
-    games = card / "PSP" / "GAME" / "TUPRP" / "games"
-    players = card / "PSP" / "GAME" / "TUPRP" / "players" / "pico8"
+    games = card / "PSP" / "GAME" / "PSPURP" / "games"
+    players = card / "PSP" / "GAME" / "PSPURP" / "players" / "pico8"
     for g in (a, b):
         (games / g).mkdir(parents=True)
     players.mkdir(parents=True)
