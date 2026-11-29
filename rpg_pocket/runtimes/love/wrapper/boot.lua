@@ -8,12 +8,17 @@ local P = PSP_PLAYER_DIR or ""
 local band = bit.band   -- kept before the game can touch the global
 PSP_PLAYER_DIR = P
 -- engine_flags.txt (player folder, then the game folder, which wins): "name=1" lines switch on engine features that
--- are new and not yet proven on hardware ("name=0" switches one off). Defaults: push_all on, the others off:
+-- are new and not yet proven on hardware ("name=0" switches one off). Defaults: push_all and image_cache on
+-- (image_cache ran Disposable 100 s on a PSP Street without trouble), the others off:
 --   image_cache  a path loaded again shares the texture of an earlier Image
 --   gc_texture   texture memory drives Lua's garbage collector (a GC step per texture)
 --   push_all     love.graphics.push("all") saves / pop restores colour, font, canvas, ... (not only the transform)
---   files_count  the open-file count (files=) in the frame log and lastrun stats
-PSP_FLAGS = { push_all = true }
+--   files_count  the open-file count (files=) in the frame log and lastrun stats (reads libc's file table: the prime
+--                suspect for the frame-1 crash on hardware, keep it off)
+--   sound_cache  a static Source loaded again from the same path shares the decoded sound of an earlier one
+--   profile      frame split and the cause of every frame over 50 ms in native_log.txt (default off)
+PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true }
+local FLAG_NAMES = { "image_cache", "sound_cache", "push_all", "gc_texture", "files_count", "profile" }
 for _, dir in ipairs({ P, "" }) do
     local f = io.open(dir .. "engine_flags.txt", "r")
     if f then
@@ -34,9 +39,12 @@ arg = arg or { [0] = "game" }
 -- crash happened in, since psp_log.txt only starts once love_psp.lua has run.
 local function STEP(m) if native.step then native.step(string.format("%s [lua %dKB]", m, collectgarbage("count"))) end end
 PSP_STEP = STEP
-do local on = {}; for k, v in pairs(PSP_FLAGS) do if v then on[#on + 1] = k end end
-   if native.lastrun then native.lastrun("flags", #on > 0 and table.concat(on, ",") or "none") end
-   if native.gc_texture then native.gc_texture(PSP_FLAGS.gc_texture and true or false) end end
+do local all, seen = {}, {}   -- every flag with its state, e.g. "image_cache=1 ... files_count=0"
+   for _, k in ipairs(FLAG_NAMES) do seen[k] = true; all[#all + 1] = k .. "=" .. (PSP_FLAGS[k] and "1" or "0") end
+   for k, v in pairs(PSP_FLAGS) do if not seen[k] then all[#all + 1] = k .. "=" .. (v and "1" or "0") end end
+   if native.lastrun then native.lastrun("flags", table.concat(all, " ")) end
+   if native.gc_texture then native.gc_texture(PSP_FLAGS.gc_texture and true or false) end
+   if native.audio_cache then native.audio_cache(PSP_FLAGS.sound_cache and true or false) end end
 local function run_file(name)
     name = P .. name
     STEP("open " .. name)
@@ -208,6 +216,40 @@ local function default_run()
     if native.milestone then native.milestone("game_loaded") end
     if love.timer then love.timer.step() end
     local dt = 0
+    -- engine flag "profile": the frame split (events / update / draw / present / sleep) and every frame over 50 ms
+    -- with its cause go to native_log.txt (native.prof_frame)
+    if PSP_FLAGS.profile and native.prof_mark then
+        local M, gcc = native.prof_mark, collectgarbage
+        local kb_last = gcc("count")
+        return function()
+            M(0)
+            local kb0 = gcc("count")
+            if love.event then
+                love.event.pump()
+                for name, a, b, c, d, e, f in love.event.poll() do
+                    if name == "quit" then if not love.quit or not love.quit() then return a or 0 end end
+                    love.handlers[name](a, b, c, d, e, f)
+                end
+            end
+            M(1)
+            if love.timer then dt = love.timer.step() end
+            if love.update then love.update(dt) end
+            M(2)
+            love.graphics.origin()
+            love.graphics.clear(love.graphics.getBackgroundColor())
+            if love.draw then love.draw() end
+            M(3)
+            love.graphics.present()
+            M(4)
+            if love.timer then love.timer.sleep(0.001) end
+            M(5)
+            local kb = gcc("count")
+            -- a drop of the Lua heap within or since the last frame = a GC cycle ended (its atomic phase ran here)
+            local drop = math.max(kb_last - kb0, 0) + math.max(kb0 - kb, 0)
+            kb_last = kb
+            native.prof_frame(drop, kb)
+        end
+    end
     return function()
         if love.event then
             love.event.pump()

@@ -5,19 +5,19 @@
   "official_url": "https://buildbot.libretro.com/stable/1.21.0/playstation/psp/RetroArch.7z",
   "official_sha256": "995116d70a331cd75fd9360e497720fddf96d5ef2fd510e9d06cf5d9183e1a9b",
   "official_archive_dir": "retroarch",
-  "cores_build": "rpgp1-gcc11.2",
+  "cores_build": "rpgp2-gcc11.2",
   "files": {
    "cores/gambatte_libretro.PBP": [
-    3924824,
-    "e75b58d7afec5a175441bc85aa7f0b234b4a07a1a1c22165f12623f734c58135"
+    3924808,
+    "d922784d564ffe0046254b997596a7f073c158db3c0895ffbb63919347b16bb4"
    ],
    "cores/gpsp_libretro.PBP": [
     3454764,
-    "f0253464af3ad49cb81f0a4f732a8d635fec4a8029cff0a9fb67ad27b1da17a0"
+    "d599e3eae3b93723fbbfec9f23c406e5b06b190a5dbe7b266834e42139f8b1b3"
    ],
    "cores/quicknes_libretro.PBP": [
-    3255016,
-    "ada21341cbc571e0cc196aaa8151d12fa33ae4a5287e5c1100ac7c0f558818c6"
+    3254984,
+    "6e987fa093f66424e95d878a76e6057a4f1fb83f1bc1785ddc77d40d3e13d770"
    ],
    "official/EBOOT.PBP": [
     354031,
@@ -59,20 +59,20 @@
   }
  },
  "pico8": {
-  "version": "9bb5fd30c84f",
+  "version": "0c1185297f7e",
   "files": {
    "EBOOT.PBP": [
-    2055280,
-    "5eb6cc7a0667a8b50496d2f0591c1d07e8ace3170c6c15a8fa82027d5682b207"
+    2055952,
+    "cea9f22ef8a0286f1bac3467652e4404325e633c647560dc663f0b6e9e85b913"
    ]
   }
  },
  "bitsy": {
-  "version": "8a8f6b845348",
+  "version": "f82327fae73b",
   "files": {
    "EBOOT.PBP": [
-    265652,
-    "44ce3340eef6a0be8b4adea16ccc7a4e90a4f3d18064749f7baf478aa50e11db"
+    265604,
+    "36a47a4a91e64e620c00cd7c95ebbabbfcb6916c7c1ecb43062b1ba9cf74f0f8"
    ],
    "fonts/ascii_small.txt": [
     16556,
@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "cae21181dec6",
+  "version": "29d19f72e953",
   "files": {
    "EBOOT.PBP": [
-    748690,
-    "0f615ff8fc0d67d1b185215c9ce0312c65e857f193c7b2903f73b35e2128c85a"
+    756178,
+    "8899f8945a334f8cf5b123840fbf7b6db2335a314c26ef01433beb6c4182723f"
    ],
    "default.ttf": [
     65932,
@@ -168,8 +168,8 @@
     "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
    ],
    "wrapper/boot.lua": [
-    16284,
-    "885543521f1155d5da3746859eaacec70df93e9e706a3901429a3a07f931dbd8"
+    18635,
+    "6a97ae57264db683a78f9e1bd5ba9c1d83371e011602523b656b6b783d216eff"
    ],
    "wrapper/extras.lua": [
     42771,
@@ -192,19 +192,19 @@
  "tuprp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    413588,
-    "f6173850c49f5ecce259b637670a81e69c0b13e8d6dd6d0ab457719c28d332d4"
+    412964,
+    "aa21a1a9674b460fcb302fa88430bf7bf77b7db0a8effc579482c7ffc3184a7d"
    ]
   },
-  "version": "33ab03999c9e"
+  "version": "fb0c4c79c7ac"
  },
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    956724,
-    "fa95a8ad587d2b918a9d6f74a87e4b6007872fdb9fcf22790b6a0c8e659a535f"
+    957284,
+    "e2f0849136d13c48f6eb8173c7278fa963c54b0cfb3d999ad50ceb916d36f8c4"
    ]
   },
-  "version": "1d2ac0884184"
+  "version": "4420d1296b3c"
  }
 }
