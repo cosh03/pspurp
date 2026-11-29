@@ -19,6 +19,10 @@ def main(args: list[str]) -> int:
         print("7z:", sz)
         print("engine:", paths.engine_eboot(), paths.engine_eboot().is_file())
         ok = bool(ff and sz and paths.engine_eboot().is_file())
+        from rpg_pocket.core import systems
+        players = {sid: systems.get(sid).engine_eboot().is_file() for sid in ("gba", "pico8", "bitsy", "love")}
+        print("players:", players)
+        ok = ok and all(players.values())
         if getattr(sys, "frozen", False):
             ok = ok and paths.bundled_tool("ffmpeg") == ff and sz.startswith(str(paths.package_dir() / "bin"))
         if sz:

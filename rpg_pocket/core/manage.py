@@ -108,8 +108,9 @@ def _check_deletable(cg: CardGame, card_root: Path) -> Path:
         inside = False
     if not inside or folder.resolve() == groot.resolve():
         raise RPGPocketError(f"“{folder.name}” isn't inside the PSP/GAME folder of this memory stick.")
-    if not (sync.read_manifest(folder) or detect.is_2k_game_dir(folder)):
-        raise RPGPocketError(f"“{folder.name}” doesn't look like an RPG Maker game, so RPG Pocket leaves it alone.")
+    from . import systems
+    if not (sync.read_manifest(folder) or detect.is_2k_game_dir(folder) or systems.detect_card_folder(folder, card_root)):
+        raise RPGPocketError(f"“{folder.name}” doesn't look like a game RPG Pocket knows, so it leaves it alone.")
     return folder
 
 
@@ -138,7 +139,7 @@ def delete_card_game(cg: CardGame, card_root: Path, lib: Optional[Library] = Non
             res.notes.append(f"{res.saves_backed_up} save file(s) backed up to this PC")
     before = folder_size(folder)
     if keep_saves and save_files:
-        kept = {p.name for p in save_files}
+        kept = {p.name for p in save_files} | {sf.label.split("/", 1)[0] for sf in cg.save_files()}
         for p in list(folder.iterdir()):
             if p.name in kept:
                 continue
@@ -174,10 +175,15 @@ def move_to_pc(cg: CardGame, card_root: Path, lib: Library, progress: Optional[P
     rec = importer.import_from_card(cg, lib, rep.sub(0.0, 0.9), cancel)
     check(cancel)
     rep(0.9, f"Checking the copy of “{cg.title}”…")
-    ldb = detect._ci_child(folder, "RPG_RT.ldb")
-    want = sync._cached_sha(ldb) if ldb is not None else ""
+    if cg.system == "rpgmaker":
+        ldb = detect._ci_child(folder, "RPG_RT.ldb")
+        want = sync._cached_sha(ldb) if ldb is not None else ""
+        main = "rpg_rt.ldb"
+    else:
+        want = cg.ldb_sha or (sync._cached_sha(cg.rom_path) if cg.rom_path is not None and cg.rom_path.is_file() else "")
+        main = rec.rom.lower()
     idx = lib.file_index(rec.id)
-    have = next((v[1] for rel, v in idx.items() if rel.lower() == "rpg_rt.ldb"), "")
+    have = next((v[1] for rel, v in idx.items() if rel.lower() == main), "")
     if not idx or not want or have != want:
         raise RPGPocketError(f"The copy of “{cg.title}” on this PC doesn't match the one on the memory stick, "
                              "so nothing was deleted. The game stays in the library; check it and try again.")

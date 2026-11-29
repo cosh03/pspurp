@@ -169,6 +169,8 @@ class TwoWayPlan:
     free_bytes: int = 0
     total_bytes: int = 0
     launcher_bytes: int = 0        # game picker install, when the launcher layout needs it
+    runtime_bytes: int = 0         # RetroArch install / update, when a Game Boy / GBA / NES game needs it
+    runtime_label: str = ""        # "" = nothing to do for RetroArch
     engine: Optional[Path] = None
 
     def get(self, key: str) -> SyncItem:
@@ -185,7 +187,8 @@ class TwoWayPlan:
 
     @property
     def is_empty(self) -> bool:
-        return not self.remove and not any(it.game_action or it.save_action for it in self.items)
+        return (not self.remove and not self.runtime_label
+                and not any(it.game_action or it.save_action for it in self.items))
 
 
 @dataclass
@@ -214,9 +217,10 @@ def selected_bytes(plan: TwoWayPlan, sel: Selection) -> int:
     head = max((it.game_headroom for it in to_psp), default=0)
     if to_psp:
         net += plan.launcher_bytes
+    net += plan.runtime_bytes
     net += sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
                if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
-    return max(0, net) + head if (to_psp or net) else 0
+    return max(0, net) + head if (to_psp or net or plan.runtime_bytes) else 0
 
 
 def suggest_unticks(plan: TwoWayPlan, sel: Selection) -> list[SyncItem]:
@@ -260,6 +264,13 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     per_game = {a.game_id: a for a in byte_plan.actions} if byte_plan else {}
     plan.launcher_bytes = sum(a.bytes_to_write for a in (byte_plan.actions if byte_plan else [])
                               if a.kind == ActionKind.LAUNCHER)
+    if status.runtime_needed or any(a.kind == ActionKind.RUNTIME for a in (byte_plan.actions if byte_plan else [])):
+        ra = next((a for a in (byte_plan.actions if byte_plan else []) if a.kind == ActionKind.RUNTIME), None)
+        if ra is None:
+            ra = sync._runtime_action(card_root)
+        if ra is not None:
+            plan.runtime_bytes = max(0, ra.net_bytes) + ra.headroom_bytes
+            plan.runtime_label = ra.title
     for rec in lib.games():
         gs = status.games.get(rec.id)
         if gs is None:
@@ -309,7 +320,8 @@ def _psp_only_item(cg: CardGame) -> SyncItem:
     if not cg.size_bytes:
         try:
             cg.size_bytes = sum(p.stat().st_size for p in cg.path.rglob("*")
-                                if p.is_file() and p.name.lower() != "eboot.pbp" and not sync.SAVE_RE.match(p.name))
+                                if p.is_file() and not cg.sys.is_card_extra(p.relative_to(cg.path).as_posix())
+                                and not sync.SAVE_RE.match(p.name))
         except OSError:
             pass
     it.game_bytes = cg.size_bytes
@@ -391,9 +403,9 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
             except (OSError, RPGPocketError) as e:
                 res.failed[it.title] = _msg(e)
         # 3. games PC -> PSP (+ removals the user asked for)
-        if to_psp or plan.remove:
+        if to_psp or plan.remove or plan.runtime_label:
             check(cancel)
-            r = phase(w_psp + len(plan.remove) * 65536)
+            r = phase(w_psp + len(plan.remove) * 65536 + (65536 if plan.runtime_label else 0))
             sp = sync.plan_sync(lib, plan.card_root, plan.layout, [it.game_id for it in to_psp],
                                 [cg.game_id for cg in plan.remove], plan.engine)
             if not sp.is_empty:
@@ -403,7 +415,8 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                     res.done.append({ActionKind.COPY: f"“{a.title}” copied to the PSP",
                                      ActionKind.UPDATE: f"“{a.title}” updated on the PSP",
                                      ActionKind.REMOVE: f"“{a.title}” removed from the PSP (saves kept)",
-                                     ActionKind.LAUNCHER: "Game picker installed"}[a.kind])
+                                     ActionKind.LAUNCHER: "Game picker installed",
+                                     ActionKind.RUNTIME: "RetroArch installed for Game Boy / GBA / NES games"}[a.kind])
                 if sr.cancelled:
                     raise Cancelled()
         # 4. saves PC -> PSP: back up whatever is on the PSP first, then put the PC backup there

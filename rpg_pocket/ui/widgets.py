@@ -317,7 +317,7 @@ class DropZone(QFrame):
 
     dropped = Signal(list)   # list[Path]
 
-    def __init__(self, text: str = "Drop a game here", hint: str = "A game folder, or a .zip / .7z / .rar / .lzh / installer .exe",
+    def __init__(self, text: str = "Drop a game here", hint: str = "A game folder or file (ROM, cart, Bitsy page, .love), or a .zip / .7z / .rar / .lzh / installer .exe",
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("DropZone")

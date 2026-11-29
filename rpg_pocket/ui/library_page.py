@@ -5,10 +5,10 @@ from typing import Optional
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, QSortFilterProxyModel, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListView, QStackedWidget, QStyle, QStyledItemDelegate,
-                               QStyleOptionViewItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QStackedWidget, QStyle,
+                               QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
-from rpg_pocket.core import GameRecord, GameStatus, RPGPocketError, SyncState, human_size, translate
+from rpg_pocket.core import GameRecord, GameStatus, RPGPocketError, SyncState, human_size, systems, translate
 
 from . import icons, theme
 from .context import AppContext
@@ -85,6 +85,36 @@ class LibraryModel(QAbstractListModel):
         return None
 
 
+class LibraryFilter(QSortFilterProxyModel):
+    """Search text (title) and the chosen system ("" = all systems) together."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.text = ""
+        self.system = ""
+
+    def set_text(self, text: str) -> None:
+        self.text = (text or "").strip().lower()
+        self.invalidate()
+
+    def set_system(self, system_id: str) -> None:
+        self.system = system_id or ""
+        self.invalidate()
+
+    def filterAcceptsRow(self, row: int, parent: QModelIndex) -> bool:  # noqa: N802
+        rec = self.sourceModel().index(row, 0, parent).data(ROLE_RECORD)
+        if rec is None:
+            return False
+        if self.system and rec.system != self.system:
+            return False
+        return not self.text or self.text in rec.title.lower()
+
+
+def system_chip(rec: GameRecord) -> tuple[str, str]:
+    """Chip text + kind for the system a game runs on."""
+    return rec.sys.label, ("warn" if rec.experimental else "neutral")
+
+
 def status_text(rec: GameRecord, busy: bool) -> tuple[str, str]:
     if busy:
         return "Working…", "info"
@@ -142,10 +172,23 @@ class GameDelegate(QStyledItemDelegate):
             p.drawText(QRect(r.x() + 14, ir.bottom() + 8 + fm.height() + 2, r.width() - 28, 16),
                        Qt.AlignmentFlag.AlignLeft, human_size(rec.size_bytes))
             cy = r.bottom() - 28
+            stext_sys, skind_sys = system_chip(rec)
+            fchip = QFont(option.font)
+            fchip.setPointSizeF(max(7.5, option.font.pointSizeF() - 1.5))
+            fchip.setBold(True)
+            cfm = QFontMetrics(fchip)
+            room = r.right() - 8 - (r.x() + 14)
+            # status + system must share the card's width: shorten one, then the other, before giving up
+            if cfm.horizontalAdvance(label) + cfm.horizontalAdvance(stext_sys) + 38 > room:
+                stext_sys = stext_sys.split(" (")[0]   # "LÖVE (experimental)" → "LÖVE" (the warn colour says the rest)
+            if cfm.horizontalAdvance(label) + cfm.horizontalAdvance(stext_sys) + 38 > room:
+                label = {"Needs RTP files": "Needs RTP", "Ready, with notes": "With notes"}.get(label, label)
             x = r.x() + 14 + paint_chip(p, r.x() + 14, cy, label, kind, option.font) + 6
+            if x + cfm.horizontalAdvance(stext_sys) + 16 <= r.right() - 8:
+                x += paint_chip(p, x, cy, stext_sys, skind_sys, option.font) + 6
             if sync is not None:
                 stext, skind = sync_chip(sync)
-                if x + 90 < r.right():
+                if x + 70 < r.right():
                     x += paint_chip(p, x, cy, {"ok": "On PSP", "warn": "Update", "neutral": "Not on PSP"}.get(skind, stext), skind, option.font) + 6
             if langs and x + 40 < r.right():
                 paint_chip(p, x, cy, langs, "accent", option.font)
@@ -157,7 +200,7 @@ class GameDelegate(QStyledItemDelegate):
             p.setPen(QColor(t.text))
             fm = QFontMetrics(font)
             tx = ir.right() + 14
-            tw = r.width() - (tx - r.x()) - 300
+            tw = r.width() - (tx - r.x()) - 380
             p.drawText(QRect(tx, r.y() + 10, max(tw, 80), fm.height()), Qt.AlignmentFlag.AlignLeft,
                        fm.elidedText(rec.title, Qt.TextElideMode.ElideRight, max(tw, 80)))
             sub = QFont(option.font)
@@ -174,6 +217,10 @@ class GameDelegate(QStyledItemDelegate):
             cy = r.y() + (r.height() - (QFontMetrics(fchip).height() + 4)) // 2
             paint_chip(p, cx - cw, cy, label, kind, option.font)
             cx -= cw + 8
+            stext_sys, skind_sys = system_chip(rec)
+            sysw = QFontMetrics(fchip).horizontalAdvance(stext_sys) + 16
+            paint_chip(p, cx - sysw, cy, stext_sys, skind_sys, option.font)
+            cx -= sysw + 8
             if sync is not None:
                 stext, skind = sync_chip(sync)
                 sw = QFontMetrics(fchip).horizontalAdvance(stext) + 16
@@ -206,10 +253,8 @@ class LibraryPage(QWidget):
         super().__init__(parent)
         self.ctx = ctx
         self.model = LibraryModel(ctx)
-        self.proxy = QSortFilterProxyModel()
+        self.proxy = LibraryFilter()
         self.proxy.setSourceModel(self.model)
-        self.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.proxy.setFilterRole(Qt.ItemDataRole.DisplayRole)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 20)
@@ -229,8 +274,13 @@ class LibraryPage(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.addAction(icons.icon("search", 16, theme.tokens().text_muted), QLineEdit.ActionPosition.LeadingPosition)
         self.search.setFixedWidth(240)
-        self.search.textChanged.connect(self.proxy.setFilterFixedString)
+        self.search.textChanged.connect(self.proxy.set_text)
         head.addWidget(self.search)
+        self.system_combo = QComboBox()
+        self.system_combo.setToolTip("Show only games for one system")
+        self.system_combo.currentIndexChanged.connect(
+            lambda i: self.proxy.set_system(self.system_combo.itemData(i) or ""))
+        head.addWidget(self.system_combo)
         self.grid_btn = ToolIconButton("grid", "Show as grid", checkable=True)
         self.list_btn = ToolIconButton("list", "Show as list", checkable=True)
         self.grid_btn.setChecked(True)
@@ -253,7 +303,7 @@ class LibraryPage(QWidget):
         self.search_status_label = subtitle_label("")
         sl.addWidget(self.search_status_label, 1)
         self.clear_search_btn = button("Clear search", "cross", kind="Flat")
-        self.clear_search_btn.clicked.connect(self.search.clear)
+        self.clear_search_btn.clicked.connect(self._clear_filters)
         sl.addWidget(self.clear_search_btn, 0, Qt.AlignmentFlag.AlignTop)
         self.search_status.setVisible(False)
         lay.addWidget(self.search_status)
@@ -271,8 +321,10 @@ class LibraryPage(QWidget):
         self.view.activated.connect(self._open)
         self.view.clicked.connect(self._open)
         self.empty = EmptyState("library", "No games yet",
-                                "Add an RPG Maker 2000 or 2003 game and RPG Pocket will prepare it for your PSP. "
-                                "You can also drop a game folder or archive anywhere in this window.", "Add game")
+                                "Add a game and RPG Pocket will prepare it for your PSP: RPG Maker 2000/2003, "
+                                "Game Boy / GBC / GBA and NES ROMs, PICO-8 carts, Bitsy games, and (experimentally) "
+                                "LÖVE games. You can also drop a game file, folder or archive anywhere in this window.",
+                                "Add game")
         self.empty.button.clicked.connect(self.add_requested)
         self.no_match = EmptyState("search", "Nothing matches", "Try another word, or clear the search. "
                                    "The game may be on itch.io: the Discover page can look for it there.",
@@ -284,10 +336,13 @@ class LibraryPage(QWidget):
         self.stack.addWidget(self.no_match)
         lay.addWidget(self.stack, 1)
         self.set_grid(True)
+        self.model.modelReset.connect(self._fill_systems)
+        self._fill_systems()
         self.model.modelReset.connect(self._update_state)
         self.proxy.rowsInserted.connect(self._update_state)
         self.proxy.rowsRemoved.connect(self._update_state)
         self.proxy.modelReset.connect(self._update_state)
+        self.proxy.layoutChanged.connect(self._update_state)
         self._update_state()
 
     def set_grid(self, grid: bool) -> None:
@@ -310,17 +365,46 @@ class LibraryPage(QWidget):
         self.view.setMovement(QListView.Movement.Static)
         self.view.reset()
 
+    def _fill_systems(self, *_: object) -> None:
+        """“All systems” + one entry per system present, in the order systems are listed."""
+        present = {rec.system for rec in self.model.records}
+        keep = self.system_combo.currentData() or ""
+        self.system_combo.blockSignals(True)
+        self.system_combo.clear()
+        self.system_combo.addItem("All systems", "")
+        for sid, label in systems.labels():
+            if sid in present:
+                self.system_combo.addItem(label, sid)
+        idx = self.system_combo.findData(keep) if keep else 0
+        self.system_combo.setCurrentIndex(max(idx, 0))
+        self.system_combo.blockSignals(False)
+        self.proxy.set_system(self.system_combo.currentData() or "")
+        self.system_combo.setVisible(self.system_combo.count() > 2)
+
+    def _clear_filters(self) -> None:
+        self.search.clear()
+        self.system_combo.setCurrentIndex(0)
+
     def _update_state(self, *_: object) -> None:
         total = self.model.rowCount()
         shown = self.proxy.rowCount()
         q = self.search.text().strip()
+        sys_label = self.system_combo.currentText() if self.system_combo.currentData() else ""
         games = f"{total} game" + ("s" if total != 1 else "")
         self.count_label.setText("" if not total else games)
-        self.search_status.setVisible(bool(q) and total > 0)
-        if q and total:
-            self.search_status_label.setText(f"Showing {shown} of {games} for “{q}”" if shown
-                                             else f"No games in your library match “{q}”")
-            self.no_match.button.setText(f"Search “{q}” on itch.io")
+        filtering = bool(q) or bool(sys_label)
+        self.search_status.setVisible(filtering and total > 0)
+        if filtering and total:
+            where = (f" for “{q}”" if q else "") + (f" ({sys_label} only)" if sys_label else "")
+            if shown:
+                self.search_status_label.setText(f"Showing {shown} of {games}{where}")
+            elif q:
+                self.search_status_label.setText(f"No games in your library match “{q}”"
+                                                 + (f" among the {sys_label} games" if sys_label else ""))
+            else:
+                self.search_status_label.setText(f"No {sys_label} games in your library")
+            self.no_match.button.setText(f"Search “{q}” on itch.io" if q else "Search on itch.io")
+            self.clear_search_btn.setText("Clear search" if q else "Show all systems")
         self.search.setVisible(total > 0)
         self.grid_btn.setVisible(total > 0)
         self.list_btn.setVisible(total > 0)

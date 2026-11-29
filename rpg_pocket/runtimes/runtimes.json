@@ -1,0 +1,180 @@
+{
+ "retroarch": {
+  "version": "1.21.0",
+  "label": "RetroArch 1.21.0 (GBA / GB / GBC / NES)",
+  "official_url": "https://buildbot.libretro.com/stable/1.21.0/playstation/psp/RetroArch.7z",
+  "official_sha256": "995116d70a331cd75fd9360e497720fddf96d5ef2fd510e9d06cf5d9183e1a9b",
+  "official_archive_dir": "retroarch",
+  "cores_build": "rpgp1-gcc11.2",
+  "files": {
+   "cores/gambatte_libretro.PBP": [
+    3924824,
+    "e75b58d7afec5a175441bc85aa7f0b234b4a07a1a1c22165f12623f734c58135"
+   ],
+   "cores/gpsp_libretro.PBP": [
+    3454764,
+    "f0253464af3ad49cb81f0a4f732a8d635fec4a8029cff0a9fb67ad27b1da17a0"
+   ],
+   "cores/quicknes_libretro.PBP": [
+    3255016,
+    "ada21341cbc571e0cc196aaa8151d12fa33ae4a5287e5c1100ac7c0f558818c6"
+   ],
+   "official/EBOOT.PBP": [
+    354031,
+    "9381576312f91a7b2d67749961fcae4a8152e86d21fdd52d71303189aa829e02"
+   ],
+   "official/ICON0.PNG": [
+    3369,
+    "270870ad07fc84b95debeb507d4cc33708caced89f6a8419f162309393a3e90d"
+   ],
+   "official/PIC1.PNG": [
+    145470,
+    "93901baf35573a7f3deba54684441979519e50a716c516e2a7475a9db751a8fe"
+   ],
+   "official/info/gambatte_libretro.info": [
+    1322,
+    "084975942c06a658972890c12a8251fe8d0f6c7ffd2b268850458628bbbe68f4"
+   ],
+   "official/info/gpsp_libretro.info": [
+    1288,
+    "ec099aafce4e72b9fb41a92ff2d72c4fac2e107c0dd8521b1541c72e60b36307"
+   ],
+   "official/info/quicknes_libretro.info": [
+    989,
+    "0bfb8cb8ad1eea544fdd1c55c8ef8310eb90e33aaf723ad12524a499288f4484"
+   ],
+   "official/kernel_functions.prx": [
+    2066,
+    "f18e334886d976ee35bdde82645ea8a0c3fa508da7ccc19917ec8aa553b4847b"
+   ]
+  }
+ },
+ "retro-launcher": {
+  "version": "b8c171f09b21",
+  "files": {
+   "EBOOT.PBP": [
+    152284,
+    "3cd89c591a6cd4ddec640081ae6a75f2c45c945fa783952f67e9aae6f4d8cdb3"
+   ]
+  }
+ },
+ "pico8": {
+  "version": "03506c0e2807",
+  "files": {
+   "EBOOT.PBP": [
+    2048380,
+    "27697b491c2abce12582bfe07d99060497e0aa24b948b8686299614b20e53b3b"
+   ]
+  }
+ },
+ "bitsy": {
+  "version": "e159af07b52e",
+  "files": {
+   "EBOOT.PBP": [
+    252632,
+    "3d510e688e2f44cf6748d08e7725bb69e5d109f1723a291e83978d0840a93d03"
+   ]
+  }
+ },
+ "love": {
+  "version": "aaecf882a3d2",
+  "files": {
+   "EBOOT.PBP": [
+    746090,
+    "9e0030973fb00e436439c3f2dbae3d88bb7cefbae97948a31725fbf16b6e8f46"
+   ],
+   "default.ttf": [
+    65932,
+    "c4c45690b345435b2cba52ecabe275f05e49b389b39fe68ad03afbb551288d3d"
+   ],
+   "fixes/spectral-slash/psp_shims.lua": [
+    6764,
+    "83afb6048fef517137ec2a570b4a33cde8782f20eb7affcf8a2d164877721d27"
+   ],
+   "fixes/utf8.lua": [
+    1803,
+    "5c8074b3cbc0a90bf05ef9c0bfb5885072b53fb97a9d22ece5125e0f241b425d"
+   ],
+   "wrapper/LOVE-WrapLua/core/drawobject.lua": [
+    807,
+    "f0d54960280f9ff0cdae24cb2ce8227aeaa9c20ad9b3ce73479f83c62dbd1361"
+   ],
+   "wrapper/LOVE-WrapLua/core/loader.lua": [
+    843,
+    "74637174dc2a14593d5e9cb83cc6fca99988e4f438b1e5230413d29a1a4f3544"
+   ],
+   "wrapper/LOVE-WrapLua/core/particles.lua": [
+    7541,
+    "48040aff427ba144bdf7e0ee0aec52ad005e77e67c4e9d9d49d292ffa4c72d97"
+   ],
+   "wrapper/LOVE-WrapLua/core/spritebatch.lua": [
+    3854,
+    "425b3dc2e1bf453d28f274d8aa0aa9c30492037e7c71d831d3f85bdf07476c75"
+   ],
+   "wrapper/LOVE-WrapLua/core/util.lua": [
+    4294,
+    "751221bcd42c6e04609a82ce8c623685e30c827848de62fb97fe833bbc933c0e"
+   ],
+   "wrapper/LOVE-WrapLua/data/pack.lua": [
+    10195,
+    "c0e79d36e49309fc6f3a4161d9c32abfd047add7a163cc8aafa1c625115c4124"
+   ],
+   "wrapper/LOVE-WrapLua/data.lua": [
+    7238,
+    "d8ba7d44d129ebef79b9f24ae27cd54241fe20316a58d0621fe60b2eaaafcc3e"
+   ],
+   "wrapper/LOVE-WrapLua/math/color.lua": [
+    973,
+    "887111a3eddc20669e511175c8dcd687789964b3aec16120a6e168daa8d7200d"
+   ],
+   "wrapper/LOVE-WrapLua/math/geometry.lua": [
+    4053,
+    "5762dea2492e4ce4346ce3259910ea7e7162d09a01d836bbb5af89d0e633baac"
+   ],
+   "wrapper/LOVE-WrapLua/math/noise.lua": [
+    4531,
+    "8a073be994cb010df45a0917250e83d6632283d82a8da9286618d3eb85125cda"
+   ],
+   "wrapper/LOVE-WrapLua/math/random.lua": [
+    5775,
+    "7f11a732d208618e7fd3ec42ccbc9e9760c5dbd833a2bacb1befb797a3c693ab"
+   ],
+   "wrapper/LOVE-WrapLua/math/transform.lua": [
+    3734,
+    "f1ae55d49ad6184d9d9285bcca7c1234742c583eafe08607d059ab1ab80d67fb"
+   ],
+   "wrapper/LOVE-WrapLua/math.lua": [
+    420,
+    "7f72c97d85949dd09187fd7258868a01eb1465553fb6fadd4862cdf294012edd"
+   ],
+   "wrapper/LOVE-WrapLua/vendor/LibDeflate.lua": [
+    129887,
+    "880e396fbaac7dcf99d33fc706a7f129147f2910f8414a143f8dea57e327c06b"
+   ],
+   "wrapper/LOVE-WrapLua/vendor/sha2.lua": [
+    277853,
+    "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
+   ],
+   "wrapper/boot.lua": [
+    9277,
+    "c1f84de2ad206301e3eafb8e4087fd46cc625e184d6f77c02bc8f837703553c2"
+   ],
+   "wrapper/extras.lua": [
+    18070,
+    "71bd1a17d5cb3bfcb6c72dad0789fbf81cc703e3bb71780d63accfb6c426055a"
+   ],
+   "wrapper/love_psp.lua": [
+    59414,
+    "6733331a02e3782eadac80358c5f5e41492941f84dce1f0c993952f0130ca08b"
+   ],
+   "wrapper/psp_ffi.lua": [
+    12073,
+    "2cc132b60814287073faf1d7a91fbc31be902c113c55684bbeb3cbd041291c6b"
+   ],
+   "wrapper/shared.lua": [
+    4364,
+    "b55de5e1a717d64a713856562be46244ab10bc5161f8469495df6c353f0da9f9"
+   ]
+  }
+ }
+}

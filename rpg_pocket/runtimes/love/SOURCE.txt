@@ -1,0 +1,5 @@
+EBOOT.PBP + wrapper/: LOVE-WrapLua (MIT, LICENSE; https://github.com/LukeeGD/LOVE-WrapLua) with our native PSP engine
+and fixes (branch psp-hw-boot-trace: FPU exception traps off, uncached display list, immediate flip,
+LÖVE-accurate font sizing). Source: cosh03/lovewrap-psp (to be published).
+default.ttf: Bitstream Vera Sans (Bitstream Vera licence, free to redistribute), LÖVE's default font.
+fixes/utf8.lua: small stand-in for LÖVE's utf8 module (ours, MIT). fixes/<game>/: per-game shims (ours, MIT).

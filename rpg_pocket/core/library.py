@@ -29,7 +29,7 @@ from typing import Iterator, Optional
 from . import images, names, pbp, paths
 from .errors import RPGPocketError
 from .jobs import CancelToken, ProgressFn, Reporter, check
-from .report import CompatReport, build_report
+from .report import CompatReport
 
 LIBRARY_FILE = "library.json"
 
@@ -64,6 +64,19 @@ class GameRecord:
     rtp_added: list = field(default_factory=list)
     itch_url: str = ""          # itch.io page the game was downloaded from ("" = added by hand)
     ext_checked: bool = False   # deep-colour images checked (EasyRPG extensions switched on if needed)
+    system: str = "rpgmaker"    # game system id (systems.get): rpgmaker / gba / gb / gbc / nes / pico8 / bitsy / love
+    rom: str = ""               # main game file inside the game folder (ROM, cart, game.bitsy, game/main.lua)
+    import_notes: list = field(default_factory=list)   # plain notes from the import (other ROM versions, fixes applied)
+
+    @property
+    def sys(self):
+        """The :class:`systems.GameSystem` this game runs on."""
+        from . import systems
+        return systems.get(self.system)
+
+    @property
+    def experimental(self) -> bool:
+        return self.sys.experimental
 
     @property
     def compat(self) -> CompatReport:
@@ -197,6 +210,9 @@ class Library:
             if rec.ext_checked:
                 continue
             touched = True
+            if rec.system != "rpgmaker":
+                rec.ext_checked = True
+                continue
             try:
                 gdir = self.game_dir(rec.id)
                 was_on = extensions.extensions_enabled(gdir)
@@ -297,7 +313,7 @@ class Library:
         idx = self.file_index(game_id, refresh=True)
         rec.content_hash = hash_index(idx)
         rec.size_bytes = sum(v[0] for v in idx.values())
-        rec.report = build_report(self.game_dir(game_id)).to_dict()
+        rec.report = rec.sys.report(self.game_dir(game_id), rec.rom).to_dict()
         if rtp_configured:
             rec.needs_rtp = False
         self.save()
@@ -320,7 +336,17 @@ class Library:
         self.save()
 
     def _title_screen(self, rec: GameRecord) -> Optional[Path]:
-        return images.find_title_screen(self.game_dir(rec.id), rec.title_name)
+        return rec.sys.title_screen(self.game_dir(rec.id), rec.title_name)
+
+    def pickable_images(self, game_id: str) -> list[Path]:
+        """Pictures of the game the user can cut an icon from (title screens / covers first)."""
+        rec = self.get(game_id)
+        return rec.sys.pickable_images(self.game_dir(game_id))
+
+    def load_cover(self, game_id: str, source: str | Path):
+        """PIL image for the crop UI: the system may pick the meaningful part (e.g. a PICO-8 cart's label)."""
+        rec = self.get(game_id)
+        return rec.sys.load_cover(self._resolve_image(game_id, source))
 
     def _write_generated_images(self, rec: GameRecord) -> None:
         images.text_card(rec.title, images.ICON0_SIZE).save(self.icon0_path(rec.id))
@@ -332,7 +358,7 @@ class Library:
         ts = self._title_screen(rec)
         if ts is not None:
             try:
-                img = images.load_image(ts)
+                img = rec.sys.load_cover(ts)
                 images.make_icon0(img).save(self.icon0_path(rec.id))
                 images.make_pic1(img).save(self.pic1_path(rec.id))
                 rec.icon_source = rec.background_source = str(ts.relative_to(self.game_dir(rec.id)).as_posix())
@@ -354,7 +380,7 @@ class Library:
         rec = self.get(game_id)
         p = self._resolve_image(game_id, source)
         try:
-            img = images.load_image(p)
+            img = rec.sys.load_cover(p)
         except (OSError, ValueError) as e:
             raise RPGPocketError("That picture can't be opened.") from e
         images.make_icon0(img, box).save(self.icon0_path(game_id))
@@ -365,7 +391,7 @@ class Library:
     def set_background(self, game_id: str, source: str | Path) -> None:
         rec = self.get(game_id)
         try:
-            img = images.load_image(self._resolve_image(game_id, source))
+            img = rec.sys.load_cover(self._resolve_image(game_id, source))
         except (OSError, ValueError) as e:
             raise RPGPocketError("That picture can't be opened.") from e
         images.make_pic1(img).save(self.pic1_path(game_id))
@@ -373,6 +399,14 @@ class Library:
         self.save()
 
     # ---- EBOOT -------------------------------------------------------
+    def engine_for(self, game_id: str, engine: Optional[Path] = None) -> Path:
+        """The player EBOOT a game is branded from: the RPG Maker engine (``engine`` or the one in use), or the
+        system's bundled player (GBA loader, PICO-8, Bitsy, LÖVE)."""
+        rec = self.get(game_id)
+        if rec.system == "rpgmaker":
+            return Path(engine or paths.engine_eboot())
+        return rec.sys.engine_eboot()
+
     def branding_hash(self, game_id: str, engine: Optional[Path] = None) -> str:
         rec = self.get(game_id)
         h = hashlib.sha256()
@@ -380,13 +414,13 @@ class Library:
         h.update(rec.disc_id.encode())
         for p in (self.icon0_path(game_id), self.pic1_path(game_id)):
             h.update(p.read_bytes() if p.exists() else b"")
-        h.update(pbp.engine_version(engine or paths.engine_eboot()).encode())
+        h.update(pbp.engine_version(self.engine_for(game_id, engine)).encode())
         return h.hexdigest()[:16]
 
     def eboot_path(self, game_id: str, engine: Optional[Path] = None) -> Path:
-        """Branded EBOOT for the per-game layout (built on demand, cached)."""
-        engine = Path(engine or paths.engine_eboot())
+        """Branded EBOOT for the game's own XMB icon (built on demand, cached)."""
         rec = self.get(game_id)
+        engine = self.engine_for(game_id, engine)
         out = self.entry_dir(game_id) / "EBOOT.PBP"
         stamp = self.entry_dir(game_id) / "EBOOT.stamp"
         bh = self.branding_hash(game_id, engine)
@@ -394,9 +428,9 @@ class Library:
             return out
         icon = self.icon0_path(game_id)
         pic = self.pic1_path(game_id)
-        data = pbp.brand_eboot(engine, rec.title, rec.disc_id or pbp.disc_id_for(rec.id),
-                               icon.read_bytes() if icon.exists() else None,
-                               pic.read_bytes() if pic.exists() else None)
+        data = rec.sys.brand(rec.title, rec.disc_id or pbp.disc_id_for(rec.id),
+                             icon.read_bytes() if icon.exists() else None,
+                             pic.read_bytes() if pic.exists() else None, engine)
         tmp = out.with_suffix(".tmp")
         tmp.write_bytes(data)
         os.replace(tmp, out)

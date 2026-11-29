@@ -230,7 +230,7 @@ class SyncDialog(QDialog):
         self.save_checks.clear()
         for d in (Direction.TO_PSP, Direction.TO_PC):
             items = self._items_for(d)
-            if not items:
+            if not items and not (d == Direction.TO_PSP and self.plan.runtime_label):
                 continue
             self.il.addWidget(self._section(d, items))
         if self.plan.remove:
@@ -245,7 +245,7 @@ class SyncDialog(QDialog):
             for cg in self.plan.remove:
                 card.body.addWidget(QLabel(f"• {cg.title}  —  saves stay on the memory stick"))
             self.il.addWidget(card)
-        if not self.plan.items and not self.plan.remove:
+        if not self.plan.items and not self.plan.remove and not self.plan.runtime_label:
             self.il.addWidget(muted_label("Your library and the memory stick already match."))
         self.il.addStretch(1)
         self.il.activate()
@@ -297,10 +297,41 @@ class SyncDialog(QDialog):
                 head.addWidget(lbl, 1)
         head.addStretch(1)   # fixed-width columns: without this the surplus would spread them apart
         rows.addLayout(head)
+        if d == Direction.TO_PSP and self.plan.runtime_label:
+            rows.addWidget(self._runtime_row())
         for it in items:
             rows.addWidget(self._row(it, d, show_saves))
         card.body.addLayout(rows)
         return card
+
+    def _runtime_row(self) -> QWidget:
+        """RetroArch install / update: always runs with the PC → PSP step, so it has no tick box."""
+        row = QWidget()
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(14)
+        hl.addWidget(_icon_label(None, b""), 0, Qt.AlignmentFlag.AlignTop)
+        tcol = QWidget()
+        tcol.setFixedWidth(TITLE_COL_W)
+        tl = QVBoxLayout(tcol)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(1)
+        t = WrapLabel(self.plan.runtime_label)
+        t.setStyleSheet("font-weight: 600;")
+        tl.addWidget(t)
+        tl.addWidget(WrapLabel("shared by every Game Boy / GBA / NES game", name="Muted"))
+        tl.addStretch(1)
+        hl.addWidget(tcol, 0)
+        gcell = QWidget()
+        gcell.setFixedWidth(GAME_COL_W)
+        gl = QVBoxLayout(gcell)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.setSpacing(1)
+        gl.addWidget(WrapLabel("Always included"))
+        gl.addWidget(WrapLabel(f"Writes {human_size(self.plan.runtime_bytes)}", name="Muted"))
+        hl.addWidget(gcell, 0, Qt.AlignmentFlag.AlignTop)
+        hl.addStretch(1)
+        return row
 
     def _row(self, it: SyncItem, d: Direction, show_saves: bool) -> QWidget:
         """One game: icon | title + where it is | game data cell | save data cell. Every column wraps and the
@@ -501,7 +532,8 @@ class SyncDialog(QDialog):
         self.warn_box.setVisible(not ok)
         if not ok:
             self._explain_space(need)
-        anything = bool(self.plan.remove) or any(self.sel.game_on(it) for it in self.plan.items) \
+        anything = bool(self.plan.remove) or bool(self.plan.runtime_label) \
+            or any(self.sel.game_on(it) for it in self.plan.items) \
             or any(v is not None for v in self.sel.saves.values())
         self.start_btn.setEnabled(ok and anything)
 

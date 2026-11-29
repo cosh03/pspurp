@@ -70,3 +70,15 @@ AppImage script, ffmpeg fetch script), `.github/workflows/release.yml`.
    (cosh03/Player branch psp-rpgpocket), verify launcher mode in PPSSPP (~/psp-easyrpg/tools/play.sh).
 4. **Final review + one fix round**; end-to-end: import Space Funeral + Kidnapped (.lzh) + a zip, export,
    sync to a fake card dir, back up / restore saves, run an exported game in PPSSPP.
+
+## Game systems (added 0.3.0)
+Besides RPG Maker 2000/2003, the app puts on the PSP: **GBA / GB / GBC / NES** ROMs (RetroArch 1.21.0 — 1.22.2 lacks
+kernel_functions.prx — with OUR rebuilt gpSP/Gambatte/QuickNES cores that return to the game picker, and a 150 KB
+loader EBOOT per game), **PICO-8** carts (our FAKE-08 port), **Bitsy** games (our native player; extracted from the
+exported HTML) and, **experimentally**, **LÖVE** games (LOVE-WrapLua native engine; automatic fixes + a per-game fix
+registry + a compatibility check shown before install). One `GameSystem` per system in `rpg_pocket/core/systems/`
+(detection, library layout, branding keeping each player's SFO flags, game-picker entry, saves, settings); proven
+PSP binaries are bundled under `rpg_pocket/runtimes/` with licences (~15 MB). RetroArch is installed on the card on the
+first sync of a ROM (official files: pinned buildbot download, bundled fallback) with the hardware-tested settings
+merged into `PSP/RETROARCH/retroarch.cfg` (+ gpSP remap, no gpSP.opt). PICO-8 / Bitsy / LÖVE games always get their own
+XMB icon (the game picker can't start them yet); ROMs follow the stick's layout.

@@ -114,7 +114,10 @@ def test_parse_all_platforms_feed_flags_browser_only_and_sales():
     browser = [g for g in games if g.browser_only]
     assert browser and all(g.availability == "" and g.downloadable for g in browser)   # EasyRPG web builds download too
     none = [g for g in games if not g.has_windows and not g.browser_only]
-    assert none and all(g.availability == "No Windows download" for g in none)
+    # no platform flag at all = a plain file download (ROMs, PICO-8 carts carry none): offered, checked after download
+    assert none and all(g.availability == "" and g.downloadable for g in none if not g.platforms)
+    other = [g for g in none if g.platforms]
+    assert all(g.availability == "No Windows download" for g in other)
     sale = next(g for g in games if g.discount_percent)
     assert sale.full_price_text == "$2.00" and sale.is_free
     paid = next(g for g in games if not g.is_free)
@@ -621,11 +624,21 @@ def test_html_build_fallback_imports_easyrpg_web_game(tmp_path, home):
     assert (gdir / "RPG_RT.ldb").is_file() and (gdir / "RPG_RT.ini").is_file()
     assert not (gdir / "index.json").exists() and not list(gdir.rglob("*.wasm")) and not list(gdir.rglob("*.html"))
     assert rec.title == "Guerilla Tag" and itch.verdict_for(g) == ""
-    # an HTML5 game that is NOT an EasyRPG web build is refused by name, before downloading
+    # an HTML5 game that is neither an EasyRPG web build nor a Bitsy page: a page alone can't be told apart by
+    # name (Bitsy games are single pages too), so it is downloaded (small) and refused right after
     other = _zip_of({"index.html": b"<html>", "game.js": b"//", "assets/a.png": b""})
     http.blobs["https://cdn.example/tag.zip"] = other
+    http.streams["https://cdn.example/tag.zip"] = lambda: FakeStream(other)
     http.calls.clear()
     with pytest.raises(UnsupportedGameError) as ei:
         itch.download_and_import(c, g, plan.uploads[0], Library(tmp_path / "lib2"))
-    assert "only plays in a web browser" in str(ei.value) and not [x for x in http.calls if x[0] == "STREAM"]
+    assert "only plays in a web browser" in str(ei.value) and [x for x in http.calls if x[0] == "STREAM"]
     assert itch.verdict_chip(itch.verdict_for(g)) == "Browser game – won't run on PSP"
+    itch.remember_verdict(g, "")
+    # … but a zip that plainly holds another engine is still refused before downloading
+    http.blobs["https://cdn.example/tag.zip"] = _zip_of({"index.html": b"<html>", "UnityPlayer.dll": b"", "x_Data/a": b""})
+    http.calls.clear()
+    with pytest.raises(UnsupportedGameError):
+        itch.download_and_import(c, g, plan.uploads[0], Library(tmp_path / "lib3"))
+    assert not [x for x in http.calls if x[0] == "STREAM"]
+    assert itch.verdict_chip(itch.verdict_for(g)) == "Unity – won't run on PSP"

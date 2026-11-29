@@ -9,19 +9,25 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QStack
                                QWidget)
 
 from rpg_pocket.core import GameRecord, GameStatus, import_game
+from rpg_pocket.core.systems import EXPERIMENTAL_NOTE
 
 from .context import AppContext
 from .jobs import Job
 from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, muted_label, primary_button, subtitle_label,
                       title_label)
 
-ARCHIVE_FILTER = "Games and archives (*.zip *.7z *.rar *.lzh *.lha *.exe);;All files (*)"
+ARCHIVE_FILTER = ("Games and archives (*.zip *.7z *.rar *.lzh *.lha *.exe *.gba *.gb *.gbc *.nes *.p8 *.png *.html "
+                  "*.htm *.bitsy *.love);;All files (*)")
 
 
 def describe_result(rec: GameRecord) -> tuple[str, str, str]:
     """(kind, headline, text) for a freshly imported game."""
     st = rec.status
-    if st == GameStatus.NEEDS_RTP:
+    if rec.experimental:
+        notes = [i.message for i in rec.compat.warnings if getattr(i, "code", "") != "love_experimental"]
+        body = EXPERIMENTAL_NOTE + ("\n" + "\n".join(f"• {n}" for n in notes) if notes else "")
+        return ("warn", f"“{rec.title}” was added — {rec.sys.long_label or 'LÖVE'} support is experimental", body)
+    if st == GameStatus.NEEDS_RTP and rec.system == "rpgmaker":
         return ("warn", f"“{rec.title}” was added, but it needs RTP files",
                 "This game relies on the free RPG Maker “RTP” (shared pictures and music that the game doesn't "
                 "include). Download the standard files in Settings (or choose your own RTP folder there) and RPG "
@@ -32,7 +38,7 @@ def describe_result(rec: GameRecord) -> tuple[str, str, str]:
     if notes:
         return ("warn", f"“{rec.title}” is ready, with a few notes", "\n".join(f"• {n}" for n in notes))
     extra = ""
-    if rec.rtp_added:
+    if rec.rtp_added and rec.system == "rpgmaker":
         extra = f" {len(rec.rtp_added)} RTP file(s) were added for it."
     return ("ok", f"“{rec.title}” is ready for your PSP",
             "Connect your PSP or memory stick and use Sync, or Export for PSP to copy it by hand." + extra)
@@ -63,8 +69,9 @@ class AddGameDialog(QDialog):
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(12)
         pl.addWidget(title_label("Add a game"))
-        pl.addWidget(subtitle_label("RPG Pocket takes an RPG Maker 2000 or 2003 game, converts its music and pictures "
-                                    "for the PSP, and adds it to your library. The original is never changed."))
+        pl.addWidget(subtitle_label("RPG Pocket takes an RPG Maker 2000/2003 game, a Game Boy, Game Boy Color, Game Boy "
+                                    "Advance or NES ROM, a PICO-8 cart, a Bitsy game or (experimentally) a LÖVE game, "
+                                    "prepares it for the PSP and adds it to your library. The original is never changed."))
         self.zone = DropZone()
         self.zone.dropped.connect(self.start)
         bf = button("Browse file…", "file")
@@ -130,7 +137,7 @@ class AddGameDialog(QDialog):
 
     # --- picking ----------------------------------------------------------
     def _browse_file(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, "Choose a game archive or installer", "", ARCHIVE_FILTER)
+        f, _ = QFileDialog.getOpenFileName(self, "Choose a game file, archive or installer", "", ARCHIVE_FILTER)
         if f:
             self.start([Path(f)])
 

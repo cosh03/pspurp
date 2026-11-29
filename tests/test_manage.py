@@ -161,7 +161,7 @@ def test_delete_can_keep_saves_on_the_card(lib, card, stick):
 def test_delete_refuses_non_games_links_and_outside_paths(lib, card, stick, tmp_path):
     hb = stick["hb"]
     fake = sync.CardGame("", "Emu", hb, {})
-    with pytest.raises(RPGPocketError, match="doesn't look like an RPG Maker game"):
+    with pytest.raises(RPGPocketError, match="doesn't look like a game RPG Pocket knows"):
         manage.delete_card_game(fake, card)
     assert hb.exists()
     outside = make_game(tmp_path / "elsewhere" / "Real", title="Real")

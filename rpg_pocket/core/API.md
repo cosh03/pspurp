@@ -38,24 +38,68 @@ Only the vendor's own downloads (nothing bundled); the NSIS installers are unpac
   `games_needing_rtp(lib, deep=True)`, `fix_all_rtp(lib, rtp_dir, auto_download, progress, cancel) -> FixResult(fixed,
   nothing_to_do, failed)`.
 
+## Game systems — `systems/` (`from rpg_pocket.core import systems`)
+Everything that differs between the kinds of game RPG Pocket puts on the PSP lives in one `GameSystem` per system:
+`rpgmaker` (EasyRPG engine), `gba` / `gb` / `gbc` / `nes` (RetroArch 1.21.0 + our tiny loader EBOOT), `pico8` (our
+FAKE-08 port), `bitsy` (our Bitsy player), `love` (LOVE-WrapLua native engine, **experimental**).
+- `systems.get(id) -> GameSystem`: `.id, .label` (chip: "GBA", "PICO-8", "LÖVE (experimental)"), `.long_label`
+  (the record's `kind`), `.experimental`, `.standalone_only` (PICO-8 / Bitsy / LÖVE are their own player: own XMB icon
+  even in the launcher layout), `.runtime` ("retroarch" or None), `.controls_hint / .saves_hint / .settings_hint`
+  (plain sentences for the game page), `.effective_layout(layout)`.
+- Detection: `systems.detect(folder) -> Detected(system, root, title, main_file, notes, extra)` (RPG Maker first, then
+  ROM extensions / `.p8` / `.p8.png` / a Bitsy page (`exportedGameData` script, or raw `.bitsy` data) / LÖVE (folder
+  with main.lua, `.love`, or a fused Windows `.exe` with the zip appended); raises `UnsupportedGameError` for other
+  engines and `NoGameFoundError` (message lists what is supported). `detect_from_names(names) -> id | None` for zip
+  listings; `detect_card_folder(folder, card_root) -> CardFolderInfo | None` recognises hand-installed folders
+  (our loader + `rpgp-launch.txt`, a PICO-8 / Bitsy / LÖVE player folder).
+- Per system: `prepare(det, gdir, rep, cancel) -> Prepared(title, rom, notes, audio_failed)` fills the library game
+  folder exactly as it goes on the card (minus EBOOT.PBP / rpgpocket.json); `report(gdir, rom) -> CompatReport`;
+  `pickable_images(gdir)`, `title_screen(gdir)`, `load_cover(path)` (a PICO-8 cart's 128x128 label); `engine_eboot()`
+  (bundled player under `rpg_pocket/runtimes/<system>/`), `brand(title, disc_id, icon0, pic1)` keeps the player's SFO
+  flags (LÖVE: MEMSIZE stripped); `launcher_entry(title, rom)` = the keys the PSP game picker reads from the top of
+  `rpgpocket.json` (`kind`, `title`, `rom`, `core`; the engine reads only the first 4 KB); `save_files(folder,
+  card_root, rom) -> [SaveFile(label, path)]` / `save_target(folder, card_root, rom, label)` (RetroArch:
+  `PSP/RETROARCH/SAVEFILES/<rom>.srm` + `SAVESTATES/`; PICO-8: `cdata/`; LÖVE: `save/`; Bitsy: none);
+  `is_user_file(rel)` (saves, `psp.ini`, logs: never deleted or overwritten by a sync).
+- LÖVE fixes (`systems/love.py`): `apply_general_fixes` (sounds → MP3 44.1 kHz, `utf8.lua`, default font, the general
+  shim `psp_shims_rpgp.lua`: window/mouse stubs, refresh rate, GC kept running, oversized canvases drawn straight to the
+  screen at 1.5x fill or 1x pixel-perfect with Select); `FIXES` registry keyed by `sha256:<main.lua>` / `itch:<slug>`
+  (Spectral Slash: pre-whitened tileset, own shim, particles/stars off); `compat_issues(game_dir)` (shaders, ImageData,
+  physics, threads, canvas, video, mouse) — the first issue is always `love_experimental` (`EXPERIMENTAL_NOTE`).
+
+## Runtimes — `runtimes.py`
+RetroArch for the retro systems, installed on the card once (`PSP/GAME/RetroArch/`: official 1.21.0 EBOOT +
+kernel_functions.prx + info + ICON0/PIC1 from a pinned buildbot download (sha256) with the bundled copy as fallback
+(`official_dir(allow_download)`), plus our rebuilt cores). `plan_install(card_root) -> RuntimePlan(.needed, .files,
+.config_changes, .bytes_to_write, .first_install)`, `install(plan, cancel, on_bytes)`; settings merged into
+`PSP/RETROARCH/retroarch.cfg` (`CFG_KEYS`, backup `.rpgp-backup`, other lines untouched) and `CONFIG/gpSP/gpSP.rmp`
+(`RMP_KEYS`), a `gpSP.opt` is renamed `.disabled`. `export_entries()` for Export. Sync adds an `ActionKind.RUNTIME`
+action (first) when a retro game is copied or `CardStatus.runtime_needed`; `TwoWayPlan.runtime_label/runtime_bytes`.
+Bundled runtimes: `rpg_pocket/runtimes/{retroarch,retro-launcher,pico8,bitsy,love}/` (+ `runtimes.json` with versions
+and hashes; ~15 MB: cores 11 MB, PICO-8 2 MB, LÖVE 1.5 MB, Bitsy 0.3 MB, loader 0.2 MB; licences next to each).
+
 ## Library — `library.py`
 - `Library(settings.library_path)`; `.games() -> list[GameRecord]` (sorted by title), `.get(id)`, `id in lib`.
 - `GameRecord`: `id, title, folder, launcher_folder, kind, source, added, notes, disc_id, size_bytes,
-  needs_rtp, report, audio_failed, rtp_added, icon_source, icon_box`; `.status -> GameStatus`
+  needs_rtp, report, audio_failed, rtp_added, icon_source, icon_box, system, rom, import_notes`; `.sys` (its
+  `GameSystem`), `.experimental`; `kind` is the plain engine name ("RPG Maker 2003", "Game Boy Advance", "PICO-8"…); `.status -> GameStatus`
   (`READY` / `NEEDS_RTP` / `WARNINGS`; "Converting…" is the UI's own state while a job runs);
   `.compat -> CompatReport` (`.issues: [Issue(severity, code, message, files)]`, `.warnings`, `.total_bytes`).
 - Paths for display: `lib.icon0_path(id)` (144x80 PNG), `lib.pic1_path(id)` (480x272), `lib.game_dir(id)`.
 - Edit: `set_title(id, title)`, `set_notes(id, text)`, `set_icon(id, source, box=(x,y,w,h)|None)`,
   `set_background(id, source)`; `source` is a game-relative path or any image file (PNG/BMP/XYZ).
-  `images.list_game_images(lib.game_dir(id))` lists pickable pictures (title screens first);
-  `images.load_image(path)` gives a PIL image for the crop box UI (`images.default_icon_box(size)`).
+  `lib.pickable_images(id)` lists pickable pictures (title screens / covers first, per system);
+  `lib.load_cover(id, source)` gives the PIL image for the crop box UI (`images.default_icon_box(size)`).
+  `lib.engine_for(id)` = the player EBOOT the game is branded from.
 - `remove(id)` (library only, never the card), `move_to(new_dir, progress, cancel) -> Library` (then store
   the new path in `Settings.library_dir`), `refresh(id)`.
 
 ## Add game — `importer.py`
 - `import_game(path, lib, rtp_dir=settings.rtp_path, progress, cancel, auto_rtp=settings.auto_rtp) -> GameRecord` — folder, .zip,
-  .7z, .rar, .lzh or installer .exe (never executed). Raises `UnsupportedGameError` (XP/VX/VX Ace/MV/MZ),
-  `NoGameFoundError`, `ArchiveError`, `ToolMissingError`.
+  .7z, .rar, .lzh or installer .exe (never executed), or a single game file (ROM, `.p8`/`.p8.png`, Bitsy `.html`,
+  `.love`, fused LÖVE `.exe`). Any system (`systems.detect`); the RPG Maker pipeline (audio, RTP, extensions) runs
+  only for RPG Maker games, the other systems run their `prepare`. Raises `UnsupportedGameError` (XP/VX/VX Ace/MV/MZ,
+  Unity…), `NoGameFoundError`, `ArchiveError`, `ToolMissingError`.
 - `import_from_card(card_game, lib, progress, cancel) -> GameRecord` — add a game found on the memory stick:
   same pipeline minus `EBOOT.PBP` / `rpgpocket.json`, PSP-safe files kept as they are, saves become the first backup,
   title/icon/background taken from the EBOOT's PARAM.SFO / ICON0 / PIC1, no RTP needed.
@@ -67,10 +111,12 @@ Only the vendor's own downloads (nothing bundled); the NSIS installers are unpac
 - `find_cards() -> list[Card]` (poll every few seconds); `card_from_path(folder)` for a manual pick;
   `looks_like_memory_stick(folder) -> (ok, reason)` to warn before using a picked folder.
   `Card.root, .label, .free_bytes, .total_bytes, .refresh()`.
-- `scan_all_games(card.root) -> [CardGame]`: every RPG Maker 2000/2003 game on the card (`PSP/GAME/*` and
-  `PSP/GAME/RPGPocket/*`): ours (`.managed`, has `rpgpocket.json`) and hand-copied ones (`RPG_RT.ldb` + `RPG_RT.lmt`
-  next to an `EBOOT.PBP` or not). Other homebrew is never listed or touched. `CardGame`: `game_id, title, path,
-  manifest, in_launcher, has_eboot, icon0_png, pic1_png` (from the folder's EBOOT), `ldb_sha, size_bytes, saves()`.
+- `scan_all_games(card.root) -> [CardGame]`: every game of a known system on the card (`PSP/GAME/*` and
+  `PSP/GAME/RPGPocket/*`): ours (`.managed`, has `rpgpocket.json` with a known `kind`) and hand-copied ones (RPG Maker:
+  `RPG_RT.ldb` + `RPG_RT.lmt`; other systems: `systems.detect_card_folder`). Other homebrew is never listed or touched.
+  `CardGame`: `game_id, title, path, manifest, in_launcher, has_eboot, icon0_png, pic1_png` (from the folder's EBOOT),
+  `ldb_sha` (fingerprint of RPG_RT.ldb / the ROM / game.bitsy), `size_bytes, system, rom, rom_path, card_root`,
+  `.sys`, `save_files() -> [SaveFile]`, `saves()` (paths), `save_target(label)`.
   Title: manifest → EBOOT PARAM.SFO → `RPG_RT.ini GameTitle` → folder name. `scan_card()` = managed ones only.
 - `match_library(lib, card_game) -> id | None`: manifest id, else same `RPG_RT.ldb` hash (title decides between
   several), else same title. `locate_game(lib, id, card.root)` = our live copy, else a hand-copied match, else a
@@ -78,7 +124,8 @@ Only the vendor's own downloads (nothing bundled); the NSIS installers are unpac
 - `card_status(lib, card.root, layout) -> CardStatus`: `.games[id].state` is a `SyncState`
   (`SYNCED`, `NOT_ON_PSP`, `OUTDATED`; a hand-copied match shows `OUTDATED` with `.card_game.managed == False`),
   `.hand_copied {id: CardGame}`, `.only_on_psp: [CardGame]` (ours, no longer in the library),
-  `.unmanaged: [CardGame]` (hand-copied, matching no library game).
+  `.unmanaged: [CardGame]` (hand-copied, matching no library game), `.runtime_needed` / `.runtime_note` (RetroArch
+  missing or outdated while a retro game of ours is on the card).
 - `plan_sync(lib, card.root, layout, game_ids, remove_ids=()) -> SyncPlan`: `.actions` (`SyncAction.kind`:
   `COPY/UPDATE/REMOVE/LAUNCHER`, `.title`, `.bytes_to_write`, `.bytes_freed`, `.net_bytes`, `.headroom_bytes`,
   `.space_needed`, `.whole_game`, `.files_total`, `.adopt_from`), `.space_needed`, `.free_bytes`, `.fits`, `.is_empty`.
@@ -124,7 +171,8 @@ Only the vendor's own downloads (nothing bundled); the NSIS installers are unpac
 
 ## Saves — `saves.py`
 - `backup_saves(lib, id, card_root) -> SaveBackup | None`, `backup_all(lib, card_root)`,
-  `list_backups(lib, id)` (newest first; `.id, .label, .files, .created`), `saves_on_card(lib, id, card_root)`.
+  `list_backups(lib, id)` (newest first; `.id, .label, .files, .created`; `files` are labels that may hold a
+  sub-folder: `Save01.lsd`, `SAVEFILES/x.srm`, `cdata/x.p8d`, `save/slot1/run.sav`), `saves_on_card(lib, id, card_root)`.
   All of them also find a hand-copied folder of the game (`locate_game`); copies keep the files' own dates.
 - `restore_conflicts(lib, id, backup_id, card_root) -> [names]` → confirm → `restore_backup(..., overwrite=True)`.
 - `export_backup_zip(lib, id, backup_id, dest_zip)`, `delete_backup(lib, id, backup_id)`.
@@ -146,7 +194,8 @@ Only the vendor's own downloads (nothing bundled); the NSIS installers are unpac
 ## itch.io — `itch.py`
 Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wrapper; tests pass fakes with
 `get / post_form / stream`). Errors are `ItchError` (plain message, `.details`), `ItchAuthError` = sign in again.
-- Browse: `SOURCES` (`FeedSource.key/label/url(page, all_platforms, filters)`), `fetch_feed(source, page,
+- Browse: `SOURCES` (`FeedSource.key/label/system/group/url(page, all_platforms, filters)`; RPG Maker, retro
+  (GB Studio, GBA, NES, NESmaker) and other systems (PICO-8, Bitsy, LÖVE)), `fetch_feed(source, page,
   all_platforms, http, filters) -> [ItchGame]` (36 per page, fewer = no more), `parse_feed(xml)`. Filters:
   `FeedFilters(windows_only, price, genre, tags, sort)` (hashable; `.active`, `.cleared()`, `to_dict/from_dict`),
   `feed_url(base_path, page, filters)` builds itch's canonical segment order (sort/price/genre/rest alphabetical);

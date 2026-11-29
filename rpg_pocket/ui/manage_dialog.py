@@ -13,6 +13,7 @@ from rpg_pocket.core import (CardEntry, DeleteResult, RPGPocketError, SyncState,
 from rpg_pocket.core.jobs import Reporter
 
 from .context import AppContext
+from rpg_pocket.core import systems
 from .jobs import Job
 from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label,
                       primary_button, show_error, subtitle_label, title_label)
@@ -157,7 +158,7 @@ class ManageDialog(QDialog):
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(10)
         pl.addWidget(title_label("Games on the memory stick"))
-        pl.addWidget(subtitle_label("Every RPG Maker game RPG Pocket can see on this card. Other homebrew isn't listed "
+        pl.addWidget(subtitle_label("Every game RPG Pocket can see on this card. Other homebrew isn't listed "
                                     "and is never touched. Deleting frees space right away."))
         self.space = SpaceBar()
         pl.addWidget(self.space)
@@ -247,7 +248,7 @@ class ManageDialog(QDialog):
         for e in self.entries:
             self.il.addWidget(self._row(e))
         if not self.entries:
-            self.il.addWidget(muted_label("No RPG Maker games on this memory stick."))
+            self.il.addWidget(muted_label("No games on this memory stick."))
         self.il.addStretch(1)
         n_lib = sum(1 for e in self.entries if e.in_library)
         n_only = len(self.entries) - n_lib
@@ -286,6 +287,14 @@ class ManageDialog(QDialog):
         col.addWidget(t)
         col.addWidget(WrapLabel(_entry_detail(e), name="Muted"))
         hl.addLayout(col, 1)
+        sys_id = getattr(e.card_game, "system", "rpgmaker") or "rpgmaker"
+        if e.in_library:
+            try:
+                sys_id = self.ctx.library.get(e.game_id).system
+            except Exception:  # noqa: BLE001 - the record may have gone meanwhile; the card's own kind is fine
+                pass
+        hl.addWidget(Chip(systems.get(sys_id).label, "warn" if systems.get(sys_id).experimental else "neutral"),
+                     0, Qt.AlignmentFlag.AlignTop)
         chip = Chip("In your library", "ok") if e.in_library else Chip("Only on the PSP", "info")
         hl.addWidget(chip, 0, Qt.AlignmentFlag.AlignTop)
         acts = QHBoxLayout()

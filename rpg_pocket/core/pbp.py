@@ -146,11 +146,29 @@ def disc_id_for(game_id: str) -> str:
 
 
 def brand_eboot(engine: Path, title: str, disc_id: str, icon0_png: Optional[bytes], pic1_png: Optional[bytes],
-                app_ver: str = "01.00") -> bytes:
-    """New EBOOT: engine's DATA.PSP/DATA.PSAR, our PARAM.SFO, ICON0 and PIC1. No ICON1/PIC0/SND0."""
+                app_ver: str = "01.00", keep_flags: bool = False, memsize: Optional[bool] = None) -> bytes:
+    """New EBOOT: engine's DATA.PSP/DATA.PSAR, our PARAM.SFO, ICON0 and PIC1. No ICON1/PIC0/SND0.
+
+    Default (RPG Maker engine): a fresh SFO like ``mksfoex -d MEMSIZE=1``. With ``keep_flags`` the engine's own
+    SFO is kept (its MEMSIZE and other flags) and only TITLE / DISC_ID / APP_VER change; ``memsize`` then forces
+    the flag on (True) or strips it (False, e.g. the LÖVE engine must not ask for PSP-2000 memory)."""
     src = Pbp.read(engine)
     out = Pbp()
-    out.sections["PARAM.SFO"] = make_sfo(title, disc_id, app_ver).build()
+    if keep_flags:
+        try:
+            sfo = src.sfo
+        except (ValueError, IndexError, struct.error):
+            sfo = make_sfo(title, disc_id, app_ver, memsize=False)
+        sfo.values["TITLE"] = title
+        sfo.values["DISC_ID"] = disc_id
+        sfo.values["APP_VER"] = app_ver
+        if memsize is True:
+            sfo.values["MEMSIZE"] = 1
+        elif memsize is False:
+            sfo.values.pop("MEMSIZE", None)
+    else:
+        sfo = make_sfo(title, disc_id, app_ver, memsize=memsize is not False)
+    out.sections["PARAM.SFO"] = sfo.build()
     out.sections["ICON0.PNG"] = icon0_png or b""
     out.sections["PIC1.PNG"] = pic1_png or b""
     out.sections["DATA.PSP"] = src.sections["DATA.PSP"]

@@ -1,0 +1,3 @@
+EBOOT.PBP: FAKE-08 (a PICO-8 cartridge player, MIT) with our native PSP platform layer. MIT; third-party parts and
+their licences are listed in LICENSE.md. Source: cosh03/fake08-psp (to be published), based on jtothebell/fake-08.
+Not related to Lexaloffle's PICO-8.

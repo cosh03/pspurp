@@ -1,0 +1,443 @@
+"""Game systems: detection, library layout, EBOOT branding, game-picker entries, RetroArch runtime, saves."""
+import io
+import json
+import struct
+import wave
+import zipfile
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from conftest import make_game
+from rpg_pocket.core import Layout, export_for_psp, import_game, pbp, saves, sync, systems, twoway
+from rpg_pocket.core import runtimes
+from rpg_pocket.core.errors import NoGameFoundError, RPGPocketError, UnsupportedGameError
+from rpg_pocket.core.systems import love as lovemod
+
+SCRATCH = Path("/tmp/claude-1000/-home-lish/51fd4fea-2a09-416e-a73b-2f94b3fb2b4c/scratchpad")
+
+
+# ---- fixtures: one tiny game per system -----------------------------------------------------------
+def gba_rom(title=b"GOODBOY DEMO") -> bytes:
+    rom = bytearray(b"\0" * 0x200)
+    rom[0xA0:0xA0 + len(title)] = title
+    return bytes(rom)
+
+
+def gb_rom(title=b"TINY ADVENTURE") -> bytes:
+    rom = bytearray(b"\0" * 0x200)
+    rom[0x134:0x134 + len(title)] = title
+    return bytes(rom)
+
+
+def p8_png(path: Path) -> Path:
+    im = Image.new("RGBA", (160, 205), (40, 40, 60, 255))
+    im.paste((200, 50, 50, 255), (16, 24, 144, 152))     # the label
+    im.save(path)
+    return path
+
+
+BITSY_GAME = ("\nIn the pines, in the pines, where the sun never shines\n\n# BITSY VERSION 6.1\n\n! ROOM_FORMAT 1\n\nPAL 0\n1,2,3\n\nDEFAULT_FONT ascii_small\n")
+
+
+def bitsy_html(path: Path, music: str = "", version="6.1") -> Path:
+    game = BITSY_GAME.replace("6.1", version)
+    audio = f'<audio id="m" src="{music}" autoplay loop></audio>' if music else ""
+    path.write_text(
+        f'<html><head><title>In the Pines</title><script type="bitsyGameData" id="exportedGameData">{game}</script>'
+        f'<script type="text/bitsyFontData" id="ascii_small">\nFONT ascii_small\nSIZE 6 8\nCHAR 0\n000000\n</script>'
+        f'</head><body>{audio}</body></html>', encoding="utf-8")
+    return path
+
+
+def love_folder(root: Path, title="Spectral Test", with_wav=True, shader=True) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "Sounds").mkdir(exist_ok=True)
+    body = 'function love.load() collectgarbage("stop") c = love.graphics.newCanvas(640, 360)'
+    if shader:
+        body += ' s = love.graphics.newShader("x")'
+    body += " end\n"
+    (root / "main.lua").write_text(body)
+    (root / "conf.lua").write_text(f'function love.conf(t) t.window.title = "{title}" t.identity = "spectest" end\n')
+    if with_wav:
+        with wave.open(str(root / "Sounds" / "Jump.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b"\0\0" * 2000)
+    return root
+
+
+def fused_exe(path: Path, game: Path) -> Path:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for p in game.rglob("*"):
+            if p.is_file():
+                z.write(p, p.relative_to(game).as_posix())
+    path.write_bytes(b"MZ" + b"\0" * 5000 + buf.getvalue())
+    return path
+
+
+@pytest.fixture
+def src(tmp_path):
+    d = tmp_path / "src"
+    d.mkdir()
+    (d / "goodboy-demo-en.gba").write_bytes(gba_rom())
+    (d / "code.gba").write_bytes(gba_rom(b"GOODBOY0"))     # an internal code, not a name: the file name wins
+    (d / "tiny.gb").write_bytes(gb_rom())
+    (d / "color.gbc").write_bytes(gb_rom(b"COLOR QUEST"))
+    (d / "duck.nes").write_bytes(b"NES\x1a" + b"\0" * 300)
+    p8_png(d / "dankrelease.p8.png")
+    (d / "hello.p8").write_text("pico-8 cartridge // http://www.pico-8.com\nversion 41\n-- hello world\n-- by me\n__lua__\nprint('hi')\n")
+    bitsy_html(d / "in_the_pines.html")
+    love_folder(d / "love")
+    make_game(d / "rm" / "Tiny", title="Tiny Quest", full_package=True)
+    return d
+
+
+# ---- detection ---------------------------------------------------------------------------------------
+def test_detect_each_system(src):
+    assert systems.detect(src / "rm").system == "rpgmaker"
+    for name, sid, title in [("goodboy-demo-en.gba", "gba", "Goodboy Demo"), ("tiny.gb", "gb", "Tiny Adventure"),
+                             ("code.gba", "gba", "Code"),
+                             ("color.gbc", "gbc", "Color Quest"), ("duck.nes", "nes", "Duck"),
+                             ("dankrelease.p8.png", "pico8", "Dankrelease"), ("hello.p8", "pico8", "hello world"),
+                             ("in_the_pines.html", "bitsy", "In the Pines")]:
+        one = src / ("one-" + name)
+        one.mkdir()
+        (one / name).write_bytes((src / name).read_bytes())
+        d = systems.detect(one)
+        assert (d.system, d.title, d.main_file) == (sid, title, name), name
+    d = systems.detect(src / "love")
+    assert d.system == "love" and d.title == "Spectral Test" and d.extra["form"] == "folder"
+
+
+def test_detect_zip_with_one_rom_picks_english_and_notes_others(tmp_path, lib):
+    z = tmp_path / "roms.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("x/goodboy-demo-de.gba", gba_rom())
+        zf.writestr("x/goodboy-demo-en.gba", gba_rom())
+        zf.writestr("x/README.txt", "hi")
+    rec = import_game(z, lib)
+    assert rec.system == "gba" and rec.rom == "goodboy-demo-en.gba"
+    assert rec.import_notes and "goodboy-demo-de.gba" in rec.import_notes[0]
+
+
+def test_detect_from_zip_listing():
+    assert systems.detect_from_names(["Goodboy/goodboy.gba", "readme.txt"]) == "gba"
+    assert systems.detect_from_names(["carts/dank.p8.png"]) == "pico8"
+    assert systems.detect_from_names(["game/main.lua", "game/conf.lua"]) == "love"
+    assert systems.detect_from_names(["SpectralSlash/SpectralSlash.exe", "SpectralSlash/love.dll"]) == "love"
+    assert systems.detect_from_names(["index.html", "game.js"]) is None
+    assert systems.detect_from_names(["RPG_RT.ldb", "RPG_RT.lmt"]) == "rpgmaker"
+
+
+def test_fused_love_exe_and_dot_love(tmp_path, lib):
+    game = love_folder(tmp_path / "g", with_wav=False)
+    exe = fused_exe(tmp_path / "Game.exe", game)
+    assert lovemod.is_fused_exe(exe)
+    rec = import_game(exe, lib)
+    assert rec.system == "love" and rec.title == "Spectral Test" and rec.rom == "game/main.lua"
+    gdir = lib.game_dir(rec.id)
+    assert (gdir / "game" / "main.lua").is_file() and (gdir / "boot.lua").is_file()
+    dotlove = tmp_path / "Game.love"
+    dotlove.write_bytes(exe.read_bytes()[5002:])
+    rec2 = import_game(dotlove, lib)
+    assert rec2.system == "love"
+
+
+def test_unknown_folder_and_other_engines_still_refused(tmp_path, lib):
+    junk = tmp_path / "junk"
+    junk.mkdir()
+    (junk / "readme.txt").write_text("nothing")
+    with pytest.raises(NoGameFoundError) as ei:
+        import_game(junk, lib)
+    assert "PICO-8" in str(ei.value) and "Bitsy" in str(ei.value)
+    unity = tmp_path / "unity"
+    (unity / "Game_Data").mkdir(parents=True)
+    (unity / "UnityPlayer.dll").write_bytes(b"x")
+    with pytest.raises(UnsupportedGameError):
+        import_game(unity, lib)
+
+
+# ---- library layout ------------------------------------------------------------------------------------
+def test_library_layouts_per_system(src, lib):
+    gba = import_game(src / "goodboy-demo-en.gba", lib)
+    assert sorted(lib.file_index(gba.id)) == ["goodboy-demo-en.gba", "rpgp-launch.txt"]
+    launch = systems.read_launch_file(lib.game_dir(gba.id))
+    assert launch == {"kind": "gba", "rom": "goodboy-demo-en.gba", "return": "none"}
+    assert gba.kind == "Game Boy Advance" and not gba.needs_rtp and gba.ext_checked
+
+    p8 = import_game(src / "dankrelease.p8.png", lib)
+    assert sorted(lib.file_index(p8.id)) == ["dankrelease.p8.png", "rpgp-launch.txt"]
+    assert systems.read_launch_file(lib.game_dir(p8.id))["kind"] == "pico8"
+    # the icon comes from the cart label, not the whole cart picture
+    assert p8.icon_source == "dankrelease.p8.png"
+    icon = Image.open(lib.icon0_path(p8.id)).convert("RGB")
+    assert icon.getpixel((72, 40))[0] > 150     # the red label, not the dark cart border
+
+    b = import_game(src / "in_the_pines.html", lib)
+    assert sorted(lib.file_index(b.id)) == ["font.txt", "game.bitsy"]
+    assert (lib.game_dir(b.id) / "game.bitsy").read_text().startswith("In the pines, in the pines")
+    assert b.title == "In the Pines"      # the page's <title>, not the data's first line
+    assert "FONT ascii_small" in (lib.game_dir(b.id) / "font.txt").read_text()
+
+    lv = import_game(src / "love", lib)
+    files = lib.file_index(lv.id)
+    for want in ("boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua", "utf8.lua", "psp_config.lua",
+                 "manifest.lua", "game/main.lua", "game/conf.lua", "game/default.ttf", "game/psp_shims_rpgp.lua",
+                 "LOVE-WrapLua/core/loader.lua"):
+        assert want in files, want
+    assert "game/Sounds/Jump.wav" not in files and ("game/Sounds/Jump.mp3" in files or lv.audio_failed)
+    main = (lib.game_dir(lv.id) / "game" / "main.lua").read_text()
+    assert main.rstrip().endswith('require("psp_shims_rpgp")')
+    cfg = (lib.game_dir(lv.id) / "psp_config.lua").read_text()
+    assert 'identity = "spectest"' in cfg and 'title = "Spectral Test"' in cfg
+    manifest = (lib.game_dir(lv.id) / "manifest.lua").read_text()
+    assert manifest.startswith("return {") and '["Sounds"]' in manifest and '"main.lua"' in manifest
+    codes = [i.code for i in lv.compat.issues]
+    assert codes[0] == "love_experimental" and "love_shader" in codes and "love_canvas" in codes
+    assert lv.experimental and lv.sys.label == "LÖVE (experimental)"
+
+
+def test_bitsy_music_and_old_version(tmp_path, lib):
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "track.mp3").write_bytes(b"ID3" + b"\0" * 100)
+    bitsy_html(d / "index.html", music="track.mp3", version="4.5")
+    rec = import_game(d, lib)
+    assert (lib.game_dir(rec.id) / "music.mp3").is_file()
+    assert "bitsy_old" in [i.code for i in rec.compat.issues]
+
+
+def test_love_fix_registry_matches_by_hash_and_applies(tmp_path, lib, monkeypatch):
+    game = love_folder(tmp_path / "g", with_wav=False)
+    (game / "Textures").mkdir()
+    Image.new("RGBA", (4, 4), (120, 10, 10, 255)).save(game / "Textures" / "tileset.png")
+    (game / "main.lua").write_text('local tilesetImageData = love.image.newImageData("Textures/tileset.png");\n'
+                                   'Texture = {textures = {{}}}\nTexture.textures[1].image = love.graphics.newImage(tilesetImageData)\n')
+    sha = systems.base.file_sha256(game / "main.lua")
+    fix = dict(lovemod.FIXES["spectral-slash"])
+    fix["keys"] = ["sha256:" + sha]
+    monkeypatch.setitem(lovemod.FIXES, "spectral-slash", fix)
+    rec = import_game(game, lib)
+    gd = lib.game_dir(rec.id) / "game"
+    assert (gd / "psp_shims.lua").is_file() and not (gd / "psp_shims_rpgp.lua").is_file()
+    main = (gd / "main.lua").read_text()
+    assert "pre-whitened" in main and main.rstrip().endswith('require("psp_shims")')
+    assert Image.open(gd / "Textures" / "tileset.png").convert("RGB").getpixel((0, 0)) == (255, 255, 255)
+    assert any("Spectral Slash" in n for n in rec.import_notes)
+
+
+# ---- branding + game-picker entries --------------------------------------------------------------------
+def test_branding_keeps_player_flags_and_love_has_no_memsize(src, lib):
+    gba = import_game(src / "goodboy-demo-en.gba", lib)
+    sfo = pbp.Pbp.read(lib.eboot_path(gba.id)).sfo.values
+    loader = pbp.Pbp.read(systems.GBA.engine_eboot()).sfo.values
+    assert sfo["TITLE"] == "Goodboy Demo" and sfo["DISC_ID"].startswith("RPGP")
+    assert sfo.get("MEMSIZE") == loader.get("MEMSIZE") and sfo["CATEGORY"] == "MG"
+    assert pbp.Pbp.read(lib.eboot_path(gba.id)).sections["DATA.PSP"] == pbp.Pbp.read(systems.GBA.engine_eboot()).sections["DATA.PSP"]
+    lv = import_game(src / "love", lib)
+    assert "MEMSIZE" not in pbp.Pbp.read(lib.eboot_path(lv.id)).sfo.values
+    p8 = import_game(src / "dankrelease.p8.png", lib)
+    assert pbp.Pbp.read(lib.eboot_path(p8.id)).sections["DATA.PSP"] == pbp.Pbp.read(systems.PICO8.engine_eboot()).sections["DATA.PSP"]
+    rm = import_game(src / "rm" / "Tiny", lib)
+    assert pbp.Pbp.read(lib.eboot_path(rm.id)).sfo.values["MEMSIZE"] == 1
+
+
+def test_launcher_entries_in_first_4kb(src, lib, card):
+    gba = import_game(src / "goodboy-demo-en.gba", lib)
+    rm = import_game(src / "rm" / "Tiny", lib)
+    p8 = import_game(src / "dankrelease.p8.png", lib)
+    plan = sync.plan_sync(lib, card, Layout.LAUNCHER, [gba.id, rm.id, p8.id])
+    kinds = [a.kind for a in plan.actions]
+    assert kinds[0] == sync.ActionKind.RUNTIME and sync.ActionKind.LAUNCHER in kinds
+    res = sync.run_sync(plan)
+    assert not res.failed
+    folder = card / "PSP" / "GAME" / "RPGPocket" / gba.launcher_folder
+    raw = (folder / "rpgpocket.json").read_bytes()
+    head = json.loads(raw[:4096].decode("utf-8", "ignore").rsplit(",", 1)[0] + "}") if len(raw) > 4096 else json.loads(raw)
+    assert list(head)[:5] == ["app", "kind", "title", "rom", "core"]
+    assert head["kind"] == "gba" and head["rom"] == "goodboy-demo-en.gba" and head["core"] == "gpsp"
+    assert (folder / "goodboy-demo-en.gba").is_file() and not (folder / "EBOOT.PBP").exists()
+    rmm = json.loads((card / "PSP" / "GAME" / "RPGPocket" / rm.launcher_folder / "rpgpocket.json").read_text())
+    assert rmm["kind"] == "game" and rmm["system"] == "rpgmaker"
+    # PICO-8 is its own player: own icon even in the launcher layout
+    p8dir = card / "PSP" / "GAME" / p8.folder
+    assert (p8dir / "EBOOT.PBP").is_file() and json.loads((p8dir / "rpgpocket.json").read_text())["layout"] == "per-game"
+    st = sync.card_status(lib, card, Layout.LAUNCHER)
+    assert {gs.state for gs in st.games.values()} == {sync.SyncState.SYNCED}
+    assert sync.plan_sync(lib, card, Layout.LAUNCHER, [gba.id, rm.id, p8.id]).is_empty
+
+
+def test_per_game_layout_and_status_roundtrip(src, lib, card):
+    recs = [import_game(src / n, lib) for n in ("tiny.gb", "duck.nes", "in_the_pines.html", "love")]
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [r.id for r in recs])
+    assert not sync.run_sync(plan).failed
+    for r in recs:
+        d = card / "PSP" / "GAME" / r.folder
+        assert (d / "EBOOT.PBP").is_file() and (d / "rpgpocket.json").is_file()
+    assert (card / "PSP" / "GAME" / recs[3].folder / "save").is_dir()   # LÖVE save folder made
+    st = sync.card_status(lib, card, Layout.PER_GAME)
+    assert {gs.state for gs in st.games.values()} == {sync.SyncState.SYNCED} and not st.runtime_needed
+    # a changed title → branded EBOOT differs → Outdated, like RPG Maker games
+    lib.set_title(recs[0].id, "Tiny Adventure DX")
+    assert sync.card_status(lib, card, Layout.PER_GAME).games[recs[0].id].state == sync.SyncState.OUTDATED
+
+
+# ---- RetroArch runtime -----------------------------------------------------------------------------------
+def test_runtime_install_idempotent_and_merges_config(card):
+    cfgdir = card / "PSP" / "RETROARCH"
+    cfgdir.mkdir()
+    (cfgdir / "retroarch.cfg").write_text('audio_out_rate = "48000"\nvideo_smooth = "true"\nmenu_driver = "rgui"\n')
+    (cfgdir / "CONFIG" / "gpSP").mkdir(parents=True)
+    (cfgdir / "CONFIG" / "gpSP" / "gpSP.opt").write_text('gpsp_frameskip = "auto"\n')
+    plan = runtimes.plan_install(card)
+    assert plan.needed and plan.first_install and len(plan.files) == 10 and plan.bytes_to_write > 10_000_000
+    runtimes.install(plan)
+    ra = card / "PSP" / "GAME" / "RetroArch"
+    for rel in runtimes.OFFICIAL_FILES + runtimes.CORE_FILES:
+        assert (ra / rel).is_file(), rel
+    m = json.loads((ra / "rpgpocket.json").read_text())
+    assert m["kind"] == "runtime" and m["runtime"] == "retroarch" and m["version"].startswith("1.21.0")
+    cfg = (cfgdir / "retroarch.cfg").read_text()
+    assert 'video_smooth = "false"' in cfg and 'menu_swap_ok_cancel_buttons = "true"' in cfg
+    assert 'audio_out_rate = "48000"' in cfg and 'menu_driver = "rgui"' in cfg      # user's line kept
+    assert (cfgdir / "retroarch.cfg.rpgp-backup").read_text().count("video_smooth") == 1
+    rmp = (cfgdir / "CONFIG" / "gpSP" / "gpSP.rmp").read_text()
+    assert 'input_player1_btn_b = "8"' in rmp and 'input_player1_btn_a = "0"' in rmp
+    assert not (cfgdir / "CONFIG" / "gpSP" / "gpSP.opt").exists() and (cfgdir / "CONFIG" / "gpSP" / "gpSP.opt.disabled").exists()
+    assert (cfgdir / "SAVEFILES").is_dir()
+    # second time: nothing to do
+    again = runtimes.plan_install(card)
+    assert not again.needed and not again.files and not again.config_changes
+    # a foreign (older) RetroArch EBOOT is replaced and kept as a backup
+    (ra / "EBOOT.PBP").write_bytes(b"\0PBP" + b"\0" * 100)
+    (ra / "rpgpocket.json").unlink()
+    plan3 = runtimes.plan_install(card)
+    assert list(plan3.files) == ["EBOOT.PBP"] and not plan3.first_install
+    runtimes.install(plan3)
+    assert (ra / "EBOOT.PBP.rpgp-backup").is_file() and not runtimes.plan_install(card).needed
+
+
+def test_merge_cfg_text_keeps_other_lines():
+    text = 'a = "1"\r\nvideo_smooth = "true"\r\n# comment\r\n'
+    new, changed = runtimes.merge_cfg_text(text, {"video_smooth": "false", "audio_out_rate": "48000"})
+    assert changed == ["video_smooth", "audio_out_rate"]
+    assert new == 'a = "1"\r\nvideo_smooth = "false"\r\n# comment\r\naudio_out_rate = "48000"\r\n'
+    assert runtimes.merge_cfg_text(new, {"video_smooth": "false"})[1] == []
+
+
+def test_official_dir_falls_back_to_bundled(app_home):
+    d = runtimes.official_dir(allow_download=False)
+    assert (d / "kernel_functions.prx").is_file() and (d / "EBOOT.PBP").is_file()
+    assert pbp.Pbp.read(d / "EBOOT.PBP").sfo.values["TITLE"] == "RetroArch"
+
+
+def test_runtime_in_export_and_two_way(src, lib, card, tmp_path):
+    gba = import_game(src / "goodboy-demo-en.gba", lib)
+    out = export_for_psp(lib, [gba.id], tmp_path / "exp", Layout.PER_GAME)
+    files = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
+    assert "PSP/GAME/RetroArch/cores/gpsp_libretro.PBP" in files and "PSP/RETROARCH/retroarch.cfg" in files
+    assert "PSP/RETROARCH/CONFIG/gpSP/gpSP.rmp" in files and "PSP/GAME/GoodboyDemo/EBOOT.PBP" in files
+    assert "RetroArch" in (out / "READ-ME.txt").read_text()
+    plan = twoway.plan_two_way(lib, card, Layout.PER_GAME)
+    assert plan.runtime_label.startswith("Install RetroArch") and plan.runtime_bytes > 10_000_000
+    sel = twoway.Selection.proposed(plan)
+    assert twoway.selected_bytes(plan, sel) > 10_000_000
+    res = twoway.run_two_way(plan, sel, lib=lib)
+    assert not res.failed and any("RetroArch" in d for d in res.done)
+    assert twoway.plan_two_way(lib, card, Layout.PER_GAME).is_empty
+    # RetroArch deleted from the card → the status says so and a sync brings it back
+    import shutil
+    shutil.rmtree(card / "PSP" / "GAME" / "RetroArch")
+    st = sync.card_status(lib, card, Layout.PER_GAME)
+    assert st.runtime_needed and "RetroArch" in st.runtime_note
+    plan2 = twoway.plan_two_way(lib, card, Layout.PER_GAME)
+    assert not plan2.is_empty and plan2.runtime_label
+
+
+# ---- saves ------------------------------------------------------------------------------------------------
+def test_save_paths_per_system(src, lib, card):
+    gba = import_game(src / "goodboy-demo-en.gba", lib)
+    p8 = import_game(src / "dankrelease.p8.png", lib)
+    lv = import_game(src / "love", lib)
+    b = import_game(src / "in_the_pines.html", lib)
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [gba.id, p8.id, lv.id, b.id])).failed
+    sf = card / "PSP" / "RETROARCH" / "SAVEFILES"
+    (sf / "goodboy-demo-en.srm").write_bytes(b"sram")
+    (card / "PSP" / "RETROARCH" / "SAVESTATES").mkdir(exist_ok=True)
+    (card / "PSP" / "RETROARCH" / "SAVESTATES" / "goodboy-demo-en.state1").write_bytes(b"st")
+    (card / "PSP" / "RETROARCH" / "SAVESTATES" / "other.state").write_bytes(b"no")
+    cd = card / "PSP" / "GAME" / p8.folder / "cdata"
+    cd.mkdir()
+    (cd / "dank.p8d").write_bytes(b"d")
+    sv = card / "PSP" / "GAME" / lv.folder / "save" / "slot1"
+    sv.mkdir(parents=True)
+    (sv / "run.sav").write_bytes(b"s")
+    assert [x.label for x in sync.locate_game(lib, gba.id, card).save_files()] == ["SAVEFILES/goodboy-demo-en.srm", "SAVESTATES/goodboy-demo-en.state1"]
+    bk = saves.backup_saves(lib, gba.id, card)
+    assert bk.files == ["SAVEFILES/goodboy-demo-en.srm", "SAVESTATES/goodboy-demo-en.state1"]
+    (sf / "goodboy-demo-en.srm").unlink()
+    assert saves.restore_backup(lib, gba.id, bk.id, card, overwrite=True) and (sf / "goodboy-demo-en.srm").read_bytes() == b"sram"
+    assert saves.backup_saves(lib, p8.id, card).files == ["cdata/dank.p8d"]
+    assert saves.backup_saves(lib, lv.id, card).files == ["save/slot1/run.sav"]
+    assert saves.backup_saves(lib, b.id, card) is None
+    # removing the game from the card keeps the player's save folders
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [], remove_ids=[p8.id, lv.id])
+    assert not sync.run_sync(plan).failed
+    assert (cd / "dank.p8d").is_file() and (sv / "run.sav").is_file()
+    assert not (card / "PSP" / "GAME" / p8.folder / "dankrelease.p8.png").exists()
+
+
+# ---- hand-installed folders on the card ----------------------------------------------------------------------
+def test_hand_installed_folders_are_recognised_and_matched(src, lib, card):
+    game_root = card / "PSP" / "GAME"
+    g = game_root / "GoodboyGalaxy"
+    g.mkdir()
+    (g / "goodboy-demo-en.gba").write_bytes(gba_rom())
+    (g / "rpgp-launch.txt").write_text("kind=gba\nrom=goodboy-demo-en.gba\nreturn=none\n")
+    (g / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.GBA.engine_eboot(), "Goodboy Galaxy (demo)", "RPGP00001", None, None, keep_flags=True))
+    picker = game_root / "TUPRP-PICO8" / "roms"
+    picker.mkdir(parents=True)
+    p8_png(picker / "dankrelease.p8.png")
+    dt = game_root / "DankTomb"
+    dt.mkdir()
+    (dt / "rpgp-launch.txt").write_text("kind=pico8\nrom=ms0:/PSP/GAME/TUPRP-PICO8/roms/dankrelease.p8.png\nreturn=none\n")
+    (dt / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.PICO8.engine_eboot(), "Dank Tomb (PICO-8)", "RPGP00002", None, None, keep_flags=True))
+    bt = game_root / "InThePines"
+    bt.mkdir()
+    (bt / "game.bitsy").write_text(BITSY_GAME.lstrip("\n"))
+    (bt / "font.txt").write_text("FONT ascii_small\n")
+    (bt / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.BITSY.engine_eboot(), "In the Pines", "RPGP00003", None, None, keep_flags=True))
+    other = game_root / "SomeHomebrew"
+    other.mkdir()
+    (other / "EBOOT.PBP").write_bytes(b"\0PBP")
+    found = {cg.path.name: cg for cg in sync.scan_all_games(card)}
+    assert set(found) == {"GoodboyGalaxy", "DankTomb", "InThePines"}
+    assert found["GoodboyGalaxy"].system == "gba" and found["GoodboyGalaxy"].title == "Goodboy Galaxy (demo)"
+    assert found["DankTomb"].system == "pico8" and found["DankTomb"].rom_path == picker / "dankrelease.p8.png"
+    assert found["InThePines"].system == "bitsy" and found["InThePines"].title == "In the Pines"   # from its EBOOT
+    # matched to the library by the ROM's hash, then taken over by a sync (same folder)
+    gba = import_game(src / "goodboy-demo-en.gba", lib)
+    st = sync.card_status(lib, card, Layout.PER_GAME)
+    assert st.games[gba.id].state == sync.SyncState.OUTDATED and st.games[gba.id].card_game.path == g
+    assert len(st.unmanaged) == 2
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [gba.id])
+    act = next(a for a in plan.actions if a.game_id == gba.id)
+    assert act.dest == g and "goodboy-demo-en.gba" not in act.copy and "EBOOT.PBP" in act.copy
+    assert not sync.run_sync(plan).failed
+    assert sync.card_status(lib, card, Layout.PER_GAME).games[gba.id].state == sync.SyncState.SYNCED
+    # the hand-installed Dank Tomb comes into the library from its shared cart
+    from rpg_pocket.core import import_from_card
+    rec = import_from_card(found["DankTomb"], lib)
+    assert rec.system == "pico8" and rec.rom == "dankrelease.p8.png" and rec.title == "Dank Tomb (PICO-8)"
+    rec2 = import_from_card(found["InThePines"], lib)
+    assert rec2.system == "bitsy" and (lib.game_dir(rec2.id) / "font.txt").is_file()
+
+
+def test_layout_detection_ignores_standalone_players(src, lib, card):
+    p8 = import_game(src / "dankrelease.p8.png", lib)
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.LAUNCHER, [p8.id])).failed
+    assert sync.detect_card_layout(card) is None     # a PICO-8 game alone says nothing about the stick's layout

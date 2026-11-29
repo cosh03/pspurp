@@ -203,8 +203,9 @@ class OnboardingDialog(QDialog):
         ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
         t = title_label("Welcome to RPG Pocket")
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        s = subtitle_label("RPG Pocket puts RPG Maker 2000 and 2003 games on your PSP. Add a game, plug in the "
-                           "PSP, press Sync: that's the whole routine.")
+        s = subtitle_label("RPG Pocket puts RPG Maker 2000/2003 games on your PSP — and Game Boy, Game Boy Color, Game Boy "
+                           "Advance and NES ROMs, PICO-8 carts, Bitsy games and (experimentally) LÖVE games. Add a game, "
+                           "plug in the memory stick, sync.")
         s.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cfw = WrapLabel("You need a PSP with custom firmware (one that can run homebrew). Most PSPs can get it in a "
                         "few minutes; if yours doesn't have it yet, follow a guide first.", name="Muted")

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import detect, images, names, pbp, paths
+from . import detect, images, names, pbp, paths, runtimes, systems
 from .errors import Cancelled, RPGPocketError, SyncError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, hash_index, now_iso
@@ -59,11 +59,18 @@ def _cached_sha(p: Path) -> str:
     return _SHA_CACHE[key]
 
 
+def game_layout(rec: GameRecord, layout: Layout) -> Layout:
+    """The layout a game really uses: PICO-8 / Bitsy / LÖVE games are their own player, so they always get
+    their own XMB icon (``PSP/GAME/<Folder>``), whatever the stick's layout."""
+    return rec.sys.effective_layout(layout)
+
+
 def staged_files(lib: Library, game_id: str, layout: Layout, engine: Optional[Path] = None) -> dict[str, StagedFile]:
     """Exactly what goes into the game's folder on the card for this layout."""
+    rec = lib.get(game_id)
     gdir = lib.game_dir(game_id)
     out = {rel: StagedFile(gdir / rel, v[0], v[1]) for rel, v in lib.file_index(game_id).items()}
-    if layout == Layout.PER_GAME:
+    if game_layout(rec, layout) == Layout.PER_GAME:
         eb = lib.eboot_path(game_id, engine)
         out["EBOOT.PBP"] = StagedFile(eb, eb.stat().st_size, _cached_sha(eb))
     return out
@@ -102,12 +109,30 @@ class CardGame:
     has_eboot: bool = False
     icon0_png: bytes = b""          # ICON0 from the folder's own EBOOT (hand-copied games)
     pic1_png: bytes = b""
-    ldb_sha: str = ""               # content fingerprint: SHA-256 of RPG_RT.ldb (hand-copied games)
+    ldb_sha: str = ""               # content fingerprint: SHA-256 of RPG_RT.ldb / the ROM / game.bitsy (hand copies)
     size_bytes: int = 0             # hand-copied games: game files without EBOOT and saves
+    system: str = "rpgmaker"        # game system id (systems.get)
+    rom: str = ""                   # main file inside the folder (ROM / cart), from the manifest or launch file
+    rom_path: Optional[Path] = None   # the main file's real place (a hand-installed cart may live elsewhere)
+    card_root: Optional[Path] = None
 
     @property
     def managed(self) -> bool:
         return bool(self.manifest)
+
+    @property
+    def sys(self):
+        return systems.get(self.system)
+
+    def save_files(self) -> list:
+        """:class:`systems.SaveFile` list: saves of this game, wherever its system keeps them."""
+        try:
+            return self.sys.save_files(self.path, self.card_root, self.rom)
+        except OSError:
+            return []
+
+    def save_target(self, label: str) -> Path:
+        return self.sys.save_target(self.path, self.card_root, self.rom, label)
 
     @property
     def layout(self) -> Layout:
@@ -123,10 +148,7 @@ class CardGame:
         return bool(self.manifest.get("removed"))
 
     def saves(self) -> list[Path]:
-        try:
-            return sorted(p for p in self.path.iterdir() if p.is_file() and SAVE_RE.match(p.name))
-        except OSError:
-            return []
+        return [sf.path for sf in self.save_files()]
 
 
 def _game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
@@ -147,14 +169,26 @@ def _game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
     return sorted(dirs, key=lambda t: (t[1], t[0].name.lower()))
 
 
+def _managed(m: dict, d: Path, in_launcher: bool, card_root: Path) -> Optional[CardGame]:
+    """CardGame for one of our manifests (any system); None for the launcher / runtime folders."""
+    sysm = systems.by_manifest_kind(m.get("kind", "game"))
+    if sysm is None or not m.get("game_id"):
+        return None
+    rom = m.get("rom", "")
+    return CardGame(m["game_id"], m.get("title", d.name), d, m, in_launcher=in_launcher,
+                    has_eboot=(d / "EBOOT.PBP").is_file(), system=m.get("system", sysm.id), rom=rom,
+                    rom_path=(d / rom) if rom else None, card_root=Path(card_root))
+
+
 def scan_card(card_root: Path) -> list[CardGame]:
-    """Every game folder on the card that has our manifest (both layouts)."""
+    """Every game folder on the card that has our manifest (both layouts, every system)."""
     out: list[CardGame] = []
     for d, in_launcher in _game_dirs(card_root):
         m = read_manifest(d)
-        if m and m.get("kind", "game") == "game" and m.get("game_id"):
-            out.append(CardGame(m["game_id"], m.get("title", d.name), d, m, in_launcher=in_launcher,
-                                has_eboot=(d / "EBOOT.PBP").is_file()))
+        if m:
+            cg = _managed(m, d, in_launcher, card_root)
+            if cg is not None:
+                out.append(cg)
     return out
 
 
@@ -171,10 +205,28 @@ def _eboot_info(folder: Path) -> tuple[str, bytes, bytes]:
         return "", b"", b""
 
 
-def _unmanaged_game(d: Path, in_launcher: bool) -> Optional[CardGame]:
-    """A hand-copied RPG Maker 2000/2003 game (RPG_RT.ldb + RPG_RT.lmt). Anything else is not ours: None."""
+def _unmanaged_game(d: Path, in_launcher: bool, card_root: Optional[Path] = None) -> Optional[CardGame]:
+    """A hand-copied RPG Maker 2000/2003 game (RPG_RT.ldb + RPG_RT.lmt), or a hand-installed folder of another
+    system we know (a ROM with our loader, a PICO-8 / Bitsy / LÖVE player folder). Anything else is not ours: None."""
     if not detect.is_2k_game_dir(d):
-        return None
+        info = systems.detect_card_folder(d, card_root)
+        if info is None:
+            return None
+        title, icon, pic = _eboot_info(d)
+        title = title or info.title or d.name     # the XMB title the owner gave it beats the data's own first line
+        rom_path = None
+        size = info.size_bytes
+        if info.rom:
+            rp = Path(info.rom)
+            rom_path = rp if rp.is_absolute() else d / rp
+            if rp.is_absolute() and rom_path.is_file():     # a cart shared from another folder counts as the game
+                try:
+                    size += rom_path.stat().st_size
+                except OSError:
+                    pass
+        return CardGame("", title, d, {}, in_launcher=in_launcher, has_eboot=info.has_eboot, icon0_png=icon,
+                        pic1_png=pic, ldb_sha=info.content_sha, size_bytes=size, system=info.system,
+                        rom=info.rom, rom_path=rom_path, card_root=Path(card_root) if card_root else None)
     title, icon, pic = _eboot_info(d)
     if not title:
         try:
@@ -195,7 +247,8 @@ def _unmanaged_game(d: Path, in_launcher: bool) -> Optional[CardGame]:
     except OSError:
         pass
     return CardGame("", title, d, {}, in_launcher=in_launcher, has_eboot=bool(detect._ci_child(d, "EBOOT.PBP")),
-                    icon0_png=icon, pic1_png=pic, ldb_sha=sha, size_bytes=size)
+                    icon0_png=icon, pic1_png=pic, ldb_sha=sha, size_bytes=size,
+                    card_root=Path(card_root) if card_root else None)
 
 
 def scan_all_games(card_root: Path) -> list[CardGame]:
@@ -208,11 +261,11 @@ def scan_all_games(card_root: Path) -> list[CardGame]:
     for d, in_launcher in _game_dirs(card_root):
         m = read_manifest(d)
         if m:
-            if m.get("kind", "game") == "game" and m.get("game_id"):
-                out.append(CardGame(m["game_id"], m.get("title", d.name), d, m, in_launcher=in_launcher,
-                                    has_eboot=(d / "EBOOT.PBP").is_file()))
-            continue   # our launcher folder or a removed-game folder: not a hand copy
-        cg = _unmanaged_game(d, in_launcher)
+            cg = _managed(m, d, in_launcher, card_root)
+            if cg is not None:
+                out.append(cg)
+            continue   # our launcher / runtime folder or a removed-game folder: not a hand copy
+        cg = _unmanaged_game(d, in_launcher, card_root)
         if cg is not None:
             out.append(cg)
     return out
@@ -228,8 +281,10 @@ def match_library(lib: Library, cg: CardGame) -> Optional[str]:
         return cg.game_id if cg.game_id in lib else None
     want = _norm_title(cg.title)
     if cg.ldb_sha:
-        hits = [rec for rec in lib.games()
-                if any(rel.lower() == "rpg_rt.ldb" and v[1] == cg.ldb_sha for rel, v in lib.file_index(rec.id).items())]
+        def _main(rec) -> str:
+            return rec.rom.lower() if rec.system != "rpgmaker" else "rpg_rt.ldb"
+        hits = [rec for rec in lib.games() if rec.system == cg.system
+                and any(rel.lower() == _main(rec) and v[1] == cg.ldb_sha for rel, v in lib.file_index(rec.id).items())]
         if len(hits) == 1:
             return hits[0].id
         if hits:   # several library games share this database (e.g. two versions): the title decides
@@ -237,7 +292,7 @@ def match_library(lib: Library, cg: CardGame) -> Optional[str]:
             if len(same) == 1:
                 return same[0].id
     if want:
-        hits = [rec.id for rec in lib.games() if _norm_title(rec.title) == want]
+        hits = [rec.id for rec in lib.games() if _norm_title(rec.title) == want and rec.system == cg.system]
         if len(hits) == 1:
             return hits[0]
     return None
@@ -268,6 +323,8 @@ class CardStatus:
     games: dict[str, GameSync] = field(default_factory=dict)        # library id -> state
     only_on_psp: list[CardGame] = field(default_factory=list)       # put there by RPG Pocket, no longer in the library
     unmanaged: list[CardGame] = field(default_factory=list)         # hand-copied games that match no library game
+    runtime_needed: bool = False    # a RetroArch game is on the card (or wanted) but RetroArch / its settings aren't
+    runtime_note: str = ""
 
     @property
     def hand_copied(self) -> dict[str, CardGame]:
@@ -308,13 +365,29 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
             hc = matched.get(rec.id)
             st.games[rec.id] = GameSync(SyncState.OUTDATED if hc else SyncState.NOT_ON_PSP, hc or cg)
             continue
-        want = build_hash(staged_files(lib, rec.id, layout, engine), layout)
-        ok = (cg.manifest.get("build_hash") == want and cg.layout == layout
-              and cg.manifest.get("engine_version") == ever
+        gl = game_layout(rec, layout)
+        want = build_hash(staged_files(lib, rec.id, layout, engine), gl)
+        gever = ever if rec.system == "rpgmaker" else rec.sys.engine_version()
+        ok = (cg.manifest.get("build_hash") == want and cg.layout == gl
+              and cg.manifest.get("engine_version") == gever
               and live_count.get(rec.id, 0) == 1)  # two folders (interrupted layout switch): needs a sync
         st.games[rec.id] = GameSync(SyncState.SYNCED if ok else SyncState.OUTDATED, cg)
     st.only_on_psp = [cg for cg in on_card.values() if not cg.removed]
+    if any(lib.get(gid).system in systems.RETRO_IDS for gid, gs in st.games.items()
+           if gs.card_game is not None and not gs.card_game.removed):
+        rp = runtimes.plan_install(card_root)
+        st.runtime_needed = rp.needed
+        if rp.needed:
+            st.runtime_note = runtime_label(rp)
     return st
+
+
+def runtime_label(rp: "runtimes.RuntimePlan") -> str:
+    if rp.files and rp.first_install:
+        return "Install RetroArch (for Game Boy / GBA / NES games)"
+    if rp.files:
+        return "Update RetroArch (for Game Boy / GBA / NES games)"
+    return "RetroArch settings for the PSP"
 
 
 class ActionKind(str, Enum):
@@ -322,6 +395,7 @@ class ActionKind(str, Enum):
     UPDATE = "update"    # already there, changed files only
     REMOVE = "remove"    # delete our files, keep saves
     LAUNCHER = "launcher"  # install/refresh PSP/GAME/RPGPocket/EBOOT.PBP
+    RUNTIME = "runtime"    # install/refresh RetroArch (PSP/GAME/RetroArch + its settings)
 
 
 @dataclass
@@ -342,6 +416,8 @@ class SyncAction:
     bytes_freed: int = 0
     headroom_bytes: int = 0                 # extra room while writing: files are copied next to the old one
     files_total: int = 0                    # how many files the game has on the card when this is done
+    runtime_plan: Optional["runtimes.RuntimePlan"] = None   # RUNTIME actions
+    system: str = "rpgmaker"
 
     @property
     def net_bytes(self) -> int:
@@ -440,12 +516,20 @@ def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set
 
 
 def _manifest(lib: Library, rec: GameRecord, files: dict[str, StagedFile], layout: Layout, engine: Path) -> dict:
-    return {
-        "app": "RPG Pocket", "kind": "game", "game_id": rec.id, "title": rec.title,
-        "content_hash": rec.content_hash, "build_hash": build_hash(files, layout),
-        "engine_version": pbp.engine_version(engine), "app_version": APP_VERSION, "layout": layout.value,
-        "updated": now_iso(), "files": {r: [f.size, f.sha] for r, f in sorted(files.items())},
-    }
+    """rpgpocket.json. The PSP game picker reads only the first 4 KB and looks for "kind", "rom", "title" and
+    "core", so those come first and the file index last."""
+    gl = game_layout(rec, layout)
+    m = {"app": "RPG Pocket"}
+    m.update(rec.sys.launcher_entry(rec.title, rec.rom))
+    m.setdefault("kind", rec.sys.manifest_kind)
+    m.setdefault("title", rec.title)
+    m.update({
+        "game_id": rec.id, "system": rec.system,
+        "content_hash": rec.content_hash, "build_hash": build_hash(files, gl),
+        "engine_version": pbp.engine_version(lib.engine_for(rec.id, engine)), "app_version": APP_VERSION,
+        "layout": gl.value, "updated": now_iso(), "files": {r: [f.size, f.sha] for r, f in sorted(files.items())},
+    })
+    return m
 
 
 def _launcher_action(lib: Library, card_root: Path, engine: Path) -> Optional[SyncAction]:
@@ -494,21 +578,24 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             all_live.setdefault(cg.game_id, []).append(cg)
     status = card_status(lib, card_root, layout, engine)
     reserved: set[str] = set()
+    retro_wanted = False
     for gid in game_ids:
         rec = lib.get(gid)
+        retro_wanted = retro_wanted or rec.system in systems.RETRO_IDS
         gs = status.games.get(gid)
         if gs and gs.state == SyncState.SYNCED:
             continue
+        glayout = game_layout(rec, layout)
         files = staged_files(lib, gid, layout, engine)
         hc = gs.card_game if (gs and gs.card_game is not None and not gs.card_game.managed) else None
-        dest = _pick_target(card_root, layout, rec, reserved, adopt=hc)
+        dest = _pick_target(card_root, glayout, rec, reserved, adopt=hc)
         reserved.add(dest.name.lower())
         live = all_live.get(gid, [])
         here = [c for c in live if _same_dir(c.path, dest)]
         cg = here[0] if here else (live[0] if live else on_card.get(gid))
         adopting = hc is not None
         a = SyncAction(ActionKind.UPDATE if ((cg and not cg.removed) or adopting) else ActionKind.COPY,
-                       gid, rec.title, dest)
+                       gid, rec.title, dest, system=rec.system)
         a.manifest = _manifest(lib, rec, files, layout, engine)
         # a hand-copied folder in the other layout is renamed into place (same card: free), then taken over
         existing = dest
@@ -548,7 +635,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             if rel not in files and not is_save(rel):
                 a.delete.append(rel)
                 a.bytes_freed += old[rel][0]
-        if adopting and layout == Layout.LAUNCHER:
+        if adopting and glayout == Layout.LAUNCHER:
             # the hand copy's own EBOOT is the engine, not game data; the game picker starts the game now
             eb = _child_ci(existing, "EBOOT.PBP")
             if eb is not None and eb.is_file():
@@ -567,11 +654,27 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         a.delete = [r for r in a.old_files if not is_save(r)]
         a.bytes_freed = sum(a.old_files[r][0] for r in a.delete)
         plan.actions.append(a)
-    if layout == Layout.LAUNCHER and any(a.kind in (ActionKind.COPY, ActionKind.UPDATE) for a in plan.actions):
+    if layout == Layout.LAUNCHER and any(a.kind in (ActionKind.COPY, ActionKind.UPDATE)
+                                         and lib.get(a.game_id).sys.effective_layout(layout) == Layout.LAUNCHER
+                                         for a in plan.actions if a.game_id):
         la = _launcher_action(lib, card_root, engine)
         if la:
             plan.actions.insert(0, la)
+    if retro_wanted or status.runtime_needed:
+        ra = _runtime_action(card_root)
+        if ra:
+            plan.actions.insert(0, ra)
     return plan
+
+
+def _runtime_action(card_root: Path) -> Optional[SyncAction]:
+    rp = runtimes.plan_install(card_root)
+    if not rp.needed:
+        return None
+    a = SyncAction(ActionKind.RUNTIME, "", runtime_label(rp), runtimes.card_dir(card_root), runtime_plan=rp)
+    a.bytes_to_write, a.bytes_freed, a.headroom_bytes = rp.bytes_to_write, rp.bytes_freed, rp.headroom_bytes
+    a.files_total = len(rp.all_files)
+    return a
 
 
 def _copy_verified(sf: StagedFile, dst: Path, cancel: Optional[CancelToken], on_bytes) -> None:
@@ -606,9 +709,10 @@ def _copy_verified(sf: StagedFile, dst: Path, cancel: Optional[CancelToken], on_
                         "The memory stick may be full or damaged.")
 
 
-def _delete_managed(folder: Path, rels, keep_manifest: bool = False) -> None:
+def _delete_managed(folder: Path, rels, keep_manifest: bool = False, system: str = "rpgmaker") -> None:
+    sysm = systems.get(system)
     for rel in rels:
-        if is_save(rel):
+        if is_save(rel) or sysm.is_user_file(rel):
             continue
         p = folder / rel
         try:
@@ -677,6 +781,10 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 a.dest.mkdir(parents=True, exist_ok=True)
                 _copy_verified(a.copy["EBOOT.PBP"], a.dest / "EBOOT.PBP", cancel, on_bytes)
                 write_manifest(a.dest, a.manifest)
+            elif a.kind == ActionKind.RUNTIME:
+                current[0] = "Installing RetroArch for Game Boy / GBA / NES games…"
+                rep(done_bytes[0] / total, current[0])
+                runtimes.install(a.runtime_plan, cancel, on_bytes)
             else:
                 current[0] = f"Copying “{a.title}”…"
                 rep(done_bytes[0] / total, current[0])
@@ -699,19 +807,23 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 write_manifest(a.dest, prov)
                 for rel, sf in a.copy.items():
                     _copy_verified(sf, a.dest / rel, cancel, on_bytes)
-                _delete_managed(a.dest, a.delete)
+                _delete_managed(a.dest, a.delete, system=a.system)
+                systems.get(a.system).after_install(a.dest)
                 olds = ([(a.old_dir, a.old_files)] if a.old_dir is not None else []) + list(a.extra_old)
                 # the new copy is complete: mark it so before old copies go away (saves follow the game)
                 write_manifest(a.dest, a.manifest)
                 for old_dir, old_files in olds:
                     if not old_dir.is_dir():
                         continue
-                    for s in old_dir.iterdir():
-                        if s.is_file() and SAVE_RE.match(s.name) and not (a.dest / s.name).exists():
+                    sysm = systems.get(a.system)
+                    for s in old_dir.rglob("*"):
+                        rel = s.relative_to(old_dir).as_posix()
+                        if s.is_file() and (SAVE_RE.match(s.name) or sysm.is_user_file(rel)) and not (a.dest / rel).exists():
+                            (a.dest / rel).parent.mkdir(parents=True, exist_ok=True)
                             if _same_fs(s, a.dest):
-                                os.replace(s, a.dest / s.name)
+                                os.replace(s, a.dest / rel)
                             else:
-                                _copy_save(s, a.dest / s.name)
+                                _copy_save(s, a.dest / rel)
                     removed = {"app": "RPG Pocket", "kind": "game", "game_id": a.game_id, "title": a.title,
                                "removed": True, "files": {}, "updated": now_iso()}
                     _remove_game_folder(old_dir, old_files, removed)
@@ -816,7 +928,7 @@ def write_card_layout_choice(card_root: Path, layout: Layout) -> None:
 
 def detect_card_layout(card_root: Path) -> Optional[Layout]:
     """Layout of the RPG Maker games already on the stick (majority; ties → one icon per game)."""
-    games = [g for g in scan_all_games(card_root) if not g.removed]
+    games = [g for g in scan_all_games(card_root) if not g.removed and not g.sys.standalone_only]
     if not games:
         return None
     launcher = sum(1 for g in games if g.layout == Layout.LAUNCHER)

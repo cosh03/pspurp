@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from dataclasses import dataclass, field
 import shutil
@@ -10,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from . import extensions, archives, audio, detect, names, pbp, rtp, rtp_install
+from . import extensions, archives, audio, detect, names, pbp, rtp, rtp_install, systems
 from .errors import ArchiveError, Cancelled, NoGameFoundError, RPGPocketError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, now_iso, rmtree_force
@@ -69,18 +70,38 @@ def _drop_web_player_files(gdir: Path) -> None:
                 pass
 
 
-def _locate(src: Path, work: Path, rep: Reporter, cancel: Optional[CancelToken]) -> detect.DetectedGame:
-    root = archives.extract(src, work / "x", rep.sub(0, 0.8), cancel)
+def _single_file(src: Path, work: Path) -> Optional[Path]:
+    """A game that is one file (ROM, cart, Bitsy page, .love): a folder holding just it, so detection runs on a
+    folder like for everything else. Archives and installers go through ``archives.extract`` instead."""
+    low = src.name.lower()
+    if not src.is_file() or archives.sniff(src) is not None:
+        return None
+    if low.endswith(systems.single_file_extensions()) or low.endswith((".html", ".htm")):
+        d = work / "x"
+        d.mkdir(parents=True, exist_ok=True)
+        t = d / names.safe_file_part(src.name)
+        try:
+            os.link(src, t)
+        except OSError:
+            shutil.copyfile(src, t)
+        return d
+    return None
+
+
+def _locate(src: Path, work: Path, rep: Reporter, cancel: Optional[CancelToken]) -> systems.Detected:
+    root = _single_file(src, work) or archives.extract(src, work / "x", rep.sub(0, 0.8), cancel)
     try:
-        return detect.detect_game(root)
+        return systems.detect(root)
     except NoGameFoundError as e:
         first_error: RPGPocketError = e
-    # installer or archive inside the archive: unpack one more level
+    # installer or archive inside the archive: unpack one more level (a LÖVE .exe is a game itself, not a wrapper)
     for i, inner in enumerate(archives.nested_archives(root)):
         check(cancel)
+        if inner.suffix.lower() == ".exe" and systems.LOVE.detect(inner.parent) is not None:
+            continue
         try:
             sub = archives.extract(inner, work / f"n{i}", rep.sub(0.8, 1.0), cancel)
-            return detect.detect_game(sub)
+            return systems.detect(sub)
         except UnsupportedGameError as e:
             first_error = e
         except (NoGameFoundError, ArchiveError):
@@ -122,12 +143,17 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
     work.mkdir(parents=True)
     try:
         rep(0.0, "Opening…")
-        found = _locate(source, work, rep.sub(0.0, 0.3), cancel)
+        det = _locate(source, work, rep.sub(0.0, 0.3), cancel)
         check(cancel)
 
         entry.mkdir(parents=True)
         gdir = library.game_dir(gid)
         gdir.mkdir()
+        if det.system != "rpgmaker":
+            rec = _import_other(det, gid, gdir, library, source, work, rep, cancel)
+            rep(1.0, f"“{rec.title}” is ready.")
+            return rec
+        found: detect.DetectedGame = det.extra["game"]
         saves = _copy_game(found.root, gdir, rep.sub(0.3, 0.45), cancel)
         _drop_web_player_files(gdir)
         if saves:  # keep PC saves as a first backup
@@ -167,7 +193,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
             id=gid, title=found.title, folder=folder, launcher_folder=lfolder, kind=found.kind.value,
             source=source.name, added=now_iso(), disc_id=disc, full_package=found.full_package,
             needs_rtp=needs_rtp, title_name=found.title_name, audio_failed=dict(conv.failed),
-            rtp_added=rtp_added,
+            rtp_added=rtp_added, system="rpgmaker",
         )
         library._games[gid] = rec  # registered before helpers that look it up
         library.make_default_images(gid)
@@ -192,6 +218,44 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         rmtree_force(work)
 
 
+def _unique_disc_id(library: Library, gid: str) -> str:
+    taken = {g.disc_id for g in library.games()}
+    disc = pbp.disc_id_for(gid)
+    while disc in taken:
+        disc = f"RPGP{(int(disc[4:]) + 1) % 100000:05d}"
+    return disc
+
+
+def _import_other(det: systems.Detected, gid: str, gdir: Path, library: Library, source: Path, work: Path,
+                  rep: Reporter, cancel: Optional[CancelToken]) -> GameRecord:
+    """ROMs, PICO-8 carts, Bitsy pages, LÖVE games: the system prepares the game folder; no RTP, no audio
+    conversion of ours (the system does what its player needs)."""
+    sysm = systems.get(det.system)
+    try:
+        prep = sysm.prepare(det, gdir, rep.sub(0.3, 0.9), cancel)
+    except RPGPocketError:
+        raise
+    except (OSError, ValueError, RuntimeError) as e:
+        raise RPGPocketError(f"This {sysm.long_label} game couldn't be prepared for the PSP: {e}") from e
+    rmtree_force(work)
+    check(cancel)
+    rep(0.92, "Checking the game…")
+    folder, lfolder = library.unique_folders(prep.title)
+    rec = GameRecord(
+        id=gid, title=prep.title, folder=folder, launcher_folder=lfolder, kind=sysm.long_label,
+        source=source.name, added=now_iso(), disc_id=_unique_disc_id(library, gid), full_package=True,
+        needs_rtp=False, audio_failed=dict(prep.audio_failed), system=sysm.id, rom=prep.rom,
+        import_notes=list(prep.notes), ext_checked=True,
+    )
+    library._games[gid] = rec
+    library.make_default_images(gid)
+    rep(0.96, "Almost done…")
+    check(cancel)
+    library.refresh(gid)
+    library.save()
+    return rec
+
+
 def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None,
                      cancel: Optional[CancelToken] = None) -> GameRecord:
     """Add a game found on a memory stick (a :class:`sync.CardGame`) to the library.
@@ -201,7 +265,11 @@ def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None
     become the record's title, icon and background. A copy that ran on the PSP needs no RTP.
     """
     rep = Reporter(progress)
-    rec = import_game(cg.path, library, None, rep.sub(0.0, 0.95), cancel)
+    src = cg.path
+    rom_path = getattr(cg, "rom_path", None)
+    if getattr(cg, "system", "rpgmaker") != "rpgmaker" and rom_path is not None and not _inside(rom_path, cg.path):
+        src = rom_path      # the cart lives elsewhere on the card (e.g. a shared PICO-8 roms folder)
+    rec = import_game(src, library, None, rep.sub(0.0, 0.95), cancel)
     rec.source = "PSP memory stick"
     rec.needs_rtp = False
     if cg.title.strip():
@@ -230,6 +298,13 @@ def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None
     library.save()
     rep(1.0, f"“{rec.title}” was added to the library.")
     return rec
+
+
+def _inside(p: Path, folder: Path) -> bool:
+    try:
+        return Path(p).resolve().is_relative_to(Path(folder).resolve())
+    except OSError:
+        return False
 
 
 NO_RTP_MSG = ("No RPG Maker standard files (RTP) are available yet. Download them in Settings, or choose the "

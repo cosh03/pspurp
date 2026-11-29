@@ -47,7 +47,7 @@ def backup_saves(lib: Library, game_id: str, card_root: Path) -> Optional[SaveBa
     """Copy the game's Save*.lsd files from the card into the library. None if there are no saves."""
     lib.get(game_id)
     cg = _card_game(lib, game_id, card_root)
-    files = cg.saves()
+    files = cg.save_files()
     if not files:
         return None
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -57,8 +57,10 @@ def backup_saves(lib: Library, game_id: str, card_root: Path) -> Optional[SaveBa
         dest = lib.saves_dir(game_id) / f"{stamp}-{n}"
         n += 1
     dest.mkdir(parents=True)
-    for f in files:
-        shutil.copy2(f, dest / f.name)      # keeps the save's own date (used to tell which side is newer)
+    for sf in files:
+        t = dest / sf.label              # the label may hold a sub-folder (save/…, cdata/…, SAVEFILES/…)
+        t.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(sf.path, t)         # keeps the save's own date (used to tell which side is newer)
     return _load_backup(game_id, dest)
 
 
@@ -71,7 +73,7 @@ def backup_all(lib: Library, card_root: Path) -> dict[str, Optional[SaveBackup]]
 
 
 def _load_backup(game_id: str, d: Path) -> SaveBackup:
-    files = sorted(p.name for p in d.iterdir() if p.is_file())
+    files = sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file())
     try:
         created = datetime.strptime(d.name[:15], "%Y%m%d-%H%M%S")
     except ValueError:
@@ -99,7 +101,7 @@ def restore_conflicts(lib: Library, game_id: str, backup_id: str, card_root: Pat
     """Save files on the card that a restore would overwrite (ask the user before restoring)."""
     b = get_backup(lib, game_id, backup_id)
     cg = _card_game(lib, game_id, card_root)
-    existing = {p.name.lower() for p in cg.saves()}
+    existing = {sf.label.lower() for sf in cg.save_files()}
     return [f for f in b.files if f.lower() in existing]
 
 
@@ -110,10 +112,11 @@ def restore_backup(lib: Library, game_id: str, backup_id: str, card_root: Path, 
     conflicts = restore_conflicts(lib, game_id, backup_id, card_root)
     if conflicts and not overwrite:
         raise RPGPocketError("The memory stick already has saves for this game. Confirm to replace them.")
-    existing = {p.name.lower(): p for p in cg.saves()}
+    existing = {sf.label.lower(): sf.path for sf in cg.save_files()}
     for name in b.files:
         src = b.path / name
-        dst = existing.get(name.lower(), cg.path / name)
+        dst = existing.get(name.lower(), cg.save_target(name))
+        dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + sync.PART_SUFFIX)
         shutil.copy2(src, tmp)
         tmp.replace(dst)

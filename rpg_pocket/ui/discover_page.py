@@ -28,6 +28,8 @@ from .widgets import (Card, Chip, CoverView, EmptyState, ProgressPanel, ResultBa
 
 ROLE_GAME = Qt.ItemDataRole.UserRole + 1
 OWNED_KEY = "owned"
+LOVE_DOWNLOAD_NOTE = ("Experimental: LÖVE games may need fixes to run well on the PSP. RPG Pocket checks the game after "
+                      "downloading and lists what it found.")
 NOT_SET_UP = ("itch.io sign-in isn't set up in this build yet. You can still browse the lists and open any game on "
               "itch.io in your browser.")
 
@@ -162,7 +164,7 @@ class GamesModel(QAbstractListModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             v = self.verdict(g)
             bits = [g.title, f"by {g.author}" if g.author else "", g.price_label,
-                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build)" if g.browser_only else g.availability)]
+                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build or Bitsy game)" if g.browser_only else g.availability)]
             return "\n".join(b for b in bits if b)
         return None
 
@@ -434,6 +436,7 @@ class GameDetails(QWidget):
 
     def __init__(self, ctx: AppContext, model: GamesModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.source_provider = None   # set by the page: () -> FeedSource | None (which list is shown)
         self.ctx = ctx
         self.model = model
         self.game: Optional[ItchGame] = None
@@ -472,6 +475,12 @@ class GameDetails(QWidget):
         lay.addWidget(self.desc)
         self.note = muted_label("")
         lay.addWidget(self.note)
+        # shown for LÖVE games before downloading: support is experimental
+        self.exp_note = WrapLabel(LOVE_DOWNLOAD_NOTE)
+        fg, bg = chip_colors("warn")
+        self.exp_note.setStyleSheet(f"QLabel {{ color: {fg}; background: {bg}; border-radius: 8px; padding: 8px 10px; }}")
+        self.exp_note.setVisible(False)
+        lay.addWidget(self.exp_note)
 
         self.primary = primary_button("Download && add", "download")
         self.primary.clicked.connect(self._primary_clicked)
@@ -553,7 +562,8 @@ class GameDetails(QWidget):
         elif not g.downloadable:
             self.state_chip.set(g.availability, "neutral")
             self.state_chip.setVisible(True)
-            self.note.setText("This game has no Windows download, so RPG Pocket can't prepare it for the PSP.")
+            self.note.setText("This game is listed for other systems only (no Windows download and no browser version), "
+                              "so RPG Pocket can't prepare it for the PSP.")
             self.primary.setVisible(False)
         elif not g.is_free and not g.owned:
             self.primary.setText("Buy on itch.io")
@@ -574,10 +584,19 @@ class GameDetails(QWidget):
         if g.browser_only and not verdict and rec is None:
             self.state_chip.set("Browser version", "info")
             self.state_chip.setVisible(True)
-            browser = ("itch.io only has the browser version of this game. EasyRPG web builds carry the whole game, "
-                       "so RPG Pocket can download it all the same.")
+            browser = ("itch.io only has the browser version of this game. EasyRPG web builds and Bitsy games carry "
+                       "the whole game, so RPG Pocket can download it all the same.")
             self.note.setText(browser + ("\n\n" + self.note.text() if self.note.text() else ""))
         self.note.setVisible(bool(self.note.text()))
+        self.exp_note.setVisible(self.is_love(g) and not verdict and rec is None and self.primary.isVisible())
+
+    def is_love(self, g: ItchGame) -> bool:
+        """A LÖVE game: the current list is the LÖVE one, or the game is tagged so."""
+        src = self.source_provider() if self.source_provider else None
+        if src is not None and getattr(src, "system", "") == "love":
+            return True
+        tags = {str(t).lower().replace(" ", "") for t in (g.tags or [])}
+        return bool(tags & {"love2d", "love", "löve"})
 
     # --- actions ------------------------------------------------------------
     def _primary_clicked(self) -> None:
@@ -781,7 +800,8 @@ class DiscoverPage(QWidget):
         col = QVBoxLayout()
         col.setSpacing(2)
         col.addWidget(title_label("Discover"))
-        col.addWidget(subtitle_label("RPG Maker games on itch.io. Free games can be downloaded straight into your library."))
+        col.addWidget(subtitle_label("Games on itch.io for every system RPG Pocket supports. Free games can be downloaded "
+                                     "straight into your library."))
         head.addLayout(col, 1)
         self.account = ItchAccountBar(ctx, compact=True)
         head.addWidget(self.account, 0, Qt.AlignmentFlag.AlignTop)
@@ -791,7 +811,16 @@ class DiscoverPage(QWidget):
         seg_row = QWidget()
         bar = FlowLayout(seg_row, h_spacing=6, v_spacing=6)
         self.segments: dict[str, SegmentButton] = {}
+        group = None
         for src in itch.SOURCES:
+            if src.group != group:   # a small heading before each group of lists
+                group = src.group
+                gl = QLabel(group)
+                gl.setObjectName("Muted")
+                gl.setWordWrap(False)
+                gl.setStyleSheet("font-weight: 600; padding: 0 2px;")
+                gl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                bar.addWidget(gl)
             b = SegmentButton(src.label)
             b.clicked.connect(lambda _c=False, k=src.key: self.select_source(k))
             bar.addWidget(b)
@@ -963,6 +992,7 @@ class DiscoverPage(QWidget):
         ll.addLayout(foot)
         split.addWidget(left)
         self.details = GameDetails(ctx, self.model)
+        self.details.source_provider = self._source
         self.details.sign_in_requested.connect(self.account.start_login)
         self.details.setVisible(False)
         split.addWidget(self.details)

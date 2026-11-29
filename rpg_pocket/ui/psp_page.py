@@ -17,6 +17,7 @@ from rpg_pocket.core.card import (UnmountedDrive, can_eject, eject_card, find_ps
                                   scan_drives)
 
 from .context import AppContext
+from rpg_pocket.core import systems
 from .jobs import Job
 from .manage_dialog import ManageDialog
 from .sync_dialog import SyncDialog
@@ -166,6 +167,9 @@ class PspPage(QWidget):
         bl.addWidget(top)
         self.summary = muted_label("")
         bl.addWidget(self.summary)
+        self.runtime_hint = muted_label("")
+        self.runtime_hint.setVisible(False)
+        bl.addWidget(self.runtime_hint)
         self.list_host = QWidget()
         self.list_layout = QVBoxLayout(self.list_host)
         self.list_layout.setContentsMargins(0, 0, 6, 0)
@@ -466,7 +470,7 @@ class PspPage(QWidget):
             self.list_layout.addWidget(frame)
         if status.only_on_psp or status.unmanaged:
             self.list_layout.addWidget(section_label("Only on the PSP"))
-            self.list_layout.addWidget(muted_label("RPG Maker games on the memory stick that aren't in your library. Sync can add them "
+            self.list_layout.addWidget(muted_label("Games on the memory stick that aren't in your library. Sync can add them "
                                                    "to the library. Games RPG Pocket put there stay unless you tick them for "
                                                    "removal (saves are kept). Other homebrew is left alone."))
             for cg in status.only_on_psp:
@@ -482,13 +486,16 @@ class PspPage(QWidget):
                 self.list_layout.addWidget(frame)
             for cg in status.unmanaged:
                 where = "in the game picker folder" if cg.in_launcher else cg.path.name
+                sys_label = systems.get(getattr(cg, "system", "rpgmaker")).label
                 row = GameRow(cg.title, Path("/nonexistent"), "Only on PSP", "info",
-                              f"{human_size(cg.size_bytes)}  ·  copied by hand ({where})", checkable=False,
+                              f"{sys_label}  ·  {human_size(cg.size_bytes)}  ·  copied by hand ({where})", checkable=False,
                               icon_png=cg.icon0_png)
                 frame = CardFrame(margin=6, spacing=0)
                 frame.body.addWidget(row)
                 self.list_layout.addWidget(frame)
         self.list_layout.addStretch(1)
+        self.runtime_hint.setText(status.runtime_note if status.runtime_needed else "")
+        self.runtime_hint.setVisible(bool(status.runtime_needed and status.runtime_note))
         todo = counts[SyncState.NOT_ON_PSP] + counts[SyncState.OUTDATED]
         extra = len(status.unmanaged) + len(status.only_on_psp)
         if not lib.games() and not extra:

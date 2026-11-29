@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
 from PySide6.QtCore import QUrl
 
 from rpg_pocket.core.version import APP_VERSION
-from rpg_pocket.core import EngineConfig, Layout, RPGPocketError, fix_all_rtp, human_size, rtp_install, translate
+from rpg_pocket.core import EngineConfig, Layout, RPGPocketError, fix_all_rtp, human_size, rtp_install, systems, translate
 from rpg_pocket.core.translate.providers import DEFAULT_MODEL, ProviderConfig
 from rpg_pocket.core import rtp as rtpmod
 from rpg_pocket.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
@@ -34,6 +34,30 @@ def engine_mb() -> str:
         return human_size(engine_eboot().stat().st_size)
     except OSError:
         return "9 MB"
+
+
+SYSTEM_HOW = {
+    "rpgmaker": "through our EasyRPG engine.",
+    "retro": "through RetroArch 1.21.0, installed on the memory stick when you sync the first ROM.",
+    "pico8": "with our FAKE-08 player.",
+    "bitsy": "with our Bitsy player.",
+    "love": "experimental — may need fixes.",
+}
+
+
+def system_lines() -> list[str]:
+    """One plain sentence per system (the four retro systems share one), labels from the systems layer."""
+    out: list[str] = []
+    retro = [systems.get(i).long_label for i in systems.RETRO_IDS]
+    for sid, sys_ in systems.SYSTEMS.items():
+        if sid in systems.RETRO_IDS:
+            if sid == systems.RETRO_IDS[0]:
+                out.append(", ".join(retro[:-1]) + " and " + retro[-1] + " ROMs: " + SYSTEM_HOW["retro"])
+            continue
+        how = SYSTEM_HOW.get(sid, "")
+        name = sys_.long_label or sys_.label
+        out.append(f"{name} games: {how}" if how else f"{name} games.")
+    return out
 
 
 class PackRow(QWidget):
@@ -110,6 +134,14 @@ class SettingsPage(QWidget):
         card.body.addWidget(muted_label("A single entry on the PSP; you pick the game from a simple list inside. Saves a little "
                                         "space and keeps the menu short when you have many games."))
         self.per_game.toggled.connect(self._layout_changed)
+        lay.addWidget(card)
+
+        # --- game systems ---
+        card = Card()
+        card.body.addWidget(section_label("Game systems"))
+        card.body.addWidget(muted_label("What RPG Pocket can put on the PSP, and what runs each kind of game there."))
+        for line in system_lines():
+            card.body.addWidget(muted_label(line))
         lay.addWidget(card)
 
         # --- library location ---

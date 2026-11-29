@@ -9,7 +9,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from rpg_pocket.core import (GameRecord, GameStatus, RPGPocketError, fill_rtp_for, human_size, images, rtp_install,
+from rpg_pocket.core import (GameRecord, GameStatus, RPGPocketError, fill_rtp_for, human_size, rtp_install,
                              translate)
 
 from .context import AppContext
@@ -20,6 +20,11 @@ from .widgets import (Card, Chip, button, confirm, hline, muted_label, primary_b
                       status_chip_kind, subtitle_label, title_label)
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
+
+
+def systems_experimental_note(rec: GameRecord) -> str:
+    from rpg_pocket.core.systems import love
+    return love.EXPERIMENTAL_NOTE
 
 
 class GameDetailDialog(QDialog):
@@ -55,6 +60,9 @@ class GameDetailDialog(QDialog):
         head.addWidget(self.title_edit, 1)
         self.status_chip = Chip()
         head.addWidget(self.status_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.system_chip = Chip(self.rec.sys.label, "warn" if self.rec.experimental else "neutral")
+        self.system_chip.setToolTip(self.rec.sys.long_label or self.rec.kind)
+        head.addWidget(self.system_chip, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(head)
         self.meta = subtitle_label("")
         root.addWidget(self.meta)
@@ -127,8 +135,22 @@ class GameDetailDialog(QDialog):
         rl.addWidget(section_label("Will it run well?"))
         self.compat_card = Card(margin=14, spacing=8)
         rl.addWidget(self.compat_card)
-        rl.addWidget(section_label("Languages"))
+        hints = [h for h in (self.rec.sys.controls_hint, self.rec.sys.saves_hint, self.rec.sys.settings_hint) if h]
+        self.psp_card: Optional[Card] = None
+        if hints:
+            rl.addWidget(section_label("On the PSP"))
+            self.psp_card = Card(margin=14, spacing=6)
+            for h in hints[:3]:
+                lb = muted_label(h)
+                lb.setWordWrap(True)
+                self.psp_card.body.addWidget(lb)
+            rl.addWidget(self.psp_card)
+        # the translator only knows RPG Maker games
+        self.lang_section = section_label("Languages")
         self.lang_card = Card(margin=14, spacing=8)
+        self.lang_section.setVisible(self.rec.system == "rpgmaker")
+        self.lang_card.setVisible(self.rec.system == "rpgmaker")
+        rl.addWidget(self.lang_section)
         rl.addWidget(self.lang_card)
         rl.addWidget(section_label("Your notes"))
         self.notes = QPlainTextEdit(self.rec.notes)
@@ -171,6 +193,9 @@ class GameDetailDialog(QDialog):
         self._fill_languages()
 
     def _fill_languages(self) -> None:
+        if self.rec.system != "rpgmaker":
+            self.translations = []
+            return
         lay = self.lang_card.body
         while lay.count():
             it = lay.takeAt(0)
@@ -237,13 +262,22 @@ class GameDetailDialog(QDialog):
                 it.widget().deleteLater()
         rec = self.rec
         rows: list[tuple[str, str, str]] = []  # kind, text, details
-        if rec.needs_rtp:
+        is_rpgmaker = rec.system == "rpgmaker"
+        issues = list(rec.compat.issues)
+        if rec.experimental:
+            # the "experimental" note always comes first, clearly visible
+            exp = next((i for i in issues if getattr(i, "code", "") == "love_experimental"), None)
+            rows.append(("warn", exp.message if exp else systems_experimental_note(rec), ""))
+            issues = [i for i in issues if getattr(i, "code", "") != "love_experimental"]
+        if rec.needs_rtp and is_rpgmaker:
             rows.append(("warn", "This game needs the free RPG Maker RTP files (shared pictures and music it doesn't "
                                  "include). Press “Add RTP files” below; RPG Pocket downloads the standard files if "
                                  "they aren't on this computer yet.", ""))
-        for issue in rec.compat.issues:
+        for issue in issues:
             kind = "warn" if issue.severity.value == "warning" else "info"
             rows.append((kind, issue.message, "\n".join(issue.files[:40]) + ("\n…" if len(issue.files) > 40 else "")))
+        for note in (rec.import_notes or []):
+            rows.append(("info", note, ""))
         if rec.audio_failed:
             rows.append(("warn", f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted; they'll be silent on the PSP.",
                          "\n".join(f"{k}: {v}" for k, v in list(rec.audio_failed.items())[:40])))
@@ -280,7 +314,7 @@ class GameDetailDialog(QDialog):
             holder = QWidget()
             holder.setLayout(row)
             lay.addWidget(holder)
-        if rec.needs_rtp:
+        if rec.needs_rtp and is_rpgmaker:
             have = rtp_install.rtp_dir_for(rec.kind, self.ctx.settings.rtp_path) is not None
             self.rtp_btn = primary_button("Add RTP files" if have else "Download and add RTP files")
             self.rtp_btn.setEnabled(have or self.ctx.settings.auto_rtp)
@@ -293,8 +327,8 @@ class GameDetailDialog(QDialog):
         self.source_combo.blockSignals(True)
         self.source_combo.clear()
         gdir = self.lib.game_dir(self.gid)
-        for p in images.list_game_images(gdir):
-            rel = p.relative_to(gdir).as_posix()
+        for p in self.lib.pickable_images(self.gid):
+            rel = p.relative_to(gdir).as_posix() if p.is_relative_to(gdir) else str(p)
             self.source_combo.addItem(rel.replace("/", " › "), rel)
         current = self.rec.icon_source
         idx = self.source_combo.findData(current) if current else -1
@@ -312,10 +346,9 @@ class GameDetailDialog(QDialog):
         src = self.source_combo.itemData(index)
         if not src:
             return
-        p = Path(src) if Path(src).is_absolute() else self.lib.game_dir(self.gid) / src
         try:
-            img = images.load_image(p)
-        except (OSError, ValueError):
+            img = self.lib.load_cover(self.gid, src)
+        except (OSError, ValueError, RPGPocketError):
             show_error(self, "That picture can't be opened.")
             return
         self.current_image, self.current_source = img, str(src)

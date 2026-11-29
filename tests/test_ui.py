@@ -211,12 +211,19 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     page.view.setCurrentIndex(page.proxy.index(page.model.games.index(browser_only[0]), 0))
     assert page.details.primary.isVisible() and page.details.state_chip.text() == "Browser version"
     assert "browser version" in page.details.note.text()
-    none = next(x for x in page.model.games if not x.downloadable)
-    page.view.setCurrentIndex(page.proxy.index(page.model.games.index(none), 0))
-    assert not page.details.primary.isVisible() and page.details.state_chip.text() == "No Windows download"
+    # a game that lists platforms but none RPG Pocket can use is greyed out (games with no platform flags at
+    # all — ROMs, carts — are downloadable, so the fixture may hold none of these)
+    none = next((x for x in page.model.games if x.platforms and not x.downloadable), None)
+    if none is not None:
+        page.view.setCurrentIndex(page.proxy.index(page.model.games.index(none), 0))
+        assert not page.details.primary.isVisible() and page.details.state_chip.text() == "No Windows download"
+    assert all(x.downloadable for x in page.model.games if not x.platforms)
+    assert not page.details.exp_note.isVisible()   # not a LÖVE list, no LÖVE tag
     # a remembered engine verdict greys the card and disables the download with the reason
     itch.remember_verdict(browser_only[0], "Unreal Engine")
     page.model.refresh_verdicts()
+    other = next(x for x in page.model.games if x is not browser_only[0])
+    page.view.setCurrentIndex(page.proxy.index(page.model.games.index(other), 0))   # select something else first
     page.view.setCurrentIndex(page.proxy.index(page.model.games.index(browser_only[0]), 0))
     assert page.details.state_chip.text() == "Unreal Engine – won't run on PSP" and not page.details.primary.isEnabled()
     assert "modern PCs" in page.details.note.text()

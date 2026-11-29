@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from . import detect, paths
-from .errors import RPGPocketError, UnsupportedGameError
+from .errors import NoGameFoundError, RPGPocketError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, rmtree_force
 from .version import APP_VERSION
@@ -239,8 +239,9 @@ class ItchGame:
 
     @property
     def downloadable(self) -> bool:
-        """Could RPG Pocket fetch a usable build? (Windows download, or a browser build to try.)"""
-        return self.has_windows or self.browser_only
+        """Could RPG Pocket fetch a usable build? A Windows download, a browser build to try (EasyRPG web or
+        Bitsy), or a plain file download (ROMs and PICO-8 carts carry no platform flag on itch)."""
+        return self.has_windows or self.browser_only or not self.platforms
 
     @property
     def price_label(self) -> str:
@@ -373,6 +374,8 @@ class FeedSource:
     key: str
     label: str
     path: str   # itch.io/games/<path>
+    system: str = "rpgmaker"   # the game system most of the list's games run on (for notes before downloading)
+    group: str = "RPG Maker"
 
     def url(self, page: int = 1, all_platforms: bool = False, filters: Optional[FeedFilters] = None) -> str:
         if filters is None:
@@ -384,6 +387,13 @@ SOURCES = (
     FeedSource("easyrpg", "Made with EasyRPG", "made-with-easyrpg"),
     FeedSource("rm2003", "RPG Maker 2003", "tag-rpg-maker-2003"),
     FeedSource("rm2000", "RPG Maker 2000", "tag-rpg-maker-2000"),
+    FeedSource("gbstudio", "GB Studio (Game Boy)", "made-with-gb-studio", "gb", "Retro"),
+    FeedSource("gba", "Game Boy Advance", "tag-gba", "gba", "Retro"),
+    FeedSource("nes", "NES", "tag-nes", "nes", "Retro"),
+    FeedSource("nesmaker", "NESmaker", "tag-nesmaker", "nes", "Retro"),
+    FeedSource("pico8", "PICO-8", "made-with-pico-8", "pico8", "Other systems"),
+    FeedSource("bitsy", "Bitsy", "made-with-bitsy", "bitsy", "Other systems"),
+    FeedSource("love2d", "LÖVE (experimental)", "made-with-love2d", "love", "Other systems"),
 )
 
 
@@ -670,6 +680,8 @@ class ItchUser:
 UPLOAD_TYPE_SKIP = {"soundtrack", "book", "video", "documentation", "mod", "audio_assets", "graphical_assets",
                     "sourcecode", "other"}
 ARCHIVE_PREFERENCE = (".zip", ".7z", ".rar", ".lzh", ".lha", ".exe")
+# single-file games: ROMs, PICO-8 carts, LÖVE games, Bitsy pages (ranked after archives)
+GAME_FILE_EXTS = (".gba", ".gb", ".gbc", ".nes", ".p8", ".p8.png", ".love", ".html", ".htm", ".bitsy")
 
 
 @dataclass
@@ -689,7 +701,14 @@ class Upload:
 
     @property
     def ext(self) -> str:
+        low = self.filename.lower()
+        if low.endswith(".p8.png"):
+            return ".p8.png"
         return Path(self.filename).suffix.lower()
+
+    @property
+    def is_game_file(self) -> bool:
+        return self.ext in GAME_FILE_EXTS
 
     @property
     def is_html(self) -> bool:
@@ -702,6 +721,8 @@ class Upload:
             return False
         if self.storage == "external":
             return False
+        if self.ext in GAME_FILE_EXTS and not (self.is_html and self.ext == ".zip"):
+            return True    # a ROM / cart / .love / Bitsy page: whatever platform flags it carries
         if self.ext not in ARCHIVE_PREFERENCE:
             return False
         if self.is_html:
@@ -710,7 +731,8 @@ class Upload:
 
     @property
     def rank(self) -> tuple:
-        return (ARCHIVE_PREFERENCE.index(self.ext) if self.ext in ARCHIVE_PREFERENCE else 99, self.demo, -self.size)
+        order = ARCHIVE_PREFERENCE + GAME_FILE_EXTS
+        return (order.index(self.ext) if self.ext in order else 99, self.demo, -self.size)
 
 
 def _platforms_of(d: dict) -> list[str]:
@@ -999,9 +1021,12 @@ def precheck_upload(client: ItchClient, game: ItchGame, upload: Upload, url: str
         return
     if detect.has_2k_markers(names):
         return
+    from . import systems
+    if systems.detect_from_names(names) is not None:
+        return                        # a ROM, cart, Bitsy data or LÖVE game inside: fine
     engine = detect.engine_from_names(names)
-    if engine is None and upload.is_html:
-        engine = detect.BROWSER_ONLY   # an HTML5 game that isn't an EasyRPG web build
+    if engine is None and upload.is_html and not any(n.lower().endswith((".html", ".htm")) for n in names):
+        engine = detect.BROWSER_ONLY   # an HTML5 build with no page at all: not something we can play
     if engine is None:
         return
     remember_verdict(game, engine)
@@ -1070,8 +1095,17 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
                 remember_verdict(game, e.engine)
                 raise UnsupportedGameError(detect.engine_message(e.engine, game.title), e.engine) from e
             raise
+        except NoGameFoundError as e:
+            if upload.is_html or upload.ext in (".html", ".htm"):
+                # a browser game that is neither an EasyRPG web build nor a Bitsy page: remembered, so the card greys
+                remember_verdict(game, detect.BROWSER_ONLY)
+                raise UnsupportedGameError(detect.engine_message(detect.BROWSER_ONLY, game.title),
+                                           detect.BROWSER_ONLY) from e
+            raise
         rec.itch_url = game.url
         rec.source = f"itch.io: {upload.filename}"
+        if not rec.icon_source and game.cover_url:
+            _apply_cover(client, game, rec, library)
         # Owner decision: the itch.io page title is the game's name (the internal title is often a
         # short folder-like name). Still editable in the game's details.
         if game.title and game.title.strip():
@@ -1085,6 +1119,22 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
     finally:
         if work.exists():
             rmtree_force(work)
+
+
+def _apply_cover(client: ItchClient, game: ItchGame, rec: GameRecord, library: Library) -> None:
+    """A game without a title screen of its own (ROMs, Bitsy…) gets the itch cover as icon and background.
+    Best effort: any problem leaves the generated title card."""
+    try:
+        r = client.http.get(game.cover_url, headers={"Accept": "image/*"})
+        if r.status != 200 or not r.body:
+            return
+        ext = ".png" if r.body[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
+        dest = library.entry_dir(rec.id) / ("cover" + ext)
+        dest.write_bytes(r.body)
+        library.set_icon(rec.id, dest)
+        library.set_background(rec.id, dest)
+    except Exception:  # noqa: BLE001 - cosmetic
+        return
 
 
 def library_game_for(library: Library, game: ItchGame) -> Optional[GameRecord]:
