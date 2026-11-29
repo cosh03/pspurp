@@ -177,7 +177,7 @@ def test_real_lzh_lh5_members_decode():
 def test_zip_with_backslash_folder_entries(tmp_path):
     """A Windows-made zip (e.g. the one fused to a LÖVE .exe) may name folders "src\\assets\\"."""
     import zipfile
-    from rpg_pocket.core import archives
+    from pspurp.core import archives
     z = tmp_path / "w.zip"
     with zipfile.ZipFile(z, "w") as zf:
         zf.writestr("src\\assets\\", b"")
