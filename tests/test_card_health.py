@@ -93,7 +93,7 @@ def test_repair_linux_runs_unmount_fsck_mount(monkeypatch, tmp_path):
         return SimpleNamespace(returncode=1 if cmd[0] == "pkexec" else 0,
                                stdout="/dev/sdz1: 3 files, 1/9 clusters" if cmd[0] == "pkexec" else "", stderr="")
     monkeypatch.setattr(ch, "_fsck", lambda: "/usr/bin/fsck.vfat")
-    monkeypatch.setattr(ch.cardmod, "_sync_card", lambda root: None)
+    monkeypatch.setattr(ch.cardmod, "_sync_card", lambda root, why="": None)
     monkeypatch.setattr(ch.cardmod, "mount_drive", lambda dev: tmp_path)
     summary, root = ch.repair_linux("/dev/sdz1", tmp_path, run=run)
     assert calls == [["udisksctl", "unmount"], ["pkexec", "/usr/bin/fsck.vfat"]]
