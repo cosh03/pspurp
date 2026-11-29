@@ -501,6 +501,32 @@ def resolve_game_id(game_url: str, http: Optional[Http] = None) -> int:
     return game_page_data(game_url, http)["id"]
 
 
+_EMBED_RE = re.compile(r"https://html[a-z-]*\.itch\.zone/html/(\d+)/[^\"'&<>\s]*?index\.html")
+
+
+def embedded_cart_upload(game_url: str, http: Optional[Http] = None) -> Optional["Upload"]:
+    """A browser-only TIC-80 game: itch lists no files, but its embedded player loads ``cart.tic`` next to
+    its index.html on itch's HTML host. That cart is offered as a download (nothing from the page is run)."""
+    http = http or default_http()
+    try:
+        r = http.get(game_url.rstrip("/"))
+        m = _EMBED_RE.search(r.body.decode("utf-8", "replace")) if r.status == 200 else None
+        if not m:
+            return None
+        index = m.group(0)
+        page = http.get(index)
+        if page.status != 200:
+            return None
+        text = page.body.decode("utf-8", "replace")
+        if "cart.tic" not in text or "tic80" not in text.lower():
+            return None
+        url = index.rsplit("/", 1)[0] + "/cart.tic"
+    except Exception:  # noqa: BLE001 - a nicety on top of the real uploads
+        return None
+    return Upload(id=-int(m.group(1)), filename="cart.tic", type="html", storage="embedded",
+                  display_name="Browser version (TIC-80 cart)", platforms=[], direct_url=url)
+
+
 def game_page_data(game_url: str, http: Optional[Http] = None) -> dict:
     """``<game page>/data.json``: the numeric ``id`` (always there, else ItchError), ``tags`` ("pico-8" …)."""
     http = http or default_http()
@@ -755,6 +781,7 @@ class Upload:
     updated_at: str = ""
     engines: list = field(default_factory=list)     # what itch found inside (launch_targets): "love", "pico8" …
     flavors: list = field(default_factory=list)     # "windows", "love", "pico8-cart", "app-macos" …
+    direct_url: str = ""            # a file of the game's embedded browser version (not an itch upload)
 
     @property
     def label(self) -> str:
@@ -1148,6 +1175,8 @@ class ItchClient:
     def download_url(self, upload: Upload, game_id: Optional[int] = None,
                      download_key_id: Optional[int] = None) -> str:
         """Final URL of the file. itch answers ``{"url": ...}`` or redirects; both are handled."""
+        if upload.direct_url:
+            return upload.direct_url
         params: dict = {}
         if download_key_id:
             params["download_key_id"] = download_key_id
@@ -1428,6 +1457,10 @@ def prepare_download(client: ItchClient, game: ItchGame, progress: Optional[Prog
         raise ItchError("This game isn't free and you don't own it yet. Buy it on itch.io first, then come back.")
     ups = client.uploads(game.game_id, game.download_key_id)
     sysid = guess_system(ups, game.tags, system)
+    if sysid == "tic80" and not pick_uploads(ups, sysid):
+        emb = embedded_cart_upload(game.url, client.http)
+        if emb is not None:
+            ups = ups + [emb]
     return DownloadPlan(game=game, uploads=pick_uploads(ups, sysid), all_uploads=ups, system=sysid)
 
 

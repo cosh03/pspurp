@@ -908,3 +908,18 @@ def test_pending_cover_is_tried_once(tmp_path, home):
     rec.cover_pending, rec.itch_url = True, "https://a.itch.io/x"
     assert itch.fetch_pending_covers(lib, FakeHttp(offline=True)) == []
     assert not lib.get(rec.id).cover_pending and lib.get(rec.id).icon_source == ""
+
+
+def test_browser_only_tic80_game_offers_its_embedded_cart():
+    idx = "https://html-classic.itch.zone/html/17999755/index.html"
+    http = FakeHttp({
+        ("GET", "https://dev.itch.io/tic"): (200, f'<iframe src="{idx}?v=1"></iframe>'.encode()),
+        ("GET", idx): (200, b'<script src="tic80.js"></script><script>Module.arguments=["cart.tic"]</script>'),
+    })
+    u = itch.embedded_cart_upload("https://dev.itch.io/tic", http)
+    assert u is not None and u.ext == ".tic" and u.direct_url == "https://html-classic.itch.zone/html/17999755/cart.tic"
+    assert itch.pick_uploads([u], "tic80") == [u]
+    assert itch.ItchClient("t", http).download_url(u) == u.direct_url      # no itch API call for it
+    # a page without an embedded TIC-80 player offers nothing
+    http.routes[("GET", idx)] = (200, b"<canvas></canvas><script src='godot.js'></script>")
+    assert itch.embedded_cart_upload("https://dev.itch.io/tic", http) is None

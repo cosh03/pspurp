@@ -183,6 +183,9 @@ def engine_message(engine: str, title: str = "") -> str:
     if engine == BROWSER_ONLY:
         return (f"{title or 'This game'} only plays in a web browser (it isn't an EasyRPG web build), "
                 "so RPG Pocket can't prepare it for the PSP.")
+    if engine.startswith("TIC-80 (") and engine.endswith(")"):
+        return (f"{title or 'This game'} is a TIC-80 game written in {engine[8:-1]}. The PSP's TIC-80 player "
+                "runs Lua carts only.")
     article = "an" if engine[:1].lower() in "aeiou" else "a"
     if engine in BROWSER_ENGINES:
         return (f"{title or 'This'} is {article} {engine} game. It only plays in a web browser, so it can't run "
