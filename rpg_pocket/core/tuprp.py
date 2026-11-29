@@ -1,0 +1,568 @@
+"""The TUPRP launcher layout: one XMB icon ("TUPRP") with a cover home screen that starts every system's game.
+
+Card layout (contract: ~/psp-easyrpg/tuprp-launcher/DESIGN.md, sections 1-2)::
+
+    PSP/GAME/TUPRP/EBOOT.PBP                  the launcher (bundled runtime "tuprp-launcher")
+    PSP/GAME/TUPRP/kernel_functions.prx       chain-load helper (RetroArch 1.21.0 official file)
+    PSP/GAME/TUPRP/rpgpocket.json             our manifest of the shared files (kind "tuprp")
+    PSP/GAME/TUPRP/state.txt                  written by the launcher only (never touched here)
+    PSP/GAME/TUPRP/library/index.json         the library, written here only
+    PSP/GAME/TUPRP/library/covers/<id>.png    144x80 RGB
+    PSP/GAME/TUPRP/players/<player>/…         shared players: easyrpg, pico8 (+ cdata/ saves), bitsy, love
+    PSP/GAME/TUPRP/games/<id>/…               one folder per game, with its rpgpocket.json like every layout
+    PSP/GAME/RetroArch/                       RetroArch stays where it is (runtimes.py), cores are started directly
+
+Every player gets argv[1] = the game (folder, or the file for ROMs / PICO-8 carts) and argv[2] = the launcher
+(appended by the launcher itself). EasyRPG still reads its shared settings from ``PSP/GAME/EasyRPG/config.ini``
+(engine_config.py), as in the other layouts.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Iterable, Optional
+
+from . import card as cardmod
+from . import images
+from .errors import RPGPocketError
+from .jobs import CancelToken, check
+from .systems.base import bundled_runtime, file_sha256
+from .version import APP_VERSION
+
+TUPRP_DIR = "TUPRP"
+LAUNCHER_RUNTIME = "tuprp-launcher"
+BASE_KIND = "tuprp"
+MANIFEST = "rpgpocket.json"
+INDEX_VERSION = 1
+INDEX_REL = "library/index.json"
+COVERS_REL = "library/covers"
+GAMES_DIR = "games"
+PLAYERS_DIR = "players"
+MS0_BASE = "ms0:/PSP/GAME/TUPRP"
+MS0_RETROARCH = "ms0:/PSP/GAME/RetroArch"
+MS0_RA_SAVES = "ms0:/PSP/RETROARCH/SAVEFILES"
+PART_SUFFIX = ".rpgp-part"
+LAUNCHER_STATE = "state.txt"
+COVER_CACHE = "tuprp-cover.png"
+WIDE_ENOUGH = 1.3          # a picture at least this wide (w/h) makes a cover without losing much to the crop
+
+# system id (library) → shared player folder under players/. RetroArch systems have none (their core is the EBOOT).
+PLAYERS = {"rpgmaker": "easyrpg", "pico8": "pico8", "bitsy": "bitsy", "love": "love"}
+INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "bitsy", "love")
+_ID_BAD = re.compile(r"[^a-z0-9-]+")
+
+
+class LauncherMissing(RPGPocketError):
+    pass
+
+
+# ---- bundled files -------------------------------------------------------------------------------------
+def launcher_eboot() -> Path:
+    """The launcher EBOOT bundled with the app (rpg_pocket/runtimes/tuprp-launcher/EBOOT.PBP)."""
+    return bundled_runtime(LAUNCHER_RUNTIME, "EBOOT.PBP")
+
+
+def launcher_available() -> bool:
+    try:
+        return launcher_eboot().is_file()
+    except OSError:
+        return False
+
+
+def kernel_prx() -> Path:
+    """kernel_functions.prx from the official RetroArch 1.21.0 files (download cache, else the bundled copy)."""
+    from . import runtimes
+    return runtimes.runtime_files()["kernel_functions.prx"].src
+
+
+# ---- the LÖVE shared layout: kept in one place (the LÖVE player's final layout may still move files) --------
+def love_layout() -> tuple[dict[str, Path], Callable[[str], bool]]:
+    """(files of ``players/love/`` → source, test for a library file that is shared and so stays out of
+    ``games/<id>/``).
+
+    players/love/: EBOOT.PBP, the wrapper (boot.lua, love_psp.lua, psp_ffi.lua, shared.lua, extras.lua,
+    LOVE-WrapLua/), utf8.lua, default.ttf and the general shim psp_shims_rpgp.lua.
+    games/<id>/: game/ (the game with its fixes, untouched, so its manifest.lua listing stays true),
+    psp_config.lua, manifest.lua, save/, psp.ini — i.e. the library folder minus the wrapper files."""
+    from .systems import love as lovemod
+    files: dict[str, Path] = {"EBOOT.PBP": bundled_runtime("love", "EBOOT.PBP")}
+    wrapper = bundled_runtime("love", "wrapper")
+    for name in lovemod.WRAPPER_FILES:
+        files[name] = wrapper / name
+    wl = wrapper / "LOVE-WrapLua"
+    if wl.is_dir():
+        for p in sorted(wl.rglob("*")):
+            if p.is_file():
+                files["LOVE-WrapLua/" + p.relative_to(wl).as_posix()] = p
+    files["utf8.lua"] = bundled_runtime("love", "fixes", "utf8.lua")
+    files["default.ttf"] = bundled_runtime("love", "default.ttf")
+    files[lovemod.GENERAL_SHIM] = bundled_runtime("love", "fixes", lovemod.GENERAL_SHIM)
+    shared_top = {n.lower() for n in lovemod.WRAPPER_FILES} | {"utf8.lua"}
+
+    def is_shared(rel: str) -> bool:
+        low = rel.lower()
+        return low in shared_top or low.startswith("love-wraplua/")
+    return files, is_shared
+
+
+def player_sources(player: str, engine: Path) -> dict[str, Path]:
+    """rel path under ``players/<player>/`` → source file."""
+    if player == "easyrpg":
+        return {"EBOOT.PBP": Path(engine)}
+    if player == "pico8":
+        return {"EBOOT.PBP": bundled_runtime("pico8", "EBOOT.PBP")}
+    if player == "bitsy":
+        out = {"EBOOT.PBP": bundled_runtime("bitsy", "EBOOT.PBP")}
+        fonts = bundled_runtime("bitsy", "fonts")
+        if fonts.is_dir():
+            for p in sorted(fonts.iterdir()):
+                if p.is_file():
+                    out["fonts/" + p.name] = p
+        return out
+    if player == "love":
+        return love_layout()[0]
+    raise ValueError(player)
+
+
+def game_files(system: str, files: dict) -> dict:
+    """The library files of a game that go into ``games/<id>/`` (LÖVE: without the shared wrapper)."""
+    if system != "love":
+        return dict(files)
+    is_shared = love_layout()[1]
+    return {rel: v for rel, v in files.items() if not is_shared(rel)}
+
+
+def base_sources(systems_needed: Iterable[str], engine: Path) -> dict[str, Path]:
+    """rel path under PSP/GAME/TUPRP → source, for the launcher and the players these systems need."""
+    eb = launcher_eboot()
+    if not eb.is_file():
+        raise LauncherMissing("This build of RPG Pocket doesn't include the TUPRP launcher yet, so games can't be "
+                              "put on the PSP that way. Pick another way to show games on this memory stick.")
+    out = {"EBOOT.PBP": eb, "kernel_functions.prx": kernel_prx()}
+    for player in sorted({PLAYERS[s] for s in systems_needed if s in PLAYERS}):
+        for rel, src in player_sources(player, engine).items():
+            out[f"{PLAYERS_DIR}/{player}/{rel}"] = src
+    return out
+
+
+# ---- places on the card ---------------------------------------------------------------------------------
+def _ci(parent: Path, name: str) -> Path:
+    try:
+        for c in parent.iterdir():
+            if c.name.lower() == name.lower():
+                return c
+    except OSError:
+        pass
+    return parent / name
+
+
+def card_dir(card_root: Path) -> Path:
+    return _ci(cardmod.game_root(Path(card_root)), TUPRP_DIR)
+
+
+def games_dir(card_root: Path) -> Path:
+    return _ci(card_dir(card_root), GAMES_DIR)
+
+
+def card_id(game_id: str) -> str:
+    """The id on the card (``[a-z0-9-]``, 1–32 chars): the library id, which already is one."""
+    s = _ID_BAD.sub("-", (game_id or "").lower()).strip("-")[:32].strip("-")
+    return s or "game"
+
+
+def ms0_game(gid: str, rel: str = "") -> str:
+    return f"{MS0_BASE}/{GAMES_DIR}/{gid}" + (f"/{rel}" if rel else "")
+
+
+def read_base_manifest(card_root: Path) -> Optional[dict]:
+    try:
+        d = json.loads((card_dir(card_root) / MANIFEST).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) and d.get("kind") == BASE_KIND else None
+    except (OSError, ValueError):
+        return None
+
+
+# ---- launch entries -------------------------------------------------------------------------------------
+def launch_entry(system: str, gid: str, rom: str = "") -> dict:
+    """``launch`` of an index entry (the launcher appends its own EBOOT as the last argument)."""
+    from .systems.retro import CORES
+    if system in CORES:
+        return {"eboot": f"{MS0_RETROARCH}/cores/{CORES[system]}_libretro.PBP",
+                "argv0": f"{MS0_RETROARCH}/EBOOT.PBP", "args": [ms0_game(gid, rom)]}
+    player = PLAYERS.get(system, system)
+    eb = f"{MS0_BASE}/{PLAYERS_DIR}/{player}/EBOOT.PBP"
+    arg = ms0_game(gid, rom) if system == "pico8" else ms0_game(gid)
+    return {"eboot": eb, "argv0": eb, "args": [arg]}
+
+
+def saves_hint(system: str, gid: str, rom: str = "", folder: Optional[Path] = None) -> Optional[str]:
+    """Where the player keeps this game's saves (a file, or a folder that counts when it holds anything)."""
+    if system == "rpgmaker":
+        return ms0_game(gid, "Save01.lsd")
+    if system in ("gba", "gb", "gbc", "nes"):
+        return f"{MS0_RA_SAVES}/{Path(rom).stem}.srm" if rom else None
+    if system == "love":
+        return ms0_game(gid, "save")
+    if system == "pico8" and folder is not None:
+        from .systems.pico8 import cartdata_keys
+        keys = cartdata_keys(folder)
+        return f"{MS0_BASE}/{PLAYERS_DIR}/pico8/cdata/{keys[0]}.p8d.txt" if keys else None
+    return None   # Bitsy: no saves
+
+
+def _size_text(n: int) -> str:
+    if n >= 1 << 20:
+        return f"{n / (1 << 20):.0f} MB"
+    return f"{max(1, round(n / 1024))} KB"
+
+
+def _unix(iso: str) -> Optional[int]:
+    try:
+        return int(datetime.fromisoformat(iso).timestamp()) if iso else None
+    except (ValueError, OSError):
+        return None
+
+
+def index_entry(gid: str, system: str, title: str, rom: str = "", rec=None, folder: Optional[Path] = None,
+                added: Optional[int] = None) -> dict:
+    from . import systems
+    e: dict = {"id": gid, "title": title, "system": system, "cover": f"covers/{gid}.png",
+               "launch": launch_entry(system, gid, rom)}
+    hint = saves_hint(system, gid, rom, folder)
+    if hint:
+        e["saves_hint"] = hint
+    e["added"] = added if added is not None else (_unix(rec.added) if rec is not None else None) or 0
+    sysm = systems.get(system)
+    kind = (rec.kind if rec is not None and system == "rpgmaker" and rec.kind else sysm.long_label) or system
+    size = rec.size_bytes if rec is not None else 0
+    e["info"] = f"{kind} · {_size_text(size)}" if size else kind
+    return e
+
+
+# ---- covers ----------------------------------------------------------------------------------------------
+def _cover_candidates(lib, rec) -> list[Path]:
+    entry, gdir = lib.entry_dir(rec.id), lib.game_dir(rec.id)
+    out: list[Path] = [entry / ("cover" + ext) for ext in (".png", ".jpg") if (entry / ("cover" + ext)).is_file()]
+    if rec.icon_source and rec.icon_source != "EBOOT.PBP":
+        p = Path(rec.icon_source)
+        p = p if p.is_absolute() else gdir / p
+        if p.is_file():
+            out.append(p)
+    try:
+        ts = rec.sys.title_screen(gdir, rec.title_name)
+    except OSError:
+        ts = None
+    if ts is not None and ts.is_file():
+        out.append(ts)
+    seen, uniq = set(), []
+    for p in out:
+        if str(p) not in seen:
+            seen.add(str(p))
+            uniq.append(p)
+    return uniq
+
+
+def make_cover(lib, rec):
+    """144x80 RGB cover. The owner's own crop (icon box) wins; else the first wide picture (itch cover, the icon's
+    picture, the title screen) is scaled and centre-cropped; else the XMB icon (already 144x80); else a title card."""
+    from PIL import Image
+    icon0 = lib.icon0_path(rec.id)
+    if rec.icon_box and icon0.is_file():
+        try:
+            with Image.open(icon0) as im:
+                return im.convert("RGB").resize(images.ICON0_SIZE, Image.LANCZOS)
+        except (OSError, ValueError):
+            pass
+    for p in _cover_candidates(lib, rec):
+        try:
+            img = rec.sys.load_cover(p)
+        except (OSError, ValueError):
+            continue
+        if img.height and img.width / img.height >= WIDE_ENOUGH:
+            return images.make_icon0(img)
+    if icon0.is_file():
+        try:
+            with Image.open(icon0) as im:
+                return im.convert("RGB").resize(images.ICON0_SIZE, Image.LANCZOS)
+        except (OSError, ValueError):
+            pass
+    return images.text_card(rec.title, images.ICON0_SIZE).convert("RGB")
+
+
+def _cover_key(lib, rec) -> str:
+    h = hashlib.sha256()
+    h.update(f"{rec.title}\0{rec.icon_source}\0{rec.icon_box}\0{rec.title_name}".encode())
+    for p in [lib.icon0_path(rec.id)] + _cover_candidates(lib, rec):
+        try:
+            st = p.stat()
+            h.update(f"{p}\0{st.st_size}\0{st.st_mtime_ns}".encode())
+        except OSError:
+            pass
+    return h.hexdigest()[:24]
+
+
+def cover_path(lib, rec) -> Path:
+    """The cover PNG for this game, cached in the library entry (rebuilt when title / icon / pictures change)."""
+    out = lib.entry_dir(rec.id) / COVER_CACHE
+    stamp = out.with_suffix(".stamp")
+    key = _cover_key(lib, rec)
+    try:
+        if out.is_file() and stamp.read_text() == key:
+            return out
+    except OSError:
+        pass
+    buf = io.BytesIO()
+    make_cover(lib, rec).save(buf, "PNG", optimize=True)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_bytes(buf.getvalue())
+    os.replace(tmp, out)
+    stamp.write_text(key)
+    return out
+
+
+def meta_hash(lib, rec) -> str:
+    """What the launcher shows of a game besides its files (title + cover): part of its build hash, so a new title
+    or cover makes the game Outdated and the next sync rewrites index.json."""
+    h = hashlib.sha256(rec.title.encode())
+    try:
+        h.update(file_sha256(cover_path(lib, rec)).encode())
+    except OSError:
+        pass
+    return h.hexdigest()[:16]
+
+
+# ---- index.json -----------------------------------------------------------------------------------------
+def live_games(card_root: Path) -> list:
+    """Our live game folders in PSP/GAME/TUPRP/games (sync.CardGame)."""
+    from . import sync
+    return [cg for cg in sync.scan_card(card_root) if cg.in_tuprp and not cg.removed]
+
+
+def build_index(lib, card_root: Path) -> tuple[dict, dict[str, Path]]:
+    """(index.json content, {id: cover source}) for the games now in the TUPRP layout on the card."""
+    order = {rec.id: i for i, rec in enumerate(lib.games())} if lib is not None else {}
+    games = sorted(live_games(card_root), key=lambda cg: (order.get(cg.game_id, len(order)), cg.title.lower()))
+    entries, covers = [], {}
+    seen: set[str] = set()
+    for cg in games:
+        gid = cg.path.name.lower()
+        if gid in seen:
+            continue
+        seen.add(gid)
+        rec = lib.get(cg.game_id) if (lib is not None and cg.game_id in lib) else None
+        title = rec.title if rec is not None else (cg.title or gid)
+        added = None if rec is not None else _unix(cg.manifest.get("added", "") or cg.manifest.get("updated", ""))
+        entries.append(index_entry(gid, cg.system, title, cg.rom, rec, cg.path, added))
+        if rec is not None:
+            try:
+                covers[gid] = cover_path(lib, rec)
+            except OSError:
+                pass
+    return {"version": INDEX_VERSION, "games": entries}, covers
+
+
+def index_text(index: dict) -> str:
+    return json.dumps(index, indent=1, ensure_ascii=False) + "\n"
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + PART_SUFFIX)
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def index_up_to_date(lib, card_root: Path) -> bool:
+    base = card_dir(card_root)
+    want, covers = build_index(lib, card_root)
+    try:
+        if (base / INDEX_REL).read_text(encoding="utf-8") != index_text(want):
+            return False
+    except OSError:
+        return False
+    for gid, src in covers.items():
+        p = base / COVERS_REL / f"{gid}.png"
+        try:
+            if p.stat().st_size != src.stat().st_size or p.read_bytes() != src.read_bytes():
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def write_index(lib, card_root: Path) -> dict:
+    """Write library/index.json and the covers for what is on the card now; covers of games that left go."""
+    base = card_dir(card_root)
+    index, covers = build_index(lib, card_root)
+    cdir = base / COVERS_REL
+    for gid, src in covers.items():
+        dst = cdir / f"{gid}.png"
+        data = src.read_bytes()
+        try:
+            if dst.is_file() and dst.read_bytes() == data:
+                continue
+        except OSError:
+            pass
+        _write_atomic(dst, data)
+    keep = {f"{e['id']}.png" for e in index["games"]}
+    if cdir.is_dir():
+        for p in cdir.iterdir():
+            if p.is_file() and p.suffix.lower() == ".png" and p.name.lower() not in keep:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+    text = index_text(index).encode("utf-8")
+    ip = base / INDEX_REL
+    try:
+        same = ip.read_bytes() == text
+    except OSError:
+        same = False
+    if not same:
+        _write_atomic(ip, text)
+    return index
+
+
+# ---- shared files: plan + install -----------------------------------------------------------------------
+_SHA: dict[tuple, str] = {}
+
+
+def _sha(p: Path) -> str:
+    st = p.stat()
+    key = (str(p), st.st_size, st.st_mtime_ns)
+    if key not in _SHA:
+        _SHA[key] = file_sha256(p)
+    return _SHA[key]
+
+
+@dataclass
+class BasePlan:
+    card_root: Path
+    files: dict = field(default_factory=dict)        # rel → sync.StagedFile, to write
+    all_files: dict = field(default_factory=dict)    # rel → [size, sha]: every shared file of ours once done
+    bytes_to_write: int = 0
+    bytes_freed: int = 0
+    first_install: bool = True
+    index_stale: bool = False
+
+    @property
+    def needed(self) -> bool:
+        return bool(self.files) or self.index_stale
+
+    @property
+    def headroom_bytes(self) -> int:
+        return max((f.size for f in self.files.values()), default=0) if not self.first_install else 0
+
+    def manifest(self) -> dict:
+        return {"app": "RPG Pocket", "kind": BASE_KIND, "app_version": APP_VERSION,
+                "launcher_version": _launcher_version(), "files": dict(sorted(self.all_files.items()))}
+
+
+def _launcher_version() -> str:
+    from . import pbp
+    try:
+        return pbp.engine_version(launcher_eboot())
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def plan_base(card_root: Path, systems_needed: Iterable[str], engine: Path, lib=None) -> BasePlan:
+    """What PSP/GAME/TUPRP still needs: the launcher, kernel_functions.prx and the players for these systems.
+    Players other systems used stay (they go only when the layout is left: :func:`remove_unused`)."""
+    from .sync import StagedFile
+    card_root = Path(card_root)
+    plan = BasePlan(card_root)
+    base = card_dir(card_root)
+    m = read_base_manifest(card_root)
+    plan.first_install = m is None and not (base / "EBOOT.PBP").is_file()
+    known = dict((m or {}).get("files", {}))
+    plan.all_files = {r: v for r, v in known.items() if (base / r).is_file()}
+    for rel, src in base_sources(systems_needed, engine).items():
+        sf = StagedFile(src, src.stat().st_size, _sha(src))
+        plan.all_files[rel] = [sf.size, sf.sha]
+        on = base / rel
+        if on.is_file():
+            k = known.get(rel)
+            try:
+                size = on.stat().st_size
+                same = size == sf.size and ((k and k[1] == sf.sha) or (not k and _sha(on) == sf.sha))
+            except OSError:
+                same, size = False, 0
+            if same:
+                continue
+            plan.bytes_freed += size
+        plan.files[rel] = sf
+        plan.bytes_to_write += sf.size
+    if lib is not None and not plan.files and (base / INDEX_REL).is_file():
+        plan.index_stale = not index_up_to_date(lib, card_root)
+    elif lib is not None and not plan.files:
+        plan.index_stale = bool(live_games(card_root))
+    return plan
+
+
+def install_base(plan: BasePlan, cancel: Optional[CancelToken] = None,
+                 on_bytes: Optional[Callable[[int], None]] = None) -> None:
+    from .sync import _copy_verified, write_manifest
+    base = card_dir(plan.card_root)
+    base.mkdir(parents=True, exist_ok=True)
+    on_bytes = on_bytes or (lambda n: None)
+    for rel, sf in plan.files.items():
+        check(cancel)
+        _copy_verified(sf, base / rel, cancel, on_bytes)
+    (base / GAMES_DIR).mkdir(exist_ok=True)
+    write_manifest(base, plan.manifest())
+
+
+def remove_unused(card_root: Path) -> None:
+    """Leaving the TUPRP layout: once no game folder is left in games/, our shared files go. Files that aren't
+    ours (or were changed) and the players' saves (players/pico8/cdata) stay."""
+    base = card_dir(card_root)
+    m = read_base_manifest(card_root)
+    if m is None:
+        return
+    gd = base / GAMES_DIR
+    try:
+        if gd.is_dir() and any(p.is_dir() for p in gd.iterdir()):
+            return
+    except OSError:
+        return
+    for rel, v in m.get("files", {}).items():
+        p = base / rel
+        try:
+            if p.is_file() and p.stat().st_size == v[0] and _sha(p) == v[1]:
+                p.unlink()
+        except OSError:
+            pass
+    for rel in (INDEX_REL, LAUNCHER_STATE):
+        try:
+            (base / rel).unlink(missing_ok=True)
+        except OSError:
+            pass
+    cdir = base / COVERS_REL
+    if cdir.is_dir():
+        for p in cdir.iterdir():
+            if p.is_file() and p.suffix.lower() == ".png":
+                p.unlink(missing_ok=True)
+    (base / MANIFEST).unlink(missing_ok=True)
+    for d in sorted((d for d in base.rglob("*") if d.is_dir()), key=lambda d: len(d.parts), reverse=True):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    try:
+        base.rmdir()
+    except OSError:
+        pass
+
+
+def systems_on_card(card_root: Path) -> set[str]:
+    return {cg.system for cg in live_games(card_root)}

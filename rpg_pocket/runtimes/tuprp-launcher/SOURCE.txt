@@ -1,0 +1,7 @@
+EBOOT.PBP: the TUPRP launcher (one XMB icon with a cover home screen that starts every system's game and comes
+back to it when the game quits). MIT, LICENSE. Source: cosh03/tuprp-launcher (to be published), design brief
+DESIGN.md in that repository. Card layout and launch protocol: rpg_pocket/core/tuprp.py.
+
+NOT BUNDLED YET: drop the built EBOOT.PBP into this folder, then run
+    python packaging/refresh_runtimes.py tuprp-launcher
+to record its size, SHA-256 and version in rpg_pocket/runtimes/runtimes.json.

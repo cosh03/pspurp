@@ -8,7 +8,7 @@ progress callbacks arrive on that worker thread.
 
 ## Settings — `settings.py`
 - `Settings.load() / .save()` — JSON in the app data dir (`paths.app_data_dir()`; env `RPG_POCKET_HOME` overrides).
-  Fields: `layout: Layout` (`Layout.PER_GAME` default / `Layout.LAUNCHER`), `library_dir`, `rtp_dir` (a folder the
+  Fields: `layout: Layout` (`DEFAULT_LAYOUT` = `Layout.PER_GAME` / `Layout.LAUNCHER` / `Layout.TUPRP`), `library_dir`, `rtp_dir` (a folder the
   user picked by hand, used when no downloaded pack fits), `auto_rtp` (download the official packs when a game needs
   them; the first-run guide sets it from the user's answer), `check_updates`, `last_card`; `extra["onboarding"]`
   = `{"step": n, "done": bool}` (UI). The itch.io token lives in its own file (`itch.token_file()`), not here.
@@ -91,6 +91,16 @@ kernel_functions.prx + info + ICON0/PIC1 from a pinned buildbot download (sha256
 action (first) when a retro game is copied or `CardStatus.runtime_needed`; `TwoWayPlan.runtime_label/runtime_bytes`.
 Bundled runtimes: `rpg_pocket/runtimes/{retroarch,retro-launcher,pico8,bitsy,love}/` (+ `runtimes.json` with versions
 and hashes; ~15 MB: cores 11 MB, PICO-8 2 MB, LÖVE 1.5 MB, Bitsy 0.3 MB, loader 0.2 MB; licences next to each).
+`packaging/refresh_runtimes.py [name…]` rewrites a runtime's `files` (size, sha256) and `version` in runtimes.json.
+
+## TUPRP launcher layout — `tuprp.py`
+`Layout.TUPRP`: `PSP/GAME/TUPRP/` = launcher `EBOOT.PBP` (runtime `tuprp-launcher`, not bundled yet →
+`LauncherMissing`/`SyncError`), `kernel_functions.prx`, `players/{easyrpg,pico8,bitsy,love}/` (shared players; LÖVE split
+in `love_layout()`), `games/<library id>/` (each with its rpgpocket.json, `CardGame.in_tuprp`), `library/index.json` +
+`library/covers/<id>.png` (144x80, `cover_path(lib, rec)`; written by `write_index` at the end of every `run_sync` and
+after `manage.delete_card_game`). Sync adds an `ActionKind.TUPRP` action (`plan_base` → `BasePlan`); title / cover are
+part of a TUPRP game's build hash. PICO-8 saves there: shared `players/pico8/cdata/`, matched by `cartdata()` keys +
+`rpgp-cdata.txt`; layout switches move them (`sync._migrate_saves`). Leaving the layout removes our shared files.
 
 ## Library — `library.py`
 - `Library(settings.library_path)`; `.games() -> list[GameRecord]` (sorted by title), `.get(id)`, `id in lib`.

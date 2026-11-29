@@ -123,17 +123,24 @@ class SettingsPage(QWidget):
                                         "the way they are set up on it; you can switch it on the Memory Stick page."))
         self.per_game = QRadioButton("One icon per game (recommended)")
         self.launcher = QRadioButton("One “RPG Pocket” icon that opens a game list")
+        self.tuprp = QRadioButton("TUPRP launcher (covers)")
         grp = QButtonGroup(self)
         grp.addButton(self.per_game)
         grp.addButton(self.launcher)
-        (self.per_game if s.layout == Layout.PER_GAME else self.launcher).setChecked(True)
+        grp.addButton(self.tuprp)
+        {Layout.PER_GAME: self.per_game, Layout.LAUNCHER: self.launcher, Layout.TUPRP: self.tuprp}.get(
+            s.layout, self.per_game).setChecked(True)
         card.body.addWidget(self.per_game)
         card.body.addWidget(muted_label("Every game shows up in the PSP menu with its own picture and title. Each one carries "
                                         f"its own copy of the game engine (about {engine_mb()} per game)."))
         card.body.addWidget(self.launcher)
         card.body.addWidget(muted_label("A single entry on the PSP; you pick the game from a simple list inside. Saves a little "
                                         "space and keeps the menu short when you have many games."))
-        self.per_game.toggled.connect(self._layout_changed)
+        card.body.addWidget(self.tuprp)
+        card.body.addWidget(muted_label("One “TUPRP” entry that opens a home screen of game covers for every system, "
+                                        "and comes back to it when a game quits."))
+        for rb in (self.per_game, self.launcher, self.tuprp):
+            rb.toggled.connect(lambda on: on and self._layout_changed())
         lay.addWidget(card)
 
         # --- game systems ---
@@ -326,7 +333,8 @@ class SettingsPage(QWidget):
 
     # --- layout -------------------------------------------------------------
     def _layout_changed(self, *_: object) -> None:
-        new = Layout.PER_GAME if self.per_game.isChecked() else Layout.LAUNCHER
+        new = (Layout.PER_GAME if self.per_game.isChecked() else
+               Layout.TUPRP if self.tuprp.isChecked() else Layout.LAUNCHER)
         if new != self.ctx.settings.layout:
             self.ctx.settings.layout = new
             self.ctx.save_settings()

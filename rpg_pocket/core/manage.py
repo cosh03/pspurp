@@ -152,6 +152,8 @@ def delete_card_game(cg: CardGame, card_root: Path, lib: Optional[Library] = Non
         res.saves_kept = True
         res.notes.append(f"{len(kept)} save file(s) kept on the memory stick")
         res.freed_bytes = before - folder_size(folder)
+        if getattr(cg, "in_tuprp", False):
+            sync.refresh_tuprp_index(lib, card_root)
         return res
     trash = folder.with_name(folder.name + TRASH_SUFFIX)
     try:
@@ -160,6 +162,8 @@ def delete_card_game(cg: CardGame, card_root: Path, lib: Optional[Library] = Non
         raise RPGPocketError(f"“{folder.name}” couldn't be deleted. Is the memory stick write-protected?") from e
     _rmtree(trash)
     res.freed_bytes = before
+    if getattr(cg, "in_tuprp", False):
+        sync.refresh_tuprp_index(lib, card_root)    # the launcher's game list and cover go with the folder
     return res
 
 

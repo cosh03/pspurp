@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import detect, images, names, pbp, paths, runtimes, systems
+from . import detect, images, names, pbp, paths, runtimes, systems, tuprp
 from .errors import Cancelled, RPGPocketError, SyncError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, hash_index, now_iso
@@ -70,14 +70,25 @@ def staged_files(lib: Library, game_id: str, layout: Layout, engine: Optional[Pa
     rec = lib.get(game_id)
     gdir = lib.game_dir(game_id)
     out = {rel: StagedFile(gdir / rel, v[0], v[1]) for rel, v in lib.file_index(game_id).items()}
-    if game_layout(rec, layout) == Layout.PER_GAME:
+    gl = game_layout(rec, layout)
+    if gl == Layout.PER_GAME:
         eb = lib.eboot_path(game_id, engine)
         out["EBOOT.PBP"] = StagedFile(eb, eb.stat().st_size, _cached_sha(eb))
+    elif gl == Layout.TUPRP:
+        out = tuprp.game_files(rec.system, out)     # the shared player has the rest (LÖVE wrapper)
     return out
 
 
-def build_hash(files: dict[str, StagedFile], layout: Layout) -> str:
-    return hash_index({r: [f.size, f.sha] for r, f in files.items()})[:32] + "-" + layout.value
+def build_hash(files: dict[str, StagedFile], layout: Layout, extra: str = "") -> str:
+    idx = {r: [f.size, f.sha] for r, f in files.items()}
+    if extra:
+        idx["\0meta"] = [0, extra]
+    return hash_index(idx)[:32] + "-" + layout.value
+
+
+def game_build_hash(lib: Library, rec: GameRecord, files: dict[str, StagedFile], gl: Layout) -> str:
+    """build_hash of a game; in the TUPRP layout its title and cover count too (they live in index.json)."""
+    return build_hash(files, gl, tuprp.meta_hash(lib, rec) if gl == Layout.TUPRP else "")
 
 
 def read_manifest(folder: Path) -> Optional[dict]:
@@ -106,6 +117,7 @@ class CardGame:
     path: Path
     manifest: dict                  # {} for a hand-copied game
     in_launcher: bool = False       # sits under PSP/GAME/RPGPocket/
+    in_tuprp: bool = False          # sits under PSP/GAME/TUPRP/games/
     has_eboot: bool = False
     icon0_png: bytes = b""          # ICON0 from the folder's own EBOOT (hand-copied games)
     pic1_png: bytes = b""
@@ -137,7 +149,7 @@ class CardGame:
     @property
     def layout(self) -> Layout:
         if not self.managed:
-            return Layout.LAUNCHER if self.in_launcher else Layout.PER_GAME
+            return Layout.TUPRP if self.in_tuprp else Layout.LAUNCHER if self.in_launcher else Layout.PER_GAME
         try:
             return Layout(self.manifest.get("layout", "per-game"))
         except ValueError:
@@ -151,42 +163,54 @@ class CardGame:
         return [sf.path for sf in self.save_files()]
 
 
-def _game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
-    """(folder, in_launcher) for PSP/GAME/* and PSP/GAME/RPGPocket/*."""
+def _game_dirs(card_root: Path) -> list[tuple[Path, bool, bool]]:
+    """(folder, in_launcher, in_tuprp) for PSP/GAME/*, PSP/GAME/RPGPocket/* and PSP/GAME/TUPRP/games/*."""
     groot = cardmod.game_root(card_root)
     if not groot.is_dir():
         return []
     try:
-        dirs = [(d, False) for d in groot.iterdir() if d.is_dir()]
+        dirs = [(d, False, False) for d in groot.iterdir() if d.is_dir()]
     except OSError:
         return []
-    launcher = next((d for d, _ in dirs if d.name.lower() == LAUNCHER_DIR.lower()), None)
+    launcher = next((d for d, _, _ in dirs if d.name.lower() == LAUNCHER_DIR.lower()), None)
     if launcher is not None:
         try:
-            dirs += [(d, True) for d in launcher.iterdir() if d.is_dir()]
+            dirs += [(d, True, False) for d in launcher.iterdir() if d.is_dir()]
         except OSError:
             pass
-    return sorted(dirs, key=lambda t: (t[1], t[0].name.lower()))
+    tgames = tuprp.games_dir(card_root)
+    if tgames.is_dir():
+        try:
+            dirs += [(d, False, True) for d in tgames.iterdir() if d.is_dir()]
+        except OSError:
+            pass
+    return sorted(dirs, key=lambda t: (t[1], t[2], t[0].name.lower()))
 
 
-def _managed(m: dict, d: Path, in_launcher: bool, card_root: Path) -> Optional[CardGame]:
+def _managed(m: dict, d: Path, in_launcher: bool, card_root: Path, in_tuprp: bool = False) -> Optional[CardGame]:
     """CardGame for one of our manifests (any system); None for the launcher / runtime folders."""
     sysm = systems.by_manifest_kind(m.get("kind", "game"))
     if sysm is None or not m.get("game_id"):
         return None
     rom = m.get("rom", "")
-    return CardGame(m["game_id"], m.get("title", d.name), d, m, in_launcher=in_launcher,
-                    has_eboot=(d / "EBOOT.PBP").is_file(), system=m.get("system", sysm.id), rom=rom,
-                    rom_path=(d / rom) if rom else None, card_root=Path(card_root))
+    cg = CardGame(m["game_id"], m.get("title", d.name), d, m, in_launcher=in_launcher, in_tuprp=in_tuprp,
+                  has_eboot=(d / "EBOOT.PBP").is_file(), system=m.get("system", sysm.id), rom=rom,
+                  rom_path=(d / rom) if rom else None, card_root=Path(card_root))
+    if in_tuprp:   # no EBOOT of its own: the launcher's cover stands in for its icon
+        try:
+            cg.icon0_png = (tuprp.card_dir(card_root) / tuprp.COVERS_REL / f"{d.name.lower()}.png").read_bytes()
+        except OSError:
+            pass
+    return cg
 
 
 def scan_card(card_root: Path) -> list[CardGame]:
     """Every game folder on the card that has our manifest (both layouts, every system)."""
     out: list[CardGame] = []
-    for d, in_launcher in _game_dirs(card_root):
+    for d, in_launcher, in_tuprp in _game_dirs(card_root):
         m = read_manifest(d)
         if m:
-            cg = _managed(m, d, in_launcher, card_root)
+            cg = _managed(m, d, in_launcher, card_root, in_tuprp)
             if cg is not None:
                 out.append(cg)
     return out
@@ -258,13 +282,15 @@ def scan_all_games(card_root: Path) -> list[CardGame]:
     until :func:`match_library` links them to a library game.
     """
     out: list[CardGame] = []
-    for d, in_launcher in _game_dirs(card_root):
+    for d, in_launcher, in_tuprp in _game_dirs(card_root):
         m = read_manifest(d)
         if m:
-            cg = _managed(m, d, in_launcher, card_root)
+            cg = _managed(m, d, in_launcher, card_root, in_tuprp)
             if cg is not None:
                 out.append(cg)
             continue   # our launcher / runtime folder or a removed-game folder: not a hand copy
+        if in_tuprp:
+            continue   # only RPG Pocket writes PSP/GAME/TUPRP/games
         cg = _unmanaged_game(d, in_launcher, card_root)
         if cg is not None:
             out.append(cg)
@@ -368,20 +394,49 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
             st.games[rec.id] = GameSync(SyncState.OUTDATED if hc else SyncState.NOT_ON_PSP, hc or cg)
             continue
         gl = game_layout(rec, layout)
-        want = build_hash(staged_files(lib, rec.id, layout, engine), gl)
+        want = game_build_hash(lib, rec, staged_files(lib, rec.id, layout, engine), gl)
         gever = ever if rec.system == "rpgmaker" else rec.sys.engine_version()
         ok = (cg.manifest.get("build_hash") == want and cg.layout == gl
               and cg.manifest.get("engine_version") == gever
               and live_count.get(rec.id, 0) == 1)  # two folders (interrupted layout switch): needs a sync
         st.games[rec.id] = GameSync(SyncState.SYNCED if ok else SyncState.OUTDATED, cg)
     st.only_on_psp = [cg for cg in on_card.values() if not cg.removed]
+    notes = []
     if any(lib.get(gid).system in systems.RETRO_IDS for gid, gs in st.games.items()
            if gs.card_game is not None and not gs.card_game.removed):
         rp = runtimes.plan_install(card_root)
         st.runtime_needed = rp.needed
         if rp.needed:
-            st.runtime_note = runtime_label(rp)
+            notes.append(runtime_label(rp))
+    if layout == Layout.TUPRP:
+        tp = _tuprp_base_plan(lib, card_root, set(), engine)
+        if tp is not None and tp.needed:
+            st.runtime_needed = True
+            notes.append(tuprp_label(tp))
+    st.runtime_note = "; ".join(notes)
     return st
+
+
+def _tuprp_base_plan(lib: Library, card_root: Path, adding: set[str], engine: Path,
+                     removing: set[str] = frozenset()) -> Optional["tuprp.BasePlan"]:
+    """The TUPRP shared files for the games that will be there (``adding`` = systems of games coming in);
+    None when nothing is (or will be) in the TUPRP layout or the launcher isn't bundled."""
+    live = [cg for cg in tuprp.live_games(card_root) if cg.game_id not in removing]
+    want = set(adding) | {cg.system for cg in live}
+    if not want and not tuprp.read_base_manifest(card_root):
+        return None
+    try:
+        return tuprp.plan_base(card_root, want, engine, lib)
+    except tuprp.LauncherMissing:
+        return None
+
+
+def tuprp_label(tp: "tuprp.BasePlan") -> str:
+    if tp.files and tp.first_install:
+        return "Install the TUPRP launcher"
+    if tp.files:
+        return "Update the TUPRP launcher"
+    return "Update the TUPRP game list"
 
 
 def _adopt_hand_title(lib: Library, rec: GameRecord, hc: CardGame) -> None:
@@ -411,6 +466,7 @@ class ActionKind(str, Enum):
     UPDATE = "update"    # already there, changed files only
     REMOVE = "remove"    # delete our files, keep saves
     LAUNCHER = "launcher"  # install/refresh PSP/GAME/RPGPocket/EBOOT.PBP
+    TUPRP = "tuprp"        # install/refresh PSP/GAME/TUPRP (launcher, kernel_functions.prx, shared players)
     RUNTIME = "runtime"    # install/refresh RetroArch (PSP/GAME/RetroArch + its settings)
 
 
@@ -433,6 +489,7 @@ class SyncAction:
     headroom_bytes: int = 0                 # extra room while writing: files are copied next to the old one
     files_total: int = 0                    # how many files the game has on the card when this is done
     runtime_plan: Optional["runtimes.RuntimePlan"] = None   # RUNTIME actions
+    tuprp_plan: Optional["tuprp.BasePlan"] = None           # TUPRP actions
     system: str = "rpgmaker"
 
     @property
@@ -456,6 +513,7 @@ class SyncPlan:
     layout: Layout
     actions: list[SyncAction] = field(default_factory=list)
     free_bytes: int = 0
+    lib: Optional[Library] = None     # for the TUPRP game list (index.json + covers), written after the games
 
     @property
     def bytes_to_write(self) -> int:
@@ -505,6 +563,8 @@ def target_parent(card_root: Path, layout: Layout) -> Path:
     groot = cardmod.game_root(card_root)
     if layout == Layout.LAUNCHER:
         return _child_ci(groot, LAUNCHER_DIR) or groot / LAUNCHER_DIR
+    if layout == Layout.TUPRP:
+        return tuprp.games_dir(card_root)
     return groot
 
 
@@ -515,8 +575,11 @@ def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set
         return adopt.path        # a hand-copied folder of this game: take it over instead of a second copy
     base = rec.launcher_folder if layout == Layout.LAUNCHER else rec.folder
     max_len = 40 if layout == Layout.LAUNCHER else 24
+    if layout == Layout.TUPRP:
+        base, max_len = tuprp.card_id(rec.id), 32     # games/<id>: the stable library id
     taken = set(reserved)
     name = base
+    n = 2
     while True:
         existing = _child_ci(parent, name) if parent.is_dir() else None
         if name.lower() in taken:
@@ -528,7 +591,11 @@ def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set
             if m and m.get("game_id") == rec.id:
                 return existing
         taken.add(name.lower())
-        name = names.dedupe(base, taken, max_len)
+        if layout == Layout.TUPRP:
+            name = f"{base[:32 - len(str(n)) - 1]}-{n}"
+            n += 1
+        else:
+            name = names.dedupe(base, taken, max_len)
 
 
 def _manifest(lib: Library, rec: GameRecord, files: dict[str, StagedFile], layout: Layout, engine: Path) -> dict:
@@ -541,7 +608,7 @@ def _manifest(lib: Library, rec: GameRecord, files: dict[str, StagedFile], layou
     m.setdefault("title", rec.title)
     m.update({
         "game_id": rec.id, "system": rec.system,
-        "content_hash": rec.content_hash, "build_hash": build_hash(files, gl),
+        "content_hash": rec.content_hash, "build_hash": game_build_hash(lib, rec, files, gl),
         "engine_version": pbp.engine_version(lib.engine_for(rec.id, engine)), "app_version": APP_VERSION,
         "layout": gl.value, "updated": now_iso(), "files": {r: [f.size, f.sha] for r, f in sorted(files.items())},
     })
@@ -584,7 +651,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         free = cardmod.card_from_path(card_root).free_bytes
     except RPGPocketError:
         free = 0
-    plan = SyncPlan(card_root, layout, free_bytes=free)
+    plan = SyncPlan(card_root, layout, free_bytes=free, lib=lib)
     on_card: dict[str, CardGame] = {}
     all_live: dict[str, list[CardGame]] = {}
     for cg in scan_card(card_root):
@@ -651,12 +718,19 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             if rel not in files and not is_save(rel):
                 a.delete.append(rel)
                 a.bytes_freed += old[rel][0]
-        if adopting and glayout == Layout.LAUNCHER:
+        if adopting and glayout in (Layout.LAUNCHER, Layout.TUPRP):
             # the hand copy's own EBOOT is the engine, not game data; the game picker starts the game now
             eb = _child_ci(existing, "EBOOT.PBP")
             if eb is not None and eb.is_file():
                 a.delete.append(eb.name)
                 a.bytes_freed += eb.stat().st_size
+        if adopting and glayout == Layout.TUPRP and rec.system == "love":
+            shared = tuprp.love_layout()[1]     # the hand copy's own wrapper: the shared player has it now
+            for p in existing.rglob("*"):
+                r = p.relative_to(existing).as_posix()
+                if p.is_file() and shared(r) and r not in files:
+                    a.delete.append(r)
+                    a.bytes_freed += p.stat().st_size
         if a.old_dir is not None:
             a.headroom_bytes = a.bytes_to_write     # the old folder goes only after the new one is complete
         a.files_total = len(files)
@@ -676,11 +750,35 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         la = _launcher_action(lib, card_root, engine)
         if la:
             plan.actions.insert(0, la)
+    if layout == Layout.TUPRP:
+        adding = {lib.get(a.game_id).system for a in plan.actions
+                  if a.game_id and a.kind in (ActionKind.COPY, ActionKind.UPDATE)}
+        ta = _tuprp_action(lib, card_root, adding, engine, set(remove_ids))
+        if ta:
+            plan.actions.insert(0, ta)
     if retro_wanted or status.runtime_needed:
         ra = _runtime_action(card_root)
         if ra:
             plan.actions.insert(0, ra)
     return plan
+
+
+def _tuprp_action(lib: Library, card_root: Path, adding: set[str], engine: Path,
+                  removing: set[str] = frozenset()) -> Optional[SyncAction]:
+    if adding:
+        try:
+            tp = tuprp.plan_base(card_root, adding | {cg.system for cg in tuprp.live_games(card_root)
+                                                      if cg.game_id not in removing}, engine, lib)
+        except tuprp.LauncherMissing as e:
+            raise SyncError(str(e)) from e
+    else:
+        tp = _tuprp_base_plan(lib, card_root, set(), engine, removing)
+    if tp is None or not (tp.needed or adding):
+        return None
+    a = SyncAction(ActionKind.TUPRP, "", tuprp_label(tp), tuprp.card_dir(card_root), tuprp_plan=tp)
+    a.bytes_to_write, a.bytes_freed, a.headroom_bytes = tp.bytes_to_write, tp.bytes_freed, tp.headroom_bytes
+    a.files_total = len(tp.all_files)
+    return a
 
 
 def _runtime_action(card_root: Path) -> Optional[SyncAction]:
@@ -748,6 +846,13 @@ def _delete_managed(folder: Path, rels, keep_manifest: bool = False, system: str
 
 def _remove_game_folder(folder: Path, files: dict, removed_manifest: dict) -> None:
     _delete_managed(folder, list(files))
+    # save folders emptied by a layout move (LÖVE save/, PICO-8 cdata/) don't keep the old folder alive
+    for d in sorted((d for d in folder.rglob("*") if d.is_dir() and not d.is_symlink()),
+                    key=lambda x: len(x.parts), reverse=True):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
     left = [p for p in folder.iterdir() if p.name != MANIFEST and not p.name.endswith(PART_SUFFIX)]
     if left:
         # saves (or the user's own files) remain: keep the folder, mark it as removed
@@ -801,16 +906,25 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 current[0] = "Installing RetroArch for Game Boy / GBA / NES games…"
                 rep(done_bytes[0] / total, current[0])
                 runtimes.install(a.runtime_plan, cancel, on_bytes)
+            elif a.kind == ActionKind.TUPRP:
+                current[0] = "Installing the TUPRP launcher…"
+                rep(done_bytes[0] / total, current[0])
+                tuprp.install_base(a.tuprp_plan, cancel, on_bytes)
             else:
                 current[0] = f"Copying “{a.title}”…"
                 rep(done_bytes[0] / total, current[0])
                 if a.adopt_from is not None and a.adopt_from.is_dir() and not a.dest.exists():
+                    # saves the new layout keeps outside the game folder (TUPRP PICO-8 cdata) move first
+                    moved = _migrate_saves(a.system, a.adopt_from, a.dest, plan.card_root,
+                                           a.manifest.get("rom", ""), outside_only=True)
                     a.dest.parent.mkdir(parents=True, exist_ok=True)
                     try:
                         os.rename(a.adopt_from, a.dest)
                     except OSError as e:
                         raise SyncError(f"The folder “{a.adopt_from.name}” on the memory stick couldn't be moved "
                                         f"into place. Is the memory stick write-protected?") from e
+                    if moved:
+                        systems.get(a.system).saves_moved(a.dest, moved)
                 a.dest.mkdir(parents=True, exist_ok=True)
                 # provisional manifest: folder is ours, but not complete (shows as Outdated if interrupted)
                 prov = dict(a.manifest)
@@ -831,6 +945,7 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 for old_dir, old_files in olds:
                     if not old_dir.is_dir():
                         continue
+                    _migrate_saves(a.system, old_dir, a.dest, plan.card_root, a.manifest.get("rom", ""))
                     sysm = systems.get(a.system)
                     for s in old_dir.rglob("*"):
                         rel = s.relative_to(old_dir).as_posix()
@@ -851,10 +966,80 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
             msg = str(e) if isinstance(e, RPGPocketError) else (
                 "Writing to the memory stick failed. Is it still connected and not write-protected?")
             res.failed[a.title] = msg
-    if plan.layout == Layout.PER_GAME and not res.cancelled:
+    if plan.layout != Layout.LAUNCHER and not res.cancelled:
         _remove_unused_launcher(plan.card_root)
+    _after_sync_tuprp(plan, res)
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
+
+
+def _after_sync_tuprp(plan: SyncPlan, res: SyncResult) -> None:
+    """The TUPRP game list follows what is on the card now (also after a cancel or a failed game); the shared
+    files go once the stick has left the TUPRP layout and no game is left in it."""
+    try:
+        if tuprp.read_base_manifest(plan.card_root) is None:
+            return
+        tuprp.write_index(plan.lib, plan.card_root)
+        if plan.layout != Layout.TUPRP and not res.cancelled:
+            tuprp.remove_unused(plan.card_root)
+    except OSError:
+        res.failed.setdefault("TUPRP", "The TUPRP game list couldn't be written to the memory stick. "
+                                       "Is it still connected and not write-protected?")
+
+
+def refresh_tuprp_index(lib: Optional[Library], card_root: Path) -> None:
+    """After a game folder was deleted outside a sync (Manage games): keep the TUPRP game list true."""
+    try:
+        if tuprp.read_base_manifest(card_root) is not None:
+            tuprp.write_index(lib, card_root)
+    except OSError:
+        pass
+
+
+def _is_under(p: Path, folder: Path) -> bool:
+    try:
+        return Path(p).resolve().is_relative_to(Path(folder).resolve())
+    except OSError:
+        return False
+
+
+def _migrate_saves(system: str, src: Path, dest: Path, card_root: Path, rom: str,
+                   outside_only: bool = False) -> list[str]:
+    """Layout switch: saves a player keeps outside the game folder in one layout and inside it in the other
+    (PICO-8: own cdata/ per game ↔ the shared TUPRP players/pico8/cdata/) move to where the new layout's player looks.
+    Saves that stay at the same place relative to the game folder are left to the plain folder move. Never
+    overwrites a save that is already there."""
+    sysm = systems.get(system)
+    try:
+        found = sysm.save_files(src, card_root, rom)
+    except OSError:
+        return []
+    moved: list[str] = []
+    for sf in found:
+        tgt = sysm.save_target(dest, card_root, rom, sf.label)
+        in_src, in_dest = _is_under(sf.path, src), _is_under(tgt, dest)
+        if (in_src and in_dest) or (outside_only and in_dest) or _same_dir(sf.path, tgt):
+            continue
+        if tgt.exists():
+            continue
+        tgt.parent.mkdir(parents=True, exist_ok=True)
+        if _same_fs(sf.path, tgt.parent):
+            os.replace(sf.path, tgt)
+        else:
+            _copy_save(sf.path, tgt)
+            sf.path.unlink()
+        moved.append(sf.label)
+        if in_src:      # an emptied save sub-folder (cdata/) mustn't keep the old game folder alive
+            d = sf.path.parent
+            while d != src and _is_under(d, src):
+                try:
+                    d.rmdir()
+                except OSError:
+                    break
+                d = d.parent
+    if moved and dest.is_dir():
+        sysm.saves_moved(dest, moved)
+    return moved
 
 
 def _remove_unused_launcher(card_root: Path) -> None:
@@ -943,12 +1128,18 @@ def write_card_layout_choice(card_root: Path, layout: Layout) -> None:
 
 
 def detect_card_layout(card_root: Path) -> Optional[Layout]:
-    """Layout of the RPG Maker games already on the stick (majority; ties → one icon per game)."""
-    games = [g for g in scan_all_games(card_root) if not g.removed and not g.sys.standalone_only]
+    """Layout of the games already on the stick (majority; ties → one icon per game). Standalone players (PICO-8,
+    Bitsy, LÖVE) only count in the TUPRP layout: elsewhere they always have their own icon."""
+    games = [g for g in scan_all_games(card_root) if not g.removed
+             and (g.layout == Layout.TUPRP or not g.sys.standalone_only)]
     if not games:
         return None
+    t = sum(1 for g in games if g.layout == Layout.TUPRP)
     launcher = sum(1 for g in games if g.layout == Layout.LAUNCHER)
-    return Layout.LAUNCHER if launcher > len(games) - launcher else Layout.PER_GAME
+    per = len(games) - t - launcher
+    if t > max(launcher, per):
+        return Layout.TUPRP
+    return Layout.LAUNCHER if launcher > per else Layout.PER_GAME
 
 
 def resolve_card_layout(card_root: Path, default: Layout) -> tuple[Layout, LayoutSource]:

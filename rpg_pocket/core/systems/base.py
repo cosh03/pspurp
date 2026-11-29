@@ -257,7 +257,9 @@ class GameSystem:
                                keep_flags=self.keep_sfo_flags, memsize=self.sfo_memsize)
 
     def effective_layout(self, layout: Layout) -> Layout:
-        return Layout.PER_GAME if self.standalone_only else layout
+        """Standalone players keep their own XMB icon in the old launcher layout (its game picker can only start
+        RetroArch cores); the TUPRP launcher starts every system's shared player, so there they follow the stick."""
+        return Layout.PER_GAME if (self.standalone_only and layout == Layout.LAUNCHER) else layout
 
     def launcher_entry(self, title: str, rom: str) -> dict:
         """Keys the PSP game picker reads from the top of rpgpocket.json (first 4 KB)."""
@@ -276,6 +278,18 @@ class GameSystem:
 
     def is_card_extra(self, rel: str) -> bool:
         return rel.lower() in CARD_EXTRAS or self.is_user_file(rel)
+
+    def saves_moved(self, folder: Path, labels: list[str]) -> None:
+        """Called after saves with these labels were moved to the game in ``folder`` (layout switch)."""
+
+
+def tuprp_player_dir(folder: Path, player: str) -> Optional[Path]:
+    """``PSP/GAME/TUPRP/players/<player>`` when ``folder`` is a game folder of the TUPRP launcher layout
+    (``PSP/GAME/TUPRP/games/<id>``), else None. Shared players keep some saves next to their EBOOT."""
+    f = Path(folder)
+    if f.parent.name.lower() == "games" and f.parent.parent.name.lower() == "tuprp":
+        return f.parent.parent / "players" / player
+    return None
 
 
 def bundled_runtime(*parts: str) -> Path:

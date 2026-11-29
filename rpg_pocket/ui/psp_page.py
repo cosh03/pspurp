@@ -158,6 +158,7 @@ class PspPage(QWidget):
         self.layout_combo = QComboBox()
         self.layout_combo.addItem("One icon per game", Layout.PER_GAME.value)
         self.layout_combo.addItem("One “RPG Pocket” icon with a game list", Layout.LAUNCHER.value)
+        self.layout_combo.addItem("One “TUPRP” icon with game covers", Layout.TUPRP.value)
         self.layout_combo.setEnabled(False)
         self.layout_combo.currentIndexChanged.connect(self._layout_picked)
         lrow.addWidget(self.layout_combo)
@@ -309,6 +310,8 @@ class PspPage(QWidget):
                 self, "Change how games appear on this PSP?",
                 ("Games on this memory stick will each get their own icon in the PSP menu."
                  if new == Layout.PER_GAME else
+                 "Every game on this memory stick will move into one “TUPRP” icon that shows them as covers."
+                 if new == Layout.TUPRP else
                  "Games on this memory stick will move into one “RPG Pocket” icon with a game list.")
                 + "\n\nNothing changes until you press Sync. The games are moved then, and their saves move with them.",
                 "Change"):

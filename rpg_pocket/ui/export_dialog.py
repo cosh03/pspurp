@@ -75,6 +75,8 @@ class ExportDialog(QDialog):
         kind.addStretch(1)
         pl.addLayout(kind)
         layout_note = ("Each game gets its own icon on the PSP." if ctx.layout == Layout.PER_GAME
+                       else "Games go inside one “TUPRP” entry on the PSP (you pick the game by its cover)."
+                       if ctx.layout == Layout.TUPRP
                        else "Games go inside one “RPG Pocket” entry on the PSP (you pick the game there).")
         pl.addWidget(muted_label(layout_note + " You can change this in Settings."))
         row = QHBoxLayout()

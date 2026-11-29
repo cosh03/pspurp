@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
-from . import paths, runtimes, sync, systems
+from . import paths, runtimes, sync, systems, tuprp
 from .errors import RPGPocketError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import Library
@@ -50,8 +50,31 @@ def _entries(lib: Library, ids: list[str], layout: Layout, engine: Path) -> list
 def _place(rec, layout: Layout) -> tuple[str, str]:
     """(parent path, folder name) of a game in the export tree, for its effective layout."""
     gl = sync.game_layout(rec, layout)
+    if gl == Layout.TUPRP:
+        return f"PSP/GAME/{tuprp.TUPRP_DIR}/{tuprp.GAMES_DIR}/", tuprp.card_id(rec.id)
     parent = "PSP/GAME/" + (sync.LAUNCHER_DIR + "/" if gl == Layout.LAUNCHER else "")
     return parent, (rec.launcher_folder if gl == Layout.LAUNCHER else rec.folder)
+
+
+def _tuprp_entries(lib: Library, ids: list[str], engine: Path) -> tuple[list, dict, dict]:
+    """(files, manifests, texts) of PSP/GAME/TUPRP for an export: launcher, players, covers, index.json."""
+    base = f"PSP/GAME/{tuprp.TUPRP_DIR}/"
+    recs = [lib.get(g) for g in ids]
+    entries, all_files = [], {}
+    for rel, src in tuprp.base_sources({r.system for r in recs}, engine).items():
+        sf = sync.StagedFile(src, src.stat().st_size, sync._cached_sha(src))
+        entries.append((base + rel, sf))
+        all_files[rel] = [sf.size, sf.sha]
+    games = []
+    for rec in sorted(recs, key=lambda r: r.title.lower()):
+        gid = tuprp.card_id(rec.id)
+        games.append(tuprp.index_entry(gid, rec.system, rec.title, rec.rom, rec, lib.game_dir(rec.id)))
+        cp = tuprp.cover_path(lib, rec)
+        entries.append((base + f"{tuprp.COVERS_REL}/{gid}.png", sync.StagedFile(cp, cp.stat().st_size, sync._cached_sha(cp))))
+    bp = tuprp.BasePlan(Path("."), all_files=all_files)
+    manifests = {base + tuprp.MANIFEST: bp.manifest()}
+    texts = {base + tuprp.INDEX_REL: tuprp.index_text({"version": tuprp.INDEX_VERSION, "games": games})}
+    return entries, manifests, texts
 
 
 def export_for_psp(lib: Library, game_ids: list[str], dest: Path, layout: Layout, as_zip: bool = False,
@@ -79,12 +102,19 @@ def export_for_psp(lib: Library, game_ids: list[str], dest: Path, layout: Layout
         if la:
             entries.insert(0, (f"PSP/GAME/{sync.LAUNCHER_DIR}/EBOOT.PBP", la.copy["EBOOT.PBP"]))
             manifests[f"PSP/GAME/{sync.LAUNCHER_DIR}/{sync.MANIFEST}"] = la.manifest
+    if layout == Layout.TUPRP:
+        t_entries, t_manifests, t_texts = _tuprp_entries(lib, game_ids, engine)
+        entries = t_entries + entries
+        manifests.update(t_manifests)
+        texts = {**texts, **t_texts}
     titles = "\n".join(f"  - {lib.get(g).title} ({lib.get(g).sys.label})" for g in game_ids)
     note = ("\nThe games are in PSP/GAME/RPGPocket. On the PSP start \"RPG Pocket\" and pick a game.\n"
-            if layout == Layout.LAUNCHER else "\nEach game shows up as its own icon on the PSP.\n")
+            if layout == Layout.LAUNCHER else
+            "\nThe games are in PSP/GAME/TUPRP. On the PSP start \"TUPRP\" and pick a game by its cover.\n"
+            if layout == Layout.TUPRP else "\nEach game shows up as its own icon on the PSP.\n")
     if any(sync.game_layout(lib.get(g), layout) == Layout.PER_GAME for g in game_ids) and layout == Layout.LAUNCHER:
         note += "PICO-8, Bitsy and LOVE games always get their own icon (PSP/GAME/<game>).\n"
-    if texts:
+    if any(lib.get(g).system in systems.RETRO_IDS for g in game_ids):
         note += ("\nRetroArch 1.21.0 (PSP/GAME/RetroArch) is included for the Game Boy / GBA / NES games, with the "
                  "settings it needs in PSP/RETROARCH. If your memory stick already has RetroArch, let the copy "
                  "replace it: version 1.22.2 cannot start games on a real PSP.\n")

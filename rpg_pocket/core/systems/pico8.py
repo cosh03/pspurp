@@ -16,9 +16,11 @@ from PIL import Image
 from ..report import CompatReport, Issue, Severity
 from . import webexport
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256, folder_game_size,
-                   humanise_name, read_launch_file, resolve_card_path, walk_files, write_launch_file)
+                   humanise_name, read_launch_file, resolve_card_path, tuprp_player_dir, walk_files, write_launch_file)
 
 LABEL_BOX = (16, 24, 144, 152)   # the 128x128 label inside a 160x205 .p8.png cart
+CDATA_NOTE = "rpgp-cdata.txt"    # TUPRP layout: save files of this game in the shared players/pico8/cdata/
+_CARTDATA_RE = re.compile(r"""\bcartdata\s*\(?\s*(?:"([^"\n]+)"|'([^'\n]+)'|\[\[([^\]\n]+)\]\])""")
 
 
 def is_cart(name: str) -> bool:
@@ -126,6 +128,21 @@ def cart_code(path: Path) -> Optional[str]:
     except (OSError, ValueError):
         return None
     return None
+
+
+def cartdata_keys(folder: Path) -> list[str]:
+    """``cartdata("key")`` ids the game's carts use. FAKE-08 keeps each one as ``cdata/<key>.p8d.txt``."""
+    keys: list[str] = []
+    try:
+        carts = sorted(p for p in Path(folder).iterdir() if p.is_file() and is_cart(p.name))
+    except OSError:
+        return keys
+    for p in carts:
+        for m in _CARTDATA_RE.finditer(cart_code(p) or ""):
+            k = next(g for g in m.groups() if g).strip()
+            if k and k not in keys:
+                keys.append(k)
+    return keys
 
 
 def cart_title(path: Path) -> tuple[str, bool]:
@@ -309,11 +326,45 @@ class Pico8System(GameSystem):
         return {"kind": self.id, "title": title, "rom": rom}
 
     def save_files(self, folder: Path, card_root: Optional[Path], rom: str = "") -> list[SaveFile]:
+        player = tuprp_player_dir(folder, "pico8")
+        if player is not None:
+            return self._shared_saves(Path(folder), player / "cdata")
         d = Path(folder) / "cdata"
         if not d.is_dir():
             return []
         return [SaveFile(f"cdata/{p.name}", p) for p in sorted(d.iterdir()) if p.is_file()]
 
+    def _shared_saves(self, folder: Path, cdata: Path) -> list[SaveFile]:
+        """TUPRP layout: one cdata/ for every cart (next to the shared player). A game's files there are the ones its
+        carts name with cartdata(), plus the ones that moved in with it from its own folder (listed in CDATA_NOTE)."""
+        if not cdata.is_dir():
+            return []
+        want = {f"{k}.p8d.txt".lower() for k in cartdata_keys(folder)}
+        try:
+            want |= {ln.strip().lower() for ln in (folder / CDATA_NOTE).read_text(encoding="utf-8").splitlines() if ln.strip()}
+        except OSError:
+            pass
+        return [SaveFile(f"cdata/{p.name}", p) for p in sorted(cdata.iterdir()) if p.is_file() and p.name.lower() in want]
+
+    def save_target(self, folder: Path, card_root: Optional[Path], rom: str, label: str) -> Path:
+        player = tuprp_player_dir(folder, "pico8")
+        if player is not None and label.lower().startswith("cdata/"):
+            return player / label
+        return Path(folder) / label
+
+    def saves_moved(self, folder: Path, labels: list[str]) -> None:
+        if tuprp_player_dir(folder, "pico8") is None:
+            return
+        names = [lb.split("/", 1)[1] for lb in labels if lb.lower().startswith("cdata/")]
+        if not names:
+            return
+        note = Path(folder) / CDATA_NOTE
+        try:
+            have = [ln.strip() for ln in note.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except OSError:
+            have = []
+        note.write_text("\n".join(dict.fromkeys(have + names)) + "\n", encoding="utf-8", newline="\n")
+
     def is_user_file(self, rel: str) -> bool:
         low = rel.lower()
-        return low.startswith("cdata/") or low in ("psp.ini", "settings.ini", "pico.log")
+        return low.startswith("cdata/") or low in ("psp.ini", "settings.ini", "pico.log", CDATA_NOTE)

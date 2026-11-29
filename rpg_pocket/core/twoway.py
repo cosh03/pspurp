@@ -169,8 +169,8 @@ class TwoWayPlan:
     free_bytes: int = 0
     total_bytes: int = 0
     launcher_bytes: int = 0        # game picker install, when the launcher layout needs it
-    runtime_bytes: int = 0         # RetroArch install / update, when a Game Boy / GBA / NES game needs it
-    runtime_label: str = ""        # "" = nothing to do for RetroArch
+    runtime_bytes: int = 0         # RetroArch and / or TUPRP launcher install / update, when the games need it
+    runtime_label: str = ""        # "" = nothing to do for RetroArch or the TUPRP launcher
     engine: Optional[Path] = None
 
     def get(self, key: str) -> SyncItem:
@@ -264,13 +264,23 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     per_game = {a.game_id: a for a in byte_plan.actions} if byte_plan else {}
     plan.launcher_bytes = sum(a.bytes_to_write for a in (byte_plan.actions if byte_plan else [])
                               if a.kind == ActionKind.LAUNCHER)
-    if status.runtime_needed or any(a.kind == ActionKind.RUNTIME for a in (byte_plan.actions if byte_plan else [])):
-        ra = next((a for a in (byte_plan.actions if byte_plan else []) if a.kind == ActionKind.RUNTIME), None)
+    acts = byte_plan.actions if byte_plan else []
+    shared: list = []
+    if status.runtime_needed or any(a.kind == ActionKind.RUNTIME for a in acts):
+        ra = next((a for a in acts if a.kind == ActionKind.RUNTIME), None)
         if ra is None:
             ra = sync._runtime_action(card_root)
         if ra is not None:
-            plan.runtime_bytes = max(0, ra.net_bytes) + ra.headroom_bytes
-            plan.runtime_label = ra.title
+            shared.append(ra)
+    if layout == Layout.TUPRP:
+        ta = next((a for a in acts if a.kind == ActionKind.TUPRP), None)
+        if ta is None and status.runtime_needed:
+            ta = sync._tuprp_action(lib, card_root, set(), engine)
+        if ta is not None:
+            shared.append(ta)
+    if shared:
+        plan.runtime_bytes = sum(max(0, a.net_bytes) + a.headroom_bytes for a in shared)
+        plan.runtime_label = " · ".join(a.title for a in shared)
     for rec in lib.games():
         gs = status.games.get(rec.id)
         if gs is None:
@@ -416,7 +426,8 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                                      ActionKind.UPDATE: f"“{a.title}” updated on the PSP",
                                      ActionKind.REMOVE: f"“{a.title}” removed from the PSP (saves kept)",
                                      ActionKind.LAUNCHER: "Game picker installed",
-                                     ActionKind.RUNTIME: "RetroArch installed for Game Boy / GBA / NES games"}[a.kind])
+                                     ActionKind.RUNTIME: "RetroArch installed for Game Boy / GBA / NES games",
+                                     ActionKind.TUPRP: "TUPRP launcher and game list updated"}[a.kind])
                 if sr.cancelled:
                     raise Cancelled()
         # 4. saves PC -> PSP: back up whatever is on the PSP first, then put the PC backup there

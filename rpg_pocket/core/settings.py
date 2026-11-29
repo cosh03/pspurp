@@ -14,11 +14,17 @@ from . import paths
 class Layout(str, Enum):
     PER_GAME = "per-game"   # PSP/GAME/<Folder>/EBOOT.PBP + game data, one XMB entry per game
     LAUNCHER = "launcher"   # PSP/GAME/RPGPocket/EBOOT.PBP + PSP/GAME/RPGPocket/<Game title>/
+    TUPRP = "tuprp"         # PSP/GAME/TUPRP/EBOOT.PBP (cover launcher) + players/<system>/ + games/<id>/ (core/tuprp.py)
+
+
+# The layout a new memory stick gets until the owner picks one. TUPRP is meant to become the default:
+# flipping it is this one line (Settings, onboarding and sync all read DEFAULT_LAYOUT).
+DEFAULT_LAYOUT = Layout.PER_GAME
 
 
 @dataclass
 class Settings:
-    layout: Layout = Layout.PER_GAME
+    layout: Layout = DEFAULT_LAYOUT
     library_dir: str = ""          # empty = default (app data/Library)
     rtp_dir: str = ""              # empty = no RTP folder picked yet
     auto_rtp: bool = True          # download the official RTP packs when a game needs them
