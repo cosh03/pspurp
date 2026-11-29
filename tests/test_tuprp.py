@@ -351,3 +351,19 @@ def test_engine_settings_reach_the_shared_engine(lib, card, mixed, launcher):
     cfg.save(card)
     for p in (old, shared):
         assert "DECISION=JOY_A" in p.read_text(encoding="utf-8"), p
+
+
+def test_tuprp_zeroed_game_files_are_repaired(lib, card, mixed, launcher):
+    ids = [r.id for r in mixed.values()]
+    _sync(lib, card, TU, ids)
+    cg = sync.locate_game(lib, mixed["gb"].id, card)
+    rel = next(r for r, v in cg.manifest["files"].items() if v[0] > 0 and not sync.is_save(r))
+    (cg.path / rel).write_bytes(b"")
+    gs = sync.card_status(lib, card, TU).games[mixed["gb"].id]
+    assert gs.state == sync.SyncState.OUTDATED and gs.damaged == 1
+    plan = sync.plan_sync(lib, card, TU, ids)
+    (act,) = [a for a in plan.actions if a.game_id]
+    assert list(act.copy) == [rel] and act.repair == 1
+    _sync(lib, card, TU, ids)
+    assert (cg.path / rel).stat().st_size == cg.manifest["files"][rel][0]
+    assert sync.plan_sync(lib, card, TU, ids).is_empty

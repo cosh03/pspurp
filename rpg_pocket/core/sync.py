@@ -216,6 +216,57 @@ def scan_card(card_root: Path) -> list[CardGame]:
     return out
 
 
+_DUP_SUFFIX = re.compile(r"^(.+)-(\d+)$")
+
+
+def tuprp_orphans(lib: Library, card_root: Path) -> dict[str, list[Path]]:
+    """{library id: folders} in PSP/GAME/TUPRP/games that lost our manifest (a file-system repair emptied it and the
+    card check deleted it). Only RPG Pocket writes there, naming each folder after the library id ("-2"… for a
+    second copy), so the name tells the game. The plain-id folder comes first."""
+    ids = {tuprp.card_id(r.id): r.id for r in lib.games()}
+    out: dict[str, list[Path]] = {}
+    for d, _l, in_tuprp in _game_dirs(card_root):
+        if not in_tuprp or read_manifest(d) is not None:
+            continue
+        name = d.name.lower()
+        m = _DUP_SUFFIX.match(name)
+        gid = ids.get(name) or (ids.get(m.group(1)) if m else None)
+        if gid:
+            out.setdefault(gid, []).append(d)
+    for dirs in out.values():
+        dirs.sort(key=lambda d: (len(d.name), d.name.lower()))
+    return out
+
+
+def _orphan_game(rec: GameRecord, d: Path, card_root: Path) -> CardGame:
+    return CardGame(rec.id, rec.title, d, {}, in_tuprp=True, system=rec.system, rom=rec.rom or "",
+                    rom_path=(d / rec.rom) if rec.rom else None, card_root=Path(card_root))
+
+
+def _same_game_files(folder: Path, files: dict[str, "StagedFile"]) -> Optional[dict]:
+    """``files`` as manifest entries when ``folder`` holds every one of them unchanged (size + SHA-256): then it is
+    clearly a copy of this very game and its game files may go. None otherwise."""
+    out = {}
+    for rel, sf in files.items():
+        p = folder / rel
+        try:
+            if not p.is_file() or p.stat().st_size != sf.size or _cached_sha(p) != sf.sha:
+                return None
+        except OSError:
+            return None
+        out[rel] = [sf.size, sf.sha]
+    return out
+
+
+def _index_ids(card_root: Path) -> set[str]:
+    """Folder ids the TUPRP launcher's index.json launches now (the copies the owner actually plays)."""
+    try:
+        d = json.loads((tuprp.card_dir(card_root) / tuprp.INDEX_REL).read_text(encoding="utf-8"))
+        return {str(g.get("id", "")).lower() for g in d.get("games", [])}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
+
+
 def _eboot_info(folder: Path) -> tuple[str, bytes, bytes]:
     """(title, ICON0, PIC1) from the EBOOT.PBP in a folder; empty values when there is none or it's broken."""
     eb = detect._ci_child(folder, "EBOOT.PBP")
@@ -342,6 +393,7 @@ def locate_game(lib: Library, game_id: str, card_root: Path) -> Optional[CardGam
 class GameSync:
     state: SyncState
     card_game: Optional[CardGame] = None
+    damaged: int = 0     # files on the card whose size no longer matches what was copied (or that are gone)
 
 
 @dataclass
@@ -357,6 +409,22 @@ class CardStatus:
         """Library games whose copy on the card was made by hand (a sync takes the folder over)."""
         return {gid: gs.card_game for gid, gs in self.games.items()
                 if gs.card_game is not None and not gs.card_game.managed}
+
+
+def damaged_files(cg: CardGame) -> list[str]:
+    """Game files on the card (from its manifest) that are missing or have another size than the copy we
+    made, e.g. emptied to 0 bytes by a file-system repair. Saves don't count. Only a stat per file: fast."""
+    out = []
+    for rel, v in (cg.manifest.get("files") or {}).items():
+        if is_save(rel):
+            continue
+        try:
+            st = (cg.path / rel).stat()
+            if st.st_size != v[0]:
+                out.append(rel)
+        except (OSError, TypeError, IndexError):
+            out.append(rel)
+    return out
 
 
 def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[Path] = None) -> CardStatus:
@@ -385,6 +453,11 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
             continue
         cg.game_id = gid
         matched[gid] = cg
+    for gid, dirs in tuprp_orphans(lib, card_root).items():
+        if gid in on_card and not on_card[gid].removed:
+            live_count[gid] = live_count.get(gid, 0) + len(dirs)   # leftover copies: a sync tidies them up
+        else:
+            matched[gid] = _orphan_game(lib.get(gid), dirs[0], card_root)   # ours, manifest lost: taken over
     for rec in lib.games():
         cg = on_card.pop(rec.id, None)
         if cg is None or cg.removed:
@@ -399,7 +472,8 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
         ok = (cg.manifest.get("build_hash") == want and cg.layout == gl
               and cg.manifest.get("engine_version") == gever
               and live_count.get(rec.id, 0) == 1)  # two folders (interrupted layout switch): needs a sync
-        st.games[rec.id] = GameSync(SyncState.SYNCED if ok else SyncState.OUTDATED, cg)
+        bad = len(damaged_files(cg)) if cg.layout == gl else 0
+        st.games[rec.id] = GameSync(SyncState.SYNCED if ok and not bad else SyncState.OUTDATED, cg, bad)
     st.only_on_psp = [cg for cg in on_card.values() if not cg.removed]
     notes = []
     if any(lib.get(gid).system in systems.RETRO_IDS for gid, gs in st.games.items()
@@ -488,9 +562,12 @@ class SyncAction:
     bytes_freed: int = 0
     headroom_bytes: int = 0                 # extra room while writing: files are copied next to the old one
     files_total: int = 0                    # how many files the game has on the card when this is done
+    repair: int = 0                         # of ``copy``: unchanged in the library, damaged/missing on the card
     runtime_plan: Optional["runtimes.RuntimePlan"] = None   # RUNTIME actions
     tuprp_plan: Optional["tuprp.BasePlan"] = None           # TUPRP actions
     system: str = "rpgmaker"
+    prefer_saves_from: Optional[Path] = None    # TUPRP duplicate the launcher plays: its saves win a clash
+    leave_dirs: list = field(default_factory=list)   # TUPRP leftovers not clearly this game: only marked removed
 
     @property
     def net_bytes(self) -> int:
@@ -590,6 +667,10 @@ def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set
             m = read_manifest(existing)
             if m and m.get("game_id") == rec.id:
                 return existing
+            if m is None and layout == Layout.TUPRP and name == base:
+                # games/<id> is named after this very game and only RPG Pocket writes there: its manifest was lost
+                # (emptied by a file-system repair). Reuse it; skipping it made the "<id>-2" duplicates.
+                return existing
         taken.add(name.lower())
         if layout == Layout.TUPRP:
             name = f"{base[:32 - len(str(n)) - 1]}-{n}"
@@ -662,6 +743,8 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
     status = card_status(lib, card_root, layout, engine)
     reserved: set[str] = set()
     retro_wanted = False
+    orphans = tuprp_orphans(lib, card_root)
+    played = _index_ids(card_root)
     for gid in game_ids:
         rec = lib.get(gid)
         retro_wanted = retro_wanted or rec.system in systems.RETRO_IDS
@@ -693,6 +776,22 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             a.move_saves_from = cg.path
             a.bytes_freed += sum(v[0] for r, v in a.old_files.items() if not is_save(r))
         a.old_files = a.old_files or old
+        orphan_dest = glayout == Layout.TUPRP and dest.is_dir() and read_manifest(dest) is None
+        if glayout == Layout.TUPRP:
+            for od in orphans.get(gid, []):
+                if _same_dir(od, dest) or (a.adopt_from is not None and _same_dir(od, a.adopt_from)):
+                    continue
+                same = _same_game_files(od, files)
+                if same is None:
+                    a.leave_dirs.append(od)       # not clearly this game: leave its files alone
+                    continue
+                a.extra_old.append((od, same))
+                a.bytes_freed += sum(v[0] for r, v in same.items() if not is_save(r))
+            copies = [dest] + ([cg.path] if cg is not None and not cg.removed else []) + \
+                [c.path for c in live] + [d for d, _ in a.extra_old]
+            fav = next((d for d in copies if d.name.lower() in played), None)
+            if fav is not None and not _same_dir(fav, dest):
+                a.prefer_saves_from = fav
         for other in live:
             if other is not cg and not _same_dir(other.path, dest):
                 ofiles = dict(other.manifest.get("files", {}))
@@ -703,7 +802,9 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             prev = old.get(rel)
             if prev and prev[0] == sf.size and prev[1] == sf.sha and on.is_file() and on.stat().st_size == sf.size:
                 continue
-            if adopting and prev is None and on.is_file() and on.stat().st_size == sf.size:
+            if prev and prev[0] == sf.size and prev[1] == sf.sha:
+                a.repair += 1              # we copied this exact file before; the card's copy is damaged
+            if (adopting or orphan_dest) and prev is None and on.is_file() and on.stat().st_size == sf.size:
                 try:                       # hand-copied file that is already identical: keep it
                     if _cached_sha(on) == sf.sha:
                         continue
@@ -947,6 +1048,12 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                         continue
                     _migrate_saves(a.system, old_dir, a.dest, plan.card_root, a.manifest.get("rom", ""))
                     sysm = systems.get(a.system)
+                    dup = _is_under(old_dir, tuprp.games_dir(plan.card_root)) and _is_under(a.dest, old_dir.parent)
+                    for s in (list(old_dir.rglob("*")) if dup else []):
+                        rel = s.relative_to(old_dir).as_posix()
+                        if s.is_file() and (SAVE_RE.match(s.name) or sysm.is_user_file(rel)):
+                            wins = a.prefer_saves_from is not None and _same_dir(old_dir, a.prefer_saves_from)
+                            _merge_user_file(s, a.dest / rel, wins, old_dir.name)
                     for s in old_dir.rglob("*"):
                         rel = s.relative_to(old_dir).as_posix()
                         if s.is_file() and (SAVE_RE.match(s.name) or sysm.is_user_file(rel)) and not (a.dest / rel).exists():
@@ -958,6 +1065,10 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                     removed = {"app": "RPG Pocket", "kind": "game", "game_id": a.game_id, "title": a.title,
                                "removed": True, "files": {}, "updated": now_iso()}
                     _remove_game_folder(old_dir, old_files, removed)
+                for od in a.leave_dirs:
+                    if od.is_dir() and read_manifest(od) is None:
+                        write_manifest(od, {"app": "RPG Pocket", "kind": "game", "game_id": a.game_id,
+                                            "title": a.title, "removed": True, "files": {}, "updated": now_iso()})
             res.done.append(a)
         except Cancelled:
             res.cancelled = True
@@ -1040,6 +1151,45 @@ def _migrate_saves(system: str, src: Path, dest: Path, card_root: Path, rom: str
     if moved and dest.is_dir():
         sysm.saves_moved(dest, moved)
     return moved
+
+
+def _merge_user_file(src: Path, dst: Path, src_wins: bool, tag: str) -> None:
+    """A save (or other player file) of a duplicate TUPRP copy joins the kept folder; no save is ever lost. An
+    identical copy is dropped; on a clash the copy the launcher played keeps the real name and the other one stays
+    beside it ("<name>.old" / "<name>.from-<folder>"); of two different logs only the winner's is kept."""
+    def _move(a: Path, b: Path) -> None:
+        b.parent.mkdir(parents=True, exist_ok=True)
+        if _same_fs(a, b.parent):
+            os.replace(a, b)
+        else:
+            _copy_save(a, b)
+            a.unlink()
+
+    def _free(p: Path, suffix: str) -> Path:
+        cand, n = p.with_name(p.name + suffix), 2
+        while cand.exists():
+            cand, n = p.with_name(f"{p.name}{suffix}-{n}"), n + 1
+        return cand
+    try:
+        if not dst.exists():
+            _move(src, dst)
+            return
+        if dst.is_file() and dst.stat().st_size == src.stat().st_size and file_sha256(dst) == file_sha256(src):
+            src.unlink()
+            return
+        if not dst.is_file():
+            return
+        low = src.name.lower()
+        if low.endswith(".log") or low.endswith("_log.txt"):
+            _move(src, dst) if src_wins else src.unlink()
+            return
+        if src_wins:
+            os.replace(dst, _free(dst, ".old"))
+            _move(src, dst)
+        else:
+            _move(src, _free(dst, f".from-{tag}"))
+    except OSError:
+        pass        # left where it is: the duplicate folder then stays, marked removed
 
 
 def _remove_unused_launcher(card_root: Path) -> None:

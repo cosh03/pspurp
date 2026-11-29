@@ -360,3 +360,25 @@ def test_download_engine_update(app_home, tmp_path, lib, card, two_games):
 def test_version_parsing():
     assert updates.parse_version("v1.10.2") > updates.parse_version("v1.9.9")
     assert updates.engine_build("engine-12") == 12 and updates.engine_build("v1") == -1
+
+
+def test_zeroed_files_on_the_card_are_repaired(lib, card, two_games):
+    """A FAT repair emptied files: the build hash still matches, but sizes don't — re-copy them."""
+    from rpg_pocket.core import twoway
+    a, _ = two_games
+    sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
+    d = card / "PSP" / "GAME" / "AlphaGame"
+    (d / "Save01.lsd").write_bytes(b"")             # an empty save is not "damage"
+    (d / "Map0001.lmu").write_bytes(b"")
+    (d / "RPG_RT.ldb").unlink()
+    gs = sync.card_status(lib, card, PG).games[a.id]
+    assert gs.state == SyncState.OUTDATED and gs.damaged == 2
+    (act,) = sync.plan_sync(lib, card, PG, [a.id]).actions
+    assert sorted(act.copy) == ["Map0001.lmu", "RPG_RT.ldb"] and act.repair == 2
+    it = next(i for i in twoway.plan_two_way(lib, card, PG).items if i.game_id == a.id)
+    assert it.game_label == "Repair 2 damaged files" and it.game_detail().startswith("Repair 2 damaged files")
+    sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
+    assert (d / "Map0001.lmu").read_bytes() == (lib.game_dir(a.id) / "Map0001.lmu").read_bytes()
+    st = sync.card_status(lib, card, PG).games[a.id]
+    assert st.state == SyncState.SYNCED and st.damaged == 0
+    assert (d / "Save01.lsd").read_bytes() == b""

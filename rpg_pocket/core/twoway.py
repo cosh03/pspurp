@@ -94,6 +94,7 @@ class SyncItem:
     game_files: int = 0                   # TO_PSP: files written
     game_files_total: int = 0             # TO_PSP: files the game has on the card when done
     whole_game: bool = False              # TO_PSP: the whole game is written (new copy or layout move)
+    game_repair: int = 0                  # TO_PSP: damaged files on the card that are copied again
     hand_copied: bool = False
     # save data
     psp_saves: Optional[SaveSide] = None
@@ -102,6 +103,10 @@ class SyncItem:
     save_action: Optional[Direction] = None   # proposed direction, None = nothing to do
     save_clash: bool = False                  # both sides have saves and they differ: the user may flip
     saves_with_game: bool = False             # PSP-only game: its saves come along when it is added
+    subtitle: str = ""                        # second line under the title: "RPG Maker 2003 · 112 MB"
+    # "Keep on PC only" (GameRecord.psp_sync False): unticked by default, listed last
+    pc_only: bool = False
+    remove_bytes: int = 0                     # > 0: on the card and removable ("Remove from PSP to free X")
 
     @property
     def has_saves(self) -> bool:
@@ -131,10 +136,20 @@ class SyncItem:
         if self.whole_game:
             return f"Copy whole game · {human_size(self.game_bytes)}"
         n = self.game_files
+        r = self.game_repair
+        if r and r == n:
+            return f"Repair {r} damaged file{'s' if r != 1 else ''} · {human_size(self.game_bytes)}"
         what = f"Update {n} file{'s' if n != 1 else ''} · {human_size(self.game_bytes)}" if n else "Mark as RPG Pocket's"
+        if r:
+            what += f", {r} of them damaged on the card"
         if self.game_net_bytes < 0:
             what += f" (frees {human_size(-self.game_net_bytes)})"
         return what
+
+    @property
+    def can_remove(self) -> bool:
+        """A "Keep on PC only" game that is on the card (an RPG Pocket copy): it can be removed to free space."""
+        return self.pc_only and self.remove_bytes > 0
 
     def save_note(self, direction: Optional[Direction] = None) -> str:
         """Plain words for the save cell, for the given (or proposed) direction."""
@@ -147,6 +162,11 @@ class SyncItem:
                 return "Saves are the same on both sides"
             return ""
         psp, pc = self.psp_saves, self.pc_saves
+        if psp is not None and pc is not None and not _newer(psp.newest, pc.newest) \
+                and not _newer(pc.newest, psp.newest):
+            what = _set_difference(psp, pc)     # same newest time: say which files differ, not who is newer
+            if what:
+                return what + (" (PSP saves are backed up first)" if d == Direction.TO_PSP else "")
         if d == Direction.TO_PC:
             if pc is None:
                 return f"Back up {psp.count} save file(s) from the PSP ({_when(psp.newest)})"
@@ -154,6 +174,40 @@ class SyncItem:
         if psp is None:
             return f"Put {pc.count} save file(s) from the PC backup ({_when(pc.newest)}) on the PSP"
         return f"PC saves are newer: PC {_when(pc.newest)} · PSP {_when(psp.newest)} (PSP saves are backed up first)"
+
+
+def _set_difference(psp: SaveSide, pc: SaveSide) -> str:
+    """Plain words for how two save sets differ by file, e.g. “2 old save files removed on the PSP”."""
+    def files(n: int) -> str:
+        return f"{n} save file{'s' if n != 1 else ''}"
+    a = {name: (size, h) for name, size, h in psp.fingerprint}
+    b = {name: (size, h) for name, size, h in pc.fingerprint}
+    removed = len(b.keys() - a.keys())
+    only_psp = len(a.keys() - b.keys())
+    changed = sum(1 for k in a.keys() & b.keys() if a[k] != b[k])
+    parts = []
+    if removed:
+        parts.append(f"{removed} old save file{'s' if removed != 1 else ''} removed on the PSP")
+    if only_psp:
+        parts.append(f"{files(only_psp)} only on the PSP")
+    if changed:
+        parts.append(f"{files(changed)} differ{'s' if changed == 1 else ''}")
+    return ", ".join(parts)
+
+
+def _subtitle(system_label: str, size: int) -> str:
+    from .report import human_size
+    return " · ".join(p for p in (system_label, human_size(size) if size else "") if p)
+
+
+def _rec_system_label(rec) -> str:
+    """“RPG Maker 2003” when the record knows the variant, else the system's chip label."""
+    if rec.system == "rpgmaker" and str(rec.kind).startswith("RPG Maker"):
+        return rec.kind
+    try:
+        return rec.sys.label
+    except Exception:  # noqa: BLE001 - unknown system id: no label rather than no sync
+        return ""
 
 
 def _when(t: Optional[datetime]) -> str:
@@ -196,14 +250,21 @@ class Selection:
     """What the user ticked: game data per item, and the save direction per item (None = leave saves)."""
     games: dict[str, bool] = field(default_factory=dict)
     saves: dict[str, Optional[Direction]] = field(default_factory=dict)
+    remove: dict[str, bool] = field(default_factory=dict)   # "Keep on PC only" games to remove from the PSP
 
     @classmethod
     def proposed(cls, plan: TwoWayPlan) -> "Selection":
-        return cls({it.key: it.game_action is not None for it in plan.items},
-                   {it.key: it.save_action for it in plan.items if not it.saves_with_game})
+        # "Keep on PC only" games start unticked; their PSP saves may still be backed up, never pushed
+        return cls({it.key: it.game_action is not None and not it.pc_only for it in plan.items},
+                   {it.key: (None if it.pc_only and it.save_action == Direction.TO_PSP else it.save_action)
+                    for it in plan.items if not it.saves_with_game})
 
     def game_on(self, it: SyncItem) -> bool:
         return bool(self.games.get(it.key)) and it.game_action is not None
+
+    def remove_on(self, it: SyncItem) -> bool:
+        """Remove this game from the PSP (only a "Keep on PC only" game that isn't being copied there)."""
+        return bool(self.remove.get(it.key)) and it.can_remove and not self.game_on(it)
 
     def save_dir(self, it: SyncItem) -> Optional[Direction]:
         return self.saves.get(it.key)
@@ -234,6 +295,7 @@ def selected_change(plan: TwoWayPlan, sel: Selection) -> tuple[int, int]:
     added += max(0, plan.runtime_bytes)
     added += sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
                  if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
+    freed += sum(it.remove_bytes for it in plan.items if sel.remove_on(it))
     return added, freed
 
 
@@ -306,6 +368,12 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
             continue
         it = SyncItem(rec.id, rec.title, rec.id, gs.card_game, gs.state, icon_path=lib.icon0_path(rec.id))
         it.hand_copied = gs.card_game is not None and not gs.card_game.managed
+        it.subtitle = _subtitle(_rec_system_label(rec), rec.size_bytes)
+        it.pc_only = not getattr(rec, "psp_sync", True)
+        cg0 = gs.card_game
+        if it.pc_only and cg0 is not None and cg0.managed and not getattr(cg0, "removed", False):
+            it.remove_bytes = sum(int(v[0]) for r, v in (cg0.manifest.get("files") or {}).items()
+                                  if not sync.is_save(r)) or rec.size_bytes or 1
         a = per_game.get(rec.id)
         if gs.state != SyncState.SYNCED and a is not None:
             it.game_action = Direction.TO_PSP
@@ -315,12 +383,15 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
             it.game_files = len(a.copy)
             it.game_files_total = a.files_total
             it.whole_game = a.whole_game
+            it.game_repair = a.repair
             if a.kind == ActionKind.COPY:
                 it.game_label = "Copy to the PSP"
             elif it.hand_copied:
                 it.game_label = "Take over the hand copy"
             elif a.old_dir is not None:
                 it.game_label = "Move into the new layout"
+            elif a.repair and a.repair == len(a.copy):
+                it.game_label = f"Repair {a.repair} damaged file{'s' if a.repair != 1 else ''}"
             else:
                 it.game_label = "Update on the PSP"
         it.psp_saves = _side(gs.card_game.saves()) if gs.card_game is not None else None
@@ -356,6 +427,11 @@ def _psp_only_item(cg: CardGame) -> SyncItem:
     it.game_bytes = cg.size_bytes
     it.psp_saves = _side(cg.saves())
     it.saves_with_game = it.psp_saves is not None
+    try:
+        label = cg.sys.label
+    except Exception:  # noqa: BLE001
+        label = ""
+    it.subtitle = _subtitle(label, cg.size_bytes)
     return it
 
 
@@ -396,12 +472,13 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
     adds = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PC]
     to_psp = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP]
     pushes = [it for it in plan.items if sel.save_dir(it) == Direction.TO_PSP and it.can_push()]
+    drops = [it for it in plan.items if sel.remove_on(it)]     # "Keep on PC only" games leaving the PSP
     if not fits(plan, sel):
         raise sync.SyncError("There isn't enough free space on the memory stick for this.")
     w_add = sum(max(it.game_bytes, 1) for it in adds)
     w_psp = sum(max(it.game_bytes, 1) for it in to_psp) + (plan.launcher_bytes if to_psp else 0)
     w_pull, w_push = len(pulls) * 65536, len(pushes) * 65536
-    total = max(w_add + w_psp + w_pull + w_push + (len(plan.remove) * 65536), 1)
+    total = max(w_add + w_psp + w_pull + w_push + ((len(plan.remove) + len(drops)) * 65536), 1)
     pos = [0.0]
 
     def phase(weight: int) -> Reporter:
@@ -431,12 +508,24 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                 res.done.append(f"“{rec.title}” added to the library")
             except (OSError, RPGPocketError) as e:
                 res.failed[it.title] = _msg(e)
-        # 3. games PC -> PSP (+ removals the user asked for)
-        if to_psp or plan.remove or plan.runtime_label:
+        # 3. games PC -> PSP (+ removals the user asked for). "Keep on PC only" games removed from the PSP get
+        #    their PSP saves backed up into the library first (the removal itself keeps them on the card too).
+        drop_ids = []
+        for it in drops:
             check(cancel)
-            r = phase(w_psp + len(plan.remove) * 65536 + (65536 if plan.runtime_label else 0))
+            if it.psp_saves is not None and it not in pulls:
+                try:
+                    savesmod.backup_saves(lib, it.game_id, plan.card_root)
+                    res.done.append(f"Saves of “{it.title}” backed up from the PSP")
+                except (OSError, RPGPocketError) as e:
+                    res.failed[it.title] = _msg(e)
+                    continue        # no backup, no removal
+            drop_ids.append(it.game_id)
+        if to_psp or plan.remove or plan.runtime_label or drop_ids:
+            check(cancel)
+            r = phase(w_psp + (len(plan.remove) + len(drops)) * 65536 + (65536 if plan.runtime_label else 0))
             sp = sync.plan_sync(lib, plan.card_root, plan.layout, [it.game_id for it in to_psp],
-                                [cg.game_id for cg in plan.remove], plan.engine)
+                                [cg.game_id for cg in plan.remove] + drop_ids, plan.engine)
             if not sp.is_empty:
                 sr = sync.run_sync(sp, r, cancel)
                 res.failed.update(sr.failed)

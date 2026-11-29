@@ -71,6 +71,7 @@ class GameRecord:
     title_auto: bool = False    # the title is only a guess from a file name; a better one is adopted when found
     love_checked: int = 0       # LÖVE: version of the app's 0.10 check / wrapper refresh last run on this game
     cover_pending: bool = False  # the itch.io cover is still to be fetched (itch.fetch_pending_covers, at the next sync)
+    psp_sync: bool = True       # False = "Keep on PC only": unticked in every sync (a one-off tick there doesn't change it)
 
     @property
     def sys(self):
@@ -203,6 +204,7 @@ class Library:
             rec = GameRecord.from_dict(g)
             if (self.game_dir(rec.id)).is_dir():
                 self._games[rec.id] = rec
+        self._upgrade_folder_names()
         self._upgrade_extensions()
         self._upgrade_pico8_images()
         self._upgrade_love_games()
@@ -374,11 +376,31 @@ class Library:
             if gid not in self._games and not self.entry_dir(gid).exists():
                 return gid
 
-    def unique_folders(self, title: str, exclude: str = "") -> tuple[str, str]:
+    def unique_folders(self, title: str, exclude: str = "", alts=()) -> tuple[str, str]:
+        """(per-game, launcher) folder names; ``alts`` (source name, game id) stand in for a title that gives no
+        readable name (one letter, punctuation only, no Latin letters)."""
         others = [g for g in self._games.values() if g.id != exclude]
-        a = names.dedupe(names.ascii_folder_name(title), [g.folder for g in others] + ["RPGPocket", "EasyRPG"], 24)
-        r = names.dedupe(names.readable_folder_name(title), [g.launcher_folder for g in others], 40)
+        a = names.dedupe(names.ascii_folder_name(title, alts=alts), [g.folder for g in others] + ["RPGPocket", "EasyRPG"], 24)
+        r = names.dedupe(names.readable_folder_name(title, alts=alts), [g.launcher_folder for g in others], 40)
         return a, r
+
+    def _upgrade_folder_names(self) -> None:
+        """Games imported with a meaningless folder name (a LÖVE game whose window title was "X") get a readable one;
+        the next sync moves the game there, saves included."""
+        changed = False
+        for rec in self._games.values():
+            if names.meaningful(rec.folder) and names.meaningful(rec.launcher_folder):
+                continue
+            a, r = self.unique_folders(rec.title, exclude=rec.id, alts=(names.source_word(rec.source), rec.id))
+            if not names.meaningful(rec.folder):
+                rec.folder, changed = a, True
+            if not names.meaningful(rec.launcher_folder):
+                rec.launcher_folder, changed = r, True
+        if changed:
+            try:
+                self.save()
+            except OSError:
+                pass
 
     def add_record(self, rec: GameRecord) -> None:
         with self._lock:
@@ -421,6 +443,11 @@ class Library:
             self._write_generated_images(rec)
         self.save()
         return rec
+
+    def set_psp_sync(self, game_id: str, on: bool) -> None:
+        """``False`` keeps the game on the PC only: syncs leave it off the PSP unless ticked for that one sync."""
+        self.get(game_id).psp_sync = bool(on)
+        self.save()
 
     def set_notes(self, game_id: str, notes: str) -> None:
         self.get(game_id).notes = notes

@@ -5,7 +5,7 @@ from typing import Optional
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, QSortFilterProxyModel, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QStackedWidget, QStyle,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from rpg_pocket.core import (GameRecord, GameStatus, RPGPocketError, SyncState, human_size, runlog, systems,
@@ -18,6 +18,8 @@ from .widgets import (EmptyState, ToolIconButton, button, paint_chip, pixmap_fro
 
 ROLE_ID = Qt.ItemDataRole.UserRole + 1
 ROLE_RECORD = Qt.ItemDataRole.UserRole + 2
+PC_ONLY_CHIP = "PC only"
+KEEP_PC_ONLY_TEXT = "Keep on PC only (don't put it on the PSP)"
 
 
 class LibraryModel(QAbstractListModel):
@@ -180,6 +182,8 @@ class GameDelegate(QStyledItemDelegate):
                 fc.setBold(True)
                 paint_chip(p, ir.right() - QFontMetrics(fc).horizontalAdvance(crash) - 16 - 4, ir.y() + 4, crash,
                            "danger", option.font)
+            if not rec.psp_sync:   # "Keep on PC only": over the icon's top-left corner
+                paint_chip(p, ir.x() + 4, ir.y() + 4, PC_ONLY_CHIP, "neutral", option.font)
             font.setPointSizeF(option.font.pointSizeF() + 0.5)
             font.setBold(True)
             p.setFont(font)
@@ -248,6 +252,10 @@ class GameDelegate(QStyledItemDelegate):
                 sw = QFontMetrics(fchip).horizontalAdvance(stext) + 16
                 paint_chip(p, cx - sw, cy, stext, skind, option.font)
                 cx -= sw + 8
+            if not rec.psp_sync:
+                pw = QFontMetrics(fchip).horizontalAdvance(PC_ONLY_CHIP) + 16
+                paint_chip(p, cx - pw, cy, PC_ONLY_CHIP, "neutral", option.font)
+                cx -= pw + 8
             if crash:
                 kw = QFontMetrics(fchip).horizontalAdvance(crash) + 16
                 paint_chip(p, cx - kw, cy, crash, "danger", option.font)
@@ -346,6 +354,8 @@ class LibraryPage(QWidget):
         self.view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.view.activated.connect(self._open)
         self.view.clicked.connect(self._open)
+        self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self._context_menu)
         self.empty = EmptyState("library", "No games yet",
                                 "Add a game and RPG Pocket will prepare it for your PSP: RPG Maker 2000/2003, "
                                 "Game Boy / GBC / GBA and NES ROMs, PICO-8 carts, Bitsy games, and (experimentally) "
@@ -446,6 +456,26 @@ class LibraryPage(QWidget):
         gid = index.data(ROLE_ID)
         if gid:
             self.open_game.emit(gid)
+
+    def _context_menu(self, pos) -> None:
+        index = self.view.indexAt(pos)
+        gid = index.data(ROLE_ID) if index.isValid() else None
+        if not gid:
+            return
+        rec = self.ctx.library.get(gid)
+        menu = QMenu(self.view)
+        menu.addAction("Open").triggered.connect(lambda: self.open_game.emit(gid))
+        keep = menu.addAction(KEEP_PC_ONLY_TEXT)
+        keep.setCheckable(True)
+        keep.setChecked(not rec.psp_sync)
+        keep.toggled.connect(lambda on: self.set_pc_only(gid, on))
+        menu.exec(self.view.viewport().mapToGlobal(pos))
+
+    def set_pc_only(self, game_id: str, on: bool) -> None:
+        """Mark a game “Keep on PC only” (or undo it): saved with the library, every sync leaves it unticked."""
+        self.ctx.library.set_psp_sync(game_id, not on)
+        self.ctx.library_changed.emit()
+        self.view.viewport().update()
 
     def set_sync_states(self, states: Optional[dict[str, SyncState]]) -> None:
         self.model.set_sync_states(states or {})

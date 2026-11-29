@@ -19,7 +19,7 @@ from rpg_pocket.core.card import (UnmountedDrive, can_eject, eject_card, find_ps
                                   scan_drives)
 
 from .context import AppContext
-from rpg_pocket.core import systems
+from rpg_pocket.core import card_health, systems
 from .jobs import Job
 from .manage_dialog import ManageDialog
 from .modding_dialog import YourPspPanel
@@ -170,6 +170,19 @@ class PspPage(QWidget):
         lrow.addWidget(self.layout_note, 1)
         top.body.addLayout(lrow)
         bl.addWidget(top)
+        # File-system damage found on the card (read-only mount, kernel FAT errors, emptied files…)
+        self.health_banner = CardFrame(margin=12)
+        hrow = QHBoxLayout()
+        self.health_text = WrapLabel("")
+        hrow.addWidget(self.health_text, 1)
+        self.repair_btn = primary_button("Repair", "sync")
+        self.repair_btn.clicked.connect(self._repair)
+        hrow.addWidget(self.repair_btn)
+        self.health_banner.body.addLayout(hrow)
+        self.health_banner.hide()
+        self.health = None
+        self.health_job: Job | None = None
+        self.repair_job: Job | None = None
         self.psp_panel = YourPspPanel(ctx)
         self.psp_panel.changed.connect(self.refresh_psp)
         self.psp_job: Job | None = None
@@ -183,6 +196,7 @@ class PspPage(QWidget):
         self.list_layout = QVBoxLayout(self.list_host)
         self.list_layout.setContentsMargins(0, 0, 6, 0)
         self.list_layout.setSpacing(6)
+        self.list_layout.addWidget(self.health_banner)   # top of the scrolling list: fits small windows
         scroll = VScrollArea(self.list_host)
         bl.addWidget(scroll, 1)
         self.stack.addWidget(body)
@@ -495,8 +509,9 @@ class PspPage(QWidget):
         self.states_changed.emit({gid: gs.state for gid, gs in status.games.items()})
         while self.list_layout.count():
             it = self.list_layout.takeAt(0)
-            if it.widget():
+            if it.widget() and it.widget() is not self.health_banner:
                 it.widget().deleteLater()
+        self.list_layout.addWidget(self.health_banner)
         self.rows.clear()
         self.remove_checks.clear()
         lib = self.ctx.library
@@ -511,6 +526,8 @@ class PspPage(QWidget):
             size = human_size(rec.size_bytes)
             if rec.id in hand:
                 size += "  ·  copied to the PSP by hand — Sync takes the folder over"
+            elif gs.damaged:
+                size += f"  ·  {gs.damaged} damaged file{'s' if gs.damaged != 1 else ''} on the card — Sync repairs them"
             row = GameRow(rec.title, lib.icon0_path(rec.id), text, kind, size, checkable=False)
             frame = CardFrame(margin=6, spacing=0)
             frame.body.addWidget(row)
@@ -560,6 +577,106 @@ class PspPage(QWidget):
                 parts.append(f"{extra} only on the PSP")
             self.summary.setText(", ".join(parts) + ". Press Sync to choose what to copy in each direction.")
         self.sync_btn.setEnabled(bool(lib.games()) or bool(extra))
+        self._check_health()
+
+    # --- card health ------------------------------------------------------
+    def _check_health(self) -> None:
+        card = self.ctx.card
+        if card is None or self.health_job is not None or self.repair_job is not None:
+            return
+        self.health_job = Job(card_health.check_health, self.ctx.library, card.root, with_progress=False)
+        self.health_job.finished_ok.connect(self._health_ready)
+        self.health_job.failed.connect(lambda *_: setattr(self, "health_job", None))
+        self.health_job.start()
+
+    def _health_ready(self, rep) -> None:
+        self.health_job = None
+        card = self.ctx.card
+        if card is None or Path(card.root) != Path(rep.root):
+            return
+        self.health = rep
+        if not rep.has_errors:
+            self.health_banner.hide()
+            return
+        why = " ".join(rep.reasons())
+        self.health_text.setText(f"<b>This memory stick has file system errors.</b> {why} {card_health.CAUSES}")
+        self.repair_btn.setVisible(card_health.can_repair(rep.root))
+        self.health_banner.show()
+
+    def _repair(self) -> None:
+        rep, card = self.health, self.ctx.card
+        if rep is None or card is None or self.repair_job is not None:
+            return
+        win = sys.platform == "win32"
+        how = ("Windows will ask for permission, then check the drive. The drive is locked while this runs, "
+               "so close any window that shows it." if win else
+               "The memory stick is closed, your computer asks for your password, the file system is checked "
+               "and fixed, then it is opened again.")
+        if not confirm(self, "Repair the memory stick?",
+                       f"{' '.join(rep.reasons())}\n\n{card_health.CAUSES}\n\n{how}\n\n"
+                       f"{card_health.DONT_UNPLUG}\n\nEmptied game files are deleted afterwards so the next sync "
+                       "copies them again. Saves are not touched.", "Repair"):
+            return
+        if not win and not rep.device:
+            show_error(self, "RPG Pocket can't find which drive this is. Eject it, plug it in again and retry.")
+            return
+        self.repair_btn.setEnabled(False)
+        self.repair_btn.setText("Repairing… don't unplug")
+        self.timer.stop()
+        busy = [j for j in (self.poll_job, self.status_job, self.psp_job, self.health_job) if j is not None]
+        self.repair_job = Job(_repair_worker, busy, rep.device, rep.root, with_progress=False)
+        self.repair_job.finished_ok.connect(self._repaired)
+        self.repair_job.failed.connect(self._repair_failed)
+        self.repair_job.start()
+
+    def _repair_ui_done(self) -> None:
+        self.repair_job = None
+        self.timer.start()
+        self.repair_btn.setEnabled(True)
+        self.repair_btn.setText("Repair")
+
+    def _repair_failed(self, msg: str, details: str) -> None:
+        self._repair_ui_done()
+        self.poll()
+        show_error(self, msg, details, title="Couldn't repair the memory stick")
+
+    def _repaired(self, result) -> None:
+        summary, root = result
+        self._repair_ui_done()
+        if root is None:
+            self.poll()
+            again = "\n\nThe memory stick couldn't be opened again by itself. Unplug it, plug it in and come back."
+            if summary.ok:
+                show_info(self, "Repair finished", summary.text + again)
+            else:
+                show_error(self, summary.text + again, summary.details, title="Repair")
+            return
+        if not summary.ok:
+            show_error(self, summary.text, summary.details, title="Repair")
+            self.poll()
+            return
+        recs = card_health.leftover_recovery_files(root)
+        drop = bool(recs) and confirm(
+            self, "Delete recovered fragments?",
+            f"{summary.text}\n\nThe repair left {len(recs)} recovered fragment(s) in the top folder of the memory "
+            f"stick ({', '.join(p.name for p in recs[:3])}{' …' if len(recs) > 3 else ''}). They hold pieces of "
+            "damaged files that can't be put back together. Delete them?", "Delete them", destructive=True)
+        try:
+            res = card_health.cleanup_after_repair(self.ctx.library, root, drop)
+        except OSError as e:
+            res = None
+            show_error(self, f"Cleaning up emptied files didn't work: {e}")
+        try:
+            self.ctx.set_card(card_from_path(root))
+        except CardError:
+            pass
+        self.ctx.refresh_card()
+        self.health_banner.hide()
+        msg = summary.text
+        if res is not None and res.removed_empty:
+            msg += f"\n\n{res.removed_empty} emptied game file(s) were deleted; Sync copies them again."
+        if confirm(self, "Repair finished", msg + "\n\nSync now to put back anything that was damaged?", "Sync now"):
+            self._sync()
 
     @staticmethod
     def _eboot_icon(folder: Path) -> bytes:
@@ -618,6 +735,15 @@ def _psp_survey(root: Path, library):
     except Exception:  # noqa: BLE001 - a nicety
         warnings = []
     return root, info, conn, warnings
+
+
+def _repair_worker(busy, device: str, root: Path):
+    """Worker thread: let card scans finish, then repair (Linux: unmount + fsck + mount; Windows: chkdsk)."""
+    for job in busy:
+        job.wait()
+    if sys.platform == "win32":
+        return card_health.repair_windows(root), Path(root)
+    return card_health.repair_linux(device, Path(root))
 
 
 def _eject_after(busy, card) -> None:

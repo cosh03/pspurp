@@ -292,7 +292,7 @@ def test_discover_infinite_scroll_and_filters(ctx, qtbot):
     page.other_tag.returnPressed.emit()
     assert page.tag_chips["horror"].isChecked() and page.clear_btn.isVisible()
     qtbot.waitUntil(lambda: page.stack.currentWidget() is page.no_match, timeout=10000)
-    assert http.calls[-1][1] == easy.url(1, filters=free_adv)
+    assert [c[1] for c in http.calls[-len(easy.paths):]] == easy.urls(1, filters=free_adv)   # made-with first, then tags
     assert ctx.settings.extra["discover_filters"]["tags"] == ["horror"]
     page.no_match.button.click()
     assert not page.clear_btn.isVisible() and page.model.rowCount() == 69   # the unfiltered list is kept
@@ -904,3 +904,30 @@ def test_space_bar_shows_what_a_sync_adds_and_frees(qtbot):
     bar.grab()                                   # paints without errors
     bar.set_space(free=gb, total=4 * gb)         # plain card view: no sync legend
     assert "adds" not in bar.label.text() and bar.bar.added == 0
+
+
+def test_sync_dialog_kept_on_pc_only_section(ctx, qtbot, tmp_path):
+    from rpg_pocket.core import Direction, import_game
+    from rpg_pocket.core.sync import plan_sync, run_sync
+    from test_twoway import game_src
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    run_sync(plan_sync(ctx.library, card_root, Layout.PER_GAME, [a.id]))
+    ctx.library.set_psp_sync(a.id, False)
+    ctx.library.set_psp_sync(b.id, False)
+    ctx.set_card(card_from_path(card_root))
+    plan = plan_two_way(ctx.library, card_root, Layout.PER_GAME)
+    dlg = SyncDialog(ctx, plan, None)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert {it.key for it in dlg.kept_items()} == {a.id, b.id}
+    assert not dlg.kept_body.isVisible()                               # collapsed
+    assert b.id not in [it.key for it in dlg._items_for(Direction.TO_PSP)]
+    assert not dlg.game_checks[b.id].isChecked() and not dlg.start_btn.isEnabled()
+    dlg.game_checks[b.id].setChecked(True)                             # one-off tick
+    assert dlg.sel.game_on(plan.get(b.id)) and not ctx.library.get(b.id).psp_sync
+    assert a.id in dlg.remove_checks
+    dlg.remove_checks[a.id].setChecked(True)
+    assert dlg.sel.remove_on(plan.get(a.id)) and dlg.start_btn.isEnabled()

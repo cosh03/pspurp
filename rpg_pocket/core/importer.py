@@ -184,7 +184,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         # extensions, or the PSP shows a grey checkerboard instead of them
         extensions.ensure_extensions(gdir)
         check(cancel)
-        folder, lfolder = library.unique_folders(found.title)
+        folder, lfolder = library.unique_folders(found.title, alts=(names.source_word(source.name), gid))
         taken = {g.disc_id for g in library.games()}
         disc = pbp.disc_id_for(gid)
         while disc in taken:
@@ -242,7 +242,7 @@ def _import_other(det: systems.Detected, gid: str, gdir: Path, library: Library,
     rmtree_force(work)
     check(cancel)
     rep(0.92, "Checking the game…")
-    folder, lfolder = library.unique_folders(prep.title)
+    folder, lfolder = library.unique_folders(prep.title, alts=(names.source_word(source.name), gid))
     rec = GameRecord(
         id=gid, title=prep.title, folder=folder, launcher_folder=lfolder, kind=sysm.long_label,
         source=source.name, added=now_iso(), disc_id=_unique_disc_id(library, gid), full_package=True,

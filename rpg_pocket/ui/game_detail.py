@@ -7,7 +7,7 @@ from typing import Optional
 from PIL import Image
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QGuiApplication
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from rpg_pocket.core import (GameRecord, GameStatus, RPGPocketError, fill_rtp_for, human_size, rtp_install,
@@ -175,6 +175,12 @@ class GameDetailDialog(QDialog):
         self.remove_btn = button("Remove from library", "trash", kind="Danger")
         self.remove_btn.clicked.connect(self._remove)
         foot.addWidget(self.remove_btn)
+        self.pc_only_check = QCheckBox("Keep on PC only (don't put it on the PSP)")
+        self.pc_only_check.setToolTip("Syncs leave this game unticked and list it last. "
+                                      "If it is on the memory stick, the sync offers to remove it there.")
+        self.pc_only_check.setChecked(not self.rec.psp_sync)
+        self.pc_only_check.toggled.connect(self._pc_only_changed)
+        foot.addWidget(self.pc_only_check)
         foot.addStretch(1)
         close = primary_button("Done")
         close.clicked.connect(self.accept)
@@ -462,6 +468,10 @@ class GameDetailDialog(QDialog):
             return
         self.setWindowTitle(t)
         self._refresh()
+        self.ctx.library_changed.emit()
+
+    def _pc_only_changed(self, on: bool) -> None:
+        self.lib.set_psp_sync(self.gid, not on)
         self.ctx.library_changed.emit()
 
     def _notes_changed(self) -> None:

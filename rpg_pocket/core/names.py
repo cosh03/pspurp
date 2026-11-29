@@ -9,22 +9,45 @@ _FAT_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 
-def ascii_folder_name(title: str, max_len: int = 24) -> str:
-    """Short ASCII name for per-game layout: 'Space Funeral!' -> 'SpaceFuneral'."""
-    t = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
-    words = re.findall(r"[A-Za-z0-9]+", t)
-    name = "".join(w[:1].upper() + w[1:] for w in words)[:max_len]
-    return name or "Game"
+def meaningful(name: str) -> bool:
+    """A folder name that says something: at least two letters/digits (never a lone "X")."""
+    return len(re.findall(r"[^\W_]", name or "")) >= 2
 
 
-def readable_folder_name(title: str, max_len: int = 40) -> str:
+def source_word(source: str) -> str:
+    """The file/folder a game came from, without the store prefix and extensions: "itch.io: soulstice.love" -> "soulstice"."""
+    s = re.sub(r"^[\w.-]+:\s*", "", (source or "").strip())
+    s = s.replace("\\", "/").rsplit("/", 1)[-1]
+    return re.sub(r"(\.[A-Za-z0-9]{1,5})+$", "", s) or s
+
+
+def ascii_folder_name(title: str, max_len: int = 24, alts: Iterable[str] = ()) -> str:
+    """Short ASCII name for per-game layout: 'Space Funeral!' -> 'SpaceFuneral'. A title that gives nothing readable
+    (non-Latin, punctuation, one letter) falls back to ``alts`` in order (the source file's name, the game id)."""
+    first = ""
+    for cand in (title, *alts):
+        t = unicodedata.normalize("NFKD", cand or "").encode("ascii", "ignore").decode()
+        words = re.findall(r"[A-Za-z0-9]+", t)
+        name = "".join(w[:1].upper() + w[1:] for w in words)[:max_len]
+        if meaningful(name):
+            return name
+        first = first or name
+    return first or "Game"
+
+
+def readable_folder_name(title: str, max_len: int = 40, alts: Iterable[str] = ()) -> str:
     """Readable, FAT-safe name for launcher layout (shown in the engine's game picker)."""
-    t = _FAT_BAD.sub("", title)
-    t = re.sub(r"\s+", " ", t).strip()
-    t = t[:max_len].rstrip(" .")
-    if not t or t.upper() in _RESERVED:
-        t = (t + " game").strip() if t else "Game"
-    return t
+    first = ""
+    for cand in (title, *alts):
+        t = _FAT_BAD.sub("", cand or "")
+        t = re.sub(r"\s+", " ", t).strip()
+        t = t[:max_len].rstrip(" .")
+        if t and t.upper() in _RESERVED:
+            t = t + " game"
+        if meaningful(t):
+            return t
+        first = first or t
+    return first or "Game"
 
 
 def dedupe(name: str, taken: Iterable[str], max_len: int) -> str:

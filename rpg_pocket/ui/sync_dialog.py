@@ -94,7 +94,10 @@ class SyncDialog(QDialog):
         self.wants_manage = False          # the user asked for “Manage games on the memory stick” instead
         # for a save clash the user may flip the direction; this is the direction currently chosen
         self.save_dir: dict[str, Direction] = {it.key: it.save_action for it in plan.items
-                                               if it.save_action is not None and not it.saves_with_game}
+                                               if it.save_action is not None and not it.saves_with_game
+                                               and not (it.pc_only and it.save_action == Direction.TO_PSP)}
+        self.kept_open = False             # the "Kept on PC only" section starts collapsed
+        self.remove_checks: dict[str, QCheckBox] = {}
         self.job: Job | None = None
         self.result: TwoWayResult | None = None
         self.game_checks: dict[str, QCheckBox] = {}
@@ -217,8 +220,12 @@ class SyncDialog(QDialog):
 
     # --- plan page ----------------------------------------------------------
     def _items_for(self, d: Direction) -> list[SyncItem]:
-        return [it for it in self.plan.items
-                if it.game_action == d or (self.save_dir.get(it.key) == d) or (it.saves_with_game and d == Direction.TO_PC)]
+        return [it for it in self.plan.items if not (it.pc_only and d == Direction.TO_PSP)
+                and (it.game_action == d or (self.save_dir.get(it.key) == d) or (it.saves_with_game and d == Direction.TO_PC))]
+
+    def kept_items(self) -> list[SyncItem]:
+        """“Keep on PC only” games with something to offer: a one-off copy, or removal from the PSP."""
+        return [it for it in self.plan.items if it.pc_only and (it.game_action == Direction.TO_PSP or it.can_remove)]
 
     def _build_sections(self) -> None:
         while self.il.count():
@@ -229,6 +236,7 @@ class SyncDialog(QDialog):
                 w.deleteLater()
         self.game_checks.clear()
         self.save_checks.clear()
+        self.remove_checks.clear()
         for d in (Direction.TO_PSP, Direction.TO_PC):
             items = self._items_for(d)
             if not items and not (d == Direction.TO_PSP and self.plan.runtime_label):
@@ -246,6 +254,9 @@ class SyncDialog(QDialog):
             for cg in self.plan.remove:
                 card.body.addWidget(QLabel(f"• {cg.title}  —  saves stay on the memory stick"))
             self.il.addWidget(card)
+        kept = self.kept_items()
+        if kept:
+            self.il.addWidget(self._kept_section(kept))
         if not self.plan.items and not self.plan.remove and not self.plan.runtime_label:
             self.il.addWidget(muted_label("Your library and the memory stick already match."))
         self.il.addStretch(1)
@@ -305,6 +316,105 @@ class SyncDialog(QDialog):
         card.body.addLayout(rows)
         return card
 
+    def _kept_section(self, items: list[SyncItem]) -> Card:
+        """Games marked “Keep on PC only”, last and collapsed. Ticking one here is for this sync only."""
+        card = Card(margin=12, spacing=6)
+        saved = sum(it.space_needed for it in items if it.game_action == Direction.TO_PSP)
+        hrow = QHBoxLayout()
+        hrow.setSpacing(10)
+        self.kept_toggle = QPushButton()
+        self.kept_toggle.setFlat(True)
+        self.kept_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.kept_toggle.setObjectName("SectionTitle")
+        self.kept_toggle.setStyleSheet("QPushButton { border: none; padding: 0; text-align: left; font-weight: 600; }")
+        self.kept_toggle.setText(("▾ " if self.kept_open else "▸ ") + "Kept on PC only")
+        hrow.addWidget(self.kept_toggle)
+        hrow.addWidget(Chip(str(len(items)), "neutral"))
+        blurb = f"Left off the PSP, saving {human_size(saved)}." if saved else "Left off the PSP."
+        hrow.addWidget(muted_label(blurb + " Ticking one here is for this sync only."), 1)
+        card.body.addLayout(hrow)
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(8)
+        for it in items:
+            bl.addWidget(self._kept_row(it))
+        body.setVisible(self.kept_open)
+        self.kept_body = body
+        card.body.addWidget(body)
+
+        def toggle() -> None:
+            self.kept_open = not self.kept_open
+            body.setVisible(self.kept_open)
+            self.kept_toggle.setText(("▾ " if self.kept_open else "▸ ") + "Kept on PC only")
+        self.kept_toggle.clicked.connect(toggle)
+        return card
+
+    def _kept_row(self, it: SyncItem) -> QWidget:
+        row = QWidget()
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(14)
+        hl.addWidget(_icon_label(it.icon_path, it.icon_png), 0, Qt.AlignmentFlag.AlignTop)
+        hl.addWidget(self._title_col(it), 0)
+        col = QVBoxLayout()
+        col.setSpacing(4)
+        if it.game_action == Direction.TO_PSP:
+            cb = QCheckBox()
+            cb.setChecked(self.sel.game_on(it))
+            cb.toggled.connect(lambda on, k=it.key: self._game_toggled(k, on))
+            self.game_checks[it.key] = cb
+            r = QHBoxLayout()
+            r.setSpacing(6)
+            r.addWidget(cb, 0, Qt.AlignmentFlag.AlignTop)
+            c = QVBoxLayout()
+            c.setSpacing(1)
+            c.addWidget(ClickLabel(it.game_label + " (this sync only)", cb))
+            c.addWidget(WrapLabel(it.game_detail(), name="Muted"))
+            r.addLayout(c, 1)
+            col.addLayout(r)
+        if it.can_remove:
+            rb = QCheckBox()
+            rb.setChecked(self.sel.remove_on(it))
+            rb.toggled.connect(lambda on, k=it.key: self._remove_toggled(k, on))
+            self.remove_checks[it.key] = rb
+            r = QHBoxLayout()
+            r.setSpacing(6)
+            r.addWidget(rb, 0, Qt.AlignmentFlag.AlignTop)
+            c = QVBoxLayout()
+            c.setSpacing(1)
+            c.addWidget(ClickLabel(f"Remove from PSP to free {human_size(it.remove_bytes)}", rb))
+            c.addWidget(WrapLabel("Its PSP saves are backed up to this PC first" if it.psp_saves is not None
+                                  else "It has no saves on the PSP", name="Muted"))
+            r.addLayout(c, 1)
+            col.addLayout(r)
+            rb.setEnabled(not self.sel.game_on(it))
+        hl.addLayout(col, 1)
+        return row
+
+    def _title_col(self, it: SyncItem) -> QWidget:
+        tcol = QWidget()
+        tcol.setFixedWidth(TITLE_COL_W)
+        tl = QVBoxLayout(tcol)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(1)
+        t = WrapLabel(it.title)
+        t.setStyleSheet("font-weight: 600;")
+        tl.addWidget(t)
+        detail = []
+        if it.hand_copied and it.card_game is not None:
+            detail.append("copied to the PSP by hand")
+        if it.subtitle:
+            detail.append(it.subtitle)
+        if detail:
+            tl.addWidget(WrapLabel(" · ".join(detail), name="Muted"))
+        tl.addStretch(1)
+        return tcol
+
+    def _remove_toggled(self, key: str, on: bool) -> None:
+        self.sel.remove[key] = on
+        self._refresh_headers()
+
     def _runtime_row(self) -> QWidget:
         """RetroArch install / update: always runs with the PC → PSP step, so it has no tick box."""
         row = QWidget()
@@ -342,23 +452,7 @@ class SyncDialog(QDialog):
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(14)
         hl.addWidget(_icon_label(it.icon_path, it.icon_png), 0, Qt.AlignmentFlag.AlignTop)
-        tcol = QWidget()
-        tcol.setFixedWidth(TITLE_COL_W)
-        tl = QVBoxLayout(tcol)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(1)
-        t = WrapLabel(it.title)
-        t.setStyleSheet("font-weight: 600;")
-        tl.addWidget(t)
-        detail = []
-        if it.hand_copied and it.card_game is not None:
-            detail.append("copied to the PSP by hand")
-        if it.card_game is not None and it.card_game.path.is_dir():
-            detail.append(it.card_game.path.name)
-        if detail:
-            tl.addWidget(WrapLabel(" · ".join(detail), name="Muted"))
-        tl.addStretch(1)
-        hl.addWidget(tcol, 0)
+        hl.addWidget(self._title_col(it), 0)
         gcell = self._game_cell(it, d)
         gcell.setFixedWidth(GAME_COL_W)
         hl.addWidget(gcell, 0, Qt.AlignmentFlag.AlignTop)
@@ -433,7 +527,7 @@ class SyncDialog(QDialog):
         col.setSpacing(2)
         note = ClickLabel(it.save_note(d), cb)
         col.addWidget(note)
-        if it.can_flip():
+        if it.can_flip() and not it.pc_only:
             other = Direction.TO_PC if d == Direction.TO_PSP else Direction.TO_PSP
             flip = QPushButton("Use the PSP saves instead" if other == Direction.TO_PC else "Use the PC saves instead")
             flip.setFlat(True)
@@ -470,6 +564,9 @@ class SyncDialog(QDialog):
     def _game_toggled(self, key: str, on: bool) -> None:
         self.sel.games[key] = on
         it = self.plan.get(key)
+        rb = self.remove_checks.get(key)
+        if rb is not None:     # copying it this time and removing it can't both happen
+            rb.setEnabled(not on)
         cb = self.save_checks.get(key)
         if cb is not None:
             self._apply_save_enabled(it, cb)
@@ -537,7 +634,8 @@ class SyncDialog(QDialog):
             self._explain_space(need)
         anything = bool(self.plan.remove) or bool(self.plan.runtime_label) \
             or any(self.sel.game_on(it) for it in self.plan.items) \
-            or any(v is not None for v in self.sel.saves.values())
+            or any(v is not None for v in self.sel.saves.values()) \
+            or any(self.sel.remove_on(it) for it in self.plan.items)
         self.start_btn.setEnabled(ok and anything)
 
     def _explain_space(self, need: int) -> None:

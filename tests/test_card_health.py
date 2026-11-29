@@ -1,0 +1,100 @@
+"""Card health: detection parsers, damage scan, cleanup after a repair (fakes only, never a real card)."""
+from types import SimpleNamespace
+
+from conftest import make_game
+from rpg_pocket.core import card_health as ch
+from rpg_pocket.core import sync
+from rpg_pocket.core.importer import import_game
+from rpg_pocket.core.settings import Layout
+
+LOG = """\
+[100.000001] r kernel: FAT-fs (sdb1): error, fat_get_cluster: invalid cluster chain (i_pos 1)
+[200.000000] r kernel: sd 2:0:0:0: [sdb] Attached SCSI removable disk
+[200.100000] r kernel:  sdb: sdb1
+[203.551032] r kernel: FAT-fs (sdb1): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.
+[205.000000] r kernel: FAT-fs (sdc1): error, fat_get_cluster: invalid cluster chain (i_pos 9)
+[207.736829] r kernel: FAT-fs (sdb1): Filesystem has been set read-only
+[208.000000] r kernel: FAT-fs (sdb1): utf8 is not a recommended IO charset
+[209.000000] r kernel: Buffer I/O error on dev sdb1, logical block 3948766, lost async page write
+"""
+
+
+def test_kernel_errors_only_since_attach_and_for_this_device():
+    errs = ch.kernel_fat_errors(LOG, "/dev/sdb1")
+    assert len(errs) == 3 and "not properly unmounted" in errs[0] and "read-only" in errs[1]
+    assert ch.kernel_fat_errors(LOG, "/dev/sdb1", since=208.5) == [errs[2]]
+    assert ch.kernel_fat_errors(LOG, "/dev/sdc1") == [LOG.splitlines()[4].strip()]
+    assert ch.kernel_fat_errors("", "/dev/sdb1") == []
+    assert ch.disk_of("mmcblk0p1") == "mmcblk0" and ch.disk_of("/dev/sdb1") == "sdb" and ch.disk_of("sdb") == "sdb"
+
+
+def test_read_only_options_and_dirty_bit():
+    assert ch.options_read_only("ro,nosuid,nodev")
+    assert ch.options_read_only("rw,relatime ro,uid=1000")
+    assert not ch.options_read_only("rw,nosuid,errors=remount-ro")
+    bs = bytearray(512)
+    bs[510:512] = b"\x55\xaa"
+    bs[22] = 9                       # FAT16: sectors per FAT set
+    assert ch.boot_sector_dirty(bytes(bs)) is False
+    bs[0x25] = 1
+    assert ch.boot_sector_dirty(bytes(bs)) is True
+    bs[22] = 0                       # FAT32: flag lives at 0x41
+    assert ch.boot_sector_dirty(bytes(bs)) is False
+    assert ch.boot_sector_dirty(b"\0" * 512) is None
+
+
+def test_fsck_and_chkdsk_summaries():
+    out = ("fsck.fat 4.2 (2021-01-31)\nFree cluster summary wrong (100 vs. really 98)\n  Auto-correcting.\n"
+           "Performing changes.\n/dev/sdb1: 812 files, 40000/60000 clusters\n")
+    s = ch.parse_fsck(1, out)
+    assert s.ok and s.fixed and "repaired" in s.text and "812 files" in s.text
+    assert ch.parse_fsck(0, "/dev/sdb1: 1 files, 1/2 clusters").fixed is False
+    assert not ch.parse_fsck(126, "").ok and "cancelled" in ch.parse_fsck(126, "").text
+    assert not ch.parse_fsck(4, "boom").ok
+    assert ch.parse_chkdsk(0, "Windows has made corrections to the file system.").fixed
+    assert not ch.parse_chkdsk(0, "Windows has scanned the file system and found no problems.").fixed
+    assert not ch.parse_chkdsk(3, "Cannot open volume for direct access.").ok
+
+
+def test_damage_scan_and_cleanup(lib, card, tmp_path, monkeypatch):
+    monkeypatch.setattr(ch, "_mount_read_only", lambda root: False)
+    monkeypatch.setattr(ch.sys, "platform", "test")
+    a = import_game(make_game(tmp_path / "s" / "Alpha", title="Alpha Game", full_package=True), lib)
+    b = import_game(make_game(tmp_path / "t" / "Beta", title="Beta"), lib)
+    sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [a.id, b.id]))
+    assert not ch.check_health(lib, card).has_errors
+    da, db = card / "PSP" / "GAME" / "AlphaGame", card / "PSP" / "GAME" / "Beta"
+    (da / "Map0001.lmu").write_bytes(b"")
+    (da / "Save01.lsd").write_bytes(b"")          # empty saves are left alone
+    (db / "rpgpocket.json").write_bytes(b"")
+    (card / "FSCK0000.REC").write_bytes(b"x")
+    (card / "FOUND.000").mkdir()
+    rep = ch.check_health(lib, card)
+    assert rep.has_errors and rep.zero_files == [da / "Map0001.lmu"] and rep.zero_manifests == [db / "rpgpocket.json"]
+    assert any("emptied" in r for r in rep.reasons())
+    assert [p.name for p in ch.leftover_recovery_files(card)] == ["FOUND.000", "FSCK0000.REC"]
+    res = ch.cleanup_after_repair(lib, card, delete_recovery=False)
+    assert res.removed_empty == 2 and res.removed_recovery == 0 and (card / "FSCK0000.REC").exists()
+    assert (da / "Save01.lsd").exists() and not (da / "Map0001.lmu").exists()
+    assert ch.cleanup_after_repair(lib, card, delete_recovery=True).removed_recovery == 2
+    assert not ch.check_health(lib, card).has_errors
+    # the next sync restores both games
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [a.id, b.id])
+    sync.run_sync(plan)
+    assert (da / "Map0001.lmu").stat().st_size > 0 and sync.read_manifest(db) is not None
+    assert {gs.state for gs in sync.card_status(lib, card, Layout.PER_GAME).games.values()} == {sync.SyncState.SYNCED}
+
+
+def test_repair_linux_runs_unmount_fsck_mount(monkeypatch, tmp_path):
+    calls = []
+
+    def run(cmd, timeout=20):
+        calls.append(cmd[:2])
+        return SimpleNamespace(returncode=1 if cmd[0] == "pkexec" else 0,
+                               stdout="/dev/sdz1: 3 files, 1/9 clusters" if cmd[0] == "pkexec" else "", stderr="")
+    monkeypatch.setattr(ch, "_fsck", lambda: "/usr/bin/fsck.vfat")
+    monkeypatch.setattr(ch.cardmod, "_sync_card", lambda root: None)
+    monkeypatch.setattr(ch.cardmod, "mount_drive", lambda dev: tmp_path)
+    summary, root = ch.repair_linux("/dev/sdz1", tmp_path, run=run)
+    assert calls == [["udisksctl", "unmount"], ["pkexec", "/usr/bin/fsck.vfat"]]
+    assert summary.ok and summary.fixed and root == tmp_path and "/dev/sdz1" in ch._repaired_at

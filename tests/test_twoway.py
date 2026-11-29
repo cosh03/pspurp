@@ -273,3 +273,60 @@ def test_plan_two_way_cancel_is_clean(lib, card, world):
     tok.cancel()
     res = twoway.run_two_way(plan, Selection.proposed(plan), cancel=tok, lib=lib)
     assert res.cancelled and not res.added_ids
+
+
+# ---- "Keep on PC only" + sync dialog wording ------------------------------------
+
+def test_keep_on_pc_only_unticked_and_removable(lib, card, world):
+    a, b, ad = world["a"], world["b"], world["ad"]
+    lib.set_psp_sync(b.id, False)
+    lib.set_psp_sync(a.id, False)
+    assert not type(lib)(lib.root).get(b.id).psp_sync                  # saved with the library
+    plan = twoway.plan_two_way(lib, card, PG)
+    ib, ia = plan.get(b.id), plan.get(a.id)
+    assert ib.pc_only and ib.game_action == Direction.TO_PSP and not ib.can_remove
+    assert ia.pc_only and ia.can_remove and ia.remove_bytes > 0
+    sel = Selection.proposed(plan)
+    assert not sel.game_on(ib) and sel.save_dir(ib) is None          # unticked, PC save not pushed
+    assert sel.save_dir(ia) == Direction.TO_PC                         # PSP saves may still be backed up
+    # space bar ignores them unless ticked
+    base = twoway.selected_change(plan, sel)[0]
+    sel.games[b.id] = True
+    assert twoway.selected_change(plan, sel)[0] > base
+    sel.games[b.id] = False
+    # remove Alpha from the PSP: its PSP saves are backed up first, the card copy's saves stay
+    sel.remove[a.id] = True
+    sel.saves[a.id] = None
+    assert twoway.selected_change(plan, sel)[1] >= ia.remove_bytes
+    n = len(saves.list_backups(lib, a.id))
+    res = twoway.run_two_way(plan, sel, lib=lib)
+    assert not res.failed
+    assert len(saves.list_backups(lib, a.id)) == n + 1
+    assert (saves.list_backups(lib, a.id)[0].path / "Save01.lsd").read_bytes() == b"alpha-new"
+    assert not (ad / "RPG_RT.ldb").exists() and (ad / "Save01.lsd").exists()
+    assert not (card / "PSP" / "GAME" / "BetaGame").exists()
+
+
+def test_sync_item_subtitle_shows_system_and_size(lib, card, world):
+    plan = twoway.plan_two_way(lib, card, PG)
+    ia = plan.get(world["a"].id)
+    assert ia.subtitle.startswith("RPG Maker") and ia.subtitle.endswith(("KB", "MB", "B", "GB"))
+    assert "AlphaGame" not in ia.subtitle
+
+
+def test_save_note_equal_times_describes_file_set(tmp_path):
+    t = time.time() - 100
+    psp_dir, pc_dir = tmp_path / "psp", tmp_path / "pc"
+    psp_dir.mkdir()
+    pc_dir.mkdir()
+    for d, names in ((psp_dir, ["Save01.lsd"]), (pc_dir, ["Save01.lsd", "Save14.lsd", "Save15.lsd"])):
+        for n in names:
+            (d / n).write_bytes(b"same" if n == "Save01.lsd" else b"old-" + n.encode())
+            set_mtime(d / n, t if n == "Save01.lsd" else t - 5000)
+    it = twoway.SyncItem("k", "T", "k")
+    it.psp_saves = twoway._side(list(psp_dir.iterdir()))
+    it.pc_saves = twoway._side(list(pc_dir.iterdir()))
+    twoway._propose_saves(it)
+    assert it.save_clash
+    note = it.save_note(Direction.TO_PC)
+    assert "newer" not in note and "2 old save files removed on the PSP" in note
