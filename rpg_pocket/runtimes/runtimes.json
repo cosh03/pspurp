@@ -59,11 +59,11 @@
   }
  },
  "pico8": {
-  "version": "03506c0e2807",
+  "version": "964a3359008c",
   "files": {
    "EBOOT.PBP": [
-    2048372,
-    "c1bc25e394b3d969c4511a3cc7e662e28d443b5f0a4305751ac2b75b3b1c8c14"
+    2048404,
+    "e80aa5f4344337097e2aea482c129a0ea8925d81312954eff21a17f49925b18b"
    ]
   }
  },
