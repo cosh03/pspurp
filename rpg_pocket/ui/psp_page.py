@@ -1,6 +1,8 @@
 """Memory Stick page: auto-detected cards, manual pick, free space, per-game sync state, Sync."""
 from __future__ import annotations
 
+import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -26,6 +28,7 @@ from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea
                       primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
 
 POLL_MS = 3000
+STATUS_MS = 30000   # periodic full re-read of the card's games
 
 
 class GameRow(QWidget):
@@ -187,7 +190,7 @@ class PspPage(QWidget):
 
         self.timer = QTimer(self)
         self.timer.setInterval(POLL_MS)
-        self.timer.timeout.connect(self.poll)
+        self.timer.timeout.connect(lambda: self.poll(periodic=True))
         self.timer.start()
         ctx.library_changed.connect(self.refresh_status)
         ctx.card_contents_changed.connect(self.refresh_status)
@@ -201,9 +204,10 @@ class PspPage(QWidget):
         self.poll()
 
     # --- detection --------------------------------------------------------
-    def poll(self) -> None:
-        if self.poll_job is not None:
+    def poll(self, periodic: bool = False) -> None:
+        if self.poll_job is not None or self.eject_job is not None:
             return
+        self._periodic = periodic
         self.poll_job = Job(scan_drives, with_progress=False)
         self.poll_job.finished_ok.connect(self._scan_done)
         self.poll_job.failed.connect(lambda *_: self._scan_done(([], [])))
@@ -268,13 +272,16 @@ class PspPage(QWidget):
             return
         self.eject_btn.setEnabled(False)
         self.eject_btn.setText("Ejecting…")
-        self.eject_job = Job(eject_card, card, with_progress=False)
+        self.timer.stop()
+        busy = [j for j in (self.poll_job, self.status_job, self.psp_job) if j is not None]
+        self.eject_job = Job(_eject_after, busy, card, with_progress=False)
         self.eject_job.finished_ok.connect(self._ejected)
         self.eject_job.failed.connect(self._eject_failed)
         self.eject_job.start()
 
     def _eject_done_ui(self) -> None:
         self.eject_job = None
+        self.timer.start()
         self.eject_btn.setEnabled(True)
         self.eject_btn.setText("Eject")
 
@@ -433,9 +440,18 @@ class PspPage(QWidget):
             self.states_changed.emit(None)
             return
         self._update_card_labels(card)   # after a sync the card object was refreshed: show its new free space
+        if self.eject_job is not None:
+            return
+        # Reading every game on a slow memory stick takes seconds, so the timer only re-reads the card
+        # every STATUS_MS (or when a different card appears); explicit refreshes always re-read it.
+        now = time.monotonic()
+        if (getattr(self, "_periodic", False) and getattr(self, "_status_root", None) == card.root
+                and now - getattr(self, "_status_at", 0.0) < STATUS_MS / 1000):
+            return
         self.refresh_psp()
         if self.status_job is not None:
             return
+        self._status_root, self._status_at = card.root, now
         self.status_job = Job(card_status_with_layout, self.ctx.library, card.root, self.ctx.settings.layout,
                               with_progress=False)
         self.status_job.finished_ok.connect(self._status_ready)
@@ -602,3 +618,12 @@ def _psp_survey(root: Path, library):
     except Exception:  # noqa: BLE001 - a nicety
         warnings = []
     return root, info, conn, warnings
+
+
+def _eject_after(busy, card) -> None:
+    """Worker thread: let any card scan that is still running finish, then eject (step times go to the log)."""
+    t0 = time.monotonic()
+    for job in busy:
+        job.wait()
+    print(f"eject: waited {time.monotonic() - t0:.1f}s for {len(busy)} card scan(s)", file=sys.stderr, flush=True)
+    eject_card(card)

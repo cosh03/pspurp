@@ -290,11 +290,16 @@ def eject_card(card: Card) -> None:
     dev = _device_of(card.root)
     if dev is None:
         raise CardError("RPG Pocket can't find which drive this is. Use your file manager to eject it.")
+    import sys
+    import time
+    t0 = time.monotonic()
     try:
         os.sync()
     except Exception:  # noqa: BLE001
         pass
+    t1 = time.monotonic()
     r = _run_quiet(["udisksctl", "unmount", "--no-user-interaction", "-b", dev], 120)
+    print(f"eject: flush {t1 - t0:.1f}s, unmount {time.monotonic() - t1:.1f}s", file=sys.stderr, flush=True)
     if r.returncode != 0:
         text = (r.stdout + r.stderr)
         if "busy" in text.lower():
