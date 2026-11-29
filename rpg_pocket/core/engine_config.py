@@ -1,7 +1,10 @@
 """Shared engine settings on the card: ``PSP/GAME/EasyRPG/config.ini`` (EasyRPG Game_Config format).
 
 The PSP port reads its global config from ``ms0:/PSP/GAME/EasyRPG/config.ini`` (game_config.cpp,
-PLAYER_PSP), for every game and both layouts. Key bindings live in ``[Input]`` as
+PLAYER_PSP) for standalone and launcher-folder games. Games started by the TUPRP launcher read
+``PSP/GAME/TUPRP/players/easyrpg/config.ini`` (next to the shared engine EBOOT) instead, so in that layout the
+settings are written to both files and read from the TUPRP one (the engine's own settings menu writes it).
+Key bindings live in ``[Input]`` as
 ``ACTION=KEY[,KEY...]`` with EasyRPG key names (JOY_A = Cross on the PSP port).
 """
 from __future__ import annotations
@@ -51,6 +54,18 @@ def config_path(card_root: Path) -> Path:
     return d / CONFIG_NAME
 
 
+def tuprp_config_path(card_root: Path) -> Optional[Path]:
+    """players/easyrpg/config.ini of the TUPRP layout, when that player is on the card."""
+    groot = cardmod.game_root(card_root)
+    d = groot / "TUPRP" / "players" / "easyrpg"
+    if groot.is_dir():
+        for c in groot.iterdir():
+            if c.name.lower() == "tuprp":
+                d = c / "players" / "easyrpg"
+                break
+    return d / CONFIG_NAME if d.is_dir() else None
+
+
 class EngineConfig:
     """Line-preserving editor for config.ini. Only ``[Input]`` keys we know are changed."""
 
@@ -60,11 +75,14 @@ class EngineConfig:
 
     @classmethod
     def load(cls, card_root: Path) -> "EngineConfig":
-        p = config_path(card_root)
-        try:
-            return cls(p.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            return cls()
+        for p in (tuprp_config_path(card_root), config_path(card_root)):
+            if p is None:
+                continue
+            try:
+                return cls(p.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+        return cls()
 
     def _section_items(self, section: str) -> dict[str, str]:
         cur, out = None, {}
@@ -151,8 +169,11 @@ class EngineConfig:
 
     def save(self, card_root: Path) -> Path:
         p = config_path(card_root)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".rpgp-part")
-        tmp.write_text(self.text(), encoding="utf-8", newline="\n")
-        os.replace(tmp, p)
+        for target in (p, tuprp_config_path(card_root)):
+            if target is None:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".rpgp-part")
+            tmp.write_text(self.text(), encoding="utf-8", newline="\n")
+            os.replace(tmp, target)
         return p

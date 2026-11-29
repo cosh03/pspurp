@@ -1,6 +1,6 @@
 -- LÖVE 11 backend for the native PSP engine (game-independent).
 PSP_THREAD_COS = PSP_THREAD_COS or setmetatable({}, { __mode = "k" })
--- Config: global PSP_CONFIG (set by the host script, or psp_config.lua next to the EBOOT), all optional:
+-- Config: global PSP_CONFIG (set by the host script, or psp_config.lua in the game folder = cwd), all optional:
 --   identity (save name), title, os (love.system.getOS), font (default TTF path inside game/).
 -- Sits on the C module `native` (GPU sprites, polygons, TTF text, pad, fs, zlib).
 local N = native
@@ -555,6 +555,10 @@ function g.newFont(path, size)
     if type(path) == "number" then size = path; path = DEFAULT_FONT end
     size = size or 12
     local p = resolve(path)
+    -- the default font ships once with the shared player (players/love/default.ttf); a copy in game/ wins
+    if not p and path == DEFAULT_FONT and (PSP_PLAYER_DIR or "") ~= "" and exists(PSP_PLAYER_DIR .. path) then
+        p = PSP_PLAYER_DIR .. path
+    end
     if not p then error("Could not open font " .. tostring(path), 2) end
     -- Config font_raster_scale: glyphs are rasterised at size * scale and drawn at size, for games drawn under a
     -- global scale (a 320x180 game shown at 1.5x): the glyph texels then land 1:1 on screen pixels.

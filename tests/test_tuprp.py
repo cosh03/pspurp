@@ -330,3 +330,24 @@ def test_hand_installed_pico8_is_taken_over_with_its_saves(lib, card, mixed, lau
     assert not hand.exists() and (g / "starhop.p8").is_file() and not (g / "EBOOT.PBP").exists()
     assert (_base(card) / "players" / "pico8" / "cdata" / "mine.p8d.txt").read_text() == "7"
     assert [sf.label for sf in sync.locate_game(lib, p8.id, card).save_files()] == ["cdata/mine.p8d.txt"]
+
+
+def test_engine_settings_reach_the_shared_engine(lib, card, mixed, launcher):
+    """Started by the launcher, EasyRPG reads players/easyrpg/config.ini: it is seeded from EasyRPG/config.ini
+    and the app's button settings are written to both."""
+    from rpg_pocket.core import engine_config
+    old = card / "PSP" / "GAME" / "EasyRPG" / "config.ini"
+    old.parent.mkdir(parents=True)
+    old.write_text("[Input]\nDECISION=JOY_X\n", encoding="utf-8")
+    _sync(lib, card, TU, [mixed["rpgmaker"].id])
+    shared = _base(card) / "players" / "easyrpg" / "config.ini"
+    assert shared.read_text(encoding="utf-8") == old.read_text(encoding="utf-8")
+    shared.write_text("[Input]\nDECISION=JOY_Y\n", encoding="utf-8")  # changed in the engine's own menu
+    _sync(lib, card, TU, [mixed["rpgmaker"].id])
+    assert "JOY_Y" in shared.read_text(encoding="utf-8")  # never overwritten by a sync
+    cfg = engine_config.EngineConfig.load(card)
+    assert cfg.bindings()["DECISION"] == ["JOY_Y"]  # the TUPRP file wins
+    cfg.set_buttons("DECISION", ["Cross"])
+    cfg.save(card)
+    for p in (old, shared):
+        assert "DECISION=JOY_A" in p.read_text(encoding="utf-8"), p

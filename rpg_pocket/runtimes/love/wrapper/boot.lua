@@ -1,6 +1,16 @@
--- Generic PSP boot for any LÖVE 11 game placed in game/ (main.lua, conf.lua optional).
--- Optional psp_config.lua next to the EBOOT: return { identity=, title=, os=, font= }.
-package.path = "game/?.lua;game/?/init.lua;./?.lua"
+-- Generic PSP boot for any LÖVE 11 game placed in game/ (main.lua, conf.lua optional); LÖVE 0.10 / 0.9 games run
+-- in the compatibility mode of extras.lua.
+-- Optional psp_config.lua in the game folder: return { identity=, title=, os=, font= }.
+-- The working directory is the game folder (game/, save/, psp_config.lua, manifest.lua, psp.ini, logs, *.flag).
+-- PSP_PLAYER_DIR (set by the host) is where this wrapper lives: "" when everything sits next to the EBOOT
+-- (standalone folder), "ms0:/PSP/GAME/TUPRP/players/love/" when the TUPRP launcher started the shared player.
+local P = PSP_PLAYER_DIR or ""
+local band = bit.band   -- kept before the game can touch the global
+PSP_PLAYER_DIR = P
+lv1lua = lv1lua or {}
+lv1lua.dataloc = P   -- LOVE-WrapLua/ (shared modules) is loaded from the player folder
+-- game modules first, then the game folder (utf8.lua of a standalone folder), then the player (utf8.lua, shims)
+package.path = "game/?.lua;game/?/init.lua;./?.lua" .. (P ~= "" and (";" .. P .. "?.lua") or "")
 -- LÖVE sets the global `arg` (command-line arguments, arg[0] = game path); games read #arg
 arg = arg or { [0] = "game" }
 -- Boot trace into native_log.txt (each line appended and closed): the last line names the step a hardware-only
@@ -8,6 +18,7 @@ arg = arg or { [0] = "game" }
 local function STEP(m) if native.step then native.step(string.format("%s [lua %dKB]", m, collectgarbage("count"))) end end
 PSP_STEP = STEP
 local function run_file(name)
+    name = P .. name
     STEP("open " .. name)
     local f, err = io.open(name, "rb")
     if not f then error(err, 0) end
@@ -34,7 +45,7 @@ run_file("shared.lua")
 run_file("extras.lua")
 -- ffi/jit/table.new shim for games written for LuaJIT (psp_ffi.lua is shipped with the backend)
 STEP("load psp_ffi.lua")
-local ffi_shim = loadfile("psp_ffi.lua"); if ffi_shim then package.preload.ffi = ffi_shim; ffi_shim() end
+local ffi_shim = loadfile(P .. "psp_ffi.lua"); if ffi_shim then package.preload.ffi = ffi_shim; ffi_shim() end
 STEP("done psp_ffi.lua")
 -- Trace the first boot into native_log.txt: every require, image, font and audio source, and the first frames.
 do
@@ -128,17 +139,22 @@ native.begin_frame()
 STEP("begin_frame done")
 
 local function crash(msg)
+    if PSP_COMPAT_OFF then PSP_COMPAT_OFF() end   -- the crash screen draws with 0-1 colours
     if PSP_LINES then PSP_LOG("LAST LINES:\n" .. PSP_LINES()) end
     PSP_LOG("FATAL: " .. tostring(msg) .. string.format("  [lua %dKB, free %dKB, largest block %dKB, tex %dKB]", collectgarbage("count"), native.mem() / 1024, select(2, native.mem()) / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
     local lines = {}
     for l in tostring(msg):gmatch("[^\n]+") do lines[#lines + 1] = l end
     local ok, font = pcall(love.graphics.newFont, 12)
-    for _ = 1, 1800 do
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Press any button to leave."
+    for i = 1, 1800 do
+        if native.home and native.home() then break end
+        if i > 60 and band(native.pad(), 0xF3F9) ~= 0 then break end   -- any button after 1 s (not HOLD/MS bits)
         love.graphics.clear(0.4, 0, 0, 1)
         love.graphics.setColor(1, 1, 1, 1)
         if ok then
             love.graphics.setFont(font)
-            for i = 1, math.min(#lines, 20) do love.graphics.print(lines[i]:sub(1, 90), 4, 4 + (i - 1) * 12) end
+            for k = 1, math.min(#lines, 20) do love.graphics.print(lines[k]:sub(1, 90), 4, 4 + (k - 1) * 12) end
         end
         love.graphics.present()
     end
@@ -169,7 +185,9 @@ local function default_run()
     end
 end
 
+local conf_version
 local ok, err = xpcall(function()
+    if PSP_BOOT_ERROR then error(PSP_BOOT_ERROR, 0) end
     -- LÖVE order: conf.lua (love.conf) first, then main.lua
     STEP("load game/conf.lua")
     local conf = loadfile("game/conf.lua")
@@ -177,13 +195,27 @@ local ok, err = xpcall(function()
         STEP("run game/conf.lua")
         conf()
         STEP("love.conf")
-        if love.conf then love.conf({ window = {}, modules = {}, audio = {}, version = "11.5", identity = nil }) end
+        if love.conf then
+            local t = { window = {}, modules = {}, audio = {}, version = "11.5", identity = nil }
+            love.conf(t)
+            conf_version = t.version
+        end
     end
+    -- a game made for LÖVE 0.10 / 0.9 (conf.lua t.version, or psp_config.lua love_version from the app's check):
+    -- 0-255 colours and the old APIs (extras.lua)
+    if PSP_COMPAT then PSP_COMPAT((PSP_CONFIG or {}).love_version or conf_version) end
     STEP("load game/main.lua")
     local main = assert(loadfile("game/main.lua"))
     PSP_LOG("conf ok; running main.lua"); STEP("run game/main.lua"); main(); PSP_LOG("main.lua ok; love.run=" .. tostring(love.run ~= nil))
     STEP("main.lua done")
-    local loop = (love.run and love.run()) or default_run()
+    local loop
+    if love.run then
+        loop = love.run()
+        -- a LÖVE 0.10 love.run is the main loop itself: when it returns, the game has quit
+        if type(loop) ~= "function" then local code = loop; loop = function() return code or 0 end end
+    else
+        loop = default_run()
+    end
     PSP_LOG("love.run returned loop")
     STEP("main loop")
     local frames = 0
@@ -196,7 +228,15 @@ local ok, err = xpcall(function()
             PSP_LOG(string.format("frame %d t=%.1f lua=%dKB free=%dKB tex=%dKB", frames, love.timer.getTime(), collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
         end
         if r then break end
+        -- HOME -> "Quit game? Yes": leave like love.event.quit (love.quit may save; it cannot cancel)
+        if native.home and native.home() then
+            STEP("HOME quit")
+            if love.quit then pcall(love.quit) end
+            break
+        end
     end
 end, function(e) return debug.traceback(tostring(e), 2) end)
 if not ok then STEP("FATAL " .. tostring(err):sub(1, 400)); crash(err) end
+-- back to the TUPRP launcher (PSP_RETURN) or the XMB; stops audio first
+STEP("exit" .. (PSP_RETURN and (" -> " .. PSP_RETURN) or ""))
 native.exit()

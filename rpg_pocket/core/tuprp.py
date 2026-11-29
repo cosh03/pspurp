@@ -13,10 +13,12 @@ Card layout (contract: ~/psp-easyrpg/tuprp-launcher/DESIGN.md, sections 1-2)::
     PSP/GAME/RetroArch/                       RetroArch stays where it is (runtimes.py), cores are started directly
 
 Every player gets argv[1] = the game (folder, or the file for ROMs / PICO-8 carts) and argv[2] = the launcher
-(appended by the launcher itself). EasyRPG still reads its shared settings from ``PSP/GAME/EasyRPG/config.ini``
-(engine_config.py), as in the other layouts.
+(appended by the launcher itself). Started this way, EasyRPG reads its settings from
+``players/easyrpg/config.ini`` (seeded from ``PSP/GAME/EasyRPG/config.ini``; engine_config.py writes both).
 """
 from __future__ import annotations
+
+import shutil
 
 import hashlib
 import io
@@ -520,6 +522,21 @@ def install_base(plan: BasePlan, cancel: Optional[CancelToken] = None,
         _copy_verified(sf, base / rel, cancel, on_bytes)
     (base / GAMES_DIR).mkdir(exist_ok=True)
     write_manifest(base, plan.manifest())
+    _seed_engine_config(plan.card_root)
+
+
+def _seed_engine_config(card_root: Path) -> None:
+    """The shared engine reads players/easyrpg/config.ini; start it from the card's EasyRPG/config.ini (the
+    owner's button settings) the first time. Never overwrites: the engine's own settings menu writes it."""
+    from . import engine_config
+    dst = engine_config.tuprp_config_path(Path(card_root))
+    src = engine_config.config_path(Path(card_root))
+    if dst is None or dst.exists() or not src.is_file():
+        return
+    try:
+        shutil.copyfile(src, dst)
+    except OSError:
+        pass
 
 
 def remove_unused(card_root: Path) -> None:
