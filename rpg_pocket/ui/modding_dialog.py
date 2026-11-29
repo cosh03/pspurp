@@ -602,8 +602,9 @@ class ModdingDialog(QDialog):
         if plan.kind == PlanKind.PERSIST_INFINITY:
             self._steps([
                 self._usb_or_reader(),
-                "Start your custom firmware as usual (for PRO: its Fast Recovery), then open <b>TUPRP › Start › System › "
-                "Make CFW permanent</b>, or <b>Game › Memory Stick › Infinity</b>.",
+                "Open <b>Game › Memory Stick › Infinity</b>. It shows up even before you start your custom firmware: "
+                "that's normal, Infinity runs on its own, so no Fast Recovery is needed for it. (With your custom "
+                "firmware running, <b>TUPRP › Start › System › Make CFW permanent</b> starts it too.)",
                 "Infinity installs itself. Then start it once more and choose your custom firmware (PRO or ME) in it — "
                 "see Infinity's own instructions.",
                 "Turn the PSP off and on again: the custom firmware should now start by itself. Start TUPRP once so it "
