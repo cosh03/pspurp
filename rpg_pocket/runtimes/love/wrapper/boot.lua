@@ -1,6 +1,8 @@
 -- Generic PSP boot for any LÖVE 11 game placed in game/ (main.lua, conf.lua optional).
 -- Optional psp_config.lua next to the EBOOT: return { identity=, title=, os=, font= }.
 package.path = "game/?.lua;game/?/init.lua;./?.lua"
+-- LÖVE sets the global `arg` (command-line arguments, arg[0] = game path); games read #arg
+arg = arg or { [0] = "game" }
 -- Boot trace into native_log.txt (each line appended and closed): the last line names the step a hardware-only
 -- crash happened in, since psp_log.txt only starts once love_psp.lua has run.
 local function STEP(m) if native.step then native.step(string.format("%s [lua %dKB]", m, collectgarbage("count"))) end end
@@ -145,7 +147,7 @@ end
 -- Standard LÖVE 11 main loop, used when the game does not define love.run.
 local function default_run()
     STEP("love.load")
-    if love.load then love.load({}, {}) end
+    if love.load then love.load(arg, arg) end
     STEP("love.load done")
     if love.timer then love.timer.step() end
     local dt = 0
