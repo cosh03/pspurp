@@ -243,7 +243,11 @@ def index_entry(gid: str, system: str, title: str, rom: str = "", rec=None, fold
     sysm = systems.get(system)
     kind = (rec.kind if rec is not None and system == "rpgmaker" and rec.kind else sysm.long_label) or system
     size = rec.size_bytes if rec is not None else 0
-    e["info"] = f"{kind} · {_size_text(size)}" if size else kind
+    # the launcher already shows the system's name before the info line: only RPG Maker adds its exact version
+    if system == "rpgmaker" or not size:
+        e["info"] = f"{kind} · {_size_text(size)}" if size else kind
+    else:
+        e["info"] = _size_text(size)
     return e
 
 
