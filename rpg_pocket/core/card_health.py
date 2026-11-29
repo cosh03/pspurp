@@ -237,7 +237,7 @@ def repair_linux(device: str, root: Path, run: Callable = None) -> tuple[RepairS
     fsck = _fsck()
     if not fsck:
         raise CardError("The FAT repair tool is missing. Install dosfstools (fsck.vfat) and try again.")
-    cardmod._sync_card(root)
+    cardmod._sync_card(root, 'repair cleanup')
     r = run(["udisksctl", "unmount", "--no-user-interaction", "-b", device], 120)
     if r.returncode != 0:
         text = r.stdout + r.stderr

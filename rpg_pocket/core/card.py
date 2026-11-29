@@ -285,9 +285,30 @@ def can_eject(card: Card) -> bool:
     return can_mount() and _is_drive_top(card.root)
 
 
-def _sync_card(root: Path) -> None:
+def _dirty_kb() -> int:
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("Dirty:"):
+                return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return -1
+
+
+def _sync_card(root: Path, why: str = "") -> None:
     """Write out only this card's pending data. os.sync() would also wait for every other disk on the
     computer, which took over 20 s on a busy laptop while the card itself had almost nothing left."""
+    import sys
+    import time
+    t0, d0 = time.monotonic(), _dirty_kb()
+    try:
+        _syncfs(root)
+    finally:
+        print(f"card flush ({why or 'eject'}): {time.monotonic() - t0:.1f}s, dirty before {d0} KB, after {_dirty_kb()} KB",
+              file=sys.stderr, flush=True)
+
+
+def _syncfs(root: Path) -> None:
     try:
         import ctypes
         fd = os.open(str(root), os.O_RDONLY)
