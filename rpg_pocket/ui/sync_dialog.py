@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QPushBut
 
 from rpg_pocket.core import Direction, Selection, SyncItem, TwoWayPlan, TwoWayResult, human_size, run_two_way
 from rpg_pocket.core import plan_fits, selected_bytes, suggest_unticks
+from rpg_pocket.core.twoway import selected_change
 
 from .context import AppContext
 from .jobs import Job
@@ -527,7 +528,9 @@ class SyncDialog(QDialog):
         enabled = [cb for cb in self.save_checks.values() if cb.isEnabled()]
         _tri(self.all_saves, sum(1 for cb in enabled if cb.isChecked()), len(enabled))
         need = selected_bytes(self.plan, self.sel)
-        self.space.set_space(self.plan.free_bytes, self.plan.total_bytes or self.plan.free_bytes, need)
+        added, freed = selected_change(self.plan, self.sel)
+        self.space.set_space(self.plan.free_bytes, self.plan.total_bytes or self.plan.free_bytes, need,
+                             added=added, freed=freed)
         ok = plan_fits(self.plan, self.sel)
         self.warn_box.setVisible(not ok)
         if not ok:

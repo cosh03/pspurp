@@ -223,6 +223,20 @@ def selected_bytes(plan: TwoWayPlan, sel: Selection) -> int:
     return max(0, net) + head if (to_psp or net or plan.runtime_bytes) else 0
 
 
+def selected_change(plan: TwoWayPlan, sel: Selection) -> tuple[int, int]:
+    """(bytes the selection adds to the memory stick, bytes it frees there) for the space bar. Games that get
+    smaller count as freed; everything else going onto the card counts as added."""
+    to_psp = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP]
+    added = sum(max(0, it.game_net_bytes) for it in to_psp)
+    freed = sum(max(0, -it.game_net_bytes) for it in to_psp)
+    if to_psp:
+        added += max(0, plan.launcher_bytes)
+    added += max(0, plan.runtime_bytes)
+    added += sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
+                 if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
+    return added, freed
+
+
 def suggest_unticks(plan: TwoWayPlan, sel: Selection) -> list[SyncItem]:
     """When the selection doesn't fit: the fewest ticked PC → PSP games (biggest first) to untick so it does.
     Empty when unticking games alone can't make it fit."""

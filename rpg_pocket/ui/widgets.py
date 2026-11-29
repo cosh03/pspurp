@@ -4,8 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
@@ -368,36 +368,79 @@ class DropZone(QFrame):
             self.dropped.emit(paths)
 
 
+class _SpaceStrip(QWidget):
+    """The bar itself: already used, then what a sync adds, with what it frees shown inside the used part."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedHeight(10)
+        self.total = self.used = self.added = self.freed = 0
+        self.state = ""
+
+    def paintEvent(self, _e) -> None:  # noqa: N802 - Qt API
+        from . import theme
+        t = theme.tokens()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect())
+        clip = QPainterPath()
+        clip.addRoundedRect(r, 5, 5)
+        p.setClipPath(clip)
+        p.fillRect(r, QColor(t.surface_alt))
+        if self.total > 0:
+            w = r.width()
+            def x(n: int) -> float:
+                return min(w, max(0.0, n * w / self.total))
+            used_col = {"full": t.danger, "tight": t.warn}.get(self.state, t.ok)
+            keep = max(0, self.used - self.freed)
+            p.fillRect(QRectF(0, 0, x(keep), r.height()), QColor(used_col))
+            if self.freed:   # leaving the card: the used colour, hatched (at least 4 px so small changes show)
+                fr = QRectF(min(x(keep), x(self.used) - 4), 0, max(4.0, x(self.used) - x(keep)), r.height())
+                p.fillRect(fr, QColor(t.ok_soft if self.state == "" else t.warn_soft))
+                p.fillRect(fr, QBrush(QColor(used_col), Qt.BrushStyle.BDiagPattern))
+            if self.added:
+                p.fillRect(QRectF(x(self.used), 0, max(4.0, x(self.used + self.added) - x(self.used)), r.height()),
+                           QColor(t.danger if self.state == "full" else t.accent))
+        p.end()
+
+
 class SpaceBar(QWidget):
-    """Free-space bar for a memory stick: used / free, coloured when it gets tight."""
+    """Free-space bar for a memory stick: used / free, coloured when it gets tight. A sync preview also shows
+    what it adds (accent colour) and what it frees (hatched)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
-        self.bar = QProgressBar()
-        self.bar.setObjectName("SpaceBar")
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(10)
+        self.bar = _SpaceStrip()
         self.label = muted_label("")
+        self.label.setTextFormat(Qt.TextFormat.RichText)
         lay.addWidget(self.bar)
         lay.addWidget(self.label)
 
-    def set_space(self, free: int, total: int, extra_needed: int = 0) -> None:
+    def set_space(self, free: int, total: int, extra_needed: int = 0,
+                  added: int | None = None, freed: int = 0) -> None:
+        from . import theme
+        t = theme.tokens()
         used = max(0, total - free)
-        frac = (used + extra_needed) / total if total else 0
-        self.bar.setValue(int(min(frac, 1.0) * 1000))
-        tight = frac > 0.9
+        if added is None:
+            added = extra_needed
+        after = used + added - freed
+        frac = max(used, after) / total if total else 0
         full = extra_needed > free
-        self.bar.setProperty("tight", "true" if tight and not full else "false")
-        self.bar.setProperty("full", "true" if full else "false")
-        self.bar.style().unpolish(self.bar)
-        self.bar.style().polish(self.bar)
+        b = self.bar
+        b.total, b.used, b.added, b.freed = total, used, added, freed
+        b.state = "full" if full else ("tight" if frac > 0.9 else "")
+        b.update()
         text = f"{human_size(free)} free of {human_size(total)}"
-        if extra_needed:
-            text += f" · this needs {human_size(extra_needed)}"
+        parts = []
+        if added:
+            parts.append(f'<span style="color:{t.danger if full else t.accent}">■</span> adds {human_size(added)}')
+        if freed:
+            parts.append(f"▨ frees {human_size(freed)}")
+        if parts:
+            text += " · " + " · ".join(parts) + f" · {human_size(max(0, total - after))} free afterwards"
         self.label.setText(text)
 
 

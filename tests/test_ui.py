@@ -890,3 +890,17 @@ def test_discover_gif_cover_animates_only_under_the_pointer(ctx, qtbot, tmp_path
     p1 = page.model.scaled_cover(games[0].cover_url, QSize(182, 144), 2.0)
     assert p1.width() == 364 and p1.devicePixelRatio() == 2.0
     assert page.model.scaled_cover(games[0].cover_url, QSize(182, 144), 2.0) is p1
+
+
+def test_space_bar_shows_what_a_sync_adds_and_frees(qtbot):
+    from rpg_pocket.ui.widgets import SpaceBar
+    bar = SpaceBar()
+    qtbot.addWidget(bar)
+    bar.resize(500, 40)
+    gb = 1024 ** 3
+    bar.set_space(free=1 * gb, total=4 * gb, extra_needed=gb // 4, added=gb // 2, freed=gb // 4)
+    assert bar.bar.used == 3 * gb and bar.bar.added == gb // 2 and bar.bar.freed == gb // 4
+    assert "adds 512" in bar.label.text() and "frees 256" in bar.label.text() and "free afterwards" in bar.label.text()
+    bar.grab()                                   # paints without errors
+    bar.set_space(free=gb, total=4 * gb)         # plain card view: no sync legend
+    assert "adds" not in bar.label.text() and bar.bar.added == 0
