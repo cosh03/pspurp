@@ -803,3 +803,108 @@ def test_runnable_system_tags_and_uploads():
     assert itch.runnable_system((), [itch.Upload(id=1, filename="game.gba")]) == "Game Boy Advance"
     assert itch.runnable_system((), [itch.Upload(id=1, filename="game.zip", engines=["love"])]) == "LÖVE"
     assert itch.runnable_system((), [itch.Upload(id=1, filename="game.zip")]) == ""
+
+
+# ------------------------------------------------------------------ PICO-8 icons: itch cover, real label, title card
+def _png(colour=(10, 120, 200), size=(64, 64)) -> bytes:
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", size, colour).save(out, "PNG")
+    return out.getvalue()
+
+
+def _labelled_cart(rom: bytes) -> bytes:
+    from PIL import Image, ImageDraw
+    from rpg_pocket.core.systems import webexport
+    label = Image.new("RGB", (128, 128), (29, 43, 83))
+    ImageDraw.Draw(label).rectangle((30, 30, 90, 60), fill=(255, 0, 77))
+    return webexport.rom_to_png(rom, label)
+
+
+def test_pico8_from_itch_takes_the_cover_over_the_label(tmp_path, home):
+    from rpg_pocket.core.systems import webexport
+    rom = bytearray(webexport.ROM_SIZE)
+    code = b"--wILLO\n--BY HAUNTPUN\n"
+    rom[0x4300:0x4300 + len(code)] = code
+    carts = _zip_of({"willo.p8.png": _labelled_cart(bytes(rom))})
+    base = itch.API_BASE
+    http = RangeHttp({
+        ("GET", base + "/games/7/uploads"): (200, {"uploads": [{"id": 70, "filename": "willo.zip", "size": len(carts)}]}),
+        ("GET", base + "/uploads/70/download"): (200, {"url": "https://cdn.example/willo.zip"}),
+        ("GET", "https://img.itch.zone/willo.png"): (200, _png()),
+    }, blobs={"https://cdn.example/willo.zip": carts})
+    http.streams["https://cdn.example/willo.zip"] = lambda: FakeStream(carts)
+    g = itch.ItchGame("https://hauntpun.itch.io/willo", "Willo", price_text="$0.00", game_id=7,
+                      cover_url="https://img.itch.zone/willo.png")
+    lib = Library(tmp_path / "lib")
+    rec = itch.download_and_import(itch.ItchClient("T", http), g, itch.parse_upload({"id": 70, "filename": "willo.zip"}), lib)
+    assert rec.system == "pico8"
+    assert rec.icon_source.endswith("cover.png") and rec.background_source.endswith("cover.png")
+    from PIL import Image
+    assert Image.open(lib.icon0_path(rec.id)).convert("RGB").getpixel((72, 40)) == (10, 120, 200)
+
+
+def test_sprite_sheet_icons_are_replaced_and_the_cover_fetched_at_the_next_sync(tmp_path, home):
+    """A PICO-8 game imported before the fix: its icon was cut from a rebuilt cart whose label is the sprite sheet."""
+    from PIL import Image
+    from rpg_pocket.core.systems import webexport
+    from rpg_pocket.core.systems.pico8 import LABEL_BOX
+    rom = bytearray(webexport.ROM_SIZE)
+    for i in range(0x2000):
+        rom[i] = (i * 7) % 256                    # a busy sprite sheet
+    code = b"--wILLO\n"
+    rom[0x4300:0x4300 + len(code)] = code
+    src = tmp_path / "willo.p8.png"
+    src.write_bytes(webexport.rom_to_png(bytes(rom)))
+    lib = Library(tmp_path / "lib")
+    from rpg_pocket.core import import_game
+    rec = import_game(src, lib)
+    gdir = lib.game_dir(rec.id)
+    # what the old rebuild wrote: the sprite sheet drawn as the label, and the icon cut from it
+    old = Image.open(gdir / "willo.p8.png").convert("RGBA")
+    sheet = webexport.sprite_sheet_image(bytes(rom)).convert("RGBA")
+    px, spx = old.load(), sheet.load()
+    for y in range(128):
+        for x in range(128):
+            r, g_, b, a = px[16 + x, 24 + y]
+            sr, sg, sb, _ = spx[x, y]
+            px[16 + x, 24 + y] = ((sr & 0xFC) | (r & 3), (sg & 0xFC) | (g_ & 3), (sb & 0xFC) | (b & 3), a)
+    old.save(gdir / "willo.p8.png")
+    assert rec.sys.placeholder_image(gdir, "willo.p8.png")
+    assert rec.sys.title_screen(gdir) is None
+    from rpg_pocket.core import images
+    images.make_icon0(sheet).save(lib.icon0_path(rec.id))
+    images.make_pic1(sheet).save(lib.pic1_path(rec.id))
+    rec.icon_source = rec.background_source = "willo.p8.png"
+    rec.itch_url = "https://hauntpun.itch.io/willo"
+    lib.save()
+    stamp_before = lib.branding_hash(rec.id)
+    lib2 = Library(tmp_path / "lib")                       # next start: title card now, the cover at the next sync
+    r2 = lib2.get(rec.id)
+    assert r2.icon_source == "" and r2.background_source == "" and r2.cover_pending
+    assert lib2.branding_hash(rec.id) != stamp_before      # the PSP copy shows as needing an update
+    http = FakeHttp({
+        ("GET", "https://hauntpun.itch.io/willo/data.json"): (200, {"id": 7, "cover_image": "https://img.itch.zone/c.png"}),
+        ("GET", "https://img.itch.zone/c.png"): (200, _png((200, 30, 30))),
+    })
+    assert itch.fetch_pending_covers(lib2, http) == [rec.id]
+    r2 = lib2.get(rec.id)
+    assert r2.icon_source.endswith("cover.png") and not r2.cover_pending
+    assert Image.open(lib2.icon0_path(rec.id)).convert("RGB").getpixel((72, 40)) == (200, 30, 30)
+    assert itch.fetch_pending_covers(lib2, FakeHttp(offline=True)) == []    # nothing left to fetch
+    lib3 = Library(tmp_path / "lib")                       # and it stays: the cover is no placeholder
+    assert lib3.get(rec.id).icon_source.endswith("cover.png")
+    assert LABEL_BOX == (16, 24, 144, 152)
+
+
+def test_pending_cover_is_tried_once(tmp_path, home):
+    lib = Library(tmp_path / "lib")
+    from rpg_pocket.core import import_game
+    from rpg_pocket.core.systems import webexport
+    src = tmp_path / "x.p8.png"
+    src.write_bytes(webexport.rom_to_png(bytes(webexport.ROM_SIZE)))
+    rec = import_game(src, lib)
+    assert rec.icon_source == ""                               # an empty label: a title card, not the cart
+    rec.cover_pending, rec.itch_url = True, "https://a.itch.io/x"
+    assert itch.fetch_pending_covers(lib, FakeHttp(offline=True)) == []
+    assert not lib.get(rec.id).cover_pending and lib.get(rec.id).icon_source == ""

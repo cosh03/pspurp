@@ -1504,7 +1504,7 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
             raise
         rec.itch_url = game.url
         rec.source = f"itch.io: {upload.filename}"
-        if not rec.icon_source and game.cover_url:
+        if game.cover_url and (not rec.icon_source or getattr(rec.sys, "prefers_store_cover", False)):
             _apply_cover(client, game, rec, library)
         # Owner decision: the itch.io page title is the game's name (the internal title is often a
         # short folder-like name). Still editable in the game's details.
@@ -1536,6 +1536,39 @@ def _apply_cover(client: ItchClient, game: ItchGame, rec: GameRecord, library: L
         library.set_background(rec.id, dest)
     except Exception:  # noqa: BLE001 - cosmetic
         return
+
+
+def fetch_pending_covers(library: Library, http: Optional[Http] = None) -> list[str]:
+    """Games marked ``cover_pending`` (a PICO-8 game whose icon was its sprite sheet, see
+    ``Library._upgrade_pico8_images``) get their itch.io cover now: ``<page>/data.json`` → ``cover_image``. One try
+    per game (the mark is cleared either way); a game without a cover keeps its title card. Returns the ids changed."""
+    changed: list[str] = []
+    pending = [r for r in library.games() if getattr(r, "cover_pending", False)]
+    if not pending:
+        return changed
+    http = http or Http(timeout=8.0)
+    for rec in pending:
+        rec.cover_pending = False
+        try:
+            url = (game_page_data(rec.itch_url, http).get("cover_image") or "") if rec.itch_url else ""
+            if not url:
+                continue
+            r = http.get(url, headers={"Accept": "image/*"})
+            if r.status != 200 or not r.body:
+                continue
+            ext = ".png" if r.body[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
+            dest = library.entry_dir(rec.id) / ("cover" + ext)
+            dest.write_bytes(r.body)
+            library.set_icon(rec.id, dest)
+            library.set_background(rec.id, dest)
+            changed.append(rec.id)
+        except Exception:  # noqa: BLE001 - cosmetic: the title card stays
+            continue
+    try:
+        library.save()
+    except OSError:
+        pass
+    return changed
 
 
 def library_game_for(library: Library, game: ItchGame) -> Optional[GameRecord]:

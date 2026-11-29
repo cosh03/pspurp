@@ -66,6 +66,101 @@ COMPAT_RULES = (
 )
 
 
+# ---- LÖVE version the game was made for ---------------------------------------------------------------
+# LÖVE 11 changed every colour to 0-1 (from 0-255) and dropped or renamed a set of functions. The PSP wrapper has a
+# 0.10 compatibility mode (extras.lua PSP_COMPAT) for games made for 0.10 / 0.9; it is switched on by conf.lua's
+# t.version, or by psp_config.lua's love_version, which the app writes when the code shows an older game.
+_CONF_VERSION_RE = re.compile(r"""\bt\.version\s*=\s*["']([0-9][0-9.]*)["']""")
+LOVE_CHECK = 1             # bump to re-run the 0.10 check on games already in the library (Library._upgrade_love_games)
+_LITERAL_COLOUR_RE = re.compile(r"love\.graphics\.(?:setColor|setBackgroundColor)\s*\(\s*\{?\s*"
+                                r"([0-9.]+(?:\s*,\s*[0-9.]+){2,3})\s*[,)}]")
+_REMOVED_IN_11_RE = re.compile(r"love\.graphics\.(?:newScreenshot|getCompressedImageFormats|isSupported|point)\s*\("
+                               r"|love\.window\.isCreated\s*\(|:send(?:Int|Boolean|Float|Matrix|Texture)\s*\(")
+_ONLY_IN_11_RE = re.compile(r"love\.filesystem\.getInfo|love\.graphics\.captureScreenshot|love\.math\.colou?r(?:To|From)Bytes"
+                            r"|love\.(?:window|graphics)\.getDPIScale")
+
+
+def love_version(game_dir: Path) -> tuple[Optional[str], str]:
+    """(version, how): the LÖVE version a game targets when it is older than 11, else (None, "").
+
+    conf.lua's ``t.version`` decides when it is there. Without it: a LÖVE 11-only function means 11; colours written
+    mostly as 0-255 (``setColor(255, …)``, three times as often as 0-1 ones), or calls to functions LÖVE 11 removed,
+    mean a 0.10-era game (11 games often keep a stray 0-255 call, so one is not enough)."""
+    conf = Path(game_dir) / "conf.lua"
+    if conf.is_file():
+        try:
+            m = _CONF_VERSION_RE.search(conf.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            m = None
+        if m:
+            v = m.group(1)
+            return (v, "conf.lua") if v.split(".")[0] == "0" else (None, "")
+    old = new = 0          # setColor(...) calls written with literal numbers: 0-255 (any value above 1) or 0-1
+    removed = False
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _ONLY_IN_11_RE.search(text):
+            return None, ""     # a LÖVE 11 function: an 11 game, whatever leftovers it has
+        for m in _LITERAL_COLOUR_RE.finditer(text):
+            try:
+                vals = [float(x) for x in re.split(r"\s*,\s*", m.group(1))]
+            except ValueError:
+                continue
+            if any(v > 1 for v in vals):
+                old += 1
+            elif any(v % 1 for v in vals):
+                new += 1        # 0.5, 0.25…: 0-1 colours (0 / 1 alone fit either range)
+        removed = removed or bool(_REMOVED_IN_11_RE.search(text))
+    if old >= 3 and old >= 3 * new:
+        return "0.10", "colours written as 0-255"
+    if removed:
+        return "0.10", "functions LÖVE 11 removed"
+    return None, ""
+
+
+_KEYBOARD_RE = re.compile(r"love\.keyboard\.(?:isDown|isScancodeDown)\s*\(|love\.keypressed\b|function\s+love\.keypressed")
+_PAD_RE = re.compile(r"love\.joystick\.|love\.gamepad(?:pressed|released|axis)|function\s+love\.gamepad|:isGamepadDown|"
+                     r"love\.joystick(?:pressed|released|added)")
+
+
+def keyboard_only(game_dir: Path) -> bool:
+    """The game reads the keyboard and never a joystick / gamepad: the PSP pad then presses keys (extras.lua)."""
+    kb = False
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if _PAD_RE.search(text):
+            return False
+        kb = kb or bool(_KEYBOARD_RE.search(text))
+    return kb
+
+
+def short_version(v: str) -> str:
+    """0.10.2 -> 0.10, 0.9.1 -> 0.9."""
+    parts = v.split(".")
+    return ".".join(parts[:2]) if len(parts) >= 2 else v
+
+
+def compat_note(game_dir: Path) -> Optional[Issue]:
+    v, how = love_version(game_dir)
+    if not v:
+        return None
+    src = "its conf.lua says so" if how == "conf.lua" else f"found from its code: {how}"
+    return Issue(Severity.INFO, "love_compat",
+                 f"Made for LÖVE {short_version(v)}, compatibility mode on ({src}). The PSP engine speaks LÖVE 11; "
+                 f"colours in 0-255, the old love.filesystem calls (isFile, exists, …) and renamed functions are "
+                 f"translated for it.")
+
+
 def lua_files(game_dir: Path, limit: int = 2000) -> list[Path]:
     return [p for p in walk_files(game_dir, max_depth=8, limit=limit) if p.suffix.lower() == ".lua"]
 
@@ -85,6 +180,9 @@ def compat_issues(game_dir: Path) -> list[Issue]:
             if rx.search(text):
                 hits.setdefault(code, []).append(rel)
     out = [Issue(Severity.WARNING, "love_experimental", EXPERIMENTAL_NOTE)]
+    note = compat_note(game_dir)
+    if note is not None:
+        out.append(note)
     for code, _rx, sev, msg in COMPAT_RULES:
         if code in hits:
             out.append(Issue(sev, f"love_{code}", msg, hits[code][:40]))
@@ -183,8 +281,9 @@ def _append_require(main: Path, module: str) -> None:
 
 
 # ---- automatic general fixes ---------------------------------------------------------------------------
-def convert_audio(game_dir: Path, rep, cancel) -> dict[str, str]:
-    """Every .wav/.ogg/.flac → .mp3 (44.1 kHz stereo) next to it, originals removed. Returns failures."""
+def convert_audio(game_dir: Path, rep, cancel, converted: Optional[list] = None) -> dict[str, str]:
+    """Every .wav/.ogg/.flac → .mp3 (44.1 kHz stereo) next to it, originals removed. Returns failures; the original
+    names (game-relative) of the converted files are added to ``converted``."""
     jobs = [p for p in walk_files(game_dir, max_depth=8) if p.suffix.lower() in AUDIO_CONVERT]
     failed: dict[str, str] = {}
     if not jobs:
@@ -204,6 +303,8 @@ def convert_audio(game_dir: Path, rep, cancel) -> dict[str, str]:
             subprocess.run([ff, "-v", "error", "-y", "-i", str(p), "-vn", "-ar", "44100", "-ac", "2", "-b:a", "128k",
                             str(mp3)], check=True, capture_output=True, timeout=600)
             p.unlink()
+            if converted is not None:
+                converted.append(p.relative_to(game_dir).as_posix())
         except (OSError, subprocess.SubprocessError) as e:
             failed[p.relative_to(game_dir).as_posix()] = "the sound couldn't be converted to MP3"
             mp3.unlink(missing_ok=True)
@@ -237,14 +338,67 @@ def lua_quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
 
 
-def write_manifest_lua(game_dir: Path, out: Path) -> None:
-    """``return { [""] = {names}, ["Engine"] = {...} }``: the real file names of game/ (8.3 names on the PSP)."""
+AUDIO_NAMES = "audio_names.txt"   # next to game/: the original names of the sounds converted to MP3, one per line
+
+
+def read_audio_names(gdir: Path) -> list[str]:
+    try:
+        return [ln.strip() for ln in (Path(gdir) / AUDIO_NAMES).read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except OSError:
+        return []
+
+
+def write_audio_names(gdir: Path, names: Iterable[str]) -> None:
+    have = read_audio_names(gdir)
+    allnames = sorted(set(have) | set(names))
+    if allnames and allnames != sorted(have):
+        (Path(gdir) / AUDIO_NAMES).write_text("\n".join(allnames) + "\n", encoding="utf-8", newline="\n")
+
+
+def guess_audio_names(game_dir: Path) -> list[str]:
+    """For a game converted before the original names were kept: the .mp3 files under the name the game's code
+    uses for its sounds (.ogg or .wav, whichever it mentions more). A game whose code mentions mp3 shipped MP3s."""
+    mp3s = [p for p in walk_files(game_dir, max_depth=8) if p.suffix.lower() == ".mp3"]
+    if not mp3s:
+        return []
+    ogg = wav = 0
+    texts: list[str] = []
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace").lower()
+        except OSError:
+            continue
+        if "mp3" in text:
+            return []
+        ogg += len(re.findall(r"\bogg\b", text))
+        wav += len(re.findall(r"\bwav\b", text))
+        texts.append(text)
+    if not (ogg or wav):
+        return []
+    code = "\n".join(texts)
+    default = ".ogg" if ogg >= wav else ".wav"
+    out = []
+    for p in mp3s:
+        stem = p.stem.lower()
+        ext = ".wav" if stem + ".wav" in code else ".ogg" if stem + ".ogg" in code else default   # named in the code
+        out.append(p.relative_to(game_dir).with_suffix(ext).as_posix())
+    return out
+
+
+def write_manifest_lua(game_dir: Path, out: Path, audio_names: Iterable[str] = ()) -> None:
+    """``return { [""] = {names}, ["Engine"] = {...} }``: the real file names of game/ (8.3 names on the PSP).
+    A sound converted to MP3 is listed under its original name (``audio_names``): games that load every file of a
+    folder by its extension still find their .ogg / .wav (the wrapper plays the .mp3 for it)."""
     listing: dict[str, list[str]] = {"": []}
+    renamed = {Path(n).with_suffix(".mp3").as_posix().lower(): Path(n).name for n in audio_names}
     for p in sorted(game_dir.rglob("*")):
         rel = p.relative_to(game_dir)
         parent = rel.parent.as_posix()
         parent = "" if parent == "." else parent
-        listing.setdefault(parent, []).append(rel.name)
+        name = renamed.get(rel.as_posix().lower(), rel.name) if p.is_file() else rel.name
+        listing.setdefault(parent, []).append(name)
         if p.is_dir():
             listing.setdefault(rel.as_posix(), [])
     lines = ["return {"]
@@ -266,8 +420,11 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itc
     fix = find_fix(game_dir, itch_slug)
     rep(0.05, "Checking the game…")
     # sounds → MP3 (the engine decodes MP3 only); a name ending in .ogg/.wav plays its .mp3 sibling
-    failed = convert_audio(game_dir, lambda f, m: rep(0.05 + 0.6 * f, m), cancel)
+    converted: list[str] = []
+    failed = convert_audio(game_dir, lambda f, m: rep(0.05 + 0.6 * f, m), cancel, converted)
+    write_audio_names(gdir, converted)
     check(cancel)
+    notes += apply_library_fixes(game_dir)
     rep(0.7, "Adding the PSP wrapper…")
     wrapper = bundled_runtime("love", "wrapper")
     for name in WRAPPER_FILES:
@@ -284,13 +441,94 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itc
     else:
         shutil.copyfile(bundled_runtime("love", "fixes", GENERAL_SHIM), game_dir / GENERAL_SHIM)
         _append_require(game_dir / "main.lua", GENERAL_SHIM[:-4])
+    version, _how = love_version(game_dir)
+    compat = f", love_version = {lua_quote(version)}" if version else ""
+    if keyboard_only(game_dir):
+        compat += ", keyboard = true"
+        notes.append("The game is played with the keyboard: the PSP buttons press its keys (d-pad = arrows and WASD, "
+                     "Cross = Space, Circle = X, Start = Enter).")
     (gdir / "psp_config.lua").write_text(
         f"return {{ identity = {lua_quote(identity_for(title, conf))}, title = {lua_quote(title)}, "
-        f"font = \"default.ttf\" }}\n", encoding="utf-8", newline="\n")
-    write_manifest_lua(game_dir, gdir / "manifest.lua")
+        f"font = \"default.ttf\"{compat} }}\n", encoding="utf-8", newline="\n")
+    if version:
+        notes.append(f"Made for LÖVE {short_version(version)}: it runs in the PSP engine's compatibility mode.")
+    write_manifest_lua(game_dir, gdir / "manifest.lua", read_audio_names(gdir))
     (gdir / "save").mkdir(exist_ok=True)
     rep(1.0, "LÖVE game ready.")
     return Prepared(title, "game/main.lua", notes, failed)
+
+
+# Fixes for libraries many LÖVE games ship (not per game): (file name, regex, replacement, note)
+LIBRARY_FIXES = (
+    # deflatelua (Advanced Tiled Loader and others): the PSP engine's Lua numbers are single precision, so the
+    # 32-bit Adler-32 / CRC-32 checksums never match and every compressed Tiled map fails with "crc error". The
+    # check is skipped; the data itself decompresses correctly.
+    ("deflatelua.lua", re.compile(r"if disable_crc == nil then disable_crc = false end"),
+     "if disable_crc == nil then disable_crc = true end -- PSP: 32-bit checksums need double precision",
+     "The game's deflate library skips its 32-bit checksums (the PSP's Lua numbers can't hold them)."),
+)
+
+
+def apply_library_fixes(game_dir: Path) -> list[str]:
+    """Patch the known libraries inside the game (see :data:`LIBRARY_FIXES`); returns notes for what was patched."""
+    notes: list[str] = []
+    for p in lua_files(game_dir):
+        for name, rx, repl, note in LIBRARY_FIXES:
+            if p.name.lower() != name:
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="surrogateescape")
+            except OSError:
+                continue
+            new, n = rx.subn(repl, text)
+            if n:
+                p.write_text(new, encoding="utf-8", errors="surrogateescape", newline="")
+                if note not in notes:
+                    notes.append(note)
+    return notes
+
+
+def set_config_field(cfg: Path, key: str, lua_value: Optional[str]) -> bool:
+    """Add ``key = lua_value`` to a game's psp_config.lua (made by :func:`apply_general_fixes`) when it isn't there.
+    True when changed."""
+    if not lua_value:
+        return False
+    try:
+        text = cfg.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    if re.search(rf"\b{key}\s*=", text):
+        return False
+    new = re.sub(r"\s*}\s*$", f", {key} = {lua_value} }}\n", text, count=1)
+    if new == text:
+        return False
+    cfg.write_text(new, encoding="utf-8", newline="\n")
+    return True
+
+
+def set_config_version(cfg: Path, version: Optional[str]) -> bool:
+    """Add ``love_version`` to a game's psp_config.lua. True when changed."""
+    return set_config_field(cfg, "love_version", lua_quote(version) if version else None)
+
+
+def refresh_wrapper(gdir: Path) -> bool:
+    """Bring a prepared game's copy of the PSP wrapper up to the bundled one (the per-game layout copies it from the
+    library folder). True when a file changed."""
+    wrapper = bundled_runtime("love", "wrapper")
+    changed = False
+    pairs = [(wrapper / n, Path(gdir) / n) for n in WRAPPER_FILES]
+    wl = wrapper / "LOVE-WrapLua"
+    pairs += [(p, Path(gdir) / "LOVE-WrapLua" / p.relative_to(wl)) for p in sorted(wl.rglob("*")) if p.is_file()]
+    for src, dst in pairs:
+        try:
+            if dst.is_file() and dst.stat().st_size == src.stat().st_size and dst.read_bytes() == src.read_bytes():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            changed = True
+        except OSError:
+            continue
+    return changed
 
 
 def extract_zip(zip_path: Path, dest: Path, cancel) -> None:

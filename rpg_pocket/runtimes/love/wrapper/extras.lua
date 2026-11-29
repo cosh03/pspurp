@@ -202,7 +202,7 @@ function g.points(...)
         local pr, pg, pb, pa = g.getColor()
         for i = 1, #first do
             local p = first[i]
-            if p[3] then g.setColor(p[3], p[4], p[5], p[6] or 1) end
+            if p[3] then g.setColor(p[3], p[4], p[5], p[6] or (love._compat and 255 or 1)) end
             fill(p[1] - half, p[2] - half, size, size)
         end
         g.setColor(pr, pg, pb, pa)
@@ -390,3 +390,408 @@ a.getVelocity = a.getVelocity or function() return 0, 0, 0 end
 love.system.vibrate = love.system.vibrate or noop
 love.system.hasBackgroundMusic = love.system.hasBackgroundMusic or function() return false end
 love.keyboard.hasScreenKeyboard = love.keyboard.hasScreenKeyboard or function() return false end
+
+-- ── keyboard from the pad ────────────────────────────────────────
+-- For games played with the keyboard only (psp_config.lua keyboard = true, set by the app when the code reads the
+-- keyboard and never a joystick): the pad also presses keys. love.keyboard.isDown / isScancodeDown answer for every
+-- key of a held button; keypressed / keyreleased are sent for the first key(s) of the list (the d-pad sends both the
+-- arrow and its WASD key, so two-player games on one keyboard start both players).
+--   d-pad  up/w down/s left/a right/d     Cross space (also return, z)   Circle x (also backspace)
+--   Square c (also lshift)   Triangle v (also tab)   Start return   L q   R e
+if (PSP_CONFIG or {}).keyboard then
+    local KEYS = {   -- mask, keys (held), number of them sent as events
+        { 0x10, { "up", "w" }, 2 }, { 0x40, { "down", "s" }, 2 }, { 0x80, { "left", "a" }, 2 }, { 0x20, { "right", "d" }, 2 },
+        { 0x4000, { "space", "return", "z" }, 1 }, { 0x2000, { "x", "backspace" }, 1 }, { 0x8000, { "c", "lshift" }, 1 },
+        { 0x1000, { "v", "tab" }, 1 }, { 0x8, { "return" }, 1 }, { 0x100, { "q" }, 1 }, { 0x200, { "e" }, 1 },
+    }
+    local held, prev = {}, 0
+    local band = bit.band
+    local ev = love.event
+    local pump = ev.pump
+    function ev.pump(...)
+        local r = pump(...)
+        local mask = N.pad()
+        if mask ~= prev then
+            for _, k in ipairs(KEYS) do
+                local was, now = band(prev, k[1]) ~= 0, band(mask, k[1]) ~= 0
+                if was ~= now then
+                    for i, key in ipairs(k[2]) do
+                        held[key] = (held[key] or 0) + (now and 1 or -1)
+                        if held[key] <= 0 then held[key] = nil end
+                        if i <= k[3] then ev.push(now and "keypressed" or "keyreleased", key, key, false) end
+                    end
+                end
+            end
+            prev = mask
+        end
+        return r
+    end
+    local function down(...)
+        for i = 1, select("#", ...) do
+            local k = select(i, ...)
+            if type(k) == "table" then for _, kk in ipairs(k) do if held[kk] then return true end end
+            elseif held[k] then return true end
+        end
+        return false
+    end
+    love.keyboard.isDown = down
+    love.keyboard.isScancodeDown = down
+    love.keyboard.hasKeyboard = function() return true end
+end
+
+-- ── LÖVE 0.10 / 0.9 compatibility ────────────────────────────────
+-- Checklist: the LÖVE 11.0 changelog (removed and renamed APIs, colours in 0-1 instead of 0-255).
+-- Always present (LÖVE 11 still has them, deprecated, or they cost nothing): the old love.filesystem queries
+-- (exists, isFile, isDirectory, isSymlink, getLastModified, getSize), the renamed functions (getPixelScale,
+-- hasCursor, getSourceCount, getChannels, setAreaSpread, isCreated, getCompressedImageFormats, newScreenshot,
+-- Shader:sendInt/sendFloat/...), Image:getData and love.audio.rewind.
+-- PSP_COMPAT(version) turns the 0.10 mode on for a game made for LÖVE 0.x (conf.lua t.version, or what the app
+-- found in its code, psp_config.lua love_version): every colour the game passes or gets back is 0-255 and is
+-- scaled to the 0-1 the engine uses (setColor, getColor, setBackgroundColor, getBackgroundColor, clear, coloured
+-- text, SpriteBatch:setColor, ParticleSystem:setColors, Mesh vertex colours, ImageData pixels, points), a source
+-- without a type streams, love.math.random takes LÖVE's edge cases (random(0), an empty or fractional range; the
+-- 11 mode keeps the bare C call), and love.window.getMode answers with 0.10 flags (vsync true, fullscreentype "desktop").
+do
+    local floor = math.floor
+    -- sounds are converted to .mp3 for the PSP, and manifest.lua lists them under their original .ogg / .wav name
+    -- (newSource plays the .mp3 for it): getInfo answers for that name too
+    local getInfo = fs.getInfo
+    function fs.getInfo(path, ...)
+        local r = getInfo(path, ...)
+        if r == nil and type(path) == "string" then
+            local low = path:lower()
+            if low:sub(-4) == ".ogg" or low:sub(-4) == ".wav" or low:sub(-5) == ".flac" then
+                r = getInfo((path:gsub("%.[^./]+$", ".mp3")), ...)
+            end
+        end
+        return r
+    end
+    -- removed love.filesystem queries, answered through getInfo
+    local function info(path, kind)
+        if type(path) ~= "string" then return nil end
+        return fs.getInfo(path, kind)
+    end
+    fs.exists = fs.exists or function(p) return info(p) ~= nil end
+    fs.isFile = fs.isFile or function(p) return info(p, "file") ~= nil end
+    fs.isDirectory = fs.isDirectory or function(p) return info(p, "directory") ~= nil end
+    fs.isSymlink = fs.isSymlink or function(p) return info(p, "symlink") ~= nil end
+    fs.getLastModified = fs.getLastModified or function(p)
+        local i = info(p); if not i then return nil, "File does not exist" end
+        return i.modtime
+    end
+    fs.getSize = fs.getSize or function(p)
+        local i = info(p); if not i then return nil, "File does not exist" end
+        return i.size
+    end
+    fs.mkdir = fs.mkdir or fs.createDirectory          -- 0.8 names
+    fs.enumerate = fs.enumerate or fs.getDirectoryItems
+
+    -- renamed / removed window, mouse, audio and graphics functions
+    local w = love.window
+    w.isCreated = w.isCreated or w.isOpen
+    w.getPixelScale = w.getPixelScale or w.getDPIScale
+    w.getWidth = w.getWidth or function() return g.getWidth() end            -- 0.9
+    w.getHeight = w.getHeight or function() return g.getHeight() end
+    w.getDimensions = w.getDimensions or function() return g.getDimensions() end
+    local m = love.mouse
+    m.hasCursor = m.hasCursor or m.isCursorSupported or function() return false end
+    local au = love.audio
+    au.getSourceCount = au.getSourceCount or au.getActiveSourceCount
+    au.rewind = au.rewind or function(...)
+        local list = { ... }
+        if #list == 1 and type(list[1]) == "table" and not getmetatable(list[1]) then list = list[1] end
+        for i = 1, #list do local s = list[i]; if s and s.seek then s:seek(0) end end
+    end
+    g.getCompressedImageFormats = g.getCompressedImageFormats or function() return {} end
+    g.getRawImageFormats = g.getRawImageFormats or function() return { rgba8 = true } end
+    g.getMaxImageSize = g.getMaxImageSize or function() return love._backend.limits.texturesize end   -- 0.9
+    g.getMaxPointSize = g.getMaxPointSize or function() return love._backend.limits.pointsize end
+    g.isSupported = g.isSupported or function(...)                                  -- 0.9
+        local sup = g.getSupported()
+        for i = 1, select("#", ...) do
+            local k = select(i, ...)
+            if k == "shader" or k == "pixeleffect" or k == "subtractive" or k == "hdrcanvas" or k == "multicanvas"
+                or k == "mipmap" or k == "dxt" or k == "bc5" or k == "srgb" then return false end
+            if sup[k] == false then return false end
+        end
+        return true
+    end
+    g.point = g.point or function(x, y) g.points(x, y) end                         -- 0.9
+    g.setPointStyle = g.setPointStyle or noop
+    g.getPointStyle = g.getPointStyle or function() return "rough" end
+    g.newScreenshot = g.newScreenshot or function()
+        local rgba = N.screen_rgba and N.screen_rgba()
+        if rgba and g._ImageData._fromRGBA then return g._ImageData._fromRGBA(g.getWidth(), g.getHeight(), rgba) end
+        return love.image.newImageData(g.getWidth(), g.getHeight())
+    end
+    -- shaders are stubs: the 0.10 send variants and getExternVariable as well
+    local Sh = getmetatable(g.newShader())
+    if Sh then
+        for _, k in ipairs({ "sendInt", "sendBoolean", "sendFloat", "sendMatrix", "sendTexture" }) do Sh[k] = Sh[k] or noop end
+        Sh.getExternVariable = Sh.getExternVariable or function() return nil end
+        Sh.getChannels = Sh.getChannels or function(self) return self.getChannelCount and self:getChannelCount() or 2 end
+    end
+    -- Image:getData (0.10: the ImageData an Image was made from), Source:getChannels: on the classes, set on the
+    -- first object made
+    local newImage = g.newImage
+    local imageDone = false
+    function g.newImage(src, ...)
+        local img = newImage(src, ...)
+        if not imageDone and type(img) == "table" then
+            imageDone = true
+            local I = getmetatable(img)
+            if I then
+                rawset(I, "getData", function(self)
+                    if not self._data then self._data = setmetatable({ _tex = self._tex, w = self.w, h = self.h }, g._ImageData) end
+                    return self._data
+                end)
+                rawset(I, "refresh", rawget(I, "refresh") or noop)
+            end
+        end
+        if type(src) == "table" and getmetatable(src) == g._ImageData and type(img) == "table" then img._data = src end
+        return img
+    end
+    local newSource = au.newSource
+    local sourceDone = false
+    local COMPAT = false   -- the 0.10 mode (set by PSP_COMPAT)
+    function au.newSource(path, kind, ...)
+        if kind == nil and COMPAT then kind = "stream" end                -- 0.10: a source without a type streams
+        local s = newSource(path, kind, ...)
+        if not sourceDone and type(s) == "table" and not s._stub then
+            sourceDone = true
+            local S = getmetatable(s)
+            if S and S.getChannelCount then S.getChannels = S.getChannels or S.getChannelCount end
+        end
+        return s
+    end
+    -- SpriteBatch:bind / unbind (0.9; gone in 0.10) and addq / setq (0.8): the PSP batch needs no binding
+    local newSB = g.newSpriteBatch
+    if newSB then
+        function g.newSpriteBatch(...)
+            local sb = newSB(...)
+            if type(sb) == "table" then
+                sb.bind = sb.bind or noop
+                sb.unbind = sb.unbind or noop
+                sb.addq = sb.addq or sb.add
+                sb.setq = sb.setq or sb.set
+            end
+            return sb
+        end
+    end
+    -- ParticleSystem:setAreaSpread (renamed setEmissionArea in 11; the PSP particles have no area)
+    local newPS = g.newParticleSystem
+    local SCALE = 1   -- 255 in the 0.10 mode
+    function g.newParticleSystem(...)
+        local ps = newPS(...)
+        if type(ps) == "table" and not ps._stub then
+            ps.setAreaSpread = ps.setAreaSpread or ps.setEmissionArea or noop
+            ps.getAreaSpread = ps.getAreaSpread or function() return "none", 0, 0 end
+            ps.setEmissionArea = ps.setEmissionArea or noop
+            local setColors = ps.setColors
+            if setColors then
+                function ps:setColors(...)
+                    if SCALE == 1 then return setColors(self, ...) end
+                    local t = { ... }
+                    for i = 1, select("#", ...) do
+                        local v = t[i]
+                        if type(v) == "table" then
+                            t[i] = { (v[1] or 0) / 255, (v[2] or 0) / 255, (v[3] or 0) / 255, (v[4] or 255) / 255 }
+                        elseif type(v) == "number" then t[i] = v / 255 end
+                    end
+                    return setColors(self, unpack(t, 1, select("#", ...)))
+                end
+            end
+            local getColors = ps.getColors
+            if getColors then
+                function ps:getColors()
+                    local r = { getColors(self) }
+                    if SCALE ~= 1 then
+                        for i = 1, #r do
+                            local v = r[i]
+                            if type(v) == "table" then r[i] = { v[1] * 255, v[2] * 255, v[3] * 255, (v[4] or 1) * 255 }
+                            elseif type(v) == "number" then r[i] = v * 255 end
+                        end
+                    end
+                    return unpack(r)
+                end
+            end
+        end
+        return ps
+    end
+
+    -- ── the 0.10 mode ────────────────────────────────────────────
+    -- 0.10 kept colours as bytes: a value above 255 (setColor(400, 400, 400) for "brighter") is clamped
+    local function c01(v) v = (tonumber(v) or 0) / 255; return v < 0 and 0 or v > 1 and 1 or v end
+    local function down(v) if type(v) == "number" then return c01(v) end return v end
+    local function up(v) if type(v) == "number" then return floor(v * 255 + 0.5) end return v end
+    local function coloured(text)          -- a coloured-text table with 0-255 colours, as 0-1
+        if type(text) ~= "table" then return text end
+        local out = {}
+        for i = 1, #text do
+            local v = text[i]
+            if type(v) == "table" then out[i] = { down(v[1] or 255), down(v[2] or 255), down(v[3] or 255), down(v[4] or 255) }
+            else out[i] = v end
+        end
+        return out
+    end
+    local raw = {}
+    local function wrapMethods(obj, map)
+        local mt = getmetatable(obj)
+        if not mt then return end
+        for name, make in pairs(map) do
+            local f = rawget(mt, name)
+            if f then rawset(mt, name, make(f)) end
+        end
+    end
+    function PSP_COMPAT(version)
+        version = tostring(version or "")
+        local major = tonumber(version:match("^(%d+)"))
+        if major ~= 0 or COMPAT then return false end
+        COMPAT, SCALE = true, 255
+        love._compat = version
+        if PSP_LOG then PSP_LOG("LÖVE " .. version .. " game: 0.10 compatibility mode (colours 0-255)") end
+        raw.setColor, raw.getColor = g.setColor, g.getColor
+        raw.setBackgroundColor, raw.getBackgroundColor, raw.clear = g.setBackgroundColor, g.getBackgroundColor, g.clear
+        raw.reset, raw.print, raw.printf, raw.newText = g.reset, g.print, g.printf, g.newText
+        raw.newMesh, raw.newSpriteBatch, raw.getMode = g.newMesh, g.newSpriteBatch, love.window.getMode
+        local rs, rgc, rsb, rgb, rcl = raw.setColor, raw.getColor, raw.setBackgroundColor, raw.getBackgroundColor, raw.clear
+        g.setColor = function(r, gg, b, a)
+            if type(r) == "table" then r, gg, b, a = r[1], r[2], r[3], r[4] end
+            return rs(c01(r), c01(gg), c01(b), c01(a or 255))
+        end
+        g.getColor = function() local r, gg, b, a = rgc(); return up(r), up(gg), up(b), up(a) end
+        g.setBackgroundColor = function(r, gg, b, a)
+            if type(r) == "table" then r, gg, b, a = r[1], r[2], r[3], r[4] end
+            return rsb(c01(r), c01(gg), c01(b), c01(a or 255))
+        end
+        g.getBackgroundColor = function() local r, gg, b, a = rgb(); return up(r), up(gg), up(b), up(a) end
+        g.clear = function(r, gg, b, a, ...)
+            if r == nil or r == false then return rcl(r) end
+            if type(r) == "table" then                         -- clear({r,g,b,a}, ...) per canvas
+                local t = { r, gg, b, a, ... }
+                for i = 1, #t do if type(t[i]) == "table" then local c = t[i]; t[i] = { down(c[1]), down(c[2]), down(c[3]), down(c[4] or 255) } end end
+                return rcl(unpack(t))
+            end
+            return rcl(c01(r), c01(gg), c01(b), c01(a or 255))
+        end
+        g.reset = function(...) local r = raw.reset(...); rs(1, 1, 1, 1); return r end
+        -- Text:set / setf / add / addf take 0-255 coloured text; the Text class is wrapped with the first Text made
+        -- (an empty one, so nothing is converted twice), and every string then goes through the wrapped set
+        local function newText(font, text)
+            local t = raw.newText(font, "")
+            if not raw.textDone then
+                raw.textDone = true
+                local function conv(f) return function(self, s, ...) return f(self, coloured(s == nil and "" or s), ...) end end
+                wrapMethods(t, { set = conv, setf = conv, add = conv, addf = conv })
+            end
+            if text ~= nil and text ~= "" then t:set(text) end
+            return t
+        end
+        g.newText = newText
+        -- the engine's print builds a Text for coloured text: the wrapped one, so its colours convert once
+        g.print = function(text, ...)
+            if type(text) == "table" then return newText(g.getFont(), text):_draw(...) end
+            return raw.print(text, ...)
+        end
+        g.printf = function(text, ...) return raw.printf(coloured(text), ...) end
+        -- SpriteBatch:setColor / getColor in 0-255 (the batch's draw multiplies by getColor, which stays consistent)
+        if raw.newSpriteBatch then
+            g.newSpriteBatch = function(...)
+                local sb = raw.newSpriteBatch(...)
+                local sc, gc = sb.setColor, sb.getColor
+                if sc then
+                    sb.setColor = function(self, r, gg, b, a)
+                        if type(r) == "table" then r, gg, b, a = r[1], r[2], r[3], r[4] end
+                        if r == nil then return sc(self) end
+                        return sc(self, c01(r), c01(gg), c01(b), c01(a or 255))
+                    end
+                end
+                if gc then
+                    sb.getColor = function(self)
+                        local r, gg, b, a = gc(self)
+                        if r == nil then return nil end
+                        return up(r), up(gg), up(b), up(a)
+                    end
+                end
+                return sb
+            end
+        end
+        -- Mesh vertex colours (fields 5-8 of a vertex) in 0-255
+        local function v01(v)
+            if type(v) ~= "table" then return v end
+            local o = { v[1], v[2], v[3], v[4] }
+            for k = 5, 8 do o[k] = v[k] ~= nil and c01(v[k]) or nil end
+            return o
+        end
+        if raw.newMesh then
+            local meshDone = false
+            g.newMesh = function(a, b, c, d)
+                if type(a) == "table" and type(a[1]) == "table" and type(a[1][1]) == "string" then
+                    if type(b) == "table" then local t = {}; for i = 1, #b do t[i] = v01(b[i]) end; b = t end
+                elseif type(a) == "table" then
+                    local t = {}; for i = 1, #a do t[i] = v01(a[i]) end; a = t
+                end
+                local mesh = raw.newMesh(a, b, c, d)
+                if not meshDone then
+                    meshDone = true
+                    wrapMethods(mesh, {
+                        setVertex = function(f) return function(self, i, v, ...)
+                            if type(v) == "table" then return f(self, i, v01(v)) end
+                            local t = { v, ... }
+                            return f(self, i, v01(t))
+                        end end,
+                        getVertex = function(f) return function(self, i)
+                            local t = { f(self, i) }
+                            for k = 5, 8 do if t[k] then t[k] = up(t[k]) end end
+                            return unpack(t, 1, 8)
+                        end end,
+                        setVertices = function(f) return function(self, list, ...)
+                            local t = {}; for i = 1, #list do t[i] = v01(list[i]) end
+                            return f(self, t, ...)
+                        end end,
+                    })
+                end
+                return mesh
+            end
+        end
+        -- ImageData pixels in 0-255 (mapPixel goes through getPixel / setPixel)
+        local ID = g._ImageData
+        local gp, sp = ID.getPixel, ID.setPixel
+        ID.getPixel = function(self, x, y) local r, gg, b, a = gp(self, x, y); return up(r), up(gg), up(b), up(a) end
+        ID.setPixel = function(self, x, y, r, gg, b, a)
+            if type(r) == "table" then r, gg, b, a = r[1], r[2], r[3], r[4] end
+            return sp(self, x, y, c01(r), c01(gg), c01(b), c01(a or 255))
+        end
+        raw.getPixel, raw.setPixel = gp, sp
+        -- love.window.getMode: 0.10 flags
+        love.window.getMode = function()
+            local ww, hh, flags = raw.getMode()
+            local f = {}
+            for k, v in pairs(flags or {}) do f[k] = v end
+            f.vsync = true; f.fullscreentype = "desktop"; f.highdpi = false; f.srgb = false; f.refreshrate = 60
+            return ww, hh, f
+        end
+        -- love.math.random like LÖVE: random(m) is floor(r*m)+1 and random(m, n) floor(r*(n-m+1))+m for any numbers
+        -- (Lua 5.1's math.random errors on an empty interval: random(0), random(5, 1)). Plain integer ranges keep the C call.
+        local rnd = love.math.random
+        love.math.random = function(a, b)
+            if a == nil then return rnd() end
+            if b == nil then
+                if a >= 1 and a % 1 == 0 then return rnd(a) end
+                return floor(rnd() * a) + 1
+            end
+            if a <= b and a % 1 == 0 and b % 1 == 0 then return rnd(a, b) end
+            return floor(rnd() * (b - a + 1) + a)
+        end
+
+        package.loaded["love.graphics"] = g
+        return true
+    end
+    -- back to the plain 0-1 API (the crash screen draws with it)
+    function PSP_COMPAT_OFF()
+        if not COMPAT then return end
+        for _, k in ipairs({ "setColor", "getColor", "setBackgroundColor", "getBackgroundColor", "clear", "reset" }) do
+            if raw[k] then g[k] = raw[k] end
+        end
+    end
+end

@@ -8,8 +8,8 @@ Two kinds are taken apart here (no browser, nothing executed — the files are o
   when ``game.js`` is the stock template with other offsets); older exports pack the game folder file by file.
 * **PICO-8 web export**: ``<name>.html`` + ``<name>.js``; the .js starts with ``var _cartname=[…]`` and
   ``var _cartdat=[…]`` — every cart's 32 KB ROM (0x8000 bytes, code compressed at 0x4300) as a byte list.
-  We rebuild each cart as a ``.p8.png`` (FAKE-08 reads ``.p8`` text and ``.p8.png``, not raw ROMs), with the cart's
-  own sprite sheet drawn as the label.
+  We rebuild each cart as a ``.p8.png`` (FAKE-08 reads ``.p8`` text and ``.p8.png``, not raw ROMs). A ROM has no
+  label, so the rebuilt cart's label stays empty (the game's icon comes from the itch cover or a title card).
 
 Everything else built for browsers (Unity WebGL, Godot web, Construct, GameMaker HTML5, GDevelop, Twine…) stays
 refused, by name where it can be told (``detect.ENGINE_MARKERS`` / ``web_engine_in_page``).
@@ -321,7 +321,8 @@ def sprite_sheet_image(rom: bytes):
 
 def rom_to_png(rom: bytes, label=None, version: int = 0) -> bytes:
     """A 160x205 ``.p8.png`` cart holding ``rom`` in the two low bits of every channel (byte = b | g<<2 | r<<4 |
-    a<<6, as PICO-8 and FAKE-08 read it). ``label`` (128x128 PIL image) is drawn on it; default: the sprite sheet."""
+    a<<6, as PICO-8 and FAKE-08 read it). ``label`` (128x128 PIL image) is drawn on it; default: an empty label (a
+    ROM carries none; the sprite sheet drawn there looked like garbage as the game's icon)."""
     from PIL import Image, ImageDraw
     if len(rom) < ROM_SIZE:
         rom = rom + bytes(ROM_SIZE - len(rom))
@@ -329,8 +330,10 @@ def rom_to_png(rom: bytes, label=None, version: int = 0) -> bytes:
     pic = Image.new("RGBA", (160, 205), (48, 48, 56, 255))
     d = ImageDraw.Draw(pic)
     d.rounded_rectangle((4, 4, 155, 200), radius=10, fill=(24, 24, 30, 255))
-    lab = label if label is not None else sprite_sheet_image(rom)
-    pic.paste(lab.convert("RGBA").resize((128, 128)), (16, 24))
+    if label is not None:
+        pic.paste(label.convert("RGBA").resize((128, 128)), (16, 24))
+    else:
+        d.rectangle((16, 24, 143, 151), fill=(0, 0, 0, 255))
     raw = bytearray(pic.tobytes())
     for i, byte in enumerate(data):
         o = 4 * i

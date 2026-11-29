@@ -295,11 +295,26 @@ class Pico8System(GameSystem):
     def pickable_images(self, gdir: Path) -> list[Path]:
         return [p for p in sorted(Path(gdir).iterdir()) if p.is_file() and p.name.lower().endswith(".p8.png")]
 
+    # Icon and background: the itch.io cover when the game came from itch (itch.download_and_import), else the
+    # cart's own label when it has a real one, else a generated title card. Never the sprite sheet: carts rebuilt
+    # from a web or PC export (32 KB ROMs, no label) used to get theirs drawn as the label.
+    prefers_store_cover = True
+
     def title_screen(self, gdir: Path, title_name: str = "") -> Optional[Path]:
-        imgs = self.pickable_images(gdir)
+        imgs = [p for p in self.pickable_images(gdir) if self.real_label(p) is not None]
         rom = read_launch_file(Path(gdir)).get("rom", "").lower()
         imgs.sort(key=lambda p: p.name.lower() != rom)      # the cart the game starts from: its label is the cover
         return imgs[0] if imgs else None
+
+    def placeholder_image(self, gdir: Path, source: str) -> bool:
+        """True when ``source`` (a record's icon/background source) is a cart of this game without a real label:
+        an empty label, or the sprite sheet the old web/PC export rebuild drew there."""
+        if not source or not source.lower().endswith(".p8.png"):
+            return False
+        p = Path(source)
+        if not p.is_absolute():
+            p = Path(gdir) / p
+        return p.is_file() and self.real_label(p) is None
 
     def load_cover(self, path: Path):
         if Path(path).name.lower().endswith(".p8.png"):
@@ -307,6 +322,32 @@ class Pico8System(GameSystem):
             if img is not None:
                 return img
         return super().load_cover(path)
+
+    @staticmethod
+    def real_label(cart_png: Path) -> Optional[Image.Image]:
+        """The cart's 128x128 label when it is a real picture of the game: not empty (one colour) and not the
+        cart's own sprite sheet. None for anything else (also for a file that is no 160x205 cart)."""
+        try:
+            with Image.open(cart_png) as im:
+                if im.size != (160, 205):
+                    return None
+                lab = im.convert("RGB").crop(LABEL_BOX)
+        except (OSError, ValueError):
+            return None
+        # the low two bits of every channel carry the ROM: compare the upper six only
+        hi = lab.point(lambda v: v & 0xFC)
+        if all(lo == hi_ for lo, hi_ in hi.getextrema()):
+            return None
+        try:
+            from .p8png import rom_from_png
+            sheet = webexport.sprite_sheet_image(rom_from_png(Path(cart_png))).point(lambda v: v & 0xFC)
+        except Exception:  # noqa: BLE001 - an unreadable ROM: judge by the picture alone
+            sheet = None
+        if sheet is not None:
+            from PIL import ImageChops
+            if ImageChops.difference(hi, sheet).getbbox() is None:
+                return None
+        return lab
 
     @staticmethod
     def label_image(cart_png: Path) -> Optional[Image.Image]:

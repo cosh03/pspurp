@@ -33,7 +33,8 @@ def gb_rom(title=b"TINY ADVENTURE") -> bytes:
 
 def p8_png(path: Path) -> Path:
     im = Image.new("RGBA", (160, 205), (40, 40, 60, 255))
-    im.paste((200, 50, 50, 255), (16, 24, 144, 152))     # the label
+    im.paste((200, 50, 50, 255), (16, 24, 144, 152))     # the label (a picture: not one plain colour)
+    im.paste((255, 255, 255, 255), (60, 100, 100, 120))
     im.save(path)
     return path
 
@@ -562,3 +563,161 @@ def test_hand_copy_title_is_adopted_for_guessed_titles(tmp_path, lib, card):
 
 def test_bundled_pico8_picker_title():
     assert pbp.Pbp.read(systems.PICO8.engine_eboot()).sfo.values["TITLE"] == "TUPRP PICO-8"
+
+
+# ---- LÖVE 0.10 / 0.9 games: compatibility mode ------------------------------------------------------------------
+def test_love_version_from_conf_and_code(tmp_path):
+    g = tmp_path / "ld"
+    g.mkdir()
+    (g / "main.lua").write_text("function love.load() end\n")
+    (g / "conf.lua").write_text('function love.conf(t)\n    t.title = "Lunar Depot 38"\n    t.version = "0.10.2"\nend\n')
+    assert lovemod.love_version(g) == ("0.10.2", "conf.lua")
+    (g / "conf.lua").write_text('function love.conf(t) t.version = "11.3" end\n')
+    (g / "main.lua").write_text("love.graphics.setColor(255, 255, 255)\n" * 5)
+    assert lovemod.love_version(g) == (None, "")                       # the conf.lua decides
+    (g / "conf.lua").write_text('function love.conf(t) t.window.title = "x" end\n')
+    assert lovemod.love_version(g) == ("0.10", "colours written as 0-255")
+    # an 11 game keeping a few stray 0-255 calls stays an 11 game
+    (g / "main.lua").write_text("love.graphics.setColor(0, 255, 0, 255)\n" + "love.graphics.setColor(1, 1, 1, 0.5)\n" * 9)
+    assert lovemod.love_version(g) == (None, "")
+    (g / "main.lua").write_text("love.graphics.setColor(255, 0, 0)\n" * 5 + "if love.filesystem.getInfo('x') then end\n")
+    assert lovemod.love_version(g) == (None, "")                       # an 11-only function: 11
+    (g / "main.lua").write_text("local shot = love.graphics.newScreenshot()\n")
+    assert lovemod.love_version(g) == ("0.10", "functions LÖVE 11 removed")
+    (g / "main.lua").write_text("love.graphics.setColor(1, 0.5, 0)\n")
+    assert lovemod.love_version(g) == (None, "")
+
+
+def test_love_010_game_runs_in_compatibility_mode(tmp_path, lib):
+    game = love_folder(tmp_path / "ld", title="Lunar Depot 38", with_wav=False, shader=False)
+    (game / "conf.lua").write_text('function love.conf(t) t.title = "Lunar Depot 38" t.version = "0.10.2" end\n')
+    (game / "util.lua").write_text("if love.filesystem.isFile('x') then end\n")
+    rec = import_game(game, lib)
+    gdir = lib.game_dir(rec.id)
+    assert 'love_version = "0.10.2"' in (gdir / "psp_config.lua").read_text()
+    note = next(i for i in rec.compat.issues if i.code == "love_compat")
+    assert note.message.startswith("Made for LÖVE 0.10, compatibility mode on")
+    assert any("LÖVE 0.10" in n for n in rec.import_notes)
+    # an 11 game: no compatibility note, no love_version
+    rec11 = import_game(love_folder(tmp_path / "s11", with_wav=False), lib)
+    assert "love_version" not in (lib.game_dir(rec11.id) / "psp_config.lua").read_text()
+    assert not any(i.code == "love_compat" for i in rec11.compat.issues)
+
+
+def test_love_wrapper_has_the_010_compatibility_layer():
+    from rpg_pocket.core.systems.base import bundled_runtime
+    wrapper = bundled_runtime("love", "wrapper")
+    extras = (wrapper / "extras.lua").read_text(encoding="utf-8")
+    boot = (wrapper / "boot.lua").read_text(encoding="utf-8")
+    for name in ("fs.isFile", "fs.isDirectory", "fs.exists", "fs.getLastModified", "fs.getSize", "fs.isSymlink",
+                 "function PSP_COMPAT(", "function PSP_COMPAT_OFF(", "getPixelScale", "hasCursor", "getSourceCount",
+                 "newScreenshot", "getData", "setAreaSpread"):
+        assert name in extras, name
+    assert "PSP_COMPAT((PSP_CONFIG or {}).love_version or conf_version)" in boot
+    assert "PSP_COMPAT_OFF()" in boot
+
+
+@pytest.mark.skipif(not __import__("shutil").which("lua5.1"), reason="needs lua5.1")
+def test_love_compat_layer_runs_in_lua(tmp_path):
+    """extras.lua's compatibility layer under a tiny stand-in for the engine (colours, filesystem, random)."""
+    import shutil
+    import subprocess
+    from rpg_pocket.core.systems.base import bundled_runtime
+    shutil.copyfile(bundled_runtime("love", "wrapper", "extras.lua"), tmp_path / "extras.lua")
+    (tmp_path / "t.lua").write_text(r'''
+local col, bg = {1, 1, 1, 1}, {0, 0, 0, 1}
+native = { screen_rgba = function() return nil end }
+local ID = {}; ID.__index = ID
+function ID:getPixel() return self.r, 0, 0, 1 end
+function ID:setPixel(x, y, r) self.r = r end
+local files = { ["a.txt"] = { type = "file", size = 3, modtime = 7 }, ["d"] = { type = "directory", size = 0 } }
+love = { _backend = { limits = { texturesize = 512, pointsize = 1 } } }
+love.graphics = {
+  setColor = function(r, g, b, a) col = {r, g, b, a} end, getColor = function() return col[1], col[2], col[3], col[4] end,
+  setBackgroundColor = function(r, g, b, a) bg = {r, g, b, a} end, getBackgroundColor = function() return bg[1], bg[2], bg[3], bg[4] end,
+  clear = function(r, g, b, a) CLEARED = {r, g, b, a} end, reset = function() end, print = function() end, printf = function() end,
+  newText = function() return setmetatable({}, { __index = {} }) end, newShader = function() return setmetatable({}, { __index = {} }) end,
+  newImage = function() return {} end, getWidth = function() return 480 end, getHeight = function() return 272 end,
+  getDimensions = function() return 480, 272 end, getSupported = function() return {} end, points = function() end,
+  _ImageData = ID, getFont = function() end,
+}
+love.filesystem = { getInfo = function(p, k) local i = files[p]; if i and (not k or k == i.type) then return i end end,
+  createDirectory = function() end, getDirectoryItems = function() return {} end, getSaveDirectory = function() return "save/" end }
+love.window = { isOpen = function() return true end, getDPIScale = function() return 1 end,
+  getMode = function() return 480, 272, { vsync = 1, fullscreen = true } end }
+love.mouse = { isCursorSupported = function() return false end }
+love.audio = { getActiveSourceCount = function() return 0 end, newSource = function(p, k) return { kind = k } end }
+love.math = { random = math.random, setRandomSeed = math.randomseed }
+love.event, love.system, love.keyboard, love.touch = {}, {}, {}, {}
+love.image = { newImageData = function(w, h) return setmetatable({ w = w, h = h }, ID) end }
+lv1lua = { util = { registerDrawObject = function(o) return o end }, load = function() end }
+dofile("extras.lua")
+local g = love.graphics
+assert(love.filesystem.isFile("a.txt") and not love.filesystem.isFile("d") and love.filesystem.isDirectory("d"))
+assert(love.filesystem.exists("a.txt") and not love.filesystem.exists("b") and love.filesystem.getSize("a.txt") == 3)
+assert(love.filesystem.getLastModified("a.txt") == 7 and love.window.getPixelScale() == 1)
+assert(love.math.random == math.random)
+assert(PSP_COMPAT("11.5") == false)
+assert(PSP_COMPAT("0.10.2") == true and love._compat == "0.10.2")
+g.setColor(255, 0, 51); assert(col[1] == 1 and col[2] == 0 and math.abs(col[3] - 0.2) < 1e-6 and col[4] == 1)
+local r, gg, b, a = g.getColor(); assert(r == 255 and gg == 0 and b == 51 and a == 255)
+g.setBackgroundColor(0, 255, 0); local _, bgg = g.getBackgroundColor(); assert(bgg == 255)
+g.clear(255, 255, 255); assert(CLEARED[1] == 1)
+local d = love.image.newImageData(1, 1); d:setPixel(0, 0, 255, 0, 0, 255); assert(d.r == 1 and d:getPixel(0, 0) == 255)
+assert(love.math.random(0) == 1); love.math.random(5, 1)
+assert(love.audio.newSource("x.ogg").kind == "stream")
+local _, _, f = love.window.getMode(); assert(f.vsync == true and f.fullscreentype == "desktop")
+PSP_COMPAT_OFF(); g.setColor(1, 0, 0, 1); assert(col[1] == 1)
+print("ok")
+''')
+    out = subprocess.run(["lua5.1", "t.lua"], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stdout + out.stderr
+
+
+def test_love_games_already_in_the_library_get_the_new_wrapper_and_compat_mode(tmp_path, lib):
+    """A 0.10 game without a conf.lua version (Soulstice: colours written 0-255, the tiled library's isFile), added
+    before the compatibility mode: on the next start its wrapper copy is refreshed and love_version is set."""
+    from rpg_pocket.core.library import Library
+    game = love_folder(tmp_path / "soul", title="Soulstice", with_wav=False, shader=False)
+    (game / "conf.lua").write_text('function love.conf(t) t.title = "Soulstice" end\n')
+    (game / "game.lua").write_text("love.graphics.setColor(400, 400, 400)\nlove.graphics.setColor(0, 0, 0)\n"
+                                   "love.graphics.setColor(255, 255, 255)\nlove.graphics.setColor(160, 160, 160)\n"
+                                   "if love.filesystem.isFile('map.tmx') then end\nbatch:bind()\n")
+    rec = import_game(game, lib)
+    gdir = lib.game_dir(rec.id)
+    assert 'love_version = "0.10"' in (gdir / "psp_config.lua").read_text()
+    # as an older RPG Pocket left it: no love_version, an old extras.lua, never checked
+    (gdir / "psp_config.lua").write_text('return { identity = "soulstice", title = "Soulstice", font = "default.ttf" }\n')
+    (gdir / "extras.lua").write_text("-- old\n")
+    rec.love_checked = 0
+    lib.save()
+    old_index = lib.file_index(rec.id, refresh=True)
+    lib2 = Library(lib.root)
+    assert 'love_version = "0.10" }' in (gdir / "psp_config.lua").read_text()
+    assert "function PSP_COMPAT(" in (gdir / "extras.lua").read_text()
+    assert lib2.file_index(rec.id) != old_index          # the PSP copy shows as needing an update
+    r2 = lib2.get(rec.id)
+    assert r2.love_checked == lovemod.LOVE_CHECK and any(i.code == "love_compat" for i in r2.compat.issues)
+    before = (gdir / "psp_config.lua").read_text()
+    Library(lib.root)                                      # once only
+    assert (gdir / "psp_config.lua").read_text() == before
+
+
+def test_converted_sounds_keep_their_names_in_the_listing(tmp_path, lib):
+    """Games that load every file of a folder by extension (Lunar Depot's resource manager: png / wav / ogg) must
+    see the .ogg names, not the .mp3 the PSP plays."""
+    gdir = tmp_path / "g"
+    game = gdir / "game"
+    (game / "sfx").mkdir(parents=True)
+    (game / "sfx" / "boom.mp3").write_bytes(b"x")
+    (game / "sfx" / "hit.mp3").write_bytes(b"x")
+    (game / "main.lua").write_text("register('ogg') register('ogg') register('wav') local s = 'sfx/hit.wav'\n")
+    names = lovemod.guess_audio_names(game)
+    assert sorted(names) == ["sfx/boom.ogg", "sfx/hit.wav"]
+    lovemod.write_manifest_lua(game, gdir / "manifest.lua", names)
+    m = (gdir / "manifest.lua").read_text()
+    assert '["sfx"] = {"boom.ogg","hit.wav"}' in m
+    (game / "main.lua").write_text("love.audio.newSource('a.mp3', 'stream') -- ogg\n")
+    assert lovemod.guess_audio_names(game) == []          # a game that ships MP3s itself
+    lovemod.write_audio_names(gdir, ["sfx/boom.ogg"])
+    assert lovemod.read_audio_names(gdir) == ["sfx/boom.ogg"]

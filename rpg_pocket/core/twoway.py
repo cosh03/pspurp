@@ -258,6 +258,9 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     except RPGPocketError:
         free, total = 0, 0
     plan = TwoWayPlan(card_root, layout, free_bytes=free, total_bytes=total, engine=engine)
+    # PICO-8 games that lost their sprite-sheet icon: their itch cover first, so this sync carries it over
+    from .itch import fetch_pending_covers
+    fetch_pending_covers(lib)
     status = sync.card_status(lib, card_root, layout, engine)
     todo = [gid for gid, gs in status.games.items() if gs.state != SyncState.SYNCED]
     byte_plan = sync.plan_sync(lib, card_root, layout, todo, engine=engine) if todo else None

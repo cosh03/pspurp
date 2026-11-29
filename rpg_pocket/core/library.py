@@ -68,6 +68,8 @@ class GameRecord:
     rom: str = ""               # main game file inside the game folder (ROM, cart, game.bitsy, game/main.lua)
     import_notes: list = field(default_factory=list)   # plain notes from the import (other ROM versions, fixes applied)
     title_auto: bool = False    # the title is only a guess from a file name; a better one is adopted when found
+    love_checked: int = 0       # LÖVE: version of the app's 0.10 check / wrapper refresh last run on this game
+    cover_pending: bool = False  # the itch.io cover is still to be fetched (itch.fetch_pending_covers, at the next sync)
 
     @property
     def sys(self):
@@ -201,6 +203,8 @@ class Library:
             if (self.game_dir(rec.id)).is_dir():
                 self._games[rec.id] = rec
         self._upgrade_extensions()
+        self._upgrade_pico8_images()
+        self._upgrade_love_games()
 
     def _upgrade_extensions(self) -> None:
         """One-time check for games added before RPG Pocket knew about deep-colour images: switch EasyRPG's
@@ -227,6 +231,90 @@ class Library:
                 self.refresh(gid)
             except Exception:  # noqa: BLE001 - never block opening the library
                 pass
+        if touched:
+            try:
+                self.save()
+            except OSError:
+                pass
+
+    def _upgrade_love_games(self) -> None:
+        """LÖVE games prepared by an older RPG Pocket: their copy of the PSP wrapper is brought up to the bundled one
+        (every start, cheap), and once per check version a game made for LÖVE 0.10 / 0.9 gets ``love_version`` in
+        its psp_config.lua (the wrapper's compatibility mode), known libraries get their PSP fixes, keyboard-only games get the pad as keys, and converted sounds get their original names back in
+        manifest.lua. Changed files make the game show as needing an
+        update on the PSP, so the next sync carries them over."""
+        from .systems import love as lovemod
+        touched = False
+        for rec in list(self._games.values()):
+            if rec.system != "love":
+                continue
+            gdir = self.game_dir(rec.id)
+            if not (gdir / "boot.lua").is_file():
+                continue
+            try:
+                changed = lovemod.refresh_wrapper(gdir)
+                if rec.love_checked < lovemod.LOVE_CHECK:
+                    version, _how = lovemod.love_version(gdir / "game")
+                    changed = lovemod.set_config_version(gdir / "psp_config.lua", version) or changed
+                    changed = bool(lovemod.apply_library_fixes(gdir / "game")) or changed
+                    if lovemod.keyboard_only(gdir / "game"):
+                        changed = lovemod.set_config_field(gdir / "psp_config.lua", "keyboard", "true") or changed
+                    # sounds converted before their original names were kept: list them as the game knows them
+                    if not (gdir / lovemod.AUDIO_NAMES).is_file():
+                        guessed = lovemod.guess_audio_names(gdir / "game")
+                        if guessed:
+                            lovemod.write_audio_names(gdir, guessed)
+                            lovemod.write_manifest_lua(gdir / "game", gdir / "manifest.lua", guessed)
+                            changed = True
+                    if version:
+                        rec.report = lovemod.LOVE.report(gdir, rec.rom).to_dict()
+                    rec.love_checked = lovemod.LOVE_CHECK
+                    touched = True
+                if changed:
+                    self.file_index(rec.id, refresh=True)
+            except (OSError, ValueError):
+                continue
+        if touched:
+            try:
+                self.save()
+            except OSError:
+                pass
+
+    def _upgrade_pico8_images(self) -> None:
+        """PICO-8 games whose icon or background was cut from a cart without a real label (the sprite sheet that the
+        web / PC export rebuild used to draw there) get new ones: the itch cover already downloaded, else a title
+        card now and, for an itch game, the cover at the next sync. The new pictures change the branded EBOOT, so
+        the game shows as needing an update on the PSP and the next sync carries them over."""
+        touched = False
+        for rec in list(self._games.values()):
+            if rec.system != "pico8":
+                continue
+            gdir = self.game_dir(rec.id)
+            try:
+                bad_icon = rec.sys.placeholder_image(gdir, rec.icon_source)
+                bad_bg = rec.sys.placeholder_image(gdir, rec.background_source)
+                if not (bad_icon or bad_bg):
+                    continue
+                touched = True
+                cover = next((p for p in (self.entry_dir(rec.id) / n for n in ("cover.png", "cover.jpg")) if p.is_file()), None)
+                if cover is not None:
+                    if bad_icon:
+                        images.make_icon0(rec.sys.load_cover(cover)).save(self.icon0_path(rec.id))
+                        rec.icon_source, rec.icon_box = str(cover), None
+                    if bad_bg:
+                        images.make_pic1(rec.sys.load_cover(cover)).save(self.pic1_path(rec.id))
+                        rec.background_source = str(cover)
+                    continue
+                if bad_icon:
+                    images.text_card(rec.title, images.ICON0_SIZE).save(self.icon0_path(rec.id))
+                    rec.icon_source, rec.icon_box = "", None
+                if bad_bg:
+                    images.text_card(rec.title, images.PIC1_SIZE).save(self.pic1_path(rec.id))
+                    rec.background_source = ""
+                if rec.itch_url:
+                    rec.cover_pending = True
+            except (OSError, ValueError):
+                continue
         if touched:
             try:
                 self.save()

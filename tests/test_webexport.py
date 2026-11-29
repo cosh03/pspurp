@@ -10,6 +10,7 @@ import pytest
 from rpg_pocket.core import detect, import_game, itch, systems
 from rpg_pocket.core.errors import UnsupportedGameError
 from rpg_pocket.core.systems import p8png, webexport
+from rpg_pocket.core.systems.pico8 import Pico8System
 
 CONF = b'function love.conf(t)\n  t.identity = "webgame"\n  t.window.title = "Web Bunny"\nend\n'
 MAIN = b"function love.draw() love.graphics.print('hi', 10, 10) end\n"
@@ -121,10 +122,13 @@ def test_pico8_web_export_rebuilt_as_png_cart(tmp_path, lib):
     assert rom[:webexport.ROM_SIZE] == main            # FAKE-08 reads exactly these bytes back
     assert p8png.code_from_png(gdir / "level2.p8.png").startswith("-- level two")
     assert any(webexport.WEB_NOTE in n for n in rec.import_notes)
-    # the label is the cart's own sprite sheet (colour 1 / 2 of the PICO-8 palette, high bits of the picture)
+    # a ROM has no label: the rebuilt cart's label is left empty (never the sprite sheet), so the game's icon is
+    # a title card here (the itch cover when it comes from itch), not the cart
     from PIL import Image
-    px = Image.open(gdir / "tiny.p8.png").convert("RGB").getpixel((16, 24))
-    assert all(abs(a - b) <= 3 for a, b in zip(px, webexport.PICO8_PALETTE[1]))
+    lab = Image.open(gdir / "tiny.p8.png").convert("RGB").crop((16, 24, 144, 152)).point(lambda v: v & 0xFC)
+    assert all(lo == hi for lo, hi in lab.getextrema())
+    assert Pico8System.real_label(gdir / "tiny.p8.png") is None
+    assert rec.icon_source == "" and rec.background_source == ""
 
 
 def test_pico8_listing_heuristic():
@@ -197,8 +201,11 @@ def test_pico8_carts_zip_keeps_every_cart_and_starts_from_the_starter(tmp_path, 
     from rpg_pocket.core import Layout, sync
     z = tmp_path / "intoruins_offline_carts.zip"
     # the loaded cart sorts first by name and is bigger: still the starter (the one nobody loads) is the entry
-    z.write_bytes(zip_bytes({"intoruins_main.p8.png": webexport.rom_to_png(MAIN_CART),
-                             "intoruins.p8.png": webexport.rom_to_png(STARTER)}))
+    from PIL import Image, ImageDraw
+    label = Image.new("RGB", (128, 128), (29, 43, 83))
+    ImageDraw.Draw(label).rectangle((30, 30, 90, 60), fill=(255, 0, 77))        # carts saved with a real label
+    z.write_bytes(zip_bytes({"intoruins_main.p8.png": webexport.rom_to_png(MAIN_CART, label),
+                             "intoruins.p8.png": webexport.rom_to_png(STARTER, label)}))
     rec = import_game(z, lib)
     gdir = lib.game_dir(rec.id)
     assert rec.system == "pico8" and rec.rom == "intoruins.p8.png" and rec.title == "Into Ruins"
