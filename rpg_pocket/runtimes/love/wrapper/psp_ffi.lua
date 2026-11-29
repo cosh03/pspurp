@@ -159,26 +159,36 @@ local function struct_instance(ct, ...)
     return setmetatable(inst, ct.mt)
 end
 
-function ffi.cdef(src)
-    src = src:gsub("//[^\n]*", ""):gsub("/%*.-%*/", "")
-    for body, name in src:gmatch("typedef%s+struct%s*[%w_]*%s*(%b{})%s*([%w_]+)%s*;") do
-        local fields = {}
-        for decl in body:sub(2, -2):gmatch("[^;]+") do
-            decl = decl:gsub("^%s+", ""):gsub("%s+$", "")
-            if decl ~= "" then
-                local fname = decl:match("([%w_]+)%s*$")
-                fields[#fields + 1] = fname
+local function define_struct(name, body)
+    local fields = {}
+    for decl in body:sub(2, -2):gmatch("[^;]+") do
+        decl = decl:gsub("%b[]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if decl ~= "" then
+            local first = true
+            for part in (decl .. ","):gmatch("([^,]*),") do   -- "double x, y, z": every name
+                local fname = part:match("([%w_]+)%s*$")
+                if fname and (not first or part:match("[%w_]+[%s%*]+[%w_]+%s*$")) then fields[#fields + 1] = fname end
+                first = false
             end
         end
-        local ct = setmetatable({ name = name, fields = fields, struct = true }, CT)
-        ct.mt = { __index = function(t, k) if k == "__isGCTile" then return true end end, __ct = ct }
-        ctypes[name] = ct
+    end
+    local ct = setmetatable({ name = name, fields = fields, struct = true }, CT)
+    ct.mt = { __index = function(t, k) if k == "__isGCTile" then return true end end, __ct = ct }
+    ctypes[name] = ct
+    return ct
+end
+function ffi.cdef(src)
+    src = src:gsub("//[^\n]*", ""):gsub("/%*.-%*/", "")
+    for body, name in src:gmatch("typedef%s+struct%s*[%w_]*%s*(%b{})%s*([%w_]+)%s*;") do define_struct(name, body) end
+    for name, body in src:gmatch("struct%s+([%w_]+)%s*(%b{})%s*;") do   -- struct Name { ... };
+        define_struct(name, body); ctypes["struct " .. name] = ctypes[name]
     end
 end
 function CT.__call(ct, ...) return struct_instance(ct, ...) end
 
 function ffi.metatype(name, mt)
-    local ct = ctypes[name] or error("ffi shim: unknown struct '" .. tostring(name) .. "'", 2)
+    if type(name) == "table" then name = name.name end
+    local ct = ctypes[name] or ctypes[norm(name)] or error("ffi shim: unknown struct '" .. tostring(name) .. "'", 2)
     local base = ct.mt.__index
     local user = mt and mt.__index
     local inst = { __index = function(t, k)
@@ -193,6 +203,8 @@ end
 
 function ffi.typeof(name)
     if type(name) ~= "string" then return name end
+    local body = name:match("^%s*struct%s*(%b{})%s*$")   -- an anonymous struct type
+    if body then return ctypes[name] or define_struct(name, body) end
     return ctypes[norm(name)] or setmetatable({ name = name }, CT)
 end
 
@@ -276,7 +288,9 @@ function ffi.istype(ct, obj)
 end
 function ffi.gc(obj) return obj end
 function ffi.errno() return 0 end
-ffi.C = setmetatable({}, { __index = function(_, k) error("ffi shim: C function '" .. tostring(k) .. "' unavailable", 2) end })
+-- libc calls games make only to pretty-print to a terminal, or to time things: harmless answers
+local libc = { isatty = function() return 0 end, fflush = function() return 0 end, getpid = function() return 1 end }
+ffi.C = setmetatable(libc, { __index = function(_, k) error("ffi shim: C function '" .. tostring(k) .. "' unavailable", 2) end })
 
 -- ------------------------------------------------------------------ jit / table extras
 if not rawget(_G, "jit") then

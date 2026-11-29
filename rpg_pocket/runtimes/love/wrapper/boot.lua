@@ -7,6 +7,12 @@
 local P = PSP_PLAYER_DIR or ""
 local band = bit.band   -- kept before the game can touch the global
 PSP_PLAYER_DIR = P
+-- strict-mode games (a global __index / __newindex that errors on unknown names, e.g. strict.lua) must not trip over
+-- the engine's optional globals: each gets a value now, before the game can lock _G
+for _, k in ipairs({ "PSP_HOOK", "PSP_FRAMELOG", "PSP_MEMWATCH", "PSP_LINES", "PSP_COMPAT", "PSP_COMPAT_OFF", "PSP_BOOT_DONE",
+                     "PSP_BOOT_ERROR", "PSP_RETURN" }) do
+    if rawget(_G, k) == nil then rawset(_G, k, false) end
+end
 -- engine_flags.txt (player folder, then the game folder, which wins): "name=1" lines switch on engine features that
 -- are new and not yet proven on hardware ("name=0" switches one off). Defaults: push_all and image_cache on
 -- (image_cache ran Disposable 100 s on a PSP Street without trouble), the others off:
@@ -92,11 +98,15 @@ do
     local function wrap(tbl, key, label)
         local f = tbl and tbl[key]
         if type(f) ~= "function" then return end
+        -- returns exactly what f returns (a fixed "return r1, r2" gave callers an extra nil: table.insert(t, newImage(x))
+        -- then saw 3 arguments and failed)
+        local function after(a, ...)
+            if not rawget(_G, "PSP_BOOT_DONE") then STEP(label .. "< " .. tostring(a) .. ((...) == nil and " -> nil" or "")) end
+            return ...
+        end
         tbl[key] = function(a, ...)
-            if not PSP_BOOT_DONE then STEP(label .. "> " .. tostring(a)) end
-            local r1, r2 = f(a, ...)
-            if not PSP_BOOT_DONE then STEP(label .. "< " .. tostring(a) .. (r1 == nil and " -> nil" or "")) end
-            return r1, r2
+            if not rawget(_G, "PSP_BOOT_DONE") then STEP(label .. "> " .. tostring(a)) end
+            return after(a, f(a, ...))
         end
     end
     wrap(love.audio, "newSource", "audio")
@@ -308,7 +318,7 @@ local ok, err = xpcall(function()
         conf()
         STEP("love.conf")
         if love.conf then
-            local t = { window = {}, modules = {}, audio = {}, version = "11.5", identity = nil }
+            local t = { window = {}, modules = {}, audio = {}, graphics = {}, version = "11.5", identity = nil }
             love.conf(t)
             conf_version = t.version
             LR("title", (PSP_CONFIG or {}).title or (t.window and t.window.title) or t.title or "")
@@ -335,8 +345,21 @@ local ok, err = xpcall(function()
     -- 0-255 colours and the old APIs (extras.lua)
     if PSP_COMPAT then PSP_COMPAT((PSP_CONFIG or {}).love_version or conf_version) end
     STEP("load game/main.lua")
-    local main = assert(loadfile("game/main.lua"))
+    local main, perr = loadfile("game/main.lua")
+    if not main then
+        -- RPG Pocket appends require("psp_shims_rpgp") to main.lua; after a top-level `return` (MoonScript output
+        -- and others end with one) that line is a syntax error: load the game's own text, the shim runs below
+        local f = io.open("game/main.lua", "rb")
+        local src = f and f:read("*a"); if f then f:close() end
+        local stripped = src and src:gsub("%s*require%(\"psp_shims_rpgp\"%)%s*$", "\n")
+        if stripped and stripped ~= src then main = loadstring(stripped, "@game/main.lua") end
+        if not main then error(perr, 0) end
+    end
     PSP_LOG("conf ok; running main.lua"); STEP("run game/main.lua"); main(); PSP_LOG("main.lua ok; love.run=" .. tostring(love.run ~= nil))
+    -- the general shim must run even when main.lua returned before its last line (an early top-level return)
+    if not package.loaded["psp_shims_rpgp"] and love.filesystem.getInfo and love.filesystem.getInfo("psp_shims_rpgp.lua") then
+        require("psp_shims_rpgp")
+    end
     STEP("main.lua done")
     local loop
     if love.run then

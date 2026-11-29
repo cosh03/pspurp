@@ -172,3 +172,17 @@ def test_real_lzh_lh5_members_decode():
             out = lzh.decompress_lh(f.read(m.packed_size), m.size, 13)
             assert len(out) == m.size and lzh.crc16(out) == m.crc, m.name
     assert any(m.name == "RPG_RT.ldb" for m in members)
+
+
+def test_zip_with_backslash_folder_entries(tmp_path):
+    """A Windows-made zip (e.g. the one fused to a LÖVE .exe) may name folders "src\\assets\\"."""
+    import zipfile
+    from rpg_pocket.core import archives
+    z = tmp_path / "w.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("src\\assets\\", b"")
+        zf.writestr("src\\assets\\a.png", b"png")
+        zf.writestr("main.lua", b"-- main")
+    out = archives.extract(z, tmp_path / "out")
+    assert (out / "src" / "assets" / "a.png").read_bytes() == b"png"
+    assert (out / "main.lua").is_file()

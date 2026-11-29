@@ -98,7 +98,8 @@ def _extract_zip(src, dest: Path, rep: Reporter, cancel: Optional[CancelToken]) 
             target = _safe_target(dest, _zip_name(info))
             if target is None:
                 continue
-            if info.is_dir():
+            # a Windows-made zip may write folders as "src\\assets\\" (backslashes), which is_dir() misses
+            if info.is_dir() or (info.filename.endswith("\\") and info.file_size == 0):
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             if info.flag_bits & 0x1:

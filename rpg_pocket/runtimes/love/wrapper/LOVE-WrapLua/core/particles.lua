@@ -40,6 +40,20 @@ function love.graphics.newParticleSystem(image, buffer)
             pool[poolCount] = p
         end
     end
+    -- the rest of LÖVE's ParticleSystem setters (0.9-11): stored, mostly not drawn
+    function ps:setEmitterLifetime(t) self._lifetime = t or -1 end
+    function ps:getEmitterLifetime() return self._lifetime end
+    function ps:setBufferSize(n) self._buffer = n end
+    function ps:getBufferSize() return self._buffer end
+    function ps:getEmissionRate() return self._rate end
+    function ps:getParticleLifetime() return self._minlife, self._maxlife end
+    function ps:getSpeed() return self._minspeed, self._maxspeed end
+    local function keep(name) return function(self, ...) self["_" .. name] = { ... } end end
+    for _, n in ipairs({ "AreaSpread", "EmissionArea", "RadialAcceleration", "TangentialAcceleration", "LinearDamping",
+                         "RelativeRotation", "InsertMode", "Offset", "Quads", "Texture", "Image" }) do
+        if not ps["set" .. n] then ps["set" .. n] = keep(n) end
+        if not ps["get" .. n] then ps["get" .. n] = function(self) return unpack(self["_" .. n] or {}) end end
+    end
     function ps:setEmissionRate(r)    self._rate=r end
     function ps:setParticleLifetime(a,b) self._minlife=a; self._maxlife=b or a end
     function ps:setLinearAcceleration(x1,y1,x2,y2) self._sx=x1;self._sy=y1;self._ex=x2;self._ey=y2 end

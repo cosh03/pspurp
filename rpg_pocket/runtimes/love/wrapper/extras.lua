@@ -321,8 +321,28 @@ fs.getUserDirectory = function() return fs.getSaveDirectory() end
 fs.getAppdataDirectory = function() return fs.getSaveDirectory() end
 fs.areSymlinksEnabled = function() return false end
 fs.setSymlinksEnabled = noop
-fs.getRequirePath = function() return "?.lua;?/init.lua" end
-fs.setRequirePath = noop
+if not package.searchpath then
+    function package.searchpath(name, path, sep, rep)
+        name = name:gsub("%" .. (sep or "."), rep or "/")
+        local tried = {}
+        for t in path:gmatch("[^;]+") do
+            local f = t:gsub("%?", name)
+            local h = io.open(f, "rb")
+            if h then h:close(); return f end
+            tried[#tried + 1] = "\n\tno file '" .. f .. "'"
+        end
+        return nil, table.concat(tried)
+    end
+end
+local require_path = "?.lua;?/init.lua"
+fs.getRequirePath = function() return require_path end
+fs.setRequirePath = function(p)
+    require_path = tostring(p)
+    local parts = {}
+    for t in require_path:gmatch("[^;]+") do parts[#parts + 1] = "game/" .. t:gsub("^/+", "") end
+    local tail = package.path:match(";%./%?%.lua.*$") or ""
+    package.path = table.concat(parts, ";") .. tail
+end
 fs.getCRequirePath = function() return "" end
 fs.setCRequirePath = noop
 
@@ -388,6 +408,51 @@ a.getOrientation = a.getOrientation or function() return 0, 0, -1, 0, 1, 0 end
 a.getVelocity = a.getVelocity or function() return 0, 0, 0 end
 
 love.system.vibrate = love.system.vibrate or noop
+package.loaded.love = package.loaded.love or love   -- require "love" (LÖVE preloads it)
+love.touch = love.touch or {}
+love.touch.getTouchCount = love.touch.getTouchCount or function() return #(love.touch.getTouches and love.touch.getTouches() or {}) end
+-- LuaJIT (real LÖVE) lets a coroutine yield from inside pcall / xpcall; Lua 5.1 raises "attempt to yield across
+-- metamethod/C-call boundary". Inside a coroutine, pcall runs its function in a coroutine of its own and passes
+-- yields up; outside one (the main loop) the real pcall is used, so the common case costs nothing.
+do
+    local rpcall, rxpcall, running = pcall, xpcall, coroutine.running
+    local create, resume, yield, status = coroutine.create, coroutine.resume, coroutine.yield, coroutine.status
+    local function pass(co, handler, ok, ...)
+        if not ok then
+            if handler then return false, handler(...) end
+            return false, ...
+        end
+        if status(co) == "dead" then return true, ... end
+        return pass(co, handler, resume(co, yield(...)))
+    end
+    local function callable(f)
+        if type(f) == "function" then return f end
+        return function(...) return f(...) end
+    end
+    function pcall(f, ...)
+        if not running() then return rpcall(f, ...) end
+        local co = create(callable(f))
+        return pass(co, nil, resume(co, ...))
+    end
+    function xpcall(f, handler, ...)
+        if not running() then return rxpcall(f, handler) end
+        local co = create(callable(f))
+        return pass(co, handler, resume(co, ...))
+    end
+end
+-- fields LÖVE itself sets that games read: love._os (an OS name), love._version*, love._modules (loaded modules)
+love._os = love._os or (love.system.getOS and love.system.getOS()) or "PSP"
+if not love._version and love.getVersion then
+    local M, m, r = love.getVersion()
+    love._version, love._version_major, love._version_minor, love._version_revision = M .. "." .. m .. "." .. r, M, m, r
+end
+if not love._modules then
+    love._modules = {}
+    for _, k in ipairs({ "audio", "data", "event", "filesystem", "font", "graphics", "image", "joystick", "keyboard",
+                         "math", "mouse", "physics", "sound", "system", "thread", "timer", "touch", "video", "window" }) do
+        if type(love[k]) == "table" then love._modules[k] = true end
+    end
+end
 love.system.hasBackgroundMusic = love.system.hasBackgroundMusic or function() return false end
 love.keyboard.hasScreenKeyboard = love.keyboard.hasScreenKeyboard or function() return false end
 
@@ -554,7 +619,21 @@ do
     local newSource = au.newSource
     local sourceDone = false
     local COMPAT = false   -- the 0.10 mode (set by PSP_COMPAT)
+    love.sound = love.sound or {}
+    local Decoder = {}; Decoder.__index = Decoder
+    function Decoder:getChannelCount() return 2 end
+    Decoder.getChannels = Decoder.getChannelCount
+    function Decoder:getBitDepth() return 16 end
+    function Decoder:getSampleRate() return 22050 end
+    function Decoder:getDuration() return -1 end
+    function Decoder:clone() return setmetatable({ _path = self._path }, Decoder) end
+    function Decoder:decode() return nil end
+    function Decoder:seek() end
+    if not love.sound.newDecoder then
+        function love.sound.newDecoder(path) return setmetatable({ _path = type(path) == "table" and path.getFilename and path:getFilename() or path }, Decoder) end
+    end
     function au.newSource(path, kind, ...)
+        if type(path) == "table" and getmetatable(path) == Decoder then path = path._path; kind = kind or "stream" end
         if kind == nil and COMPAT then kind = "stream" end                -- 0.10: a source without a type streams
         local s = newSource(path, kind, ...)
         if not sourceDone and type(s) == "table" and not s._stub then

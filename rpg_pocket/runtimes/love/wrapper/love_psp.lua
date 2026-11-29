@@ -78,7 +78,7 @@ fs.getSourceBaseDirectory = function() return "." end
 fs.getWorkingDirectory = function() return "." end
 fs.setIdentity = function() end
 fs.getIdentity = function() return CFG.identity or "love" end
-fs.isFused = function() return false end
+fs.isFused = function() return true end   -- a packaged game, like a fused .exe (no game path in arg)
 function fs.read(path, size)
     local p = resolve(path)
     if not p then return nil, "Could not open file " .. tostring(path) end
@@ -139,9 +139,18 @@ function fs.load(path)
     if not p then return nil, "Could not open file " .. tostring(path) end
     return loadfile(p)
 end
+-- like LÖVE: one string per line without its "\n" / "\r\n", and no extra empty line after the last newline
 function fs.lines(path)
     local data = fs.read(path) or ""
-    return data:gmatch("([^\n]*)\n?")
+    local pos, n = 1, #data
+    return function()
+        if pos > n then return nil end
+        local e = data:find("\n", pos, true)
+        local line
+        if e then line = data:sub(pos, e - 1); pos = e + 1 else line = data:sub(pos); pos = n + 1 end
+        if line:sub(-1) == "\r" then line = line:sub(1, -2) end
+        return line
+    end
 end
 fs.mount = function() return true end
 fs.unmount = function() return true end
@@ -522,6 +531,7 @@ function ImageData:_upload()
 end
 function ImageData._fromRGBA(w, h, str)
     local rg, ba, byte = {}, {}, string.byte
+    if #str < w * h * 4 then str = str .. string.rep("\0", w * h * 4 - #str) end
     for i = 1, w * h do
         local r, gr, b, a = byte(str, i * 4 - 3, i * 4)
         rg[i], ba[i] = r + gr * 256, b + a * 256
@@ -632,6 +642,13 @@ local nativedraw, fontdraw = N.draw, N.font_draw
 
 function g.draw(obj, a, b, c, d, e, f, h, i)
     draws_n = draws_n + 1
+    -- draw(drawable, [quad,] transform): a love.math Transform instead of x, y, r, ...
+    local tq = (getmetatable(a) == Quad) and b or a
+    if type(tq) == "table" and tq._m then
+        N.push(); g.applyTransform(tq)
+        if tq == b then g.draw(obj, a) else g.draw(obj) end
+        N.pop(); return
+    end
     local mt = getmetatable(obj)
     if mt == Image or mt == Canvas then
         if obj._null then return end
@@ -652,9 +669,13 @@ end
 -- fonts
 local font_cache = {}
 local live_fonts = setmetatable({}, { __mode = "k" })
-function g.newFont(path, size)
+local newBMFont
+function g.newFont(path, size, ...)
     if type(path) == "number" then size = path; path = DEFAULT_FONT end
-    size = size or 12
+    if path == nil then path = DEFAULT_FONT end
+    -- AngelCode BMFont: newFont("x.fnt"[, "x.png"]) (LÖVE reads the .fnt; its pages are images)
+    if type(path) == "string" and path:lower():match("%.fnt$") then return newBMFont(path, size) end
+    size = tonumber(size) or 12
     local p = resolve(path)
     -- the default font ships once with the shared player (players/love/default.ttf); a copy in game/ wins
     if not p and path == DEFAULT_FONT and (PSP_PLAYER_DIR or "") ~= "" and exists(PSP_PLAYER_DIR .. path) then
@@ -704,7 +725,7 @@ local function imgwidth(font, text)
     local gl, extra, best = font._g, font.extra, 0
     for line in (text .. "\n"):gmatch("([^\n]*)\n") do
         local w = 0
-        for ch in line:gmatch(CHAR) do local q = gl[ch]; if q then w = w + q[2] + extra end end
+        for ch in line:gmatch(CHAR) do local q = gl[ch]; if q then w = w + (q[7] or q[2]) + extra end end
         if w > best then best = w end
     end
     return best
@@ -730,9 +751,17 @@ local function imgdraw(font, text, x, y, r, sx, sy, ox, oy, penx, peny, cr, cg, 
         for ch in line:gmatch(CHAR) do
             local q = gl[ch]
             if q then
-                local lx, ly = (px - ox) * sx, (py - oy) * sy
-                nativedraw(tex, q[1], 0, q[2], h, x + lx * cs - ly * sn, y + lx * sn + ly * cs, r, sx, sy, 0, 0)
-                px = px + q[2] + extra
+                if q[7] then   -- BMFont glyph: {x, w, y, h, xoffset, yoffset, xadvance, page texture}
+                    if q[2] > 0 and q[4] > 0 then
+                        local lx, ly = (px + q[5] - ox) * sx, (py + q[6] - oy) * sy
+                        nativedraw(q[8], q[1], q[3], q[2], q[4], x + lx * cs - ly * sn, y + lx * sn + ly * cs, r, sx, sy, 0, 0)
+                    end
+                    px = px + q[7] + extra
+                else
+                    local lx, ly = (px - ox) * sx, (py - oy) * sy
+                    nativedraw(tex, q[1], 0, q[2], h, x + lx * cs - ly * sn, y + lx * sn + ly * cs, r, sx, sy, 0, 0)
+                    px = px + q[2] + extra
+                end
             end
         end
         py = py + lh
@@ -771,6 +800,40 @@ function g.newImageFont(src, glyphs, extra)
         PSP_LOG(("newImageFont: %d glyphs in the image, %d in the string"):format(#ranges, total))
     end
     return setmetatable({ _g = gl, _img = img, h = h, size = h, asc = h, desc = 0, lh = h, extra = extra or 0, lineheight = 1 }, Font)
+end
+-- BMFont (text format): glyphs of one or more page images; drawn like an image font
+local function utf8char(c)
+    if c < 0x80 then return string.char(c) end
+    if c < 0x800 then return string.char(0xC0 + floor(c / 64), 0x80 + c % 64) end
+    if c < 0x10000 then return string.char(0xE0 + floor(c / 4096), 0x80 + floor(c / 64) % 64, 0x80 + c % 64) end
+    return string.char(0xF0 + floor(c / 262144), 0x80 + floor(c / 4096) % 64, 0x80 + floor(c / 64) % 64, 0x80 + c % 64)
+end
+newBMFont = function(path, imgpath)
+    local data = love.filesystem.read(path)
+    if not data then error("Could not open font " .. tostring(path), 3) end
+    local dir = path:match("^(.*/)") or ""
+    local lh, base, pages, gl = 0, 0, {}, {}
+    for line in data:gmatch("[^\r\n]+") do
+        local tag = line:match("^(%a+)")
+        local kv = {}
+        for k, v in line:gmatch("(%w+)=(\"[^\"]*\"%S*)") do kv[k] = v:sub(2, -2) end
+        for k, v in line:gmatch("(%w+)=(-?%d+)") do kv[k] = kv[k] or tonumber(v) end
+        if tag == "common" then lh, base = tonumber(kv.lineHeight) or 0, tonumber(kv.base) or 0
+        elseif tag == "page" then
+            local id = tonumber(kv.id) or 0
+            local file = (id == 0 and type(imgpath) == "string") and imgpath or (dir .. tostring(kv.file))
+            pages[id] = g.newImage(file)
+        elseif tag == "char" and type(kv.id) == "number" and kv.id >= 0 and kv.id <= 0x10FFFF then
+            local pg = pages[tonumber(kv.page) or 0] or pages[0]
+            if pg then
+                gl[utf8char(kv.id)] = { kv.x or 0, kv.width or 0, kv.y or 0, kv.height or 0, kv.xoffset or 0, kv.yoffset or 0,
+                    kv.xadvance or kv.width or 0, pg._tex }
+            end
+        end
+    end
+    if not pages[0] then error("BMFont " .. path .. ": no page image", 3) end
+    return setmetatable({ _g = gl, _img = pages[0], h = lh, size = lh, asc = base, desc = base - lh, lh = lh, extra = 0,
+        lineheight = 1 }, Font)
 end
 function Font:getWidth(text)
     if self._g then return imgwidth(self, plain(text)) end
@@ -850,6 +913,7 @@ function Text:getDimensions() return self.w, self.h end
 function Text:getFont() return self.font end
 function Text:type() return "Text" end
 function Text:_draw(x, y, r, sx, sy, ox, oy)
+    x, y = x or 0, y or 0   -- draw(text) alone: at the origin, like LÖVE
     local penx = 0
     local font = self.font
     local fn = font._f
