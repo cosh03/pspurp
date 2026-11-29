@@ -68,6 +68,11 @@ DOWNLOADS = {d.key: d for d in (FASTERARK, INFINITY)}
 
 # Sony took the official page down (it now redirects); the archived copy is Sony's own page.
 SONY_UPDATE_PAGE = "https://web.archive.org/web/20201108125122/https://www.playstation.com/en-us/support/system-updates/psp/"
+# Sony's own server still serves the official 6.61 update (checked 2026-11-29: 32,580,549 bytes,
+# SHA-256 dc23a6da…f552). Linked, never downloaded or included by TUPRP.
+SONY_661_EBOOT = ("http://du01.psp.update.playstation.org/update/psp/image/us/"
+                  "2014_1212_6be8878f475ac5b1a499b95ab2f7d301/EBOOT.PBP")
+SONY_661_SHA256 = "dc23a6dabdaed40bbfaad811d1f170346b911ba9750478fe5928d9f10c94f552"
 ARK_CIPL_PAGE = "https://github.com/PSP-Archive/ARK-4/wiki/cIPL"
 ARK_RECOVERY_PAGE = "https://github.com/PSP-Arkfive/ARK-5/wiki/Recovery"
 MIN_BATTERY = 75

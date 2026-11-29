@@ -431,6 +431,12 @@ class ModdingDialog(QDialog):
         lab.setTextFormat(Qt.TextFormat.RichText)
         box.body.addWidget(lab)
         self.page_lay.addWidget(box)
+        self._text("<b>Words you'll see:</b> <b>custom firmware (CFW)</b>: a patch that lets the PSP run homebrew "
+                   "like TUPRP (here: ARK-5, or PRO / ME). <b>Firmware version</b>: the PSP's system software, shown "
+                   "in Settings › System Settings › System Information. <b>Live / temporary</b>: the CFW stays on "
+                   "until the PSP is fully turned off. <b>Permanent</b>: it starts by itself every time "
+                   "(CustomIPL for ARK, Infinity for PRO / ME). <b>Game › Memory Stick</b>: the PSP's own menu where "
+                   "the installers appear.", muted=True)
         if self.wiz.persistence_only:
             self._text("Your PSP already runs custom firmware, so only the step that makes it permanent is left.")
         cb = QCheckBox("I understand the risks and want to continue")
@@ -481,9 +487,13 @@ class ModdingDialog(QDialog):
             if self.wiz.firmware is None:
                 self.fw_note.setText("")
             elif plan.kind == PlanKind.UPDATE_FIRMWARE:
-                self.fw_note.setText(plan.summary + "<br><br>Sony's update needs the charger and enough battery; follow "
-                                     "Sony's own instructions. TUPRP doesn't download or include Sony's update.")
-                self.fw_links.addWidget(link_button("Open Sony's PSP update page", modding.SONY_UPDATE_PAGE))
+                self.fw_note.setText(
+                    plan.summary + "<br><br>How: download Sony's update file (EBOOT.PBP, 32.6 MB, from Sony's own "
+                    "server), put it on the memory stick as <b>PSP/GAME/UPDATE/EBOOT.PBP</b> (make the UPDATE folder "
+                    "if it isn't there), then on the PSP open <b>Game › Memory Stick › PSP Update ver 6.61</b>. "
+                    "Charger in, and don't turn the PSP off while it updates. Then come back here.")
+                self.fw_links.addWidget(link_button("Download Sony's 6.61 update", modding.SONY_661_EBOOT))
+                self.fw_links.addWidget(link_button("Sony's update page (archived)", modding.SONY_UPDATE_PAGE))
             elif plan.kind == PlanKind.ARK4_LIVE:
                 self.fw_note.setText(plan.summary)
                 self.fw_links.addWidget(link_button("ARK's instructions", modding.FASTERARK.page))
@@ -577,6 +587,9 @@ class ModdingDialog(QDialog):
         return self.conn.guide_now
 
     def _page_on_psp(self) -> None:
+        self._text("<b>Not yet confirmed on a real PSP.</b> These ARK-5 steps follow ARK's own documentation; TUPRP "
+                   "has only been tested on a PSP that already had PRO. If a screen on the PSP looks different from "
+                   "what's described here, follow what the PSP shows and ARK's instructions.", muted=True)
         self._steps([
             self._usb_or_reader(),
             "Plug in the charger. Open <b>Game › Memory Stick › FasterARK</b> and start it. Let it work and follow "
@@ -600,18 +613,22 @@ class ModdingDialog(QDialog):
         warn.setStyleSheet(f"color: {t.danger};")
         self.page_lay.addWidget(warn)
         if plan.kind == PlanKind.PERSIST_INFINITY:
+            # the flow confirmed on a PSP Street (PRO, 6.60) and in Infinity's README
             self._steps([
                 self._usb_or_reader(),
-                "Open <b>Game › Memory Stick › Infinity</b>. It shows up even before you start your custom firmware: "
-                "that's normal, Infinity runs on its own, so no Fast Recovery is needed for it. (With your custom "
-                "firmware running, <b>TUPRP › Start › System › Make CFW permanent</b> starts it too.)",
-                "Infinity installs itself. Then start it once more and choose your custom firmware (PRO or ME) in it — "
-                "see Infinity's own instructions.",
-                "Turn the PSP off and on again: the custom firmware should now start by itself. Start TUPRP once so it "
+                "Run your custom firmware's own installer first: <b>PRO Update</b> (PROUPDATE) from "
+                "<b>Game › Memory Stick</b>.",
+                "Open <b>Game › Memory Stick › Infinity</b>. It runs on its own, no Fast Recovery needed. The first run "
+                "installs it: choose <b>Install/Update Infinity</b>. (With your custom firmware running, "
+                "<b>TUPRP › Start › System › Make CFW permanent</b> can start it too.)",
+                "Start Infinity <b>again</b>. Its <b>Configuration</b> page lists \u201cInstalled modules: PRO CFW by "
+                "Coldbird / ME CFW by neur0n\u201d. Pick <b>PRO</b> with the D-pad and ✕.",
+                "Turn the PSP fully off and on: the custom firmware now starts by itself. Start TUPRP once so it "
                 "writes a new report.",
             ])
-            self._text("To remove Infinity later, its author points to Chronoswitch. Holding HOME while turning the "
-                       "PSP on starts it without custom firmware.", muted=True)
+            self._text("Holding HOME while turning the PSP on starts it without the custom firmware. Holding R + Square "
+                       "at power-on writes diagnostics to infinity_error.bin on the memory stick. To remove Infinity "
+                       "later, its author points to Chronoswitch.", muted=True)
             self._add_left(link_button("Infinity's own instructions", modding.INFINITY.page))
         else:
             self._steps([
