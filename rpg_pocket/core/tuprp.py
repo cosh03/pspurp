@@ -6,6 +6,8 @@ Card layout (contract: ~/psp-easyrpg/tuprp-launcher/DESIGN.md, sections 1-2)::
     PSP/GAME/TUPRP/kernel_functions.prx       chain-load helper (RetroArch 1.21.0 official file)
     PSP/GAME/TUPRP/rpgpocket.json             our manifest of the shared files (kind "tuprp")
     PSP/GAME/TUPRP/state.txt                  written by the launcher only (never touched here)
+    PSP/GAME/TUPRP/device.json                written by the launcher on every start (psp_device.py reads it)
+    PSP/GAME/TUPRP/staged.json                CFW installers the modding wizard copied (modding.py writes it)
     PSP/GAME/TUPRP/library/index.json         the library, written here only
     PSP/GAME/TUPRP/library/covers/<id>.png    144x80 RGB
     PSP/GAME/TUPRP/players/<player>/…         shared players: easyrpg, pico8 (+ cdata/ saves), bitsy, love

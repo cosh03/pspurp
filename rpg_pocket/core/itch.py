@@ -1554,6 +1554,8 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
                                            detect.BROWSER_ONLY) from e
             raise
         rec.itch_url = game.url
+        if game.game_id:
+            rec.itch_game_id = int(game.game_id)
         rec.source = f"itch.io: {upload.filename}"
         if game.cover_url and (not rec.icon_source or getattr(rec.sys, "prefers_store_cover", False)):
             _apply_cover(client, game, rec, library)
@@ -1623,9 +1625,7 @@ def fetch_pending_covers(library: Library, http: Optional[Http] = None) -> list[
 
 
 def library_game_for(library: Library, game: ItchGame) -> Optional[GameRecord]:
-    """The library record that came from this itch page, if any."""
-    want = game.url.rstrip("/").lower()
-    for rec in library.games():
-        if (getattr(rec, "itch_url", "") or "").rstrip("/").lower() == want:
-            return rec
-    return None
+    """The library record for this itch game: same page, same itch game id, or (games added by hand / from a
+    memory stick) the same normalised title and author. See :mod:`library_match`."""
+    from .library_match import match_game
+    return match_game(game, library.games())[0]

@@ -328,5 +328,21 @@ exactly what the engine's language picker loads). No review step; every model st
   story order with the rules + whole script + bible as the cached prefix → mechanical checks (control codes, 4 lines,
   width, PSP font glyphs, choice count, glossary names) with up to 2 fix rounds → editor review pass → .po writing.
 
+## Your PSP and the modding wizard (psp_device.py, modding.py, library_match.py; research: docs/MODDING.md)
+- `psp_device.read_device_report(card_root) -> DeviceReport | None` (PSP/GAME/TUPRP/device.json from the launcher:
+  `.model` (`PspModel`: key 1000/2000/3000/street/go, `ram_mb`), `.firmware`, `.cfw_name`, `.cfw_family`
+  (ark/pro/me/other/none), `.permanent` (True/False/None), `.modded`, `.emulator`); `parse_device_json(text)`.
+- `psp_info(card_root) -> PspInfo(model, firmware, report, picked)`: the report, else the model picked by hand and
+  remembered in the stick's PSP/RPGPOCKET.JSON (`write_card_model(root, model, firmware)`).
+- `detect_connection(card_root) -> Connection(kind usb|reader|unknown, product, detail, lun)`; `.title`
+  ("PSP connected (USB)" / "Memory stick (card reader)"), `.guide_now`. Parsers: `parse_udev_properties`,
+  `classify_linux`, `parse_windows_report`, `classify_windows`.
+- Memory: `love_memory_verdict(image_bytes, model, eboot_memsize)`, `library_memory_warnings(lib, model)`.
+- `modding.make_plan(model, (6, 61), report) -> Plan(kind, summary, downloads, notes)`; `Wizard` (steps, blocker,
+  next/back, mark_prepared, verify); `download(asset)` (pinned URL + SHA-256); `stage(plan, card_root, archive,
+  model, replace=False)` copies the installer to the stick (raises `StageConflict` before writing when a
+  different file is in the way; `.bak` backups with replace=True) and writes PSP/GAME/TUPRP/staged.json.
+- `library_match.match_game(itch_game, records) -> (record, "url"|"game_id"|"title")`, `link_to_itch(lib, rec, game)`.
+
 ## Misc
 - `report.human_size(bytes)`, `version.APP_VERSION`, `paths.engine_eboot()`, `audio.find_ffmpeg()` (None → tell user).

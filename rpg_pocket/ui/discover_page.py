@@ -23,6 +23,7 @@ from rpg_pocket.core import GameRecord, ItchAuthError, ItchGame, human_size, itc
 from rpg_pocket.core import detect
 from rpg_pocket.core import game_info
 from rpg_pocket.core.discover_merge import MergedFeed
+from rpg_pocket.core.library_match import TITLE as TITLE_MATCH, link_to_itch, match_game
 from rpg_pocket.core.version import APP_NAME
 
 from . import icons, theme
@@ -183,14 +184,22 @@ class GamesModel(QAbstractListModel):
             recs = self.ctx.library.games()
         except RuntimeError:
             return
-        by_url = {(r.itch_url or "").rstrip("/").lower(): r for r in recs if r.itch_url}
-        self.in_library = {g.url: by_url[g.url.rstrip("/").lower()] for g in self.games
-                           if g.url.rstrip("/").lower() in by_url}
+        self.in_library = {}
+        self.match_how: dict[str, str] = {}
+        for g in self.games:
+            rec, how = match_game(g, recs)
+            if rec is not None:
+                self.in_library[g.url] = rec
+                self.match_how[g.url] = how
         if self.games:
             self.dataChanged.emit(self.index(0), self.index(len(self.games) - 1))
 
     def library_record(self, game: ItchGame) -> Optional[GameRecord]:
         return self.in_library.get(game.url)
+
+    def matched_by_title(self, game: ItchGame) -> bool:
+        """In the library only by its title (added by hand / from a memory stick, no itch page yet)."""
+        return getattr(self, "match_how", {}).get(game.url) == TITLE_MATCH
 
     def _ensure_cover(self, url: str) -> None:
         if url and url not in self.pixmaps and url not in self.failed:
@@ -408,7 +417,7 @@ class GameCardDelegate(QStyledItemDelegate):
             if g.browser_only:
                 chips.append(("Browser version", "info"))
             if self.model.library_record(g) is not None:
-                chips.append(("In your library", "info"))
+                chips.append(("In library", "info"))
             elif g.owned and not g.is_free:
                 chips.append(("You own this", "info"))
         for text, kind in chips:
@@ -806,6 +815,12 @@ class GameDetails(QWidget):
         self.primary = primary_button("Download && add", "download")
         self.primary.clicked.connect(self._primary_clicked)
         lay.addWidget(self.primary)
+        self.link_btn = button("Link to this itch.io page", "external")
+        self.link_btn.setToolTip("Your library has a game with this title that wasn't downloaded from itch.io. Linking it "
+                                 "remembers this page, so updates and covers find it later.")
+        self.link_btn.clicked.connect(self._link_clicked)
+        self.link_btn.setVisible(False)
+        lay.addWidget(self.link_btn)
         self.progress = ProgressPanel(cancellable=True)
         self.progress.cancel_requested.connect(self._cancel)
         self.progress.setVisible(False)
@@ -1071,11 +1086,16 @@ class GameDetails(QWidget):
         self.primary.setVisible(not busy)
         self.primary.setEnabled(True)
         verdict = self.model.verdict(g)
+        by_title = rec is not None and self.model.matched_by_title(g)
+        self.link_btn.setVisible(by_title)
         if rec is not None:
-            self.state_chip.set("In your library", "info")
+            self.state_chip.set("In library", "info")
             self.state_chip.setVisible(True)
             self.primary.setText("Already in your library")
             self.primary.setEnabled(False)
+            if by_title:
+                self.note.setText(f"“{rec.title}” in your library has the same title but wasn't downloaded from this "
+                                  "page. Link it to this page if it is the same game, so it can be updated from itch.io.")
         elif verdict:
             self.state_chip.set(itch.verdict_chip(verdict), "neutral")
             self.state_chip.setVisible(True)
@@ -1119,6 +1139,19 @@ class GameDetails(QWidget):
             self.note.setText(browser + ("\n\n" + self.note.text() if self.note.text() else ""))
         self.note.setVisible(bool(self.note.text()))
         self.exp_note.setVisible(self.is_love(g) and not verdict and rec is None and self.primary.isVisible())
+
+    def _link_clicked(self) -> None:
+        g = self.game
+        rec = self.model.library_record(g) if g is not None else None
+        if g is None or rec is None:
+            return
+        try:
+            link_to_itch(self.ctx.library, rec, g)
+        except OSError as e:
+            show_error(self, "The library couldn't be saved.", str(e))
+            return
+        self.ctx.library_changed.emit()
+        self._refresh_actions()
 
     def web_export_system(self, g: ItchGame) -> str:
         """"LÖVE" / "PICO-8" when the browser version is a web export RPG Pocket converts (by list or tag), else ""."""

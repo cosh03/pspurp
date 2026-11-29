@@ -63,6 +63,7 @@ class GameRecord:
     audio_failed: dict = field(default_factory=dict)
     rtp_added: list = field(default_factory=list)
     itch_url: str = ""          # itch.io page the game was downloaded from ("" = added by hand)
+    itch_game_id: int = 0       # itch.io game id when known (download, or linked from Discover)
     ext_checked: bool = False   # deep-colour images checked (EasyRPG extensions switched on if needed)
     system: str = "rpgmaker"    # game system id (systems.get): rpgmaker / gba / gb / gbc / nes / pico8 / bitsy / love
     rom: str = ""               # main game file inside the game folder (ROM, cart, game.bitsy, game/main.lua)

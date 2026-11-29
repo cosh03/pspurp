@@ -20,6 +20,7 @@ from .context import AppContext
 from rpg_pocket.core import systems
 from .jobs import Job
 from .manage_dialog import ManageDialog
+from .modding_dialog import YourPspPanel
 from .sync_dialog import SyncDialog
 from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
                       primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
@@ -166,6 +167,10 @@ class PspPage(QWidget):
         lrow.addWidget(self.layout_note, 1)
         top.body.addLayout(lrow)
         bl.addWidget(top)
+        self.psp_panel = YourPspPanel(ctx)
+        self.psp_panel.changed.connect(self.refresh_psp)
+        self.psp_job: Job | None = None
+        bl.addWidget(self.psp_panel)
         self.summary = muted_label("")
         bl.addWidget(self.summary)
         self.runtime_hint = muted_label("")
@@ -428,6 +433,7 @@ class PspPage(QWidget):
             self.states_changed.emit(None)
             return
         self._update_card_labels(card)   # after a sync the card object was refreshed: show its new free space
+        self.refresh_psp()
         if self.status_job is not None:
             return
         self.status_job = Job(card_status_with_layout, self.ctx.library, card.root, self.ctx.settings.layout,
@@ -435,6 +441,29 @@ class PspPage(QWidget):
         self.status_job.finished_ok.connect(self._status_ready)
         self.status_job.failed.connect(self._status_failed)
         self.status_job.start()
+
+    # --- your PSP ---------------------------------------------------------
+    def refresh_psp(self) -> None:
+        card = self.ctx.card
+        if card is None or self.psp_job is not None:
+            return
+        self.psp_job = Job(_psp_survey, card.root, self.ctx.library, with_progress=False)
+        self.psp_job.finished_ok.connect(self._psp_ready)
+        self.psp_job.failed.connect(lambda *_: setattr(self, "psp_job", None))
+        self.psp_job.start()
+
+    def _psp_ready(self, result) -> None:
+        self.psp_job = None
+        root, info, conn, warnings = result
+        card = self.ctx.card
+        if card is None or Path(card.root) != Path(root):
+            return
+        self.ctx.psp_info = info
+        self.psp_panel.show_info(root, info, conn)
+        if warnings:
+            names = ", ".join(t for t, _ in warnings[:4]) + (" …" if len(warnings) > 4 else "")
+            self.psp_panel.line3.setText(self.psp_panel.line3.text() + f"  May run out of memory on this "
+                                         f"{info.model.name}: {names}.")
 
     def _status_failed(self, msg: str, details: str) -> None:
         self.status_job = None
@@ -561,3 +590,15 @@ class PspPage(QWidget):
         self.sync_btn.setEnabled(True)
         self.sync_btn.setText("Sync")
         show_error(self, msg, details)
+
+
+def _psp_survey(root: Path, library):
+    """Worker thread: the PSP's report / picked model, how the stick is connected, memory warnings."""
+    from rpg_pocket.core.psp_device import detect_connection, library_memory_warnings, psp_info
+    info = psp_info(root)
+    conn = detect_connection(root)
+    try:
+        warnings = library_memory_warnings(library, info.model)
+    except Exception:  # noqa: BLE001 - a nicety
+        warnings = []
+    return root, info, conn, warnings

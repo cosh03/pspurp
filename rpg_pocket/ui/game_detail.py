@@ -313,6 +313,21 @@ class GameDetailDialog(QDialog):
         self._refresh()
         self.ctx.library_changed.emit()
 
+    def _memory_row(self) -> Optional[tuple[str, str, str]]:
+        """LÖVE: will the pictures fit the memory of the PSP of the connected stick (its report or picked model)?"""
+        info = getattr(self.ctx, "psp_info", None)
+        if self.rec.system != "love" or info is None or info.model is None:
+            return None
+        try:
+            from rpg_pocket.core.psp_device import decoded_image_bytes, eboot_memsize, love_memory_verdict
+            v = love_memory_verdict(decoded_image_bytes(self.ctx.library.game_dir(self.rec.id)), info.model,
+                                    eboot_memsize(self.rec.sys.engine_eboot()))
+        except Exception:  # noqa: BLE001 - a nicety
+            return None
+        if v is None:
+            return None
+        return ("ok" if v.level == "ok" else "warn", v.text, "")
+
     def _fill_compat(self) -> None:
         lay = self.compat_card.body
         while lay.count():
@@ -342,8 +357,13 @@ class GameDetailDialog(QDialog):
                          "\n".join(f"{k}: {v}" for k, v in list(rec.audio_failed.items())[:40])))
         if rec.rtp_added:
             rows.append(("info", f"{len(rec.rtp_added)} RTP file(s) were added so the game is complete.", "\n".join(rec.rtp_added[:40])))
+        mem = self._memory_row()
+        if mem is not None and mem[0] != "ok":
+            rows.append(mem)
         if not rows:
             rows.append(("ok", "Everything looks good. This game should run fine on the PSP.", ""))
+        if mem is not None and mem[0] == "ok":
+            rows.append(mem)
         for kind, text, details in rows:
             row = QHBoxLayout()
             row.setSpacing(10)
