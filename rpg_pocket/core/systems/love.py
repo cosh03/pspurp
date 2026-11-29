@@ -344,15 +344,15 @@ class LoveSystem(GameSystem):
             gdir = mains[0].parent
             conf = conf_values(gdir)
             return Detected(self.id, gdir, conf.get("title") or humanise_name(gdir.name if gdir != root else root.name),
-                            "main.lua", extra={"form": "folder"})
+                            "main.lua", extra={"form": "folder"}, title_auto=not conf.get("title"))
         loves = [p for p in files if p.suffix.lower() == ".love" and _love_zip_has_main(p)]
         if loves:
             p = loves[0]
-            return Detected(self.id, p.parent, humanise_name(p.stem), p.name, extra={"form": "zip"})
+            return Detected(self.id, p.parent, humanise_name(p.stem), p.name, extra={"form": "zip"}, title_auto=True)
         exes = [p for p in files if p.suffix.lower() == ".exe" and p.stat().st_size > 64 * 1024 and is_fused_exe(p)]
         if exes:
             p = exes[0]
-            return Detected(self.id, p.parent, humanise_name(p.stem), p.name, extra={"form": "zip"})
+            return Detected(self.id, p.parent, humanise_name(p.stem), p.name, extra={"form": "zip"}, title_auto=True)
         return None
 
     def detect_names(self, names: Iterable[str]) -> bool:
@@ -393,6 +393,7 @@ class LoveSystem(GameSystem):
                     shutil.move(str(p), str(game_dir / p.name))
                 inner.rmdir()
             title = conf_values(game_dir).get("title") or det.title
+            det.title_auto = det.title_auto and not conf_values(game_dir).get("title")
         else:
             for p in walk_files(det.root, max_depth=10, limit=100000):
                 check(cancel)
@@ -403,7 +404,9 @@ class LoveSystem(GameSystem):
             title = det.title
         if not (game_dir / "main.lua").is_file():
             raise RPGPocketError("This LÖVE game has no main.lua, so it can't be started.")
-        return apply_general_fixes(gdir, game_dir, title, rep, cancel, det.extra.get("itch_slug", ""))
+        prep = apply_general_fixes(gdir, game_dir, title, rep, cancel, det.extra.get("itch_slug", ""))
+        prep.title_auto = det.title_auto
+        return prep
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)

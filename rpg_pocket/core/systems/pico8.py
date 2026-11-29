@@ -25,21 +25,47 @@ def is_cart(name: str) -> bool:
     return n.endswith(".p8") or n.endswith(".p8.png")
 
 
-def cart_title(path: Path) -> str:
-    """``-- title`` comment under the version line of a .p8 text cart, else the file name."""
-    if path.name.lower().endswith(".p8"):
-        try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                lines = [f.readline() for _ in range(6)]
-            if lines and lines[0].lower().startswith("pico-8 cartridge"):
-                for ln in lines[2:5]:
-                    m = re.match(r"^\s*--\s*(.+?)\s*$", ln)
-                    if m and not m.group(1).lower().startswith(("by ", "v", "http")):
-                        return m.group(1)[:60]
-        except OSError:
-            pass
+def _title_from_code(code: str) -> Optional[str]:
+    """The ``-- title`` comment PICO-8 carts start with (``-- by author`` on the next line)."""
+    for ln in code.replace("\r", "").split("\n")[:4]:
+        m = re.match(r"^\s*--\s*(.+?)\s*$", ln)
+        if not m:
+            if ln.strip():
+                return None
+            continue
+        t = m.group(1).strip("-* ")
+        if t and not re.match(r"^(by\s|v\d|http|\(c\)|©)", t, re.I):
+            t = t[:60]
+            return t.title() if t == t.lower() else t     # PICO-8 can't type capitals: "dank tomb" → "Dank Tomb"
+    return None
+
+
+def cart_code(path: Path) -> Optional[str]:
+    """The Lua code of a cart: the ``__lua__`` section of a .p8, or decoded from a .p8.png (see :mod:`p8png`)."""
+    try:
+        if path.name.lower().endswith(".p8"):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if not text.lower().startswith("pico-8 cartridge"):
+                return None
+            m = re.search(r"^__lua__\n(.*?)(?=^__\w+__$|\Z)", text, re.M | re.S)
+            return m.group(1) if m else ""
+        if path.name.lower().endswith(".p8.png"):
+            from .p8png import code_from_png
+            return code_from_png(path)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def cart_title(path: Path) -> tuple[str, bool]:
+    """(title, guessed): the cart's own ``-- title`` line when it has one, else a cleaned-up file name."""
+    code = cart_code(path)
+    if code:
+        t = _title_from_code(code)
+        if t:
+            return t, False
     stem = path.name[:-len(".p8.png")] if path.name.lower().endswith(".p8.png") else path.stem
-    return humanise_name(stem)
+    return humanise_name(stem), True
 
 
 class Pico8System(GameSystem):
@@ -61,7 +87,8 @@ class Pico8System(GameSystem):
             return None
         carts.sort(key=lambda p: (0 if p.name.lower().endswith(".png") else 1, len(p.parts), p.name.lower()))
         pick = carts[0]
-        det = Detected(self.id, pick.parent, cart_title(pick), pick.name)
+        title, guessed = cart_title(pick)
+        det = Detected(self.id, pick.parent, title, pick.name, title_auto=guessed)
         if len(carts) > 1:
             det.notes.append(f"The download held {len(carts)} carts; “{pick.name}” was used. Add another cart on its own if "
                              "you want that one.")
@@ -97,7 +124,7 @@ class Pico8System(GameSystem):
         shutil.copyfile(src, gdir / name)
         write_launch_file(gdir, self.id, name)
         rep(1.0, "Cart ready.")
-        return Prepared(det.title, name, list(det.notes))
+        return Prepared(det.title, name, list(det.notes), title_auto=det.title_auto)
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)

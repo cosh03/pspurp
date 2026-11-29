@@ -42,6 +42,7 @@ class Detected:
     main_file: str = ""        # relative to root: the ROM / cart / HTML / main.lua ("" = whole folder)
     notes: list[str] = field(default_factory=list)   # plain notes about the import (shown as info)
     extra: dict = field(default_factory=dict)        # system-specific details (e.g. the fused .exe path)
+    title_auto: bool = False   # the title is only a guess from a file name (a better one is adopted when found)
 
 
 @dataclass
@@ -51,6 +52,7 @@ class Prepared:
     rom: str = ""                                      # main file inside the game folder (relative)
     notes: list[str] = field(default_factory=list)
     audio_failed: dict = field(default_factory=dict)   # file -> plain reason
+    title_auto: bool = False
 
 
 @dataclass
@@ -98,11 +100,42 @@ def walk_files(root: Path, max_depth: int = 6, limit: int = 20000) -> list[Path]
     return out
 
 
+_NOISE_WORDS = {"release", "final", "build", "rom", "cart", "win", "windows", "win32", "win64", "x86", "x64",
+                "pc", "en", "us", "eu", "jp", "ja", "de", "fr", "es", "it", "pt", "zh", "ar", "usa", "europe", "english",
+                "gba", "gb", "gbc", "nes", "p8", "love", "html", "html5", "web", "zip", "v", "ver", "version"}
+
+
 def humanise_name(stem: str) -> str:
-    """``dankrelease`` → ``Dankrelease``, ``my_cool-game v1.2`` → ``My Cool Game V1.2``."""
-    s = re.sub(r"[_\-]+", " ", stem)
-    s = re.sub(r"\s+", " ", s).strip()
-    return " ".join(w[:1].upper() + w[1:] for w in s.split()) or "Game"
+    """``dankrelease`` → ``Dank``, ``goodboy-galaxy-demo-gba`` → ``Goodboy Galaxy Demo``, ``my_game v1.2`` → ``My Game``.
+    Version numbers, platform tags and words like "release"/"final" are dropped; a bare suffix glued to one word
+    ("dankrelease", "gamefinal") is cut off too."""
+    s = re.sub(r"\.(p8|png|gba|gb|gbc|nes|love|html?|zip|exe)$", "", stem, flags=re.I)
+    s = re.sub(r"\s*[\[(][A-Za-z0-9!+ ,]{1,6}[\])]", " ", s)      # ROM set tags: (U) [!] (E) (v1.1)
+    s = re.sub(r"[_\-\.]+", " ", s)
+    s = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", s)           # camelCase → camel Case
+    s = re.sub(r"(?<=[a-z])V\d+\w*$", "", s)                  # SpectralSlash_WindowsV1 → … Windows
+    s = re.sub(r"\bv?\d+(\.\d+)+\w*\b", " ", s, flags=re.I)  # 1.2 / v1.2.3
+    s = re.sub(r"\b(v|ver|version|build|rev)\s*\d+\w*\b", " ", s, flags=re.I)
+    words = [w for w in s.split() if w.lower() not in _NOISE_WORDS and not re.fullmatch(r"\(?\d+\)?", w)]
+    if len(words) == 1:
+        words = [re.sub(r"(?<=\w{3})(release|final|build|demo)$", "", words[0], flags=re.I) or words[0]]
+    while len(words) > 1 and words[-1].lower() in ("is", "the", "a", "an", "of", "and", "for", "in", "to"):
+        words.pop()
+    if not words:
+        words = [w for w in s.split() if not re.fullmatch(r"\d+", w)] or ["Game"]
+    return " ".join(w if (w.isupper() and len(w) <= 4) else w[:1].upper() + w[1:] for w in words).strip() or "Game"
+
+
+def tidy_title(text: str, limit: int = 40) -> str:
+    """A sentence used as a title ("In the pines, in the pines, where the sun never shines") → its first clause,
+    capitalised; long ones are cut at a word boundary."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    if len(t) > limit:
+        first = re.split(r"[,;:–—|(]| - ", t, 1)[0].strip(" .!?")
+        t = first if len(first) >= 3 else t
+    if len(t) > limit:
+        t = t[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "…"
+    return (t[:1].upper() + t[1:]) if t else ""
 
 
 def read_launch_file(folder: Path) -> dict[str, str]:

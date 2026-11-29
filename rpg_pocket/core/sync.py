@@ -363,6 +363,8 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
         cg = on_card.pop(rec.id, None)
         if cg is None or cg.removed:
             hc = matched.get(rec.id)
+            if hc is not None:
+                _adopt_hand_title(lib, rec, hc)
             st.games[rec.id] = GameSync(SyncState.OUTDATED if hc else SyncState.NOT_ON_PSP, hc or cg)
             continue
         gl = game_layout(rec, layout)
@@ -380,6 +382,20 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
         if rp.needed:
             st.runtime_note = runtime_label(rp)
     return st
+
+
+def _adopt_hand_title(lib: Library, rec: GameRecord, hc: CardGame) -> None:
+    """A game whose library title was only guessed from a file name ("Dank", "Goodboy Galaxy Demo") takes the name
+    the owner gave the hand-installed copy on the card (its EBOOT's title: "Dank Tomb (PICO-8)")."""
+    if not rec.title_auto:
+        return
+    title = (hc.title or "").strip()
+    if not title or title.lower() == hc.path.name.lower() or title == rec.title:
+        return
+    try:
+        lib.set_title(rec.id, title)
+    except (RPGPocketError, OSError):
+        pass
 
 
 def runtime_label(rp: "runtimes.RuntimePlan") -> str:

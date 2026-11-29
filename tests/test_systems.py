@@ -89,7 +89,7 @@ def src(tmp_path):
     (d / "color.gbc").write_bytes(gb_rom(b"COLOR QUEST"))
     (d / "duck.nes").write_bytes(b"NES\x1a" + b"\0" * 300)
     p8_png(d / "dankrelease.p8.png")
-    (d / "hello.p8").write_text("pico-8 cartridge // http://www.pico-8.com\nversion 41\n-- hello world\n-- by me\n__lua__\nprint('hi')\n")
+    (d / "hello.p8").write_text("pico-8 cartridge // http://www.pico-8.com\nversion 41\n__lua__\n-- hello world\n-- by me\nprint('hi')\n")
     bitsy_html(d / "in_the_pines.html")
     love_folder(d / "love")
     make_game(d / "rm" / "Tiny", title="Tiny Quest", full_package=True)
@@ -102,7 +102,7 @@ def test_detect_each_system(src):
     for name, sid, title in [("goodboy-demo-en.gba", "gba", "Goodboy Demo"), ("tiny.gb", "gb", "Tiny Adventure"),
                              ("code.gba", "gba", "Code"),
                              ("color.gbc", "gbc", "Color Quest"), ("duck.nes", "nes", "Duck"),
-                             ("dankrelease.p8.png", "pico8", "Dankrelease"), ("hello.p8", "pico8", "hello world"),
+                             ("dankrelease.p8.png", "pico8", "Dank"), ("hello.p8", "pico8", "Hello World"),
                              ("in_the_pines.html", "bitsy", "In the Pines")]:
         one = src / ("one-" + name)
         one.mkdir()
@@ -441,3 +441,124 @@ def test_layout_detection_ignores_standalone_players(src, lib, card):
     p8 = import_game(src / "dankrelease.p8.png", lib)
     assert not sync.run_sync(sync.plan_sync(lib, card, Layout.LAUNCHER, [p8.id])).failed
     assert sync.detect_card_layout(card) is None     # a PICO-8 game alone says nothing about the stick's layout
+
+
+# ---- titles --------------------------------------------------------------------------------------------------
+def test_humanise_name_cleans_file_names():
+    from rpg_pocket.core.systems.base import humanise_name, tidy_title
+    assert humanise_name("dankrelease") == "Dank"
+    assert humanise_name("goodboy-galaxy-demo-gba") == "Goodboy Galaxy Demo"
+    assert humanise_name("SpectralSlash_WindowsV1") == "Spectral Slash"
+    assert humanise_name("the-mountain-is-final") == "The Mountain"
+    assert humanise_name("my_game v1.2") == "My Game"
+    assert humanise_name("Pokemon Red (U) [!]") == "Pokemon Red"
+    assert tidy_title("In the pines, in the pines, where the sun never shines") == "In the pines"
+    assert tidy_title("the mountain is as it always was") == "The mountain is as it always was"
+    assert tidy_title("a " * 40).endswith("…")
+
+
+def test_pico8_titles_from_cart_metadata(tmp_path, lib):
+    from rpg_pocket.core.systems import p8png, pico8
+    # .p8 text cart with the usual "-- title / -- by" header
+    p8 = tmp_path / "mygame_final.p8"
+    p8.write_text("pico-8 cartridge // http://www.pico-8.com\nversion 41\n__lua__\n-- dank tomb\n-- by krajzeg\nprint(1)\n")
+    assert pico8.cart_title(p8) == ("Dank Tomb", False)
+    rec = import_game(p8, lib)
+    assert rec.title == "Dank Tomb" and not rec.title_auto
+    # .p8.png: code hidden in the picture's low bits, old ":c:" compression (what Dank Tomb uses)
+    code = b"-- space cat\n-- by me\nprint(1)\n"
+    comp = b":c:\x00" + bytes([len(code) >> 8, len(code) & 255]) + b"\x00\x00"
+    for ch in code:
+        c = chr(ch)
+        comp += bytes([p8png._OLD_TABLE.index(c) + 1]) if c in p8png._OLD_TABLE else b"\x00" + bytes([ch])
+    rom = bytearray(0x8000)
+    rom[0x4300:0x4300 + len(comp)] = comp
+    px = bytearray()
+    for i in range(160 * 205):
+        v = rom[i] if i < 0x8000 else 0
+        px += bytes([((v >> 4) & 3) | 0x80, ((v >> 2) & 3) | 0x40, (v & 3) | 0x20, ((v >> 6) & 3) | 0xFC])
+    cart = tmp_path / "spacecat_v1.2.p8.png"
+    Image.frombytes("RGBA", (160, 205), bytes(px)).save(cart)
+    assert p8png.code_from_png(cart).startswith("-- space cat")
+    assert pico8.cart_title(cart) == ("Space Cat", False)
+    # pxa-compressed carts decode too (literals through the move-to-front list, one back-reference)
+    bits = []
+    def put(v, n):
+        bits.extend((v >> k) & 1 for k in range(n))
+    mtf = list(range(256))
+    for ch in b"-- ab\n":
+        put(1, 1)
+        idx = mtf.index(ch)
+        unary = 0
+        while idx >= (16 << unary) - 16 + 16 and idx - (((1 << unary) - 1) << 4) >= (1 << (4 + unary)):
+            unary += 1
+        put((1 << unary) - 1, unary); put(0, 1)
+        put(idx - (((1 << unary) - 1) << 4), 4 + unary)
+        mtf.pop(idx); mtf.insert(0, ch)
+    put(0, 1); put(1, 1); put(2, 5); put(0, 3)          # copy 3 bytes from offset 3 ("ab\n")
+    data = bytearray()
+    for i in range(0, len(bits), 8):
+        data.append(sum(b << k for k, b in enumerate(bits[i:i + 8])))
+    pxa = b"\x00pxa" + bytes([0, 9]) + bytes([0, len(data)]) + bytes(data)
+    assert p8png.code_from_rom(b"\0" * 0x4300 + pxa) == "-- ab\nab\n"
+    # no metadata: a cleaned-up file name, marked as a guess
+    plain = tmp_path / "dankrelease.p8.png"
+    p8_png(plain)
+    assert pico8.cart_title(plain) == ("Dank", True)
+    assert import_game(plain, lib).title_auto
+
+
+def test_rom_titles_prefer_archive_name(tmp_path, lib):
+    z = tmp_path / "goodboy-galaxy-demo-gba.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("goodboy-demo-en.gba", gba_rom(b"GOODBOY0"))
+    rec = import_game(z, lib)
+    assert rec.title == "Goodboy Galaxy Demo" and rec.title_auto
+    folder = tmp_path / "Tiny Adventure DX"
+    folder.mkdir()
+    (folder / "tiny.gb").write_bytes(gb_rom(b"TINYADV"))
+    assert import_game(folder, lib).title == "Tiny Adventure DX"
+    single = tmp_path / "x.gb"
+    single.write_bytes(gb_rom(b"TINY ADVENTURE"))
+    assert import_game(single, lib).title == "Tiny Adventure"      # header title as the fallback for a bare file
+    (tmp_path / "zelda.gbc").write_bytes(gb_rom(b"ZELDA DX"))
+    assert import_game(tmp_path / "zelda.gbc", lib).title == "Zelda Dx"
+
+
+def test_bitsy_titles_are_capped_and_flagged(tmp_path, lib):
+    long_t = "In the pines, in the pines, where the sun never shines"
+    page = tmp_path / "p.html"
+    game = BITSY_GAME.replace("In the pines, in the pines, where the sun never shines", long_t)
+    page.write_text(f'<html><head><title>{long_t}</title><script type="bitsyGameData" id="exportedGameData">{game}</script>'
+                    '<script type="text/bitsyFontData" id="ascii_small">\nFONT ascii_small\nSIZE 6 8\n</script></head></html>')
+    rec = import_game(page, lib)
+    assert rec.title == "In the pines" and rec.title_auto
+    short = tmp_path / "s.html"
+    short.write_text(page.read_text().replace(f"<title>{long_t}</title>", "<title>The Mountain</title>"))
+    rec2 = import_game(short, lib)
+    assert rec2.title == "The Mountain" and rec2.title_auto      # still a guess: a hand copy's name may replace it
+
+
+def test_hand_copy_title_is_adopted_for_guessed_titles(tmp_path, lib, card):
+    g = card / "PSP" / "GAME" / "GoodboyGalaxy"
+    g.mkdir()
+    (g / "goodboy-demo-en.gba").write_bytes(gba_rom(b"GOODBOY0"))
+    (g / "rpgp-launch.txt").write_text("kind=gba\nrom=goodboy-demo-en.gba\nreturn=none\n")
+    (g / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.GBA.engine_eboot(), "Goodboy Galaxy (demo)", "RPGP00001", None, None, keep_flags=True))
+    single = tmp_path / "goodboy-demo-en.gba"
+    single.write_bytes(gba_rom(b"GOODBOY0"))
+    rec = import_game(single, lib)
+    assert rec.title == "Goodboy Demo" and rec.title_auto
+    st = sync.card_status(lib, card, Layout.PER_GAME)
+    assert st.games[rec.id].state == sync.SyncState.OUTDATED
+    rec = lib.get(rec.id)
+    assert rec.title == "Goodboy Galaxy (demo)" and not rec.title_auto
+    assert pbp.Pbp.read(lib.eboot_path(rec.id)).sfo.values["TITLE"] == "Goodboy Galaxy (demo)"
+    # a title the user typed is never replaced
+    lib.set_title(rec.id, "My Goodboy")
+    sync.card_status(lib, card, Layout.PER_GAME)
+    assert lib.get(rec.id).title == "My Goodboy"
+
+
+def test_bundled_pico8_picker_title():
+    assert pbp.Pbp.read(systems.PICO8.engine_eboot()).sfo.values["TITLE"] == "TUPRP PICO-8"

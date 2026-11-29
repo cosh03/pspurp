@@ -76,7 +76,7 @@ class RetroSystem(GameSystem):
         if not roms:
             return None
         pick = sorted(roms, key=lambda p: (0 if _PREF.search(p.stem) else 1, len(p.parts), p.name.lower()))[0]
-        det = Detected(self.id, pick.parent, _rom_title(pick, self.id), pick.name)
+        det = Detected(self.id, pick.parent, _rom_title(pick, self.id), pick.name, title_auto=True)
         others = [p.name for p in roms if p is not pick]
         if others:
             det.notes.append(f"The download held {len(roms)} ROM files; “{pick.name}” was used. Others: "
@@ -120,7 +120,7 @@ class RetroSystem(GameSystem):
         shutil.copyfile(src, gdir / name)
         write_launch_file(gdir, self.id, name)
         rep(1.0, "ROM ready.")
-        return Prepared(det.title, name, list(det.notes))
+        return Prepared(best_title(det), name, list(det.notes), title_auto=det.title_auto)
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)
@@ -174,6 +174,17 @@ class RetroSystem(GameSystem):
 
     def is_user_file(self, rel: str) -> bool:
         return False
+
+
+def best_title(det: Detected) -> str:
+    """The zip / folder the ROM came in is usually named after the game ("goodboy-galaxy-demo-gba.zip"); the ROM
+    file or its header title ("GOODBOY0") less so. The most readable (most words) wins, the source first on a tie."""
+    cands = [det.title]
+    src = det.extra.get("source_stem", "")
+    if src:
+        cands.insert(0, humanise_name(src))
+    cands = [c for c in cands if c and c != "Game"]
+    return max(cands, key=lambda c: len(c.split())) if cands else det.title
 
 
 GBA = RetroSystem("gba", "GBA", "Game Boy Advance", (".gba",))

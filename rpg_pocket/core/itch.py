@@ -1110,6 +1110,7 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
         # short folder-like name). Still editable in the game's details.
         if game.title and game.title.strip():
             rec.title = game.title.strip()
+            rec.title_auto = False
         note = f"From itch.io: {game.url}"
         if note not in (rec.notes or ""):
             rec.notes = (rec.notes + "\n" if rec.notes else "") + note

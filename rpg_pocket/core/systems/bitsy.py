@@ -76,15 +76,28 @@ def music_from_html(page: str) -> Optional[str]:
 
 
 def game_title(game: str, page: str = "") -> str:
-    """The page's <title> when the export has one (the name the author gave the game), else the data's first line."""
+    return title_info(game, page)[0]
+
+
+def title_info(game: str, page: str = "") -> tuple[str, bool]:
+    """(title, guessed). The page's <title> when the export has one, else the data's first line (Bitsy authors
+    often put a whole sentence there: it is cut to its first clause). ``guessed`` is True when the title had to
+    be shortened or made up, so a better one (the itch page, a hand copy's EBOOT) may replace it."""
+    from .base import tidy_title
+    raw = ""
     if page:
         m = re.search(r"<title>\s*(.*?)\s*</title>", page, re.S | re.I)
         if m:
             t = re.sub(r"\s+", " ", m.group(1)).strip()
             if t and t.lower() not in ("bitsy", "bitsy game", "untitled"):
-                return t[:80]
-    first = game.lstrip("\n").split("\n", 1)[0].strip()
-    return first[:80] or "Bitsy game"
+                raw = t
+    if not raw:
+        raw = game.lstrip("\n").split("\n", 1)[0].strip()
+    if not raw:
+        return "Bitsy game", True
+    # Bitsy pages rarely carry a proper name (the title line is often a sentence), so any title from the data or the
+    # page is a guess: the itch.io page or a hand-installed copy's EBOOT names the game better
+    return tidy_title(raw), True
 
 
 class BitsySystem(GameSystem):
@@ -122,7 +135,8 @@ class BitsySystem(GameSystem):
         if found is None:
             return None
         p, data, page = found
-        det = Detected(self.id, p.parent, game_title(data, page or ""), p.name)
+        title, guessed = title_info(data, page or "")
+        det = Detected(self.id, p.parent, title, p.name, title_auto=guessed)
         if page is not None:
             det.extra["music"] = music_from_html(page)
         return det
@@ -185,7 +199,7 @@ class BitsySystem(GameSystem):
             else:
                 notes.append(f"The page plays background music from “{music}”, which wasn't in the download; the game is silent.")
         rep(1.0, "Bitsy game ready.")
-        return Prepared(det.title, "game.bitsy", notes, audio_failed)
+        return Prepared(det.title, "game.bitsy", notes, audio_failed, title_auto=det.title_auto)
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)

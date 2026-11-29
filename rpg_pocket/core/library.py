@@ -67,6 +67,7 @@ class GameRecord:
     system: str = "rpgmaker"    # game system id (systems.get): rpgmaker / gba / gb / gbc / nes / pico8 / bitsy / love
     rom: str = ""               # main game file inside the game folder (ROM, cart, game.bitsy, game/main.lua)
     import_notes: list = field(default_factory=list)   # plain notes from the import (other ROM versions, fixes applied)
+    title_auto: bool = False    # the title is only a guess from a file name; a better one is adopted when found
 
     @property
     def sys(self):
@@ -326,6 +327,7 @@ class Library:
             raise RPGPocketError("The title can't be empty.")
         rec = self.get(game_id)
         rec.title = title
+        rec.title_auto = False
         if not rec.icon_source and not self._title_screen(rec):
             self._write_generated_images(rec)
         self.save()

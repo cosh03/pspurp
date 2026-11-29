@@ -231,6 +231,8 @@ def _import_other(det: systems.Detected, gid: str, gdir: Path, library: Library,
     """ROMs, PICO-8 carts, Bitsy pages, LÖVE games: the system prepares the game folder; no RTP, no audio
     conversion of ours (the system does what its player needs)."""
     sysm = systems.get(det.system)
+    if source.is_dir() or archives.sniff(source) is not None:
+        det.extra.setdefault("source_stem", source.stem if source.is_file() else source.name)
     try:
         prep = sysm.prepare(det, gdir, rep.sub(0.3, 0.9), cancel)
     except RPGPocketError:
@@ -245,7 +247,7 @@ def _import_other(det: systems.Detected, gid: str, gdir: Path, library: Library,
         id=gid, title=prep.title, folder=folder, launcher_folder=lfolder, kind=sysm.long_label,
         source=source.name, added=now_iso(), disc_id=_unique_disc_id(library, gid), full_package=True,
         needs_rtp=False, audio_failed=dict(prep.audio_failed), system=sysm.id, rom=prep.rom,
-        import_notes=list(prep.notes), ext_checked=True,
+        import_notes=list(prep.notes), ext_checked=True, title_auto=prep.title_auto,
     )
     library._games[gid] = rec
     library.make_default_images(gid)
@@ -274,6 +276,7 @@ def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None
     rec.needs_rtp = False
     if cg.title.strip():
         rec.title = cg.title.strip()
+        rec.title_auto = False
     wrote_icon = wrote_pic = False
     try:
         if cg.icon0_png:
