@@ -1,5 +1,5 @@
 EBOOT.PBP + wrapper/: LOVE-WrapLua (MIT, LICENSE; https://github.com/LukeeGD/LOVE-WrapLua) with our native PSP engine
-and fixes (branch psp-hw-boot-trace, a8e9bf6: love.handlers enumerable (hump.gamestate input), push("all") state, image cache + file-handle telemetry + leave closes handles; streams hold no MP3 decoder until they play, virtual screen for fixed-window games, sleep/wake handling, FPU exception traps off, uncached display list, immediate flip,
+and fixes (branch psp-hw-boot-trace, e5b2a50: engine_flags.txt switches (image_cache, gc_texture, files_count off by default), love.handlers enumerable (hump.gamestate input), push("all") state, image cache + file-handle telemetry + leave closes handles; streams hold no MP3 decoder until they play, virtual screen for fixed-window games, sleep/wake handling, FPU exception traps off, uncached display list, immediate flip,
 LÖVE-accurate font sizing). Source: cosh03/lovewrap-psp (to be published).
 default.ttf: Bitstream Vera Sans (Bitstream Vera licence, free to redistribute), LÖVE's default font.
 fixes/utf8.lua: small stand-in for LÖVE's utf8 module (ours, MIT). fixes/<game>/: per-game shims (ours, MIT).

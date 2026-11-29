@@ -802,7 +802,8 @@ end
 -- that changed (LÖVE semantics). Without this a game that sets a colour inside push("all") ... pop() kept it, e.g.
 -- NEON PHASE's title fade left everything drawn afterwards black. The state is read and written through the
 -- current love.graphics functions, so the 0.10 colour mode and the app's canvas shim see the usual calls.
-do
+-- push_all=0 in engine_flags.txt turns it off (hardware isolation).
+if PSP_FLAGS and PSP_FLAGS.push_all then
     local g = love.graphics
     local npush, npop = g.push, g.pop
     local saved, depth = {}, 0

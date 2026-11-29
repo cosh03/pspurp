@@ -28,8 +28,9 @@ local DEFAULT_FONT = (PSP_CONFIG or {}).font or "default.ttf"
 local GAME, SAVE = "game/", "save/"
 
 function PSP_LOG(msg)
-    local f = io.open("psp_log.txt", "a")
-    if f then f:write(tostring(msg), "\n"); f:close() end
+    local f, err = io.open("psp_log.txt", "a")
+    if f then f:write(tostring(msg), "\n"); f:close()
+    elseif native.lastrun then native.lastrun("log", "(psp_log.txt: " .. tostring(err) .. ") " .. tostring(msg)) end
 end
 
 love = { _version = "11.5", _psp = true }
@@ -396,7 +397,7 @@ function g.newImage(path)
             error(("Could not open file %s (stat errno %s, %d files open)"):format(path, tostring(e), N.files and N.files() or -1), 2)
         end
     end
-    local hit = image_cache[p]
+    local hit = PSP_FLAGS and PSP_FLAGS.image_cache and image_cache[p]
     if hit and hit._tex then   -- Images are immutable: a path loaded again shares the texture (no decode)
         hit._sf = true
         image_keep(p, hit)
@@ -410,8 +411,7 @@ function g.newImage(path)
     if not tex then error("Could not load image " .. p .. ": " .. tostring(w), 2) end
     N.tex_filter(tex, default_linear)
     local img = setmetatable({ _tex = tex, w = w, h = h, linear = default_linear }, Image)
-    image_cache[p] = img
-    image_keep(p, img)
+    if PSP_FLAGS and PSP_FLAGS.image_cache then image_cache[p] = img; image_keep(p, img) end
     return img
 end
 function ImageData:getWidth() return self.w end
@@ -952,9 +952,13 @@ function g.present()
         PSP_LOG(string.format("present #%d t=%.1f lua=%dKB tex=%dKB draws/frame~%d canvas=%s", present_n, love.timer.getTime(), collectgarbage("count"), (N.tex_mem and N.tex_mem() or 0) / 1024, draws_n, tostring(current_canvas ~= nil)))
     end
     draws_n = 0
+    local trace = present_n <= 3 and PSP_STEP
+    if trace then trace("present " .. present_n .. ": end_frame") end
     N.end_frame(true)
+    if trace then trace("present " .. present_n .. ": end_frame done") end
     if screenshots[1] then flushScreenshots() end
     N.begin_frame()
+    if trace then trace("present " .. present_n .. ": begin_frame done") end
     N.reset_stack()
     N.blend(0); N.scissor(); scissor_rect = nil; current_canvas = nil
 end

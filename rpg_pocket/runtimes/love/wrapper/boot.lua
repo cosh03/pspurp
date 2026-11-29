@@ -7,6 +7,23 @@
 local P = PSP_PLAYER_DIR or ""
 local band = bit.band   -- kept before the game can touch the global
 PSP_PLAYER_DIR = P
+-- engine_flags.txt (player folder, then the game folder, which wins): "name=1" lines switch on engine features that
+-- are new and not yet proven on hardware ("name=0" switches one off). Defaults: push_all on, the others off:
+--   image_cache  a path loaded again shares the texture of an earlier Image
+--   gc_texture   texture memory drives Lua's garbage collector (a GC step per texture)
+--   push_all     love.graphics.push("all") saves / pop restores colour, font, canvas, ... (not only the transform)
+--   files_count  the open-file count (files=) in the frame log and lastrun stats
+PSP_FLAGS = { push_all = true }
+for _, dir in ipairs({ P, "" }) do
+    local f = io.open(dir .. "engine_flags.txt", "r")
+    if f then
+        for line in f:lines() do
+            local k, v = line:match("^%s*([%w_]+)%s*=%s*(%S+)")
+            if k then PSP_FLAGS[k] = (v == "1" or v == "true" or v == "on") end
+        end
+        f:close()
+    end
+end
 lv1lua = lv1lua or {}
 lv1lua.dataloc = P   -- LOVE-WrapLua/ (shared modules) is loaded from the player folder
 -- game modules first, then the game folder (utf8.lua of a standalone folder), then the player (utf8.lua, shims)
@@ -17,6 +34,9 @@ arg = arg or { [0] = "game" }
 -- crash happened in, since psp_log.txt only starts once love_psp.lua has run.
 local function STEP(m) if native.step then native.step(string.format("%s [lua %dKB]", m, collectgarbage("count"))) end end
 PSP_STEP = STEP
+do local on = {}; for k, v in pairs(PSP_FLAGS) do if v then on[#on + 1] = k end end
+   if native.lastrun then native.lastrun("flags", #on > 0 and table.concat(on, ",") or "none") end
+   if native.gc_texture then native.gc_texture(PSP_FLAGS.gc_texture and true or false) end end
 local function run_file(name)
     name = P .. name
     STEP("open " .. name)
@@ -265,18 +285,19 @@ local ok, err = xpcall(function()
         local r = loop()
         frames = frames + 1
         if frames == 1 and native.milestone then native.milestone("first_frame") end
+        if frames <= 3 then STEP("frame " .. frames .. " done") end
         -- lastrun.log stats every ~30 s: frames per second, worst frame, Lua heap, free memory
         local now = getTime()
         if now - tprev > worst then worst = now - tprev end
         tprev = now; stn = stn + 1
         if now - st0 >= 30 and native.stats then
             native.stats(string.format("fps=%.1f worst_ms=%d lua_kb=%d free_kb=%d tex_kb=%d files=%d", stn / (now - st0), math.floor(worst * 1000),
-                collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, native.files and native.files() or -1))
+                collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, PSP_FLAGS.files_count and native.files and native.files() or -1))
             st0, stn, worst = now, 0, 0
         end
         if frames == 3 then STEP("frame 3 done; boot trace off"); PSP_BOOT_DONE = true end
         if frames == 1 or frames % 300 == 0 then
-            PSP_LOG(string.format("frame %d t=%.1f lua=%dKB free=%dKB tex=%dKB files=%d", frames, love.timer.getTime(), collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, native.files and native.files() or -1))
+            PSP_LOG(string.format("frame %d t=%.1f lua=%dKB free=%dKB tex=%dKB files=%d", frames, love.timer.getTime(), collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, PSP_FLAGS.files_count and native.files and native.files() or -1))
         end
         if r then break end
         -- HOME -> "Quit game? Yes": leave like love.event.quit (love.quit may save; it cannot cancel)
