@@ -192,10 +192,10 @@
  "tuprp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    390420,
-    "1f9bc7369edaaa61a744d43f7c8176bddeb448742a9aa38eb731f7e538e313c1"
+    392644,
+    "11bd6440907af1e0ee63ec617e0caf49783d2523ae4257639850556962a4ba51"
    ]
   },
-  "version": "26158577d2b4"
+  "version": "30f173eff9fe"
  }
 }
