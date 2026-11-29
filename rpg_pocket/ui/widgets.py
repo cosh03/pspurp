@@ -144,9 +144,13 @@ class CoverView(QWidget):
         p.setClipPath(path)
         p.fillRect(r, QColor(theme.tokens().surface_alt))
         pm = self.pixmap
-        if pm is not None:
-            scaled = pm.scaled(r.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            p.drawPixmap(r.x() + (r.width() - scaled.width()) // 2, r.y() + (r.height() - scaled.height()) // 2, scaled)
+        if pm is not None:   # scaled in device pixels: sharp on HiDPI screens
+            dpr = self.devicePixelRatioF()
+            scaled = pm.scaled(QSize(round(r.width() * dpr), round(r.height() * dpr)), Qt.AspectRatioMode.KeepAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation)
+            scaled.setDevicePixelRatio(dpr)
+            w, h = scaled.width() / dpr, scaled.height() / dpr
+            p.drawPixmap(int(r.x() + (r.width() - w) / 2), int(r.y() + (r.height() - h) / 2), scaled)
         elif self.placeholder is not None:
             ph = self.placeholder
             p.drawPixmap(r.center().x() - ph.width() // 2, r.center().y() - ph.height() // 2, ph)

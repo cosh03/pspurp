@@ -237,7 +237,10 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     assert page.details.state_chip.text() == "Unreal Engine – won't run on PSP" and not page.details.primary.isEnabled()
     assert "modern PCs" in page.details.note.text()
     # after a failed download the warning box holds the reason: it is not repeated as body text
-    page.details._failed(detect_msg := "PAUSED is an Unreal Engine game. It's made for modern PCs.", "")
+    from rpg_pocket.ui.download_queue import FAILED, DownloadItem
+    detect_msg = "PAUSED is an Unreal Engine game. It's made for modern PCs."
+    ctx.downloads.items.append(DownloadItem(browser_only[0], itch.Upload(1, "paused.zip"), state=FAILED, error=detect_msg))
+    ctx.downloads.changed.emit()
     assert page.details.banner.isVisibleTo(page.details) and detect_msg in page.details.banner.text.text()
     assert not page.details.note.text() and not page.details.note.isVisibleTo(page.details)
     # a list that fails to load shows the friendly error state
@@ -770,3 +773,116 @@ def test_discover_engine_selection_is_remembered(ctx, qtbot):
     again.engine_picker.all_btn.click()
     again._engines_menu_closed()
     assert len(again.engine_keys) == len(itch.SOURCES)
+
+
+def _png(w=40, h=30, color="#3366cc") -> bytes:
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+    img = QImage(w, h, QImage.Format.Format_RGB32)
+    img.fill(QColor(color))
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(ba.data())
+
+
+def test_discover_details_show_screenshots_tags_and_more_by_developer(ctx, qtbot):
+    from PySide6.QtCore import Qt
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
+    http = _feed_http()
+    ctx.itch_http = http
+    ctx.settings.extra["discover_engines"] = ["easyrpg"]
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.details.INFO_DELAY_MS = 0
+    page.resize(1000, 650)
+    page.show()
+    qtbot.waitUntil(lambda: page.model.rowCount() == 36, timeout=10000)
+    g = page.proxy.index(0, 0).data(ROLE_GAME)
+    dev = g.author
+    shots = [f"https://img.itch.zone/s{i}/347x500/x.png" for i in range(3)]
+    http.routes[("GET", g.url.rstrip("/") + "/data.json")] = (200, {
+        "id": 1, "screenshots": shots, "tags": ["horror", "pixel-art"],
+        "authors": [{"name": "Ako Dev", "url": f"https://{dev}.itch.io"}, {"name": "Composer", "url": "https://c.itch.io"}]})
+    for u in shots:
+        http.routes[("GET", u)] = (200, _png())
+    other = f"https://{dev}.itch.io/other-game"
+    http.routes[("GET", f"https://itch.io/games/by-{dev}.xml")] = (200, (
+        f"<rss><channel><item><title>Other</title><plainTitle>Other</plainTitle><link>{other}</link>"
+        f"<price>$0.00</price></item></channel></rss>").encode())
+    http.routes[("GET", other + "/data.json")] = (200, {"id": 2, "tags": ["made-with-easyrpg", "rpg-maker-2003"]})
+    page.view.setCurrentIndex(page.proxy.index(0, 0))
+    d = page.details
+    assert [c.text() for c in d.engine_chips] == ["EasyRPG"] and d.dates.text().startswith("Released ")
+    qtbot.waitUntil(lambda: len(d.thumbs) == 3, timeout=5000)
+    assert [c.text() for c in d.tag_chips] == ["horror", "pixel art"]
+    assert "Ako Dev" in d.author.text() and "Composer" in d.author.text() and "href" in d.author.text()
+    qtbot.waitUntil(lambda: all(t.pm is not None for t in d.thumbs), timeout=5000)   # loaded lazily, cached on disk
+    qtbot.waitUntil(lambda: len(d.more_cards) == 1, timeout=5000)
+    assert d.more_box.isVisible() and d.more_cards[0].game.title == "Other"
+    # a screenshot enlarges; the arrow keys step through them
+    d.thumbs[1].click()
+    v = d.viewer
+    assert v is not None and v.isVisible() and v.counter.text() == "2 of 3"
+    qtbot.keyClick(v, Qt.Key.Key_Right)
+    assert v.counter.text() == "3 of 3" and not v.image.pixmap().isNull()
+    qtbot.keyClick(v, Qt.Key.Key_Right)
+    assert v.counter.text() == "1 of 3"
+    qtbot.keyClick(v, Qt.Key.Key_Left)
+    assert v.counter.text() == "3 of 3"
+    v.close()
+    # a "More by" card opens in the panel, with engine chips judged from its tags
+    d.more_cards[0].click()
+    assert d.title.text() == "Other" and [c.text() for c in d.engine_chips] == ["EasyRPG", "RM2003"]
+
+
+def _animated_gif(path, frames=3):
+    from PIL import Image
+    imgs = [Image.new("RGB", (60, 48), c) for c in ("red", "green", "blue")[:frames]]
+    imgs[0].save(path, save_all=True, append_images=imgs[1:], duration=40, loop=0)
+    return str(path)
+
+
+def test_discover_gif_cover_animates_only_under_the_pointer(ctx, qtbot, tmp_path):
+    pytest.importorskip("PIL")
+    from PySide6.QtCore import QEvent
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import DiscoverPage, ROLE_GAME
+    ctx.settings.extra["discover_engines"] = ["easyrpg"]
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(1000, 650)
+    games = [itch.ItchGame(url=f"https://d.itch.io/g{i}", title=f"G{i}", cover_url=f"https://img/g{i}.gif")
+             for i in range(3)]
+    page.show()
+    qtbot.waitUntil(lambda: not page.busy(), timeout=5000)   # its own list (no network here) settles first
+    page.model.set_games(games)
+    page.stack.setCurrentWidget(page.view)
+    assert page.proxy.index(0, 0).data(ROLE_GAME) is games[0]
+    for i, g in enumerate(games):
+        path = _animated_gif(tmp_path / f"g{i}.gif", frames=1 if i == 2 else 3)
+        page.model._cover_loaded(g.cover_url, path)
+    still = page.model.pixmaps[games[0].cover_url]
+    assert not still.isNull() and not page.animator.playing        # a still (first frame) by default
+    a = page.animator
+    a._entered(page.proxy.index(0, 0))
+    assert a.playing and a.url == games[0].cover_url
+    qtbot.waitUntil(lambda: a.movie is not None and a.movie.currentFrameNumber() > 0, timeout=3000)
+    assert a.frame_for(games[0].cover_url) is not None and a.frame_for(games[1].cover_url) is None
+    a._entered(page.proxy.index(1, 0))                              # one card at a time
+    assert a.url == games[1].cover_url
+    a._entered(page.proxy.index(2, 0))                              # a one-frame GIF doesn't animate
+    assert a.movie is None
+    a._entered(page.proxy.index(1, 0))
+    a.eventFilter(page.view.viewport(), QEvent(QEvent.Type.Leave))  # the pointer leaves: it stops
+    assert a.movie is None
+    a._entered(page.proxy.index(1, 0))
+    page.view.verticalScrollBar().valueChanged.emit(5)             # scrolling stops it too
+    assert a.movie is None
+    # cards are drawn from a scaled cover made once per size and pixel ratio
+    from PySide6.QtCore import QSize
+    p1 = page.model.scaled_cover(games[0].cover_url, QSize(182, 144), 2.0)
+    assert p1.width() == 364 and p1.devicePixelRatio() == 2.0
+    assert page.model.scaled_cover(games[0].cover_url, QSize(182, 144), 2.0) is p1

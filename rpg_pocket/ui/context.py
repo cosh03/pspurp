@@ -35,6 +35,8 @@ class AppContext(QObject):
         self.itch_login_job = None                       # the running sign-in Job, if any
         self.rtp_job = None                              # the running RTP download Job, if any
         self.rtp_error: str = ""                         # plain message of the last failed RTP download
+        from .download_queue import DownloadQueue
+        self.downloads = DownloadQueue(self)             # itch.io downloads in the background, one at a time
 
     # --- RTP packs ----------------------------------------------------------
     def download_rtp(self, keys: Optional[list[str]] = None, force: bool = False) -> None:

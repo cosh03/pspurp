@@ -248,6 +248,14 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
 - Covers: `cached_cover(url, http) -> Path | None` (disk cache in `paths.app_cache_dir()/itch-covers`); keep
   `COVER_WORKERS` (4) downloads at a time.
 - Game id without sign-in: `resolve_game_id(game_url, http)` (public `<page>/data.json`).
+- Details panel data (public only, no scraping): `game_info.game_info(url, http) -> GameInfo(screenshots, tags,
+  authors[Author(name,url)], cover_image, links)` from data.json (`parse_game_data`); `more_by_developer(game, info,
+  http)` reads the official `https://itch.io/games/by-<user>.xml` feed and keeps games whose data.json tags say RPG
+  Pocket runs them (tags cached in `itch-tags.json`, at most `MORE_BY_LOOKUPS` lookups).
+- Cover sizes: itch image URLs name their size (`/315x250%23c/`) and are signed per size, so no bigger cover can
+  be requested; `image_size(url)`, `cover_pixels(w, h, dpr)`, `pick_cover_url(candidates, w, h)` choose among
+  the URLs the sources give. Downloads in the UI go through `ui.download_queue.DownloadQueue` (ctx.downloads):
+  one `download_and_import` at a time, waiting games kept in `itch-queue.json`.
 - Sign in: `login_available()` (`ITCH_CLIENT_ID` / env `RPGP_ITCH_CLIENT_ID`). UI thread: `srv = CallbackServer()`,
   `req = new_auth_request(srv.port)`, open `req.url` in the system browser; worker: `finish_login(srv, req, http,
   progress, cancel) -> ItchUser` (waits for `/callback`, checks state, exchanges the code with PKCE, saves the

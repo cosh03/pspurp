@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QToolButton, QVBoxLayout, QWidget
 
 from rpg_pocket.core import APP_NAME, APP_VERSION, check_for_updates
@@ -21,7 +21,7 @@ from .psp_page import PspPage
 from .saves_page import SavesPage
 from .settings_page import SettingsPage
 from .updates_dialog import UpdatesDialog
-from .widgets import local_paths, muted_label
+from .widgets import confirm, local_paths, muted_label
 
 
 class NavButton(QToolButton):
@@ -41,6 +41,35 @@ class NavButton(QToolButton):
     def refresh_icon(self) -> None:
         t = theme.tokens()
         self.setIcon(icons.icon(self.icon_name, 20, t.accent if self.isChecked() else t.text))
+
+    badge = ""
+
+    def set_badge(self, text: str, tip: str = "") -> None:
+        """A small count bubble at the right end (e.g. downloads running or waiting)."""
+        self.badge = text
+        self.setToolTip(tip)
+        self.update()
+
+    def paintEvent(self, e) -> None:  # noqa: N802
+        super().paintEvent(e)
+        if not self.badge:
+            return
+        t = theme.tokens()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        f = QFont(self.font())
+        f.setPointSizeF(max(7.5, f.pointSizeF() - 1.5))
+        f.setBold(True)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        h = fm.height() + 2
+        w = max(h, fm.horizontalAdvance(self.badge) + 10)
+        r = QRect(self.width() - w - 12, (self.height() - h) // 2, w, h)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(t.accent))
+        p.drawRoundedRect(r, h / 2, h / 2)
+        p.setPen(QColor(t.accent_text))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.badge)
 
 
 class MainWindow(QMainWindow):
@@ -108,7 +137,32 @@ class MainWindow(QMainWindow):
         self.settings.welcome_requested.connect(self.show_onboarding)
         ctx.card_changed.connect(self._card_hint)
         self._card_hint(ctx.card)
+        ctx.downloads.changed.connect(self._downloads_badge)
+        self._downloads_badge()
         self.show_page(0)
+
+    def _downloads_badge(self) -> None:
+        """The Discover entry shows how many itch.io downloads are running or waiting, from any page."""
+        q = self.ctx.downloads
+        pending = q.pending()
+        tip = ""
+        if pending:
+            run = q.running
+            tip = (f"Downloading {run.game.title}" if run else "Waiting to download") + (
+                f", {len(pending) - (1 if run else 0)} more waiting" if len(pending) > (1 if run else 0) else "")
+        self.nav[1].set_badge(str(len(pending)) if pending else "", tip)
+
+    def closeEvent(self, e) -> None:  # noqa: N802
+        """A download running: ask first. Waiting games are kept and carry on next time."""
+        run = self.ctx.downloads.running
+        if run is not None and not confirm(self, "Quit while downloading?",
+                                           f"“{run.game.title}” is still downloading. If you quit now it starts again "
+                                           "from the beginning next time; the other waiting games are kept.",
+                                           yes="Quit"):
+            e.ignore()
+            return
+        self.ctx.downloads.stop_for_quit()
+        super().closeEvent(e)
 
     # --- first-run guide ----------------------------------------------------
     def show_onboarding(self) -> None:

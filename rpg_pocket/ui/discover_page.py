@@ -5,13 +5,14 @@ and are cached on disk by the core. Tests pass a fake ``http`` through ``AppCont
 """
 from __future__ import annotations
 
+import html
 import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRect, QRunnable, QSize, QSortFilterProxyModel, Qt,
+from PySide6.QtCore import (QAbstractListModel, QEvent, QModelIndex, QObject, QRect, QRunnable, QSize, QSortFilterProxyModel, Qt,
                             QThreadPool, QTimer, QUrl, Signal)
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QMovie, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLayout,
                                QLayoutItem, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QProgressBar,
                                QPushButton, QRadioButton, QScrollArea,
@@ -20,12 +21,15 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 
 from rpg_pocket.core import GameRecord, ItchAuthError, ItchGame, human_size, itch
 from rpg_pocket.core import detect
+from rpg_pocket.core import game_info
 from rpg_pocket.core.discover_merge import MergedFeed
 from rpg_pocket.core.version import APP_NAME
 
 from . import icons, theme
 from .add_game import describe_result
 from .context import AppContext
+from .discover_widgets import MiniCard, ScreenshotViewer, Thumb
+from .download_queue import DONE, FAILED, QUEUED
 from .jobs import Job
 from .widgets import (Card, Chip, CoverView, EmptyState, ProgressPanel, ResultBanner, VScrollArea, WrapLabel, button,
                       chip_colors, muted_label, primary_button, show_error, show_info, subtitle_label, title_label)
@@ -45,9 +49,39 @@ def open_url(url: str) -> None:
         QDesktopServices.openUrl(QUrl(url))
 
 
+def _url_key(url: str) -> str:
+    return (url or "").rstrip("/").lower()
+
+
+def _short_date(text: str) -> str:
+    from email.utils import parsedate_to_datetime
+    try:
+        d = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        return ""
+    return f"{d.day} {d.strftime('%b %Y')}"
+
+
+def game_dates(g: ItchGame) -> str:
+    """'Released 4 Jul 2025 · Updated 1 Aug 2026' from the feed's dates ("" when itch gave none)."""
+    made, upd = _short_date(g.created or g.published), _short_date(g.updated)
+    bits = [f"Released {made}" if made else ""]
+    if upd and upd != made:
+        bits.append(f"Updated {upd}")
+    return " · ".join(b for b in bits if b)
+
+
 def _engine_systems(g: ItchGame) -> set:
     """The game systems of the lists a feed game was found in ("pico8", "love", …)."""
     return {itch.SOURCES_BY_KEY[k].system for k in (g.engines or []) if k in itch.SOURCES_BY_KEY}
+
+
+def scale_cropped(pm: QPixmap, size: QSize, dpr: float) -> QPixmap:
+    """``pm`` filling ``size`` (logical px, cropped to shape) at ``dpr`` device pixels per logical pixel."""
+    target = QSize(max(1, round(size.width() * dpr)), max(1, round(size.height() * dpr)))
+    out = pm.scaled(target, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+    out.setDevicePixelRatio(dpr)
+    return out
 
 
 def set_empty_text(empty: EmptyState, text: str) -> None:
@@ -96,12 +130,25 @@ class GamesModel(QAbstractListModel):
         self.covers = covers
         self.games: list[ItchGame] = []
         self.pixmaps: dict[str, QPixmap] = {}
+        self.files: dict[str, str] = {}            # cover URL → cached file (GIF covers animate on hover)
+        self._scaled: dict[tuple, QPixmap] = {}    # (url, w, h, dpr) → cover scaled for a card, made once
         self.failed: set[str] = set()
         self.in_library: dict[str, GameRecord] = {}
         self.verdicts: dict = itch.load_verdicts()   # games known not to run on the PSP (engine per game)
         self.dimmed: dict[str, str] = {}   # url -> short reason, shown greyed (itch search results we can't run)
         covers.loaded.connect(self._cover_loaded)
         ctx.library_changed.connect(self.refresh_library_marks)
+        ctx.downloads.changed.connect(self._repaint_all)
+        ctx.downloads.progress.connect(self._download_progress)
+
+    def _repaint_all(self) -> None:
+        if self.games:
+            self.dataChanged.emit(self.index(0), self.index(len(self.games) - 1))
+
+    def _download_progress(self, it) -> None:
+        for i, g in enumerate(self.games):
+            if (g.url or "").rstrip("/").lower() == it.url:
+                self.dataChanged.emit(self.index(i), self.index(i))
 
     def set_games(self, games: list[ItchGame]) -> None:
         self.beginResetModel()
@@ -150,17 +197,34 @@ class GamesModel(QAbstractListModel):
             self.covers.request(url)
 
     def _cover_loaded(self, url: str, path: str) -> None:
-        pm = QPixmap(path) if path else QPixmap()
+        pm = QPixmap(path) if path else QPixmap()   # an animated GIF loads as its first frame: the still
         if pm.isNull():
             self.failed.add(url)
         else:
             self.pixmaps[url] = pm
+            self.files[url] = path
         for i, g in enumerate(self.games):
             if g.cover_url == url:
                 self.dataChanged.emit(self.index(i), self.index(i))
 
     def cover_for(self, game: ItchGame) -> Optional[QPixmap]:
         return self.pixmaps.get(game.cover_url)
+
+    SCALED_KEEP = 400
+
+    def scaled_cover(self, url: str, size: QSize, dpr: float) -> Optional[QPixmap]:
+        """The cover cropped to ``size`` at the screen's pixel ratio (sharp on HiDPI), scaled once and kept."""
+        pm = self.pixmaps.get(url)
+        if pm is None or pm.isNull():
+            return None
+        key = (url, size.width(), size.height(), dpr)
+        out = self._scaled.get(key)
+        if out is None:
+            out = scale_cropped(pm, size, dpr)
+            if len(self._scaled) >= self.SCALED_KEEP:
+                self._scaled.pop(next(iter(self._scaled)))
+            self._scaled[key] = out
+        return out
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self.games)
@@ -206,6 +270,72 @@ class GamesFilter(QSortFilterProxyModel):
         return all(w in hay for w in self.text.split())
 
 
+class CoverAnimator(QObject):
+    """Animated GIF covers move only under the pointer: one card at a time, stopped when the pointer leaves
+    the card or the list scrolls. Every other card shows the GIF's first frame (a still)."""
+
+    def __init__(self, view: QListView, model: GamesModel) -> None:
+        super().__init__(view)
+        self.view, self.model = view, model
+        self.movie: Optional[QMovie] = None
+        self.url = ""
+        self.row = -1
+        view.setMouseTracking(True)
+        view.entered.connect(self._entered)
+        view.viewport().installEventFilter(self)
+        view.verticalScrollBar().valueChanged.connect(lambda *_: self.stop())
+        view.horizontalScrollBar().valueChanged.connect(lambda *_: self.stop())
+
+    def frame_for(self, url: str) -> Optional[QPixmap]:
+        if self.movie is None or url != self.url:
+            return None
+        pm = self.movie.currentPixmap()
+        return None if pm.isNull() else pm
+
+    def _entered(self, index: QModelIndex) -> None:
+        g = index.data(ROLE_GAME) if index.isValid() else None
+        url = g.cover_url if g is not None else ""
+        if url == self.url and self.movie is not None:
+            return
+        self.stop()
+        path = self.model.files.get(url, "")
+        if not path or not path.lower().endswith(".gif"):
+            return
+        movie = QMovie(path, parent=self)
+        movie.setCacheMode(QMovie.CacheMode.CacheNone)   # decode as it plays: low memory
+        if not movie.isValid() or movie.frameCount() == 1:
+            movie.deleteLater()
+            return
+        self.movie, self.url, self.row = movie, url, index.row()
+        movie.frameChanged.connect(self._frame)
+        movie.start()
+
+    def _frame(self, *_: object) -> None:
+        if self.row >= 0:
+            self.view.viewport().update(self.view.visualRect(self.view.model().index(self.row, 0)))
+
+    def stop(self) -> None:
+        if self.movie is None:
+            return
+        movie, row = self.movie, self.row
+        self.movie, self.url, self.row = None, "", -1
+        movie.stop()
+        movie.deleteLater()
+        if row >= 0 and row < self.view.model().rowCount():
+            self.view.viewport().update(self.view.visualRect(self.view.model().index(row, 0)))
+
+    @property
+    def playing(self) -> bool:
+        return self.movie is not None and self.movie.state() == QMovie.MovieState.Running
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802
+        if e.type() == QEvent.Type.Leave:
+            self.stop()
+        elif e.type() == QEvent.Type.MouseMove and not self.view.indexAt(e.position().toPoint()).isValid():
+            self.stop()
+        return False
+
+
 class GameCardDelegate(QStyledItemDelegate):
     GRID = QSize(206, 240)
     COVER = QSize(182, 144)   # itch covers are 315x250
@@ -213,6 +343,7 @@ class GameCardDelegate(QStyledItemDelegate):
     def __init__(self, model: GamesModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.model = model
+        self.animator: Optional["CoverAnimator"] = None
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:  # noqa: N802
         return self.GRID
@@ -235,7 +366,11 @@ class GameCardDelegate(QStyledItemDelegate):
         if dim:
             p.setOpacity(0.55)
         cr = QRect(r.x() + 12, r.y() + 12, self.COVER.width(), self.COVER.height())
-        self._draw_cover(p, self.model.cover_for(g), cr, t)
+        dpr = option.widget.devicePixelRatioF() if option.widget is not None else 1.0
+        frame = self.animator.frame_for(g.cover_url) if self.animator is not None else None
+        pm = scale_cropped(frame, cr.size(), dpr) if frame is not None else \
+            self.model.scaled_cover(g.cover_url, cr.size(), dpr)
+        self._draw_cover(p, pm, cr, t)
         self._draw_engines(p, g, cr, option.font)
         p.setOpacity(1.0 if not dim else 0.7)
         font = QFont(option.font)
@@ -257,7 +392,12 @@ class GameCardDelegate(QStyledItemDelegate):
         cy = r.bottom() - 27
         x = r.x() + 12
         chips = []
-        if verdict:
+        dl = self.model.ctx.downloads.item_for(g.url)
+        if dl is not None and dl.running:
+            self._draw_progress(p, cr, dl.fraction, t)
+        if dl is not None and (dl.active or dl.state == FAILED):
+            chips.append((dl.badge(), "danger" if dl.state == FAILED else "info"))
+        elif verdict:
             chips.append((itch.verdict_chip(verdict), "neutral"))
         elif dimmed:
             chips.append((dimmed, "neutral"))
@@ -295,6 +435,21 @@ class GameCardDelegate(QStyledItemDelegate):
 
     MAX_ENGINE_CHIPS = 2
 
+    @staticmethod
+    def _draw_progress(p: QPainter, cover: QRect, fraction: float, t) -> None:
+        """A thin progress bar along the bottom of the cover while the game downloads."""
+        r = QRect(cover.x() + 8, cover.bottom() - 11, cover.width() - 16, 5)
+        p.save()
+        p.setOpacity(1.0)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(12, 14, 20, 150))
+        p.drawRoundedRect(r, 2.5, 2.5)
+        if fraction > 0:
+            done = QRect(r.x(), r.y(), max(5, int(r.width() * min(fraction, 1.0))), r.height())
+            p.setBrush(QColor(t.accent))
+            p.drawRoundedRect(done, 2.5, 2.5)
+        p.restore()
+
     @classmethod
     def _draw_engines(cls, p: QPainter, g: ItchGame, cover: QRect, font: QFont) -> None:
         """Which engine list(s) the game came from: small dark chips over the cover's top-left corner."""
@@ -331,10 +486,9 @@ class GameCardDelegate(QStyledItemDelegate):
         p.save()
         p.setClipPath(path)
         p.fillRect(rect, QColor(t.surface_alt))
-        if pm is not None and not pm.isNull():
-            scaled = pm.scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                               Qt.TransformationMode.SmoothTransformation)
-            p.drawPixmap(rect.x() + (rect.width() - scaled.width()) // 2, rect.y() + (rect.height() - scaled.height()) // 2, scaled)
+        if pm is not None and not pm.isNull():   # already scaled for the screen (``scaled_cover``)
+            w, h = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
+            p.drawPixmap(int(rect.x() + (rect.width() - w) / 2), int(rect.y() + (rect.height() - h) / 2), pm)
         else:
             ic = icons.pixmap("image", 28, t.border)
             p.drawPixmap(rect.center().x() - 14, rect.center().y() - 14, ic)
@@ -609,19 +763,37 @@ class GameDetails(QWidget):
         self.title = WrapLabel(name="SectionTitle")
         self.title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(self.title)
-        self.author = muted_label("")
+        self.author = QLabel("")
+        self.author.setObjectName("Muted")
+        self.author.setWordWrap(True)
+        self.author.setTextFormat(Qt.TextFormat.RichText)
+        self.author.setOpenExternalLinks(True)
         lay.addWidget(self.author)
-        chips = FlowLayout(h_spacing=6, v_spacing=6)
+        self.chips = FlowLayout(h_spacing=6, v_spacing=6)
         self.price_chip = Chip()
         self.state_chip = Chip()
-        chips.addWidget(self.price_chip)
-        chips.addWidget(self.state_chip)
-        lay.addLayout(chips)
+        self.chips.addWidget(self.price_chip)
+        self.chips.addWidget(self.state_chip)
+        self.engine_chips: list[Chip] = []
+        lay.addLayout(self.chips)
+        self.dates = muted_label("")
+        lay.addWidget(self.dates)
         self.sale = muted_label("")
         lay.addWidget(self.sale)
+        # screenshots (data.json), lazily: thumbnails wrap, never scroll sideways
+        self.shots_box = QWidget()
+        self.shots_flow = FlowLayout(self.shots_box, h_spacing=6, v_spacing=6)
+        self.shots_box.setVisible(False)
+        lay.addWidget(self.shots_box)
+        self.thumbs: list[Thumb] = []
         self.desc = WrapLabel()
         self.desc.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(self.desc)
+        self.tags_box = QWidget()
+        self.tags_flow = FlowLayout(self.tags_box, h_spacing=5, v_spacing=5)
+        self.tags_box.setVisible(False)
+        lay.addWidget(self.tags_box)
+        self.tag_chips: list[Chip] = []
         self.note = muted_label("")
         lay.addWidget(self.note)
         # shown for LÖVE games before downloading: support is experimental
@@ -641,6 +813,10 @@ class GameDetails(QWidget):
         self.banner = ResultBanner()
         self.banner.setVisible(False)
         lay.addWidget(self.banner)
+        self.retry_dl_btn = button("Retry", "sync", kind="Flat")
+        self.retry_dl_btn.clicked.connect(self._retry_download)
+        self.retry_dl_btn.setVisible(False)
+        lay.addWidget(self.retry_dl_btn, 0, Qt.AlignmentFlag.AlignLeft)
         self.open_btn = button("Open on itch.io", "external")
         self.open_btn.clicked.connect(lambda: open_url(self.game.url if self.game else ""))
         lay.addWidget(self.open_btn)
@@ -648,42 +824,239 @@ class GameDetails(QWidget):
         self.support_btn.setToolTip("Opens the game's itch.io page where you can leave a tip.")
         self.support_btn.clicked.connect(lambda: open_url(self.game.url.rstrip("/") + "/purchase" if self.game else ""))
         lay.addWidget(self.support_btn)
+        self.more_box = QWidget()
+        mb = QVBoxLayout(self.more_box)
+        mb.setContentsMargins(0, 8, 0, 0)
+        mb.setSpacing(6)
+        mh = QLabel("More by this developer")
+        mh.setStyleSheet("font-weight: 600;")
+        mb.addWidget(mh)
+        self.more_flow = FlowLayout(h_spacing=4, v_spacing=4)
+        mb.addLayout(self.more_flow)
+        self.more_cards: list[MiniCard] = []
+        self.more_box.setVisible(False)
+        lay.addWidget(self.more_box)
         lay.addStretch(1)
+        self.infos: dict[str, object] = {}        # game URL → GameInfo (this session)
+        self.more_by: dict[str, list] = {}        # game URL → other runnable games by its developer
+        self.info_job: Optional[Job] = None
+        self.more_job: Optional[Job] = None
+        self._info_timer = QTimer(self)           # a short pause, so arrowing through the grid fetches nothing
+        self._info_timer.setSingleShot(True)
+        self._info_timer.timeout.connect(self._load_info)
+        model.covers.loaded.connect(self._image_loaded)
         ctx.itch_changed.connect(self._refresh_actions)
         ctx.library_changed.connect(self._refresh_actions)
+        ctx.downloads.changed.connect(self._queue_changed)
+        ctx.downloads.progress.connect(self._queue_progress)
 
     # --- showing a game -----------------------------------------------------
     def show_game(self, game: Optional[ItchGame]) -> None:
-        if self.job is not None and game is not self.game:
-            return   # keep the panel on the game being downloaded
         self.game = game
         self.setVisible(game is not None)
         if game is None:
             return
-        self.banner.setVisible(False)
-        self.reason_in_banner = False
         self.scroll.verticalScrollBar().setValue(0)
         self.title.setText(game.title)
-        self.author.setText(f"by {game.author}" if game.author else "")
-        self.author.setVisible(bool(game.author))
+        self._set_authors(game, None)
         self.price_chip.set(game.price_label, "ok" if game.is_free else "accent")
+        for c in self.engine_chips:
+            self.chips.removeWidget(c)
+            c.deleteLater()
+        self.engine_chips = []
+        for k in game.engines or []:
+            src = itch.SOURCES_BY_KEY.get(k)
+            if src is not None:
+                c = Chip(src.chip, "neutral")
+                c.setToolTip(f"From the itch.io list “{src.label}”")
+                self.chips.addWidget(c)
+                self.engine_chips.append(c)
+        self.dates.setText(game_dates(game))
+        self.dates.setVisible(bool(self.dates.text()))
         if game.discount_percent and game.full_price_text:
             self.sale.setText(f"On sale: {game.discount_percent}% off, normally {game.full_price_text}.")
         else:
             self.sale.setText("")
         self.sale.setVisible(bool(self.sale.text()))
         self.desc.setText(game.description or "No description on itch.io.")
+        self._show_info(self.infos.get(_url_key(game.url)))
+        self._show_more(self.more_by.get(_url_key(game.url)))
         self.update_cover()
         self._refresh_actions()
+        if _url_key(game.url) not in self.infos:
+            self._info_timer.start(self.INFO_DELAY_MS)
+
+    # --- data.json: screenshots, tags, authors; then more by the developer ------------
+    INFO_DELAY_MS = 250
+    MAX_SHOTS = 6
+    MAX_TAGS = 14
+
+    def _set_authors(self, game: ItchGame, info) -> None:
+        authors = [(a.name, a.url) for a in info.authors] if info is not None and info.authors else []
+        if not authors and game.author:
+            authors = [(game.author, f"https://{game.author}.itch.io")]
+        if not authors:
+            self.author.setText("")
+            self.author.setVisible(False)
+            return
+        link = theme.tokens().accent
+        bits = [f'<a style="color:{link}; text-decoration:none" href="{html.escape(u)}">{html.escape(n)}</a>' if u
+                else html.escape(n) for n, u in authors]
+        self.author.setText("by " + ", ".join(bits))
+        self.author.setVisible(True)
+
+    def _load_info(self) -> None:
+        g = self.game
+        if g is None or not g.url or _url_key(g.url) in self.infos or self.info_job is not None:
+            return
+        job = Job(game_info.game_info, g.url, http=self.ctx.itch_http, with_progress=False)
+        job.game = g
+        job.finished_ok.connect(self._info_loaded)
+        job.failed.connect(self._info_failed)
+        self.info_job = job
+        job.start()
+
+    def _info_loaded(self, info) -> None:
+        job = self.sender()
+        self.info_job = None
+        g = getattr(job, "game", None)
+        if g is None:
+            return
+        self.infos[_url_key(g.url)] = info
+        if g is self.game:
+            self._show_info(info)
+            self.update_cover()
+            self._load_more_by(g, info)
+        else:
+            self._load_info()   # the panel moved on meanwhile
+
+    def _info_failed(self, *_: object) -> None:
+        job = self.sender()
+        self.info_job = None
+        g = getattr(job, "game", None)
+        if g is not None:
+            self.infos[_url_key(g.url)] = None   # no data.json: the feed's text is all there is
+        if g is not self.game:
+            self._load_info()
+
+    def _show_info(self, info) -> None:
+        for w in self.thumbs + self.tag_chips:
+            w.deleteLater()
+        for flow in (self.shots_flow, self.tags_flow):
+            while flow.count():
+                flow.takeAt(0)
+        self.thumbs, self.tag_chips = [], []
+        g = self.game
+        if info is None or g is None:
+            self.shots_box.setVisible(False)
+            self.tags_box.setVisible(False)
+            return
+        self._set_authors(g, info)
+        for i, url in enumerate(info.screenshots[:self.MAX_SHOTS]):
+            t = Thumb(url)
+            t.clicked.connect(lambda _c=False, i=i: self.open_screenshot(i))
+            t.set_pixmap(self.model.pixmaps.get(url))
+            self.model.covers.request(url) if url not in self.model.pixmaps else None
+            self.shots_flow.addWidget(t)
+            self.thumbs.append(t)
+        self.shots_box.setVisible(bool(self.thumbs))
+        for tag in info.tags[:self.MAX_TAGS]:
+            c = Chip(tag.replace("-", " "), "neutral")
+            self.tags_flow.addWidget(c)
+            self.tag_chips.append(c)
+        self.tags_box.setVisible(bool(self.tag_chips))
+        self.shots_flow.invalidate()
+        self.tags_flow.invalidate()
+
+    def _load_more_by(self, g: ItchGame, info) -> None:
+        key = _url_key(g.url)
+        if key in self.more_by or self.more_job is not None:
+            return
+        job = Job(game_info.more_by_developer, g, info, http=self.ctx.itch_http)
+        job.game = g
+        job.finished_ok.connect(self._more_loaded)
+        job.failed.connect(self._more_failed)
+        self.more_job = job
+        job.start()
+
+    def _more_loaded(self, games: list) -> None:
+        job = self.sender()
+        self.more_job = None
+        g = job.game
+        self.more_by[_url_key(g.url)] = list(games)
+        if g is self.game:
+            self._show_more(games)
+
+    def _more_failed(self, *_: object) -> None:
+        job = self.sender()
+        self.more_job = None
+        self.more_by[_url_key(job.game.url)] = []
+
+    def _show_more(self, games) -> None:
+        for c in self.more_cards:
+            self.more_flow.removeWidget(c)
+            c.deleteLater()
+        self.more_cards = []
+        for other in games or []:
+            c = MiniCard(other)
+            c.set_pixmap(self.model.pixmaps.get(other.cover_url))
+            if other.cover_url and other.cover_url not in self.model.pixmaps:
+                self.model.covers.request(other.cover_url)
+            c.picked.connect(self.show_other)
+            self.more_flow.addWidget(c)
+            self.more_cards.append(c)
+        self.more_box.setVisible(bool(self.more_cards))
+
+    def show_other(self, game: ItchGame) -> None:
+        """A 'More by this developer' card: its engines come from its tags, then it shows like any game."""
+        if not game.engines:
+            game.engines = game_info.engines_for_tags(game.tags, itch.SOURCES)
+        self.show_game(game)
+
+    def _image_loaded(self, url: str, _path: str) -> None:
+        pm = self.model.pixmaps.get(url)
+        for t in self.thumbs:
+            if t.url == url:
+                t.set_pixmap(pm)
+        for c in self.more_cards:
+            if c.game.cover_url == url:
+                c.set_pixmap(pm)
+        if self.viewer is not None and self.viewer.isVisible():
+            self.viewer.refresh()
+
+    viewer: Optional[ScreenshotViewer] = None
+
+    def open_screenshot(self, index: int) -> None:
+        info = self.infos.get(_url_key(self.game.url)) if self.game else None
+        if info is None or not info.screenshots:
+            return
+        urls = info.screenshots[:self.MAX_SHOTS]
+        for u in urls:
+            if u not in self.model.pixmaps:
+                self.model.covers.request(u)
+        self.viewer = ScreenshotViewer(urls, index, self.model.pixmaps.get, self.game.title, self)
+        self.viewer.open()
 
     def update_cover(self) -> None:
         if self.game is None:
             return
-        pm = self.model.cover_for(self.game)
+        url = self.cover_url()
+        pm = self.model.pixmaps.get(url) or self.model.cover_for(self.game)
+        if url and url not in self.model.pixmaps and url not in self.model.failed:
+            self.model.covers.request(url)
         if pm is None or pm.isNull():
             self.cover.set_pixmap(None, icons.pixmap("image", 36, theme.tokens().border))
             return
         self.cover.set_pixmap(pm)
+
+    def cover_url(self) -> str:
+        """The sharpest cover itch offers for the panel's size (feed picture or data.json's cover_image)."""
+        g = self.game
+        info = self.infos.get(_url_key(g.url)) if g is not None else None
+        cands = [g.cover_url] + ([info.cover_image] if info is not None else []) if g is not None else []
+        w = max(self.cover.width(), 315)
+        return itch.pick_cover_url(cands, *itch.cover_pixels(w, self.cover.heightForWidth(w),
+                                                              self.devicePixelRatioF()))
 
     def _refresh_actions(self) -> None:
         g = self.game
@@ -691,7 +1064,7 @@ class GameDetails(QWidget):
             return
         rec = self.model.library_record(g)
         signed = self.ctx.itch_signed_in
-        busy = self.job is not None
+        busy = self._show_download_state()
         self.support_btn.setVisible(g.is_free and g.can_be_bought)
         self.state_chip.setVisible(False)
         self.note.setText("")
@@ -777,85 +1150,122 @@ class GameDetails(QWidget):
         self.start_download()
 
     def start_download(self) -> None:
+        """Ask itch.io which file to fetch (the small picker only when there's a real choice), then queue it.
+        The download runs in the background, one at a time (``ctx.downloads``)."""
         g = self.game
         client = self.ctx.itch_client()
         if g is None or client is None or self.job is not None:
             return
-        self._set_busy(True)
-        self.progress.update_progress(-1, "Asking itch.io about this game…")
+        have = self.ctx.downloads.item_for(g.url)
+        if have is not None and have.active:
+            return
         system = {"PICO-8": "pico8", "LÖVE": "love"}.get(self.web_export_system(g), "")
-        self.job = Job(itch.prepare_download, client, g, system=system)
+        self.job = Job(itch.prepare_download, client, g, system=system, with_progress=False)
+        self.job.game = g
         self.job.finished_ok.connect(self._prepared)
-        self.job.failed.connect(self._failed)
-        self.job.cancelled.connect(self._cancelled)
+        self.job.failed.connect(self._prepare_failed)
         self.job.start()
+        self.prepare_error = ""
+        self._refresh_actions()
 
     def _prepared(self, plan: itch.DownloadPlan) -> None:
         self.job = None
         if not plan.uploads:
-            self._set_busy(False)
-            show_error(self, "This game has no Windows download RPG Pocket can use. You can still open it on itch.io "
-                             "and download it by hand, then add the file with “Add game”.",
-                       "\n".join(f"{u.filename} ({u.type})" for u in plan.all_uploads) or "no uploads")
+            self.prepare_error = ("This game has no Windows download RPG Pocket can use. You can still open it on "
+                                  "itch.io and download it by hand, then add the file with “Add game”.")
+            self.prepare_game = plan.game
+            self._refresh_actions()
             return
         upload = plan.uploads[0]
         if len(plan.uploads) > 1:
             dlg = PickUploadDialog(plan.uploads, plan.game.title, self, system=plan.system)
             if dlg.exec() != QDialog.DialogCode.Accepted or dlg.choice is None:
-                self._set_busy(False)
+                self._refresh_actions()
                 return
             upload = dlg.choice
-        client = self.ctx.itch_client()
-        if client is None:
-            self._set_busy(False)
-            return
-        self.job = Job(itch.download_and_import, client, plan.game, upload, self.ctx.library,
-                       rtp_dir=self.ctx.settings.rtp_path, auto_rtp=self.ctx.settings.auto_rtp)
-        self.job.progress.connect(self.progress.update_progress)
-        self.job.finished_ok.connect(self._done)
-        self.job.failed.connect(self._failed)
-        self.job.cancelled.connect(self._cancelled)
-        self.job.start()
-
-    def _set_busy(self, busy: bool) -> None:
-        self.progress.setVisible(busy)
-        if busy:
-            self.progress.reset()
-            self.banner.setVisible(False)
-        self.primary.setVisible(not busy)
-        self.open_btn.setEnabled(True)
-
-    def _cancel(self) -> None:
-        if self.job is not None:
-            self.job.cancel()
-
-    def _cancelled(self) -> None:
-        self.job = None
-        self._set_busy(False)
+        self.ctx.downloads.enqueue(plan.game, upload, plan.system)
         self._refresh_actions()
 
-    def _failed(self, message: str, details: str) -> None:
+    def _prepare_failed(self, message: str, _details: str) -> None:
+        job = self.sender()
         self.job = None
-        self._set_busy(False)
         if "sign in again" in message:
             self.ctx.itch_signed_out()
-        self.model.refresh_verdicts()   # an engine verdict may have been remembered (greys the card)
-        if self.game is not None and self.model.verdict(self.game):
-            self.banner.show_result("warn", "This game can't go on the PSP", message)
-            self.banner.setVisible(True)
-            self.reason_in_banner = True
-        else:
-            show_error(self, message, details, title="The game couldn't be added")
+        self.prepare_error, self.prepare_game = message, getattr(job, "game", None)
         self._refresh_actions()
 
-    def _done(self, rec: GameRecord) -> None:
-        self.job = None
-        self.ctx.library_changed.emit()
-        self._set_busy(False)
-        kind, headline, text = describe_result(rec)
-        self.banner.show_result(kind, headline, text)
-        self.banner.setVisible(True)
+    prepare_error = ""
+    prepare_game = None
+
+    def _queue_changed(self, *_: object) -> None:
+        self.model.refresh_verdicts() if self._item_failed() else None
         self._refresh_actions()
+
+    def _item_failed(self) -> bool:
+        it = self.ctx.downloads.item_for(self.game.url) if self.game is not None else None
+        return it is not None and it.state == FAILED
+
+    def _queue_progress(self, it) -> None:
+        if self.game is not None and it.url == _url_key(self.game.url) and it.running:
+            self.progress.update_progress(it.fraction, it.message)
+
+    def _show_download_state(self) -> bool:
+        """Progress / result of this game's background download in the panel; True while it is busy."""
+        g = self.game
+        it = self.ctx.downloads.item_for(g.url) if g is not None else None
+        preparing = self.job is not None and getattr(self.job, "game", None) is g
+        self.retry_dl_btn.setVisible(False)
+        self.banner.setVisible(False)
+        self.reason_in_banner = False
+        if preparing:
+            self.progress.setVisible(True)
+            self.progress.cancel_btn.setVisible(False)
+            self.progress.update_progress(-1, "Asking itch.io about this game…")
+            return True
+        self.progress.cancel_btn.setVisible(True)
+        self.progress.cancel_btn.setEnabled(True)
+        if it is not None and it.active:
+            self.progress.setVisible(True)
+            if it.state == QUEUED:
+                pending = self.ctx.downloads.pending()
+                n = pending.index(it) if it in pending else 0
+                self.progress.update_progress(0, "Queued: starts when the download before it is done." if n == 1 else
+                                              f"Queued: {n} downloads before this one." if n else "Queued…")
+            else:
+                self.progress.update_progress(it.fraction, it.message or "Downloading…")
+            return True
+        self.progress.setVisible(False)
+        if g is not None and self.prepare_error and self.prepare_game is g:
+            self.banner.show_result("warn", "The game couldn't be added", self.prepare_error)
+            self.banner.setVisible(True)
+        elif it is not None and it.state == FAILED:
+            if self.model.verdict(g):
+                self.banner.show_result("warn", "This game can't go on the PSP", it.error)
+                self.reason_in_banner = True
+            else:
+                self.banner.show_result("warn", "The game couldn't be added", it.error)
+                self.retry_dl_btn.setVisible(True)
+            self.banner.setVisible(True)
+        elif it is not None and it.state == DONE and it.record is not None:
+            kind, headline, text = describe_result(it.record)
+            self.banner.show_result(kind, headline, text)
+            self.banner.setVisible(True)
+        return False
+
+    def _set_busy(self, busy: bool) -> None:
+        """Show the progress area instead of the main button (layout checks drive it directly)."""
+        self.progress.setVisible(busy)
+        self.primary.setVisible(not busy)
+
+    def _cancel(self) -> None:
+        it = self.ctx.downloads.item_for(self.game.url) if self.game is not None else None
+        if it is not None and it.active:
+            self.ctx.downloads.cancel(it)
+
+    def _retry_download(self) -> None:
+        it = self.ctx.downloads.item_for(self.game.url) if self.game is not None else None
+        if it is not None:
+            self.ctx.downloads.retry(it)
 
 
 # ---------------------------------------------------------------- the page
@@ -1165,6 +1575,7 @@ class DiscoverPage(QWidget):
         self.view.setModel(self.proxy)
         self.delegate = GameCardDelegate(self.model, self.view)
         self.view.setItemDelegate(self.delegate)
+        self.animator = self.delegate.animator = CoverAnimator(self.view, self.model)
         self.view.setMouseTracking(True)
         self.view.setViewMode(QListView.ViewMode.IconMode)
         self.view.setResizeMode(QListView.ResizeMode.Adjust)
@@ -1300,7 +1711,9 @@ class DiscoverPage(QWidget):
         self.api_view = QListView()
         self.api_view.setObjectName("LibraryView")
         self.api_view.setModel(self.api_model)
-        self.api_view.setItemDelegate(GameCardDelegate(self.api_model, self.api_view))
+        api_delegate = GameCardDelegate(self.api_model, self.api_view)
+        self.api_view.setItemDelegate(api_delegate)
+        api_delegate.animator = CoverAnimator(self.api_view, self.api_model)
         self.api_view.setMouseTracking(True)
         self.api_view.setViewMode(QListView.ViewMode.IconMode)
         self.api_view.setFlow(QListView.Flow.LeftToRight)

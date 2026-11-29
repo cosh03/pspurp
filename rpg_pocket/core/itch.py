@@ -433,6 +433,40 @@ def cover_cache_dir() -> Path:
     return d
 
 
+# itch's image URLs carry their size ("…/315x250%23c/…": 315×250, cropped) and are signed per size, so a
+# bigger version can't be asked for by editing the URL. Covers come at 315×250 from the feeds, data.json and the
+# API alike; when sources offer several sizes, take the smallest one that is sharp at the size shown.
+_IMG_SIZE = re.compile(r"/(\d+)x(\d+)(%23c|#c)?/")
+
+
+def image_size(url: str) -> Optional[tuple[int, int, bool]]:
+    """(width, height, cropped) from an itch image URL; None when the URL names no size (an original)."""
+    m = _IMG_SIZE.search(url or "")
+    return (int(m.group(1)), int(m.group(2)), bool(m.group(3))) if m else None
+
+
+def cover_pixels(width: int, height: int, dpr: float = 1.0) -> tuple[int, int]:
+    """Device pixels a cover drawn at ``width``×``height`` (logical) needs on a screen with this pixel ratio."""
+    return (int(-(-width * dpr // 1)), int(-(-height * dpr // 1)))
+
+
+def pick_cover_url(candidates, width: int, height: int) -> str:
+    """The best of several image URLs for ``width``×``height`` device pixels: the smallest that covers it (an
+    uncropped one wins a tie), else the largest. A URL with no size in it counts as the original (largest)."""
+    urls = list(dict.fromkeys(u for u in candidates if u))
+    if not urls:
+        return ""
+
+    def size(u):
+        s = image_size(u)
+        return (10 ** 6, 10 ** 6, False) if s is None else s
+
+    big = [u for u in urls if size(u)[0] >= width and size(u)[1] >= height]
+    if big:
+        return min(big, key=lambda u: (size(u)[0] * size(u)[1], size(u)[2]))
+    return max(urls, key=lambda u: (size(u)[0] * size(u)[1], not size(u)[2]))
+
+
 def cover_path(url: str) -> Path:
     ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
     if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
