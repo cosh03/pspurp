@@ -55,7 +55,12 @@ FAKE-08 port), `bitsy` (our Bitsy player), `love` (LOVE-WrapLua native engine, *
   `loadPackage({"files":[{filename,start,end}]})`: the data file itself as the .love, one `/game.love` slice, or the
   file_packager layout file by file) → LÖVE pipeline (`Detected.extra["form"] == "web"`); **PICO-8 web export**
   (`var _cartname=[…]` / `var _cartdat=[…]`, 32 KB ROM per cart) → each cart rebuilt as a `.p8.png` (FAKE-08 reads
-  `.p8` / `.p8.png` only; label = the cart's sprite sheet; extra carts keep their names for `load()`). Both add the
+  `.p8` / `.p8.png` only; label = the cart's sprite sheet; extra carts keep their names for `load()`). PICO-8 games
+  with several carts keep every cart of the entry cart's folder (`load("x")` = x.p8, else x.p8.png, in the running
+  cart's folder); the entry is `pico8.pick_entry_cart` (the cart no other cart loads, then one that loads others,
+  then no `_main` / `_level2` suffix). PICO-8 PC versions: the carts are taken out of `data.pod`
+  (`p8png.carts_from_pod`, plain 32 KB ROMs in `CFIL` entries). Titles: `pico8.pico8_title_case` ("iNTO rUINS" →
+  "Into Ruins", "dank tomb" → "Dank Tomb"). Both add the
   import note `webexport.WEB_NOTE` ("Browser version – converted for PSP: …"). Listings: `love_names` (a `.data` next
   to love.js / love.wasm → `detect_from_names` = "love"), `pico8_names` (one page + one script, nothing else: only
   lets the zip through `precheck_upload`, since names alone can't tell it from other browser games). `detect_from_names(names) -> id | None` for zip
@@ -229,10 +234,18 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
   token 0600 via `save_token`). `load_token() / delete_token()`, `revoke_token(token)` on sign-out.
 - `ItchClient(token, http)`: `.me() -> ItchUser(.name)`, `.owned_games() -> [ItchGame]` (owned-keys, paged),
   `.uploads(game_id, download_key_id) -> [Upload]`, `.download_url(upload, game_id, download_key_id)`.
-  `pick_uploads(uploads)` = suitable Windows archives, best first (zip, 7z, rar, lzh, exe; no soundtracks/docs).
-- Download & add (jobs): `prepare_download(client, game) -> DownloadPlan(.uploads)` (resolves the id; refuses
-  unowned paid games), then `download_and_import(client, game, upload, lib, rtp_dir, progress, cancel) -> GameRecord`
-  (download 0..0.45, then the normal import pipeline; sets `rec.itch_url` + a "From itch.io" note).
+  `pick_uploads(uploads, system="")` = usable uploads, best first, per system: `""` (RPG Maker / ROMs) suitable
+  Windows archives (zip, 7z, rar, lzh, exe; no soundtracks/docs); `"love"` the .love file, then a Windows zip (fused
+  .exe), then love.js; `"pico8"` carts (.p8 / .p8.png, zips of carts even of type other / sourcecode), then the
+  browser version, and the PC versions (`is_pico8_native`: player + data.pod) only when nothing else exists.
+  `guess_system(uploads, tags, hint)` (tags pico-8 / love2d, or itch's `launch_targets` engines / `pico8-cart`
+  flavor on `Upload.engines / .flavors`). Picker wording: `upload_kind(u, system)`, `upload_platform_labels(u)`,
+  `upload_date(u)` (`Upload.created_at`), `recommend_reason(u, system)`, `pick_hint(system)`.
+- Download & add (jobs): `prepare_download(client, game, system="") -> DownloadPlan(.uploads, .system)` (resolves
+  the id and reads the page's tags from data.json; refuses unowned paid games), then `download_and_import(client,
+  game, upload, lib, rtp_dir, progress, cancel) -> GameRecord` (download 0..0.45, then the normal import pipeline;
+  sets `rec.itch_url` + a "From itch.io" note). A zip whose listing is a PICO-8 PC version (data.pod, no carts) is
+  swapped for the game's carts / browser upload before downloading (`rec.source` names the file used).
   `library_game_for(lib, game)` finds the record already added from that itch page.
 
 ## Translate — `translate/` (`from rpg_pocket.core import translate`)

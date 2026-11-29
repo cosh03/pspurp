@@ -138,3 +138,44 @@ def code_from_rom(rom: bytes) -> Optional[str]:
 
 def code_from_png(path: Path) -> Optional[str]:
     return code_from_rom(rom_from_png(path))
+
+
+# ---------------------------------------------------------------------------------------- PICO-8 desktop exports
+POD_NAME = "data.pod"
+_CFIL = b"CFIL"
+
+
+def carts_from_pod(data: bytes) -> list[tuple[str, bytes]]:
+    """The carts of a PICO-8 desktop export (Windows / Mac / Linux / Raspberry Pi), from its ``data.pod``.
+
+    The pod is a list of ``CFIL`` entries: the tag, 4 zero bytes, the size (u32 LE), a 64-byte name, then the
+    data. The game's carts are stored as their plain 32 KB ROMs under their own names (``intoruins.p8``,
+    ``intoruins_main.p8`` …); the player's own files sit beside them inside nested, compressed pods."""
+    out: list[tuple[str, bytes]] = []
+    seen: set[str] = set()
+    i = data.find(_CFIL)
+    while i >= 0:
+        if i + 76 <= len(data):
+            size = int.from_bytes(data[i + 8:i + 12], "little")
+            raw = data[i + 12:i + 76].split(b"\0", 1)[0]
+            try:
+                name = raw.decode("ascii")
+            except UnicodeDecodeError:
+                name = ""
+            if (size == CODE_END and name.lower().endswith(".p8") and name.isprintable() and "/" not in name
+                    and i + 76 + size <= len(data) and name.lower() not in seen):
+                out.append((name, bytes(data[i + 76:i + 76 + size])))
+                seen.add(name.lower())
+                i = data.find(_CFIL, i + 76 + size)
+                continue
+        i = data.find(_CFIL, i + 4)
+    return out
+
+
+def carts_from_pod_file(path: Path, limit: int = 64 * 1024 * 1024) -> list[tuple[str, bytes]]:
+    try:
+        if path.stat().st_size > limit:
+            return []
+        return carts_from_pod(path.read_bytes())
+    except OSError:
+        return []

@@ -165,3 +165,72 @@ def test_old_browser_verdicts_are_dropped(app_home):
     assert itch.verdict_for(g) == "" and itch.verdict_for(other) == "Unity"
     itch.remember_verdict(g, detect.BROWSER_ONLY)   # remembered again after this version: kept
     assert itch.verdict_for(g) == detect.BROWSER_ONLY and itch.verdict_for(other) == "Unity"
+
+
+# ---- PICO-8: several carts, desktop exports, titles ------------------------------------------------------------
+def pod_bytes(carts: list) -> bytes:
+    """A PICO-8 desktop export's data.pod: CFIL entries (tag, 4 zero bytes, u32 size, 64-byte name, data)."""
+    out = b"CPODD\0\0\0\1\0\0\0" + b"\0" * 64
+    readme = b"pico-8 cartridge // http://www.pico-8.com\nversion 42\n"
+    out += b"CFIL\0\0\0\0" + len(readme).to_bytes(4, "little") + b"\0" * 64 + readme
+    for name, rom in carts:
+        out += b"CFIL\0\0\0\0" + len(rom).to_bytes(4, "little") + name.encode().ljust(64, b"\0") + rom
+    return out
+
+
+STARTER = pico_rom(b"--iNTO rUINS\n--BY ERIC BILLINGSLEY\nfunction _update()\n if btnp(4) then load(\"intoruins_main\",\"new game\") end\nend\n")
+MAIN_CART = pico_rom(b"--iNTO rUINS cART 2\n--\nfunction _draw() cls() end\n")
+
+
+def test_pico8_title_case():
+    from rpg_pocket.core.systems.pico8 import pico8_title_case
+    assert pico8_title_case("iNTO rUINS") == "Into Ruins"            # PICO-8 swaps the case of its letters
+    assert pico8_title_case("dank tomb") == "Dank Tomb"
+    assert pico8_title_case("DANK TOMB") == "Dank Tomb"
+    assert pico8_title_case("tHE lOST cITY oF tHE dEEP") == "The Lost City of the Deep"
+    assert pico8_title_case("it's a trap ii") == "It's a Trap II"
+    assert pico8_title_case("Celeste Classic") == "Celeste Classic"   # typed normally: left alone
+    assert pico8_title_case("PICO Kart") == "PICO Kart"
+
+
+def test_pico8_carts_zip_keeps_every_cart_and_starts_from_the_starter(tmp_path, lib, card):
+    from rpg_pocket.core import Layout, sync
+    z = tmp_path / "intoruins_offline_carts.zip"
+    # the loaded cart sorts first by name and is bigger: still the starter (the one nobody loads) is the entry
+    z.write_bytes(zip_bytes({"intoruins_main.p8.png": webexport.rom_to_png(MAIN_CART),
+                             "intoruins.p8.png": webexport.rom_to_png(STARTER)}))
+    rec = import_game(z, lib)
+    gdir = lib.game_dir(rec.id)
+    assert rec.system == "pico8" and rec.rom == "intoruins.p8.png" and rec.title == "Into Ruins"
+    assert (gdir / "intoruins_main.p8.png").is_file() and "rom=intoruins.p8.png" in (gdir / "rpgp-launch.txt").read_text()
+    assert any("2 carts" in n for n in rec.import_notes)
+    assert systems.PICO8.title_screen(gdir).name == "intoruins.p8.png"
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.LAUNCHER, [rec.id])).failed
+    dest = card / "PSP" / "GAME" / rec.folder
+    assert (dest / "intoruins.p8.png").is_file() and (dest / "intoruins_main.p8.png").is_file()
+    assert "rom=intoruins.p8.png" in (dest / "rpgp-launch.txt").read_text()
+
+
+def test_pico8_entry_cart_choice():
+    from rpg_pocket.core.systems.pico8 import cart_key, loaded_carts, pick_entry_cart
+    assert cart_key("#Level2.P8.png") == "level2" and cart_key("carts/x.p8") == "x"
+    assert loaded_carts("load('#lvl2') load(\"lvl3.p8\", 'x') reload(0,0,1)") == {"lvl2", "lvl3"}
+    assert pick_entry_cart([("game_level2.p8", "print(1)"), ("game.p8", "load('game_level2')")]) == 1
+    # nobody loads anybody: the name without a _main / _level suffix
+    assert pick_entry_cart([("story_main.p8.png", None), ("story.p8.png", None)]) == 1
+
+
+def test_pico8_desktop_export_gives_its_carts(tmp_path, lib):
+    pod = pod_bytes([("intoruins_main.p8", MAIN_CART), ("intoruins.p8", STARTER)])
+    assert [n for n, _ in p8png.carts_from_pod(pod)] == ["intoruins_main.p8", "intoruins.p8"]
+    z = tmp_path / "intoruins_windows.zip"
+    z.write_bytes(zip_bytes({"intoruins_windows/intoruins.exe": b"MZ" + b"\0" * 64,
+                             "intoruins_windows/data.pod": pod, "intoruins_windows/SDL2.dll": b"MZ"}))
+    names = zipfile.ZipFile(z).namelist()
+    assert systems.detect_from_names(names) == "pico8" and detect.engine_from_names(names) is None
+    rec = import_game(z, lib)
+    gdir = lib.game_dir(rec.id)
+    assert rec.system == "pico8" and rec.rom == "intoruins.p8.png" and rec.title == "Into Ruins"
+    assert sorted(p.name for p in gdir.glob("*.p8.png")) == ["intoruins.p8.png", "intoruins_main.p8.png"]
+    assert p8png.rom_from_png(gdir / "intoruins_main.p8.png")[:webexport.ROM_SIZE] == MAIN_CART
+    assert not list(gdir.rglob("*.exe")) and not list(gdir.rglob("*.pod"))

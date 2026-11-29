@@ -446,6 +446,11 @@ def cached_cover(url: str, http: Optional[Http] = None) -> Optional[Path]:
 # ------------------------------------------------------------------ public game id
 def resolve_game_id(game_url: str, http: Optional[Http] = None) -> int:
     """``<game page>/data.json`` is a public JSON endpoint carrying the numeric game id."""
+    return game_page_data(game_url, http)["id"]
+
+
+def game_page_data(game_url: str, http: Optional[Http] = None) -> dict:
+    """``<game page>/data.json``: the numeric ``id`` (always there, else ItchError), ``tags`` ("pico-8" …)."""
     http = http or default_http()
     url = game_url.rstrip("/") + "/data.json"
     r = http.get(url, headers={"Accept": "application/json"})
@@ -455,7 +460,7 @@ def resolve_game_id(game_url: str, http: Optional[Http] = None) -> int:
     gid = data.get("id") if isinstance(data, dict) else None
     if not isinstance(gid, int):
         raise ItchError("itch.io couldn't tell RPG Pocket which game this is.", f"no id in {url}")
-    return gid
+    return data
 
 
 # ------------------------------------------------------------------ sign in (PKCE)
@@ -694,6 +699,10 @@ class Upload:
     platforms: list = field(default_factory=list)   # windows / osx / linux / android
     storage: str = "hosted"
     demo: bool = False
+    created_at: str = ""            # ISO time itch gives ("2016-10-10T04:32:20Z"); its own list shows this date
+    updated_at: str = ""
+    engines: list = field(default_factory=list)     # what itch found inside (launch_targets): "love", "pico8" …
+    flavors: list = field(default_factory=list)     # "windows", "love", "pico8-cart", "app-macos" …
 
     @property
     def label(self) -> str:
@@ -752,23 +761,215 @@ def _platforms_of(d: dict) -> list[str]:
 
 
 def parse_upload(d: dict) -> Upload:
+    engines, flavors = [], []
+    for t in d.get("launch_targets") or []:
+        if not isinstance(t, dict):
+            continue
+        eng = t.get("engine")
+        e = str(eng.get("engine") or "") if isinstance(eng, dict) else ""
+        if e and e not in engines:
+            engines.append(e)
+        f = str(t.get("flavor") or "")
+        if f and f not in flavors:
+            flavors.append(f)
     return Upload(
         id=int(d.get("id") or 0), filename=str(d.get("filename") or d.get("display_name") or ""),
         size=int(d.get("size") or 0), type=str(d.get("type") or "default"),
         display_name=str(d.get("display_name") or ""), platforms=_platforms_of(d),
         storage=str(d.get("storage") or "hosted"), demo=bool(d.get("demo")),
+        created_at=str(d.get("created_at") or ""), updated_at=str(d.get("updated_at") or ""),
+        engines=engines, flavors=flavors,
     )
 
 
-def pick_uploads(uploads: list[Upload]) -> list[Upload]:
-    """Suitable uploads, best first (zip, 7z, rar, lzh, exe; full version before demo; bigger first).
-    With no Windows download at all, the HTML5 build (a zip) is offered instead: EasyRPG web builds wrap
-    the complete game. Whether it really is one is checked before downloading (``precheck_upload``)."""
+# ------------------------------------------------------------------ which upload, per game system
+PICO8_TAGS = {"pico8", "madewithpico8"}
+LOVE_TAGS = {"love2d", "löve", "madewithlove2d"}     # not "love": on itch that is as often a romance tag
+_NATIVE_NAME = re.compile(r"(?:^|[_\-. ])(?:win|win32|win64|windows|osx|mac|macos|linux|linux64|raspi|rpi|pi)(?:[_\-. ]|$)",
+                          re.I)
+CART_EXTS = (".p8", ".p8.png")
+
+
+def _tag_key(t: str) -> str:
+    return str(t).lower().replace(" ", "").replace("-", "").replace("_", "")
+
+
+def guess_system(uploads: list[Upload], tags=(), hint: str = "") -> str:
+    """"pico8" / "love" when the game is one (the list it came from, its itch tags, or what itch found inside
+    its uploads), else "" (RPG Maker or a ROM: the usual Windows-first choice)."""
+    if hint in ("pico8", "love"):
+        return hint
+    keys = {_tag_key(t) for t in tags or ()}
+    if keys & PICO8_TAGS or any("pico8" in u.engines or "pico8-cart" in u.flavors or u.ext in CART_EXTS
+                                for u in uploads):
+        return "pico8"
+    if keys & {_tag_key(t) for t in LOVE_TAGS} or any("love" in u.engines or u.ext == ".love" for u in uploads):
+        return "love"
+    return ""
+
+
+def _has_carts(u: Upload) -> bool:
+    return u.ext in CART_EXTS or "pico8-cart" in u.flavors
+
+
+def is_pico8_native(u: Upload) -> bool:
+    """A PICO-8 game's desktop build (Windows / Mac / Linux / Raspberry Pi: the PICO-8 player plus data.pod)."""
+    if u.is_html or _has_carts(u):
+        return False
+    if u.ext in (".exe", ".dmg", ".app"):
+        return True
+    if any(p in u.platforms for p in ("windows", "osx", "linux")):
+        return True
+    if any(f in u.flavors for f in ("windows", "linux", "app-macos")):
+        return True
+    stem = u.filename.rsplit(".", 1)[0]
+    return bool(_NATIVE_NAME.search(stem))
+
+
+def _hosted(u: Upload) -> bool:
+    return u.storage != "external"
+
+
+def _pico8_tier(u: Upload) -> Optional[int]:
+    """0 carts, 1 a zip naming carts, 2 another platform-less zip (checked before downloading), 3 the browser
+    version (the carts are inside), 4 the PC version (its carts are taken out of data.pod); None = not a game."""
+    if not _hosted(u) or u.type in ("soundtrack", "book", "video", "documentation", "audio_assets",
+                                    "graphical_assets", "mod"):
+        return None
+    if u.ext in CART_EXTS:
+        return 0
+    if u.is_html:
+        return 3 if u.ext in (".zip", ".html", ".htm") else None
+    if u.ext not in (".zip", ".7z", ".rar"):
+        return 4 if is_pico8_native(u) else None
+    if "pico8-cart" in u.flavors or re.search(r"cart|\bp8\b|_p8|p8_", u.filename, re.I):
+        return 1
+    if is_pico8_native(u):
+        return 4
+    return 2
+
+
+def _love_rank(u: Upload) -> tuple:
+    kind = 0 if u.ext == ".love" else (2 if u.is_html else 1)
+    return (kind, u.demo, u.rank)
+
+
+def pick_uploads(uploads: list[Upload], system: str = "") -> list[Upload]:
+    """Usable uploads, best first, for the game's system (see :func:`guess_system`).
+
+    - RPG Maker / ROMs (``""``): zip, 7z, rar, lzh, exe; full version before demo; bigger first. With no Windows
+      download at all, the HTML5 build (a zip) is offered instead: EasyRPG web builds wrap the complete game.
+      Whether it really is one is checked before downloading (``precheck_upload``).
+    - LÖVE: the ``.love`` file (the game itself, the same everywhere), then a Windows zip (the game is taken out
+      of its fused .exe), then the love.js browser version.
+    - PICO-8: carts (.p8 / .p8.png, or a zip of carts even when itch files it under "other" / "source code"), then
+      the browser version (the carts are inside it). The PC versions (the PICO-8 player + data.pod) only when
+      nothing else exists: RPG Pocket takes the carts out of data.pod, but a cart download is the real thing."""
+    if system == "pico8":
+        tiers = [(t, u) for u in uploads if (t := _pico8_tier(u)) is not None]
+        best = [(t, u) for t, u in tiers if t < 4] or tiers
+        return [u for t, u in sorted(best, key=lambda x: (x[0], x[1].demo, -x[1].size if x[0] < 3 else x[1].rank))]
+    if system == "love":
+        picked = [u for u in uploads if u.suitable]
+        picked += [u for u in uploads if u.is_html and u.ext == ".zip" and _hosted(u) and u not in picked]
+        return sorted(picked, key=_love_rank)
     picked = sorted((u for u in uploads if u.suitable), key=lambda u: u.rank)
     if not picked:
         picked = sorted((u for u in uploads if u.is_html and u.ext == ".zip" and u.storage != "external"),
                         key=lambda u: u.rank)
     return picked
+
+
+PLATFORM_LABELS = (("windows", "Windows"), ("linux", "Linux"), ("osx", "Mac"), ("android", "Android"))
+
+
+def upload_platform_labels(u: Upload) -> list[str]:
+    """Small labels as itch shows them: Windows / Linux / Mac / Android / Browser, and Cart for PICO-8 carts."""
+    out = [label for key, label in PLATFORM_LABELS if key in u.platforms]
+    if u.is_html or u.ext in (".html", ".htm"):
+        out.append("Browser")
+    if _has_carts(u):
+        out.append("Cart")
+    if u.ext == ".love" and "LÖVE" not in out:
+        out.append("LÖVE")
+    return out
+
+
+def upload_date(u: Upload) -> str:
+    """"Oct 10, 2016" (when the file was uploaded, like itch's own list), "" when unknown."""
+    raw = u.created_at or u.updated_at
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", raw or "")
+    if not m:
+        return ""
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return f"{months[mo - 1]} {d}, {y}" if 1 <= mo <= 12 else ""
+
+
+_TYPE_NAMES = {"soundtrack": "Soundtrack", "book": "Book", "video": "Video", "documentation": "Manual",
+               "mod": "Mod", "audio_assets": "Audio assets", "graphical_assets": "Graphics", "sourcecode": "Source code",
+               "other": "Other files"}
+
+
+def upload_kind(u: Upload, system: str = "") -> str:
+    """What the upload is, in a few words: Game, Demo, Browser version, PICO-8 carts, PICO-8 PC version …"""
+    if system == "pico8":
+        if u.ext in CART_EXTS:
+            kind = "PICO-8 cart"
+        elif _has_carts(u) or _pico8_tier(u) == 1:
+            kind = "PICO-8 carts"
+        elif u.is_html:
+            kind = "Browser version (holds the carts)"
+        elif is_pico8_native(u) and _pico8_tier(u) is not None:
+            kind = "PICO-8 PC version"
+        else:
+            kind = _TYPE_NAMES.get(u.type, "Game")
+    elif u.ext == ".love":
+        kind = "LÖVE game file"
+    elif u.is_html:
+        kind = "Browser version"
+    elif u.type in _TYPE_NAMES:
+        kind = _TYPE_NAMES[u.type]
+    elif system == "love" and "love" in u.engines:
+        kind = "LÖVE game (Windows build)"
+    else:
+        kind = "Game"
+    if u.demo:
+        return "Demo" if kind == "Game" else kind + " · demo"
+    return kind
+
+
+def recommend_reason(u: Upload, system: str = "") -> str:
+    """One plain line: why this upload is the one to take for the PSP."""
+    if system == "pico8":
+        t = _pico8_tier(u)
+        if t in (0, 1, 2):
+            return "The game's own PICO-8 carts: the PSP's PICO-8 player runs them as they are."
+        if t == 3:
+            return "The browser version carries the game's carts; RPG Pocket takes them out for the PSP."
+        return "Only the PC version is offered; RPG Pocket takes the game's carts out of it."
+    if system == "love":
+        if u.ext == ".love":
+            return "The .love file is the game itself: the same on every system, with no Windows program around it."
+        if u.is_html:
+            return "The browser version carries the LÖVE game; RPG Pocket takes it out for the PSP."
+        return "The Windows build carries the LÖVE game; RPG Pocket takes it out of the .exe."
+    if u.is_html:
+        return "Only the browser version is offered: it works when it is an EasyRPG web build of the game."
+    if u.ext in GAME_FILE_EXTS:
+        return "The game file itself: the PSP plays it as it is."
+    return "The full Windows version: RPG Maker games run on the PSP from exactly these files."
+
+
+def pick_hint(system: str = "") -> str:
+    """The dialog's line under its title: which download to take for this kind of game."""
+    if system == "pico8":
+        return ("This is a PICO-8 game. The carts (.p8 / .p8.png) are best; the browser version also works, since "
+                "the carts are inside it. The Windows / Mac / Linux versions are only a last resort.")
+    if system == "love":
+        return ("This is a LÖVE game. The .love file is best: it is the game itself, the same on every system. A "
+                "Windows zip also works (RPG Pocket takes the game out of the .exe).")
+    return "Pick the full Windows version of the game. The recommended one is listed first."
 
 
 def game_from_api(d: dict, download_key_id: Optional[int] = None) -> ItchGame:
@@ -1003,29 +1204,41 @@ class DownloadPlan:
     game: ItchGame
     uploads: list       # suitable uploads, best first (len 0 = nothing to download; >1 = let the user pick)
     all_uploads: list = field(default_factory=list)
+    system: str = ""    # "pico8" / "love" / "" (see guess_system): decides the order and the picker's wording
 
 
 def prepare_download(client: ItchClient, game: ItchGame, progress: Optional[ProgressFn] = None,
-                     cancel: Optional[CancelToken] = None) -> DownloadPlan:
-    """Find the game id (if needed) and list the files that could be downloaded."""
+                     cancel: Optional[CancelToken] = None, system: str = "") -> DownloadPlan:
+    """Find the game id (if needed) and list the files that could be downloaded, best first for the game's
+    system (``system`` = what the caller already knows, e.g. the PICO-8 list; else tags and uploads decide)."""
     if progress:
         progress(-1, "Asking itch.io about this game…")
     if game.game_id is None:
-        game.game_id = resolve_game_id(game.url, client.http)
+        data = game_page_data(game.url, client.http)
+        game.game_id = data["id"]
+        for t in data.get("tags") or []:
+            if isinstance(t, str) and t not in game.tags:
+                game.tags.append(t)
     check(cancel)
     if not game.owned and not game.is_free:
         raise ItchError("This game isn't free and you don't own it yet. Buy it on itch.io first, then come back.")
     ups = client.uploads(game.game_id, game.download_key_id)
-    return DownloadPlan(game=game, uploads=pick_uploads(ups), all_uploads=ups)
+    sysid = guess_system(ups, game.tags, system)
+    return DownloadPlan(game=game, uploads=pick_uploads(ups, sysid), all_uploads=ups, system=sysid)
 
 
-def precheck_upload(client: ItchClient, game: ItchGame, upload: Upload, url: str) -> None:
+_UNSET = object()
+
+
+def precheck_upload(client: ItchClient, game: ItchGame, upload: Upload, url: str, names=_UNSET) -> None:
     """Before pulling hundreds of MB: peek at a zip's table of contents (two small Range requests).
     Raises ``UnsupportedGameError`` naming the engine when it clearly isn't an RPG Maker 2000/2003 game
-    (and remembers that verdict). Silently does nothing when the peek isn't possible."""
+    (and remembers that verdict). Silently does nothing when the peek isn't possible. ``names`` = a listing
+    already fetched (``None``: it couldn't be)."""
     if upload.ext != ".zip":
         return
-    names = zip_listing(url, client.http)
+    if names is _UNSET:
+        names = zip_listing(url, client.http)
     if names is None:
         return
     if detect.has_2k_markers(names):
@@ -1083,19 +1296,62 @@ def download_upload(client: ItchClient, game: ItchGame, upload: Upload, dest_dir
     return target
 
 
+def _pico8_native_listing(names: list[str]) -> bool:
+    from .systems.pico8 import is_cart, is_native_export
+    return is_native_export(names) and not any(is_cart(n.rsplit("/", 1)[-1]) for n in names)
+
+
+def _better_pico8_upload(client: ItchClient, game: ItchGame, current: Upload,
+                         cancel: Optional[CancelToken] = None) -> Optional[tuple[Upload, str]]:
+    """(upload, its download url) of the game's carts or browser version, checked by peeking inside zips; None
+    when the game has neither (the PC version is used then: its carts are taken out of data.pod)."""
+    from .systems import webexport
+    from .systems.pico8 import is_cart
+    try:
+        ups = client.uploads(game.game_id, game.download_key_id) if game.game_id is not None else []
+    except ItchError:
+        return None
+    for u in pick_uploads(ups, "pico8"):
+        check(cancel)
+        if u.id == current.id or _pico8_tier(u) == 4:
+            continue
+        try:
+            url = client.download_url(u, game.game_id, game.download_key_id)
+        except ItchError:
+            continue
+        if u.ext == ".zip":
+            names = zip_listing(url, client.http)
+            if names is not None and not (any(is_cart(n.rsplit("/", 1)[-1]) for n in names)
+                                          or webexport.pico8_names(names)):
+                continue
+        return u, url
+    return None
+
+
 def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, library: Library,
                         rtp_dir: Optional[Path] = None, progress: Optional[ProgressFn] = None, auto_rtp: bool = False,
-                        cancel: Optional[CancelToken] = None) -> GameRecord:
-    """Download → unpack → convert → ready, as one job; progress runs 0..1 across all steps."""
+                        cancel: Optional[CancelToken] = None, _tried: bool = False, _url: str = "") -> GameRecord:
+    """Download → unpack → convert → ready, as one job; progress runs 0..1 across all steps.
+
+    A PICO-8 game's PC version (seen in the zip's listing: data.pod) is swapped for its carts or browser
+    version when the game has one (``rec.source`` names the file really used)."""
     from .importer import import_game  # local import: importer is heavier and this keeps module load light
 
     rep = Reporter(progress)
     work = library.tmp_dir / ("itch-" + uuid.uuid4().hex[:8])
     try:
         rep(-1, "Checking what's in the download…")
-        url = client.download_url(upload, game.game_id, game.download_key_id)
+        url = _url or client.download_url(upload, game.game_id, game.download_key_id)
         check(cancel)
-        precheck_upload(client, game, upload, url)
+        names = zip_listing(url, client.http) if upload.ext == ".zip" else None
+        check(cancel)
+        if names is not None and _pico8_native_listing(names) and not _tried:
+            # the PICO-8 PC version (player + data.pod): the game's carts or browser version is the better download
+            better = _better_pico8_upload(client, game, upload, cancel)
+            if better is not None:
+                return download_and_import(client, game, better[0], library, rtp_dir, progress, auto_rtp, cancel,
+                                           _tried=True, _url=better[1])
+        precheck_upload(client, game, upload, url, names)
         check(cancel)
         file = download_upload(client, game, upload, work, rep.sub(0.0, 0.45), cancel, url=url)
         check(cancel)

@@ -507,3 +507,28 @@ def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):
     assert sum(1 for cb in dlg.game_checks.values() if cb.isChecked()) == 1
     dlg._open_manage()
     assert dlg.wants_manage
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_pick_upload_dialog_rows_fit_and_follow_the_system(ctx, qtbot, qapp, dark):
+    from rpg_pocket.core import itch
+    from rpg_pocket.ui.discover_page import PickUploadDialog
+    from test_itch import INTO_RUINS, SOULSTICE
+    theme.apply(qapp, dark=dark)
+    for raw, sysid, first in ((SOULSTICE, "love", "soulstice.love"), (INTO_RUINS, "pico8", "intoruins_offline_carts.zip")):
+        ups = itch.pick_uploads([itch.parse_upload(d) for d in raw], sysid)
+        dlg = PickUploadDialog(ups, "Game", None, system=sysid)
+        qtbot.addWidget(dlg)
+        dlg.resize(dlg.minimumSize())
+        dlg.show()
+        qtbot.waitExposed(dlg)
+        geo = [r.geometry() for r in dlg.rows]
+        assert all(a.bottom() < b.top() for a, b in zip(geo, geo[1:]))          # rows never overlap
+        for r in dlg.rows:
+            assert r.meta.height() >= r.meta.fontMetrics().height() - 1         # the text line fits its row
+        assert dlg.rows[0].upload.filename == first and dlg.rows[0].reason is not None and dlg.rows[1].reason is None
+        assert itch.pick_hint(sysid) in dlg.hint.text()
+        dlg.rows[1].clicked.emit(dlg.rows[1].upload)
+        dlg.accept()
+        assert dlg.choice is ups[1]
+    theme.apply(qapp, dark=False)

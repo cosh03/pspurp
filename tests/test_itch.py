@@ -642,3 +642,96 @@ def test_html_build_fallback_imports_easyrpg_web_game(tmp_path, home):
         itch.download_and_import(c, g, plan.uploads[0], Library(tmp_path / "lib3"))
     assert not [x for x in http.calls if x[0] == "STREAM"]
     assert itch.verdict_chip(itch.verdict_for(g)) == "Unity – won't run on PSP"
+
+
+# ------------------------------------------------------------------ upload choice per system (PICO-8, LÖVE)
+INTO_RUINS = [  # trimmed from itch's /games/1746373/uploads (2026-11-29)
+    {"id": 74, "filename": "intoruins_html.zip", "size": 561497, "type": "html", "created_at": "2024-05-07T16:36:07Z"},
+    {"id": 78, "filename": "intoruins_windows.zip", "size": 1043609, "type": "default", "traits": ["p_windows"],
+     "launch_targets": [{"path": "intoruins_windows/intoruins.exe", "flavor": "windows"}]},
+    {"id": 76, "filename": "intoruins_osx.zip", "size": 7763060, "type": "default", "traits": ["p_osx"]},
+    {"id": 75, "filename": "intoruins_linux.zip", "size": 798458, "type": "default", "traits": ["p_linux"]},
+    {"id": 77, "filename": "intoruins_raspi.zip", "size": 2313214, "type": "default", "traits": ["p_linux"]},
+    {"id": 81, "filename": "intoruins_offline_carts.zip", "size": 89687, "type": "other", "traits": {},
+     "launch_targets": [{"path": "intoruins.p8.png", "flavor": "pico8-cart", "engine": {"engine": "pico8"}}]},
+]
+SOULSTICE = [
+    {"id": 62, "filename": "soulstice.zip", "size": 11640275, "type": "default", "traits": ["p_windows"],
+     "created_at": "2016-10-10T04:32:20Z",
+     "launch_targets": [{"path": "soulstice.exe", "flavor": "windows", "engine": {"engine": "love"}}]},
+    {"id": 61, "filename": "soulstice.love", "size": 9026894, "type": "default", "created_at": "2016-10-10T04:32:17Z",
+     "traits": ["p_windows", "p_linux", "p_osx"], "launch_targets": [{"path": "soulstice.love", "flavor": "love"}]},
+    {"id": 63, "filename": "soulstice_ost.zip", "size": 9773040, "type": "soundtrack"},
+]
+
+
+def test_pico8_upload_choice_prefers_carts_and_never_the_pc_versions():
+    ups = [itch.parse_upload(d) for d in INTO_RUINS]
+    assert itch.pick_uploads(ups)[0].filename == "intoruins_windows.zip"      # what Discover did before
+    assert itch.guess_system(ups) == "pico8"                                   # itch saw carts inside one upload
+    assert [u.id for u in itch.pick_uploads(ups, "pico8")] == [81, 74]
+    # without itch's launch targets: the "pico-8" tag decides, a zip named for carts still comes first
+    bare = [itch.parse_upload({k: v for k, v in d.items() if k != "launch_targets"}) for d in INTO_RUINS]
+    assert itch.guess_system(bare) == "" and itch.guess_system(bare, ["8-bit", "pico-8"]) == "pico8"
+    assert [u.id for u in itch.pick_uploads(bare, "pico8")] == [81, 74]
+    assert all(itch.is_pico8_native(u) for u in bare if u.id in (75, 76, 77, 78))
+    # loose carts beat zips; with only PC versions on offer they are kept (the carts come out of data.pod)
+    cart = itch.parse_upload({"id": 9, "filename": "game.p8.png", "size": 30000, "type": "default"})
+    assert itch.pick_uploads(bare + [cart], "pico8")[0].id == 9
+    assert [u.id for u in itch.pick_uploads([bare[1]], "pico8")] == [78]
+    u81 = ups[-1]
+    assert itch.upload_kind(u81, "pico8") == "PICO-8 carts" and itch.upload_platform_labels(u81) == ["Cart"]
+    assert itch.upload_kind(ups[1], "pico8") == "PICO-8 PC version" and "carts" in itch.recommend_reason(u81, "pico8")
+    assert itch.upload_date(ups[0]) == "May 7, 2024" and itch.upload_date(ups[1]) == ""
+
+
+def test_love_upload_choice_prefers_the_love_file():
+    ups = [itch.parse_upload(d) for d in SOULSTICE]
+    assert itch.guess_system(ups) == "love"
+    assert [u.id for u in itch.pick_uploads(ups, "love")] == [61, 62]      # .love, then the fused .exe zip
+    assert [u.id for u in itch.pick_uploads(ups)] == [62, 61]              # RPG Maker order is unchanged
+    assert itch.upload_platform_labels(ups[1])[:3] == ["Windows", "Linux", "Mac"]
+    assert itch.upload_date(ups[0]) == "Oct 10, 2016" and itch.upload_kind(ups[1], "love") == "LÖVE game file"
+    assert ".love" in itch.pick_hint("love") and "Windows" in itch.pick_hint("")
+    assert itch.guess_system([], ["romance", "love"]) == ""                  # "love" alone is a romance tag on itch
+
+
+def test_prepare_download_reads_tags_for_the_system(tmp_path):
+    bare = [{k: v for k, v in d.items() if k != "launch_targets"} for d in INTO_RUINS]
+    http = FakeHttp({
+        ("GET", "https://sparsegamedev.itch.io/into-ruins/data.json"): (200, {"id": 5, "tags": ["pico-8", "rpg"]}),
+        ("GET", itch.API_BASE + "/games/5/uploads"): (200, {"uploads": bare}),
+    })
+    g = itch.ItchGame("https://sparsegamedev.itch.io/into-ruins", "Into Ruins", price_text="$0.00")
+    plan = itch.prepare_download(itch.ItchClient("T", http), g)
+    assert plan.system == "pico8" and [u.id for u in plan.uploads] == [81, 74] and "pico-8" in g.tags
+    g2 = itch.ItchGame("https://sparsegamedev.itch.io/into-ruins", "Into Ruins", price_text="$0.00", game_id=5)
+    assert itch.prepare_download(itch.ItchClient("T", http), g2, system="pico8").system == "pico8"
+
+
+def test_pico8_pc_version_download_switches_to_the_carts(tmp_path, home):
+    from PIL import Image  # noqa: F401  (rom_to_png needs Pillow)
+    from rpg_pocket.core.systems import webexport
+    rom = bytearray(webexport.ROM_SIZE)
+    code = b"--iNTO rUINS\n--BY ERIC\nload('intoruins_main')\n"
+    rom[0x4300:0x4300 + len(code)] = code
+    main = bytearray(webexport.ROM_SIZE)
+    carts = _zip_of({"intoruins.p8.png": webexport.rom_to_png(bytes(rom)),
+                     "intoruins_main.p8.png": webexport.rom_to_png(bytes(main))})
+    win = _zip_of({"intoruins_windows/intoruins.exe": b"MZ", "intoruins_windows/data.pod": b"CPODD",
+                   "intoruins_windows/SDL2.dll": b"MZ"})
+    base = itch.API_BASE
+    http = RangeHttp({
+        ("GET", base + "/games/5/uploads"): (200, {"uploads": INTO_RUINS}),
+        ("GET", base + "/uploads/78/download"): (200, {"url": "https://cdn.example/win.zip"}),
+        ("GET", base + "/uploads/81/download"): (200, {"url": "https://cdn.example/carts.zip"}),
+    }, blobs={"https://cdn.example/win.zip": win, "https://cdn.example/carts.zip": carts})
+    http.streams["https://cdn.example/carts.zip"] = lambda: FakeStream(carts)
+    c = itch.ItchClient("T", http)
+    g = itch.ItchGame("https://sparsegamedev.itch.io/into-ruins", "Into Ruins", price_text="$0.00", game_id=5)
+    windows = itch.parse_upload(INTO_RUINS[1])
+    lib = Library(tmp_path / "lib")
+    rec = itch.download_and_import(c, g, windows, lib)
+    assert rec.system == "pico8" and rec.source == "itch.io: intoruins_offline_carts.zip" and rec.rom == "intoruins.p8.png"
+    assert (lib.game_dir(rec.id) / "intoruins_main.p8.png").is_file()
+    assert not [x for x in http.calls if x[0] == "STREAM" and "win.zip" in x[1]]

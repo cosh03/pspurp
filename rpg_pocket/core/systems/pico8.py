@@ -26,6 +26,43 @@ def is_cart(name: str) -> bool:
     return n.endswith(".p8") or n.endswith(".p8.png")
 
 
+_SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor", "of", "on", "or",
+                "the", "to", "vs", "with"}
+_ROMAN = re.compile(r"^(?:i{1,3}|iv|vi{0,3}|ix|x{1,3})$", re.I)
+_WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)*")
+
+
+def _smart_title(t: str) -> str:
+    """Title case that leaves "it's" alone, keeps small words small inside the title and roman numerals upper."""
+    words = list(_WORD.finditer(t))
+    out, last = [], 0
+    for k, m in enumerate(words):
+        w = m.group(0).lower()
+        if _ROMAN.match(w) and (k > 0 or len(words) == 1) and len(w) > 1:
+            w = w.upper()
+        elif 0 < k < len(words) - 1 and w in _SMALL_WORDS and not t[last:m.start()].rstrip().endswith((":", "-")):
+            pass
+        else:
+            w = w[0].upper() + w[1:]
+        out.append(t[last:m.start()] + w)
+        last = m.end()
+    out.append(t[last:])
+    return "".join(out)
+
+
+def pico8_title_case(t: str) -> str:
+    """A readable title from the one in a cart. PICO-8 swaps the case of letters in its charset: what the editor
+    shows as capitals is stored as lowercase, and shift-typed letters are stored as capitals. So "iNTO rUINS" in
+    the file is "Into Ruins" on screen, and an all-lowercase "dank tomb" is all capitals there; both get a
+    readable title case."""
+    words = [w for w in re.findall(r"[A-Za-z]+", t) if len(w) > 1]
+    inverted = sum(1 for w in words if w[0].islower() and w[1:].isupper())
+    normal = sum(1 for w in words if w[0].isupper() and w[1:].islower())
+    if (inverted and inverted > normal) or t == t.lower() or t == t.upper():
+        t = _smart_title(t)
+    return t
+
+
 def _title_from_code(code: str) -> Optional[str]:
     """The ``-- title`` comment PICO-8 carts start with (``-- by author`` on the next line)."""
     for ln in code.replace("\r", "").split("\n")[:4]:
@@ -36,9 +73,42 @@ def _title_from_code(code: str) -> Optional[str]:
             continue
         t = m.group(1).strip("-* ")
         if t and not re.match(r"^(by\s|v\d|http|\(c\)|©)", t, re.I):
-            t = t[:60]
-            return t.title() if t == t.lower() else t     # PICO-8 can't type capitals: "dank tomb" → "Dank Tomb"
+            return pico8_title_case(t[:60])
     return None
+
+
+_LOAD_RE = re.compile(r"""\bload\s*\(?\s*(?:"([^"\n]+)"|'([^'\n]+)'|\[\[([^\]\n]+)\]\])""")
+_PART_SUFFIX = re.compile(r"[_\- ](?:main|game|level\d*|lvl\d*|part\d*|cart\d*|data\d*|\d+)$", re.I)
+
+
+def cart_key(name: str) -> str:
+    """How ``load()`` names a cart: no folder, no ``#``, no ``.p8`` / ``.p8.png`` / ``.png``, any case."""
+    n = name.replace("\\", "/").rsplit("/", 1)[-1].lstrip("#").strip().lower()
+    for ext in (".p8.png", ".png", ".p8"):
+        if n.endswith(ext):
+            return n[:-len(ext)]
+    return n
+
+
+def loaded_carts(code: Optional[str]) -> set[str]:
+    """Carts a cart's code ``load()``s (as :func:`cart_key`)."""
+    return {cart_key(next(g for g in m.groups() if g)) for m in _LOAD_RE.finditer(code or "")}
+
+
+def pick_entry_cart(carts: list[tuple[str, Optional[str]]]) -> int:
+    """Index of the cart a multi-cart game starts from, given (file name, code): the one no other cart loads,
+    preferring a cart that loads others, then a name without a ``_main`` / ``_level2`` … part suffix, then .p8.png,
+    then the shortest name."""
+    keys = [cart_key(n) for n, _ in carts]
+    loads = [loaded_carts(c) - {k} for (_, c), k in zip(carts, keys)]
+    loaded_by_others = set().union(*loads) if loads else set()
+    loads_others = [bool(ls & set(keys)) for ls in loads]
+
+    def score(i: int) -> tuple:
+        n = carts[i][0]
+        return (keys[i] in loaded_by_others, not loads_others[i], bool(_PART_SUFFIX.search(keys[i])),
+                not n.lower().endswith(".png"), len(keys[i]), n.lower())
+    return min(range(len(carts)), key=score)
 
 
 def cart_code(path: Path) -> Optional[str]:
@@ -69,6 +139,11 @@ def cart_title(path: Path) -> tuple[str, bool]:
     return humanise_name(stem), True
 
 
+def is_native_export(names: Iterable[str]) -> bool:
+    """A zip listing of a PICO-8 desktop export: a ``data.pod`` (next to the .exe / binary / inside a .app)."""
+    return any(n.replace("\\", "/").rsplit("/", 1)[-1].lower() == "data.pod" for n in names)
+
+
 class Pico8System(GameSystem):
     id = "pico8"
     label = "PICO-8"
@@ -83,16 +158,45 @@ class Pico8System(GameSystem):
                      "quality, more CPU; default 11025), maxskip=3 (frames that may be skipped to keep full speed).")
 
     def detect(self, root: Path) -> Optional[Detected]:
-        carts = [p for p in walk_files(root) if is_cart(p.name)]
+        files = walk_files(root)
+        carts = [p for p in files if is_cart(p.name)]
         if not carts:
-            return self._detect_web(root)
+            return self._detect_web(root) or self._detect_pod(root, files)
         carts.sort(key=lambda p: (0 if p.name.lower().endswith(".png") else 1, len(p.parts), p.name.lower()))
-        pick = carts[0]
+        # load() finds other carts in the folder of the running one: every cart beside the first one found is kept
+        folder = carts[0].parent
+        group = [p for p in carts if p.parent == folder]
+        codes = [cart_code(p) for p in group]
+        pick = group[pick_entry_cart([(p.name, c) for p, c in zip(group, codes)])]
         title, guessed = cart_title(pick)
-        det = Detected(self.id, pick.parent, title, pick.name, title_auto=guessed)
-        if len(carts) > 1:
-            det.notes.append(f"The download held {len(carts)} carts; “{pick.name}” was used. Add another cart on its own if "
-                             "you want that one.")
+        det = Detected(self.id, pick.parent, title, pick.name, title_auto=guessed,
+                       extra={"carts": [p.name for p in group]})
+        if len(group) > 1:
+            det.notes.append(f"The game has {len(group)} carts; it starts from “{pick.name}” and loads the others "
+                             "itself, so all of them were kept.")
+        others = len(carts) - len(group)
+        if others:
+            det.notes.append(f"The download held {others} more cart(s) in other folders; add one on its own if you want "
+                             "it as a separate game.")
+        return det
+
+    def _rom_game(self, root: Path, carts: list[tuple[str, bytes]], main_file: str, form: str,
+                  note: str) -> Detected:
+        """A game whose carts are 32 KB ROMs (web export, desktop export): rebuilt as .p8.png carts on import."""
+        from .p8png import code_from_rom
+        codes = [code_from_rom(rom) for _, rom in carts]
+        if form == "web":
+            entry = 0               # the export's first cart is the one PICO-8 started from
+        else:
+            entry = pick_entry_cart([(webexport.png_cart_name(n), c) for (n, _), c in zip(carts, codes)])
+        carts = [carts[entry]] + carts[:entry] + carts[entry + 1:]
+        code = codes[entry]
+        title = _title_from_code(code) if code else None
+        stem = webexport.png_cart_name(carts[0][0])[:-len(".p8.png")]
+        det = Detected(self.id, root, title or humanise_name(stem), main_file, title_auto=not title,
+                       extra={"form": form, "carts": carts})
+        det.notes.append(note + (f" It comes with {len(carts) - 1} more cart(s) it loads itself; all were kept."
+                                 if len(carts) > 1 else ""))
         return det
 
     def _detect_web(self, root: Path) -> Optional[Detected]:
@@ -101,20 +205,24 @@ class Pico8System(GameSystem):
         if found is None:
             return None
         js, carts = found
-        from .p8png import code_from_rom
-        code = code_from_rom(carts[0][1])
-        title = _title_from_code(code) if code else None
-        stem = webexport.png_cart_name(carts[0][0])[:-len(".p8.png")]
-        det = Detected(self.id, js.parent, title or humanise_name(stem), js.name, title_auto=not title,
-                       extra={"form": "web", "carts": carts})
-        det.notes.append(webexport.WEB_NOTE + ": the cart was taken out of its PICO-8 web export."
-                         + (f" It comes with {len(carts) - 1} more cart(s) it loads itself." if len(carts) > 1 else ""))
-        return det
+        return self._rom_game(js.parent, carts, js.name, "web",
+                              webexport.WEB_NOTE + ": the cart was taken out of its PICO-8 web export.")
+
+    def _detect_pod(self, root: Path, files: list[Path]) -> Optional[Detected]:
+        """A PICO-8 desktop export (Windows .exe / Mac .app / Linux / Raspberry Pi + ``data.pod``): its carts are
+        stored whole inside data.pod and are taken out (the PC program itself is left behind)."""
+        from .p8png import POD_NAME, carts_from_pod_file
+        for pod in (p for p in files if p.name.lower() == POD_NAME):
+            carts = carts_from_pod_file(pod)
+            if carts:
+                return self._rom_game(pod.parent, carts, pod.name, "pod",
+                                      "This was the PICO-8 PC version of the game; its cart was taken out of it.")
+        return None
 
     def detect_names(self, names: Iterable[str]) -> bool:
         # a web export (page + script) can't be told from other browser games by its names alone: the pre-download
         # check lets such html zips through (itch.precheck_upload) and the import decides
-        return any(is_cart(n.rsplit("/", 1)[-1]) for n in names)
+        return any(is_cart(n.rsplit("/", 1)[-1]) for n in names) or is_native_export(names)
 
     def detect_card_folder(self, folder: Path, card_root: Optional[Path] = None) -> Optional[CardFolderInfo]:
         lf = read_launch_file(folder)
@@ -137,8 +245,8 @@ class Pico8System(GameSystem):
 
     def prepare(self, det: Detected, gdir: Path, rep, cancel) -> Prepared:
         from ..names import safe_file_part
-        if det.extra.get("form") == "web":
-            rep(0.2, "Rebuilding the cart from the web export…")
+        if det.extra.get("form") in ("web", "pod"):
+            rep(0.2, "Rebuilding the carts…")
             names: list[str] = []
             for cart_name, rom in det.extra["carts"]:
                 name = safe_file_part(webexport.png_cart_name(cart_name))
@@ -149,13 +257,16 @@ class Pico8System(GameSystem):
             write_launch_file(gdir, self.id, names[0])
             rep(1.0, "Cart ready.")
             return Prepared(det.title, names[0], list(det.notes), title_auto=det.title_auto)
-        rep(0.2, "Copying the cart…")
-        src = det.root / det.main_file
-        name = safe_file_part(src.name)
-        shutil.copyfile(src, gdir / name)
-        write_launch_file(gdir, self.id, name)
+        rep(0.2, "Copying the carts…")
+        main = safe_file_part(Path(det.main_file).name)
+        # all carts of the game side by side (load("x") looks for x.p8 / x.p8.png in the running cart's folder)
+        for n in dict.fromkeys([det.main_file] + list(det.extra.get("carts") or [])):
+            src = det.root / n
+            if src.is_file():
+                shutil.copyfile(src, gdir / safe_file_part(src.name))
+        write_launch_file(gdir, self.id, main)
         rep(1.0, "Cart ready.")
-        return Prepared(det.title, name, list(det.notes), title_auto=det.title_auto)
+        return Prepared(det.title, main, list(det.notes), title_auto=det.title_auto)
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)
@@ -169,6 +280,8 @@ class Pico8System(GameSystem):
 
     def title_screen(self, gdir: Path, title_name: str = "") -> Optional[Path]:
         imgs = self.pickable_images(gdir)
+        rom = read_launch_file(Path(gdir)).get("rom", "").lower()
+        imgs.sort(key=lambda p: p.name.lower() != rom)      # the cart the game starts from: its label is the cover
         return imgs[0] if imgs else None
 
     def load_cover(self, path: Path):

@@ -11,8 +11,9 @@ from typing import Optional
 from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRect, QRunnable, QSize, QSortFilterProxyModel, Qt,
                             QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLayout, QLayoutItem, QLineEdit,
-                               QListView, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLayout,
+                               QLayoutItem, QLineEdit, QListView, QListWidget, QListWidgetItem, QProgressBar,
+                               QPushButton, QRadioButton, QScrollArea,
                                QSizePolicy, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
                                QVBoxLayout, QWidget)
 
@@ -392,28 +393,118 @@ class ItchAccountBar(QWidget):
 
 
 # ---------------------------------------------------------------- details panel
-class PickUploadDialog(QDialog):
-    """When a game offers several Windows downloads, let the user choose one."""
+class UploadRow(QFrame):
+    """One download in the picker: name, recommended badge, what it is · size · date, platform labels and (for the
+    recommended one) why. Laid out by its own layout, so its height always fits the text (no overlapping rows)."""
 
-    def __init__(self, uploads: list[itch.Upload], title: str, parent: QWidget | None = None) -> None:
+    clicked = Signal(object)
+    double_clicked = Signal(object)
+
+    def __init__(self, upload: itch.Upload, system: str, recommended: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.upload = upload
+        self.setObjectName("UploadRow")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 9, 12, 10)
+        lay.setSpacing(4)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.radio = QRadioButton()
+        self.radio.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.radio.toggled.connect(lambda _on: self._restyle())
+        top.addWidget(self.radio, 0, Qt.AlignmentFlag.AlignTop)
+        name = WrapLabel(upload.label)
+        name.setObjectName("UploadName")
+        f = name.font()
+        f.setBold(True)
+        name.setFont(f)
+        top.addWidget(name, 1)
+        if recommended:
+            top.addWidget(Chip("Recommended for PSP", "ok"), 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(top)
+        bits = [itch.upload_kind(upload, system)]
+        if upload.size:
+            bits.append(human_size(upload.size))
+        date = itch.upload_date(upload)
+        if date:
+            bits.append(date)
+        self.meta = muted_label("  ·  ".join(bits))
+        lay.addWidget(self.meta)
+        plats = itch.upload_platform_labels(upload)
+        if plats:
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            row.addSpacing(26)
+            for pl in plats:
+                row.addWidget(Chip(pl, "info" if pl in ("Cart", "LÖVE") else "neutral"))
+            row.addStretch(1)
+            lay.addLayout(row)
+        self.reason = None
+        if recommended:
+            self.reason = WrapLabel(itch.recommend_reason(upload, system))
+            self.reason.setObjectName("Muted")
+            lay.addWidget(self.reason)
+        for lab in (name, self.meta) + ((self.reason,) if self.reason else ()):
+            lab.setIndent(26 if lab is not name else 0)
+        self._restyle()
+
+    def _restyle(self) -> None:
+        t = theme.tokens()
+        on = self.radio.isChecked()
+        self.setStyleSheet(f"QFrame#UploadRow {{ background: {t.accent_soft if on else t.surface}; "
+                           f"border: 1px solid {t.accent if on else t.border}; border-radius: 8px; }}")
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        self.clicked.emit(self.upload)
+        super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e) -> None:  # noqa: N802
+        self.double_clicked.emit(self.upload)
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802
+        if e.key() in (Qt.Key.Key_Space, Qt.Key.Key_Select):
+            self.clicked.emit(self.upload)
+            return
+        super().keyPressEvent(e)
+
+
+class PickUploadDialog(QDialog):
+    """When a game offers several downloads: each with its platforms, kind, size and date, the best one for the
+    PSP first, marked and pre-selected, with a line on why (the order and wording follow the game's system)."""
+
+    def __init__(self, uploads: list[itch.Upload], title: str, parent: QWidget | None = None,
+                 system: str = "") -> None:
         super().__init__(parent)
         self.setWindowTitle("Which file?")
-        self.setMinimumWidth(460)
+        self.setMinimumSize(480, 400)
         self.choice: Optional[itch.Upload] = None
+        self.system = system
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 20, 22, 18)
         lay.setSpacing(12)
         lay.addWidget(title_label("Which file should RPG Pocket use?"))
-        lay.addWidget(subtitle_label(f"“{title}” comes with more than one download. Pick the full Windows version "
-                                     "of the game (the first one is usually right)."))
-        self.list = QListWidget()
-        for u in uploads:
-            it = QListWidgetItem(f"{u.label}" + (f"  ·  {human_size(u.size)}" if u.size else "") + ("  ·  demo" if u.demo else ""))
-            it.setData(Qt.ItemDataRole.UserRole, u)
-            self.list.addItem(it)
-        self.list.setCurrentRow(0)
-        self.list.itemDoubleClicked.connect(lambda _i: self.accept())
-        lay.addWidget(self.list)
+        self.hint = subtitle_label(f"“{title}” comes with more than one download. " + itch.pick_hint(system))
+        lay.addWidget(self.hint)
+        body = QWidget()
+        rows = QVBoxLayout(body)
+        rows.setContentsMargins(0, 0, 4, 0)
+        rows.setSpacing(8)
+        self.group = QButtonGroup(self)
+        self.rows: list[UploadRow] = []
+        for i, u in enumerate(uploads):
+            r = UploadRow(u, system, recommended=(i == 0))
+            self.group.addButton(r.radio, i)
+            r.clicked.connect(self._select)
+            r.double_clicked.connect(lambda up: (self._select(up), self.accept()))
+            rows.addWidget(r)
+            self.rows.append(r)
+        rows.addStretch(1)
+        self.scroll = VScrollArea(body)
+        lay.addWidget(self.scroll, 1)
+        if self.rows:
+            self.rows[0].radio.setChecked(True)
         row = QHBoxLayout()
         row.addStretch(1)
         c = button("Cancel")
@@ -421,12 +512,23 @@ class PickUploadDialog(QDialog):
         row.addWidget(c)
         ok = primary_button("Download this one", "download")
         ok.clicked.connect(self.accept)
+        ok.setDefault(True)
         row.addWidget(ok)
         lay.addLayout(row)
+        self.resize(560, min(640, 220 + 120 * len(uploads)))
+
+    def _select(self, upload: itch.Upload) -> None:
+        for r in self.rows:
+            if r.upload is upload:
+                r.radio.setChecked(True)
+                r.setFocus()
+
+    def selected(self) -> Optional[itch.Upload]:
+        i = self.group.checkedId()
+        return self.rows[i].upload if 0 <= i < len(self.rows) else None
 
     def accept(self) -> None:
-        it = self.list.currentItem()
-        self.choice = it.data(Qt.ItemDataRole.UserRole) if it else None
+        self.choice = self.selected()
         super().accept()
 
 
@@ -638,7 +740,8 @@ class GameDetails(QWidget):
             return
         self._set_busy(True)
         self.progress.update_progress(-1, "Asking itch.io about this game…")
-        self.job = Job(itch.prepare_download, client, g)
+        system = {"PICO-8": "pico8", "LÖVE": "love"}.get(self.web_export_system(g), "")
+        self.job = Job(itch.prepare_download, client, g, system=system)
         self.job.finished_ok.connect(self._prepared)
         self.job.failed.connect(self._failed)
         self.job.cancelled.connect(self._cancelled)
@@ -654,7 +757,7 @@ class GameDetails(QWidget):
             return
         upload = plan.uploads[0]
         if len(plan.uploads) > 1:
-            dlg = PickUploadDialog(plan.uploads, plan.game.title, self)
+            dlg = PickUploadDialog(plan.uploads, plan.game.title, self, system=plan.system)
             if dlg.exec() != QDialog.DialogCode.Accepted or dlg.choice is None:
                 self._set_busy(False)
                 return
