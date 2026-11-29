@@ -269,8 +269,17 @@ function g._getVirtual() if VIEW_S then return W, H, VIEW_S end end
 -- setMode / updateMode on a virtual screen: a game with love.resize adapts to whatever window it gets (resolution
 -- libraries such as push.lua), so it gets the real 480x272 screen and the app's shim sends love.resize(480, 272);
 -- a game without love.resize keeps a virtual screen of the new size.
+-- A game with no conf.lua window size (LÖVE's 800x600 default) that sets a bigger fixed window from love.load
+-- (setMode(1280, 576)) gets the virtual screen too, so it is not cut off on the right; psp_config.lua
+-- virtual_screen = false keeps the plain 480x272 screen.
 function g._remode(w, h)
-    if not VIEW_S then return end
+    if not VIEW_S then
+        if CFG.virtual_screen ~= false and not love.resize and (w > SW or h > SH) and g._setVirtual(w, h) then
+            PSP_LOG(string.format("setMode %dx%d: virtual screen at %.3f", w, h, VIEW_S))
+            if native.lastrun then native.lastrun("note", string.format("virtual screen %dx%d scale %.3f (setMode)", w, h, VIEW_S)) end
+        end
+        return
+    end
     if love.resize then
         g._setVirtual(nil)
         PSP_LOG(string.format("setMode %dx%d with love.resize: virtual screen off", w, h))

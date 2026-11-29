@@ -17,8 +17,12 @@ PSP_PLAYER_DIR = P
 --                suspect for the frame-1 crash on hardware, keep it off)
 --   sound_cache  a static Source loaded again from the same path shares the decoded sound of an earlier one
 --   profile      frame split and the cause of every frame over 50 ms in native_log.txt (default off)
-PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true }
-local FLAG_NAMES = { "image_cache", "sound_cache", "push_all", "gc_texture", "files_count", "profile" }
+--   catchup      game time keeps up with real time when frames are slow (default on): a frame that took n/60 s
+--                runs love.update up to 3 times (dt split between them) before the one draw, so games that count
+--                frames or use a fixed dt (Disk Mayhem: dt = 1/60 per update) are not in slow motion; only while
+--                love.update is cheap next to the frame. Each update gets at most 0.1 s of dt.
+PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true, catchup = true }
+local FLAG_NAMES = { "image_cache", "sound_cache", "push_all", "gc_texture", "files_count", "profile", "catchup" }
 for _, dir in ipairs({ P, "" }) do
     local f = io.open(dir .. "engine_flags.txt", "r")
     if f then
@@ -208,6 +212,31 @@ local function crash(msg)
     native.exit(how == "home" and "home" or "error")
 end
 
+-- love.update for one frame of real length dt (see the catchup flag). k updates of dt/k each when the frame was
+-- longer than 1.5/60 s and the extra updates cost at most half the frame (no spiral on update-bound games).
+local MAX_DT, TICK = 0.1, 1 / 60
+local upd_cost = 0
+local function run_update(dt)
+    local upd = love.update
+    if not upd then return end
+    local k = 1
+    if PSP_FLAGS.catchup and dt > TICK * 1.5 then
+        k = math.floor(dt / TICK + 0.5)
+        if k > 3 then k = 3 end
+        while k > 1 and upd_cost * (k - 1) > dt * 0.5 do k = k - 1 end
+    end
+    local sub = dt / k
+    if sub > MAX_DT then sub = MAX_DT end
+    local clock = native.time
+    for i = 1, k do
+        local t0 = clock()
+        upd(sub)
+        local c = clock() - t0
+        upd_cost = upd_cost * 0.8 + c * 0.2
+        if love.update ~= upd then break end   -- the game swapped its update (a state change): one call is enough
+    end
+end
+
 -- Standard LÖVE 11 main loop, used when the game does not define love.run.
 local function default_run()
     STEP("love.load")
@@ -233,7 +262,7 @@ local function default_run()
             end
             M(1)
             if love.timer then dt = love.timer.step() end
-            if love.update then love.update(dt) end
+            run_update(dt)
             M(2)
             love.graphics.origin()
             love.graphics.clear(love.graphics.getBackgroundColor())
@@ -259,7 +288,7 @@ local function default_run()
             end
         end
         if love.timer then dt = love.timer.step() end
-        if love.update then love.update(dt) end
+        run_update(dt)
         love.graphics.origin()
         love.graphics.clear(love.graphics.getBackgroundColor())
         if love.draw then love.draw() end
