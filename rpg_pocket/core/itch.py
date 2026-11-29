@@ -386,45 +386,96 @@ class FeedSource:
     system: str = "rpgmaker"   # the game system most of the list's games run on (for notes before downloading)
     group: str = "RPG Maker"
     short: str = ""            # the engine chip on a Discover card
+    extra: tuple = ()          # more itch lists of the same engine (tags), merged into ``path``'s pages
 
     @property
     def chip(self) -> str:
         return self.short or self.label
+
+    @property
+    def paths(self) -> tuple:
+        return (self.path,) + tuple(self.extra)
 
     def url(self, page: int = 1, all_platforms: bool = False, filters: Optional[FeedFilters] = None) -> str:
         if filters is None:
             filters = FeedFilters(windows_only=not all_platforms)
         return feed_url(self.path, page, filters)
 
+    def urls(self, page: int = 1, all_platforms: bool = False, filters: Optional[FeedFilters] = None) -> list[str]:
+        """Every list of the source (``path`` first, then ``extra``); ``url`` stays the primary one."""
+        if filters is None:
+            filters = FeedFilters(windows_only=not all_platforms)
+        return [feed_url(p, page, filters) for p in self.paths]
 
+
+# Many games carry only a tag, not itch's "Made with" field (e.g. MushRooms: tag love2d), so engines also read
+# their tag lists. Checked 2026-11-29; tag-gba-homebrew (empty), tag-love (a theme, not the engine) and
+# tag-gameboy (any Game Boy game) are left out on purpose. tag-pico8 redirects to tag-pico-8.
 SOURCES = (
-    FeedSource("easyrpg", "Made with EasyRPG", "made-with-easyrpg", short="EasyRPG"),
+    FeedSource("easyrpg", "Made with EasyRPG", "made-with-easyrpg", short="EasyRPG", extra=("tag-easyrpg",)),
     FeedSource("rm2003", "RPG Maker 2003", "tag-rpg-maker-2003", short="RM2003"),
     FeedSource("rm2000", "RPG Maker 2000", "tag-rpg-maker-2000", short="RM2000"),
-    FeedSource("gbstudio", "GB Studio (Game Boy)", "made-with-gb-studio", "gb", "Retro", "GB Studio"),
+    FeedSource("gbstudio", "GB Studio (Game Boy)", "made-with-gb-studio", "gb", "Retro", "GB Studio",
+               extra=("tag-gbstudio",)),
     FeedSource("gba", "Game Boy Advance", "tag-gba", "gba", "Retro", "GBA"),
-    FeedSource("nes", "NES", "tag-nes", "nes", "Retro", "NES"),
+    FeedSource("nes", "NES", "tag-nes", "nes", "Retro", "NES", extra=("tag-nes-homebrew",)),
     FeedSource("nesmaker", "NESmaker", "tag-nesmaker", "nes", "Retro", "NESmaker"),
-    FeedSource("pico8", "PICO-8", "made-with-pico-8", "pico8", "Other systems", "PICO-8"),
-    FeedSource("tic80", "TIC-80", "made-with-tic-80", "tic80", "Other systems", "TIC-80"),
-    FeedSource("bitsy", "Bitsy", "made-with-bitsy", "bitsy", "Other systems", "Bitsy"),
-    FeedSource("love2d", "LÖVE (experimental)", "made-with-love2d", "love", "Other systems", "LÖVE"),
+    FeedSource("pico8", "PICO-8", "made-with-pico-8", "pico8", "Other systems", "PICO-8", extra=("tag-pico-8",)),
+    FeedSource("tic80", "TIC-80", "made-with-tic-80", "tic80", "Other systems", "TIC-80",
+               extra=("tag-tic-80", "tag-tic80")),
+    FeedSource("bitsy", "Bitsy", "made-with-bitsy", "bitsy", "Other systems", "Bitsy", extra=("tag-bitsy",)),
+    FeedSource("love2d", "LÖVE (experimental)", "made-with-love2d", "love", "Other systems", "LÖVE",
+               extra=("tag-love2d", "tag-love-2d")),
 )
 
 
 SOURCES_BY_KEY = {s.key: s for s in SOURCES}
 
 
+FEED_GAP = 0.35   # seconds between two lists of one source (same pause the Discover page keeps between requests)
+
+
+def _feed_key(g: ItchGame) -> str:
+    return f"id:{g.game_id}" if g.game_id is not None else "url:" + (g.url or "").strip().rstrip("/").lower()
+
+
+def merge_feed_pages(pages: list[list[ItchGame]]) -> list[ItchGame]:
+    """Page N of each list of one source, interleaved (1st of each, then 2nd of each…), duplicates dropped.
+    As long as any list gave a full page the result is at least ``PAGE_SIZE`` long, so "short page = the end"
+    still holds for the merged source."""
+    out, seen = [], set()
+    for i in range(max((len(p) for p in pages), default=0)):
+        for p in pages:
+            if i < len(p):
+                k = _feed_key(p[i])
+                if k not in seen:
+                    seen.add(k)
+                    out.append(p[i])
+    return out
+
+
 def fetch_feed(source: FeedSource, page: int = 1, all_platforms: bool = False,
-               http: Optional[Http] = None, filters: Optional[FeedFilters] = None) -> list[ItchGame]:
+               http: Optional[Http] = None, filters: Optional[FeedFilters] = None,
+               sleep: Callable[[float], None] = time.sleep) -> list[ItchGame]:
     """One page (36 games) of a source. Fewer than ``PAGE_SIZE`` items means there is no more.
-    ``filters`` (when given) wins over ``all_platforms``. Tag feeds redirect; ``Http`` follows them."""
+    ``filters`` (when given) wins over ``all_platforms``. Tag feeds redirect; ``Http`` follows them.
+    A source with ``extra`` lists fetches page N of each (one at a time, ``FEED_GAP`` apart) and merges them;
+    only the primary list failing is an error, a failing extra list is skipped."""
     http = http or default_http()
-    url = source.url(page, all_platforms, filters)
-    r = http.get(url, headers={"Accept": "application/rss+xml, text/xml, */*"})
-    if r.status != 200:
-        raise ItchError("itch.io couldn't show that list right now. Try again in a moment.", f"HTTP {r.status} for {url}")
-    return parse_feed(r.body)
+    pages = []
+    for i, url in enumerate(source.urls(page, all_platforms, filters)):
+        if i:
+            sleep(FEED_GAP)
+        try:
+            r = http.get(url, headers={"Accept": "application/rss+xml, text/xml, */*"})
+            if r.status != 200:
+                raise ItchError("itch.io couldn't show that list right now. Try again in a moment.",
+                                f"HTTP {r.status} for {url}")
+            pages.append(parse_feed(r.body))
+        except Exception:
+            if i == 0:
+                raise
+    return pages[0] if len(pages) == 1 else merge_feed_pages(pages)
 
 
 # ------------------------------------------------------------------ covers
