@@ -1,6 +1,7 @@
 -- RPG Pocket: general PSP shims for LÖVE games on the LOVE-WrapLua native backend.
 -- Appended to the end of the game's main.lua as  require("psp_shims_rpgp")  so the game's own callbacks exist.
---  1. love.window / love.mouse calls the wrapper lacks, and a refresh rate for games that derive their step from it
+--  1. love.window / love.mouse calls the wrapper lacks, a refresh rate for games that derive their step from it,
+--     and love.resize(480, 272) for a game that asked for another window size
 --  2. a game that stops the garbage collector (manual GC on PC) gets it back: 32 MB can't afford that
 --  3. canvases too big for the PSP's VRAM are drawn straight to the screen, fitted: the common
 --     "render to a low-res canvas, then draw it scaled up" pattern fills the 480x272 screen (1.5x for 320x180)
@@ -46,6 +47,27 @@ love.mouse.isVisible = love.mouse.isVisible or function() return false end
 love.mouse.isGrabbed = love.mouse.isGrabbed or function() return false end
 love.mouse.newCursor = love.mouse.newCursor or function() return {} end
 love.mouse.getSystemCursor = love.mouse.getSystemCursor or function() return {} end
+-- A game that asks for a window size other than the PSP's (setMode / updateMode, e.g. push.lua's 640x352) gets
+-- what a desktop would send when the window ends up another size: love.resize(480, 272) once love.load is done, so
+-- resolution libraries recompute their scale for the real screen instead of drawing past its edges. The wrapper
+-- records the request in love.window._asked (libraries keep their own reference to setMode, so no wrapping here).
+local function resizeIfAsked()
+    local a = love.window._asked
+    if a and love.resize then
+        love.window._asked = nil
+        if a[1] ~= SW or a[2] ~= SH then love.resize(SW, SH) end
+    end
+end
+local load = love.load
+love.load = function(...)
+    if load then load(...) end
+    resizeIfAsked()
+end
+local update = love.update
+love.update = function(...)   -- setMode later (a settings menu): resize before the next frame
+    resizeIfAsked()
+    if update then return update(...) end
+end
 love.keyboard = love.keyboard or {}
 love.keyboard.setKeyRepeat = love.keyboard.setKeyRepeat or nop
 love.keyboard.setTextInput = love.keyboard.setTextInput or nop

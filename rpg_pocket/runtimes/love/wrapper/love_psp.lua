@@ -195,7 +195,9 @@ if PSP_STEP then PSP_STEP("love_psp: window/mouse/touch/keyboard stubs") end
 -- ----------------------------------------------------------------------- window/mouse/touch/keyboard stubs
 love.window = {
     getMode = function() return W, H, { fullscreen = true, vsync = 1, resizable = false, display = 1, msaa = 0, minwidth = W, minheight = H, borderless = false, centered = true } end,
-    updateMode = function() return true end, setMode = function() return true end,
+    -- the size a game asked for is kept (love.window._asked = {w, h}): the app's shim answers with love.resize(480, 272)
+    updateMode = function(w, h) if type(w) == "number" and type(h) == "number" then love.window._asked = { w, h } end return true end,
+    setMode = function(w, h) if type(w) == "number" and type(h) == "number" then love.window._asked = { w, h } end return true end,
     getDesktopDimensions = function() return W, H end,
     getFullscreenModes = function() return { { width = W, height = H } } end,
     getDisplayCount = function() return 1 end,
@@ -499,9 +501,10 @@ g.newShader = function() return setmetatable({ _stub = true }, Stub) end
 g.newVideo = function() return setmetatable({ _stub = true }, Stub) end
 g.setShader = noop
 g.getShader = function() return nil end
--- Canvas: render-to-texture in spare VRAM (native.canvas_*). Two 512x<=256 RGBA targets fit next to the screen buffers;
--- a canvas that does not fit (too big, or VRAM exhausted) is "null": setCanvas on it leaves the current target
--- unchanged (content goes wherever it was going) and drawing the canvas itself draws nothing (the old stub behaviour).
+-- Canvas: render-to-texture in spare VRAM (native.canvas_*): ~960 KB next to the screen buffers, a canvas takes
+-- its 64-aligned width x height x 4 (a 320x180 one 230 KB, a 480x272 one 557 KB). A canvas that does not fit (wider or
+-- taller than 512, or VRAM exhausted) is "null": drawing into it goes to the screen (the general shim scales it to
+-- fit there) and drawing the canvas itself draws nothing.
 local Canvas = setmetatable({}, { __index = Image }); Canvas.__index = Canvas
 g._Canvas = Canvas
 local current_canvas = nil
@@ -521,11 +524,24 @@ function Canvas:renderTo(fn) local prev = current_canvas; g.setCanvas(self); fn(
 function g.setCanvas(c, ...)
     if type(c) == "table" and getmetatable(c) ~= Canvas then c = c[1] end   -- {canvas, stencil = true}
     current_canvas = c
-    if c == nil then N.canvas_set(nil)
-    elseif not c._null then N.canvas_set(c._tex) end
+    if c == nil or c._null then N.canvas_set(nil) else N.canvas_set(c._tex) end
     if scissor_rect then N.scissor(scissor_rect[1], scissor_rect[2], scissor_rect[3], scissor_rect[4]) else N.scissor() end
 end
 function g.getCanvas() return current_canvas end
+-- clear() without a colour: a canvas becomes transparent (LÖVE 0.10+; the screen keeps the background colour)
+local clear_screen = g.clear
+function g.clear(a, ...)
+    if (a == nil or a == false) and current_canvas and not current_canvas._null then return N.clear(0, 0, 0, 0) end
+    return clear_screen(a, ...)
+end
+-- LÖVE 0.9 / 0.10 Canvas:clear([r, g, b, a]): clears that canvas (transparent by default), whatever is drawn to now
+function Canvas:clear(...)
+    if self._null then return end
+    local prev = current_canvas
+    g.setCanvas(self)
+    if select("#", ...) == 0 then N.clear(0, 0, 0, 0) else love.graphics.clear(...) end   -- love.graphics: 0-255 in compat mode
+    g.setCanvas(prev)
+end
 
 local present_n, draws_n = 0, 0   -- frame log (PSP_FRAMELOG)
 -- draw: (drawable, [quad,] x, y, r, sx, sy, ox, oy)

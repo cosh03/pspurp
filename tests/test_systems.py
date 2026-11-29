@@ -231,6 +231,36 @@ def test_love_fix_registry_matches_by_hash_and_applies(tmp_path, lib, monkeypatc
     assert any("Spectral Slash" in n for n in rec.import_notes)
 
 
+def test_love_fix_without_shim_keeps_general_shim_and_reaches_prepared_games(tmp_path, lib, monkeypatch):
+    game = love_folder(tmp_path / "dm", with_wav=False)
+    (game / "main.lua").write_text("x = 1\r\nlocal j = getJoysticks()[2]\r\n")   # CRLF like many Windows games
+    sha = systems.base.file_sha256(game / "main.lua")
+    fix = {"title": "T", "keys": ["sha256:" + sha], "replace": [["main.lua", r"\[2\]", "[1]"]], "note": "fixed"}
+    # a game prepared before the fix existed gets it once from the wrapper refresh (key from the trimmed main.lua)
+    rec = import_game(game, lib)
+    gdir = lib.game_dir(rec.id)
+    assert not (gdir / lovemod.FIX_MARK).is_file()
+    monkeypatch.setitem(lovemod.FIXES, "t", fix)
+    assert lovemod.refresh_wrapper(gdir)
+    main = (gdir / "game" / "main.lua").read_text()
+    assert "getJoysticks()[1]" in main and main.rstrip().endswith('require("psp_shims_rpgp")')
+    assert (gdir / lovemod.FIX_MARK).read_text().strip() == "t"
+    assert not lovemod.refresh_wrapper(gdir)                      # applied once
+    # a new import applies it and still gets the general shim
+    game2 = love_folder(tmp_path / "dm2", with_wav=False)
+    (game2 / "main.lua").write_bytes((game / "main.lua").read_bytes())
+    rec2 = import_game(game2, lib)
+    g2 = lib.game_dir(rec2.id) / "game"
+    assert "getJoysticks()[1]" in (g2 / "main.lua").read_text() and (g2 / "psp_shims_rpgp.lua").is_file()
+
+
+def test_love_version_sees_aliased_graphics_colours(tmp_path):
+    g = tmp_path / "dp"
+    g.mkdir()
+    (g / "main.lua").write_text("local LG = love.graphics\n" + "LG.setColor(255, 255, 255, 128)\n" * 4)
+    assert lovemod.love_version(g) == ("0.10", "colours written as 0-255")
+
+
 # ---- branding + game-picker entries --------------------------------------------------------------------
 def test_branding_keeps_player_flags_and_love_asks_for_large_memory(src, lib):
     gba = import_game(src / "goodboy-demo-en.gba", lib)

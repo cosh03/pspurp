@@ -18,6 +18,7 @@ refresh rate, garbage collector kept running, oversized canvases drawn straight 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -71,8 +72,8 @@ COMPAT_RULES = (
 # 0.10 compatibility mode (extras.lua PSP_COMPAT) for games made for 0.10 / 0.9; it is switched on by conf.lua's
 # t.version, or by psp_config.lua's love_version, which the app writes when the code shows an older game.
 _CONF_VERSION_RE = re.compile(r"""\bt\.version\s*=\s*["']([0-9][0-9.]*)["']""")
-LOVE_CHECK = 1             # bump to re-run the 0.10 check on games already in the library (Library._upgrade_love_games)
-_LITERAL_COLOUR_RE = re.compile(r"love\.graphics\.(?:setColor|setBackgroundColor)\s*\(\s*\{?\s*"
+LOVE_CHECK = 2             # bump to re-run the 0.10 check on games already in the library (Library._upgrade_love_games)
+_LITERAL_COLOUR_RE = re.compile(r"(?:love\.graphics|\b[A-Za-z_]\w*)\.(?:setColor|setBackgroundColor)\s*\(\s*\{?\s*"   # also LG.setColor (local LG = love.graphics)
                                 r"([0-9.]+(?:\s*,\s*[0-9.]+){2,3})\s*[,)}]")
 _REMOVED_IN_11_RE = re.compile(r"love\.graphics\.(?:newScreenshot|getCompressedImageFormats|isSupported|point)\s*\("
                                r"|love\.window\.isCreated\s*\(|:send(?:Int|Boolean|Float|Matrix|Texture)\s*\(")
@@ -213,6 +214,60 @@ FIXES: dict[str, dict] = {
                  "the game draws straight to the screen, and particles and parallax stars are off by default (they halve "
                  "the frame rate; the Options menu can switch them on)."),
     },
+    "disk-mayhem": {
+        "title": "Disk Mayhem",
+        "keys": ["sha256:7ca8d56ffbf6e43c6228176cdbc6194516fd3f1a07ce6f2093c4fc40602fd584", "itch:disk-mayhem"],
+        "replace": [
+            # the intro fades in by 2/255 a frame until alpha ~= 2: in the PSP's single-precision Lua it lands on
+            # exactly 2.0, stops, and the intro never ends
+            ["src/menu/mainmenu.lua", r"if self\.alpha ~= 2 then", "if self.alpha <= 2 then"],
+            # a two-player game: player 1 reads the second gamepad, player 2 the first. The PSP has one pad, which
+            # goes to player 1; player 2 gets no pad and is picked automatically (a sparring partner)
+            ["menu_conf.lua", r"getJoysticks\(\)\[1\]", "getJoysticks()[9]"],
+            ["menu_conf.lua", r"getJoysticks\(\)\[2\]", "getJoysticks()[1]"],
+            ["player_conf.lua", r"getJoysticks\(\)\[1\]", "getJoysticks()[9]"],
+            ["player_conf.lua", r"getJoysticks\(\)\[2\]", "getJoysticks()[1]"],
+            ["src/menu/mainmenu.lua", r"(        self\.player1 = self\.player1_temp\.id\n)",
+             "\\1        if not self.player2 then -- PSP: one pad, player 2 is picked for you\n"
+             "          self.player2 = self.player1 % 6 + 1; self.player2_temp.id = self.player2\n"
+             "          self.player2_temp.x = (self.player2 - 1) % 2; self.player2_temp.y = math.floor((self.player2 - 1) / 2)\n"
+             "          self.i2 = 20; self.animation4_2:resume(); self.animation5_2:pauseAtEnd()\n"
+             "        end\n"],
+            # the arena's ~900 tiles never change but are drawn one by one every frame (27 fps): drawn once into a
+            # canvas, then that canvas each frame
+            ["src/stage.lua", r"(function Stage:draw\(level\)\n  if not self\.tileset then return nil end\n)",
+             "\\1  if self.psp_cache == nil then -- PSP: draw the static tiles once into a canvas\n"
+             "    local lg = love.graphics\n"
+             "    self.psp_cache = false\n"
+             "    collectgarbage()\n"
+             "    local c = lg.newCanvas(self.width * TILE_SIDE, self.height * TILE_SIDE)\n"
+             "    if c and not c._null then\n"
+             "      local prev = lg.getCanvas()\n"
+             "      lg.push(); lg.origin(); lg.setCanvas(c); lg.clear(0, 0, 0, 0)\n"
+             "      Stage.draw(self, level)\n"
+             "      lg.setCanvas(prev); lg.pop()\n"
+             "      self.psp_cache = c\n"
+             "    end\n"
+             "  end\n"
+             "  if self.psp_cache then love.graphics.setColor(1, 1, 1, 1); love.graphics.draw(self.psp_cache); return end\n"],
+        ],
+        "note": ("Disk Mayhem is a two-player versus game: on the PSP the pad plays player 1 and player 2 is picked "
+                 "for you and stands still (a sparring partner). The intro no longer hangs, and the arena is drawn once instead of "
+                 "tile by tile every frame."),
+    },
+    "disposable": {
+        "title": "Disposable",
+        "keys": ["sha256:8a9b43b0f9b8b6f43265ee8cb0dce5fe0223ad6a2857cd108144c8205cadfcbd", "itch:disposable"],
+        "replace": [
+            # the game draws at 3x for a 1440x810 window and derives its view from getWidth() / scale: on the
+            # 480x272 screen it saw a 160x90 corner of the level. At 1x it shows its intended 480x270 view.
+            ["config.lua", r"scale = 3", "scale = 1"],
+            # jump (and the up-lash) is Up / W only: Cross (Space) jumps too
+            ["game/input.lua", r"self\.mapping\[C\.KEY_UP\] = \{'up', 'w'\}",
+             "self.mapping[C.KEY_UP] = {'up', 'w', ' ', 'space'}"],
+        ],
+        "note": "Disposable is drawn at its real 480x270 size on the PSP. Cross jumps (like Up).",
+    },
 }
 
 
@@ -221,6 +276,16 @@ def _fix_keys(game_dir: Path, itch_slug: str = "") -> list[str]:
     main = game_dir / "main.lua"
     if main.is_file():
         keys.append("sha256:" + file_sha256(main))
+        # a game prepared earlier has the general shim's require appended (its trailing newlines trimmed, CRLF
+        # line ends turned into LF): try the likely originals
+        data = main.read_bytes()
+        tail = f'\n\nrequire("{GENERAL_SHIM[:-4]}")\n'.encode()
+        if data.endswith(tail):
+            body = data[:-len(tail)]
+            for b in (body, body.replace(b"\n", b"\r\n")):
+                nl = b"\r\n" if b is not body else b"\n"
+                for end in (nl, b"", nl + nl):
+                    keys.append("sha256:" + hashlib.sha256(b + end).hexdigest())
     if itch_slug:
         keys.append("itch:" + itch_slug.strip("/").split("/")[-1].lower())
     return keys
@@ -438,6 +503,10 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itc
         pass   # already prepared once (e.g. added back from a memory stick): keep its fixes
     elif fix is not None:
         notes += apply_fix(fix, game_dir)
+        (gdir / FIX_MARK).write_text(fix["name"] + "\n", encoding="utf-8")
+        if not fix.get("shim"):   # a fix without its own shim still needs the general one
+            shutil.copyfile(bundled_runtime("love", "fixes", GENERAL_SHIM), game_dir / GENERAL_SHIM)
+            _append_require(game_dir / "main.lua", GENERAL_SHIM[:-4])
     else:
         shutil.copyfile(bundled_runtime("love", "fixes", GENERAL_SHIM), game_dir / GENERAL_SHIM)
         _append_require(game_dir / "main.lua", GENERAL_SHIM[:-4])
@@ -528,6 +597,34 @@ def refresh_wrapper(gdir: Path) -> bool:
             changed = True
         except OSError:
             continue
+    return refresh_fixes(gdir) or changed
+
+
+FIX_MARK = "psp_fix.txt"   # next to psp_config.lua: the per-game fix already applied to this copy
+
+
+def refresh_fixes(gdir: Path) -> bool:
+    """Bring a prepared game's fixes up to the bundled ones: the general shim is replaced by the current one, and a
+    per-game fix added to :data:`FIXES` after the game was prepared is applied once (marked in ``psp_fix.txt``).
+    True when a file changed."""
+    game = Path(gdir) / "game"
+    changed = False
+    shim = game / GENERAL_SHIM
+    if shim.is_file():
+        src = bundled_runtime("love", "fixes", GENERAL_SHIM)
+        try:
+            if shim.read_bytes() != src.read_bytes():
+                shutil.copyfile(src, shim)
+                changed = True
+        except OSError:
+            pass
+    mark = Path(gdir) / FIX_MARK
+    if shim.is_file() and not (game / "psp_shims.lua").is_file() and not mark.is_file():
+        fix = find_fix(game)
+        if fix is not None and not fix.get("shim"):
+            apply_fix(fix, game)
+            mark.write_text(fix["name"] + "\n", encoding="utf-8")
+            changed = True
     return changed
 
 
