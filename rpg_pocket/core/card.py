@@ -285,6 +285,21 @@ def can_eject(card: Card) -> bool:
     return can_mount() and _is_drive_top(card.root)
 
 
+def _sync_card(root: Path) -> None:
+    """Write out only this card's pending data. os.sync() would also wait for every other disk on the
+    computer, which took over 20 s on a busy laptop while the card itself had almost nothing left."""
+    try:
+        import ctypes
+        fd = os.open(str(root), os.O_RDONLY)
+        try:
+            if ctypes.CDLL(None, use_errno=True).syncfs(fd) == 0:
+                return
+        finally:
+            os.close(fd)
+    except Exception:  # noqa: BLE001 - no syncfs here; unmounting still writes everything out
+        return
+
+
 def eject_card(card: Card) -> None:
     """Linux: flush and unmount the card so it can be unplugged safely (then power the reader off)."""
     dev = _device_of(card.root)
@@ -293,10 +308,7 @@ def eject_card(card: Card) -> None:
     import sys
     import time
     t0 = time.monotonic()
-    try:
-        os.sync()
-    except Exception:  # noqa: BLE001
-        pass
+    _sync_card(card.root)
     t1 = time.monotonic()
     r = _run_quiet(["udisksctl", "unmount", "--no-user-interaction", "-b", dev], 120)
     print(f"eject: flush {t1 - t0:.1f}s, unmount {time.monotonic() - t1:.1f}s", file=sys.stderr, flush=True)
