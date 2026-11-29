@@ -495,7 +495,7 @@ def test_pico8_titles_from_cart_metadata(tmp_path, lib):
         put((1 << unary) - 1, unary); put(0, 1)
         put(idx - (((1 << unary) - 1) << 4), 4 + unary)
         mtf.pop(idx); mtf.insert(0, ch)
-    put(0, 1); put(1, 1); put(2, 5); put(0, 3)          # copy 3 bytes from offset 3 ("ab\n")
+    put(0, 1); put(1, 1); put(1, 1); put(2, 5); put(0, 3)   # copy (0), 5-bit offset (1 1): 3 bytes from offset 3 ("ab\n")
     data = bytearray()
     for i in range(0, len(bits), 8):
         data.append(sum(b << k for k, b in enumerate(bits[i:i + 8])))

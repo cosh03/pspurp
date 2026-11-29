@@ -30,6 +30,7 @@ from typing import Iterable, Optional
 from .. import audio
 from ..errors import RPGPocketError
 from ..jobs import check
+from . import webexport
 from .base import file_sha256
 from ..report import CompatReport, Issue, Severity
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, folder_game_size,
@@ -353,11 +354,17 @@ class LoveSystem(GameSystem):
         if exes:
             p = exes[0]
             return Detected(self.id, p.parent, humanise_name(p.stem), p.name, extra={"form": "zip"}, title_auto=True)
+        web = webexport.find_love_export(root)
+        if web is not None:
+            folder = web.data.parent if web.data.parent != root else root
+            return Detected(self.id, web.data.parent, humanise_name(folder.name), web.data.name,
+                            notes=[webexport.WEB_NOTE + ": the LÖVE game was taken out of its love.js web export."],
+                            extra={"form": "web", "web": web}, title_auto=True)
         return None
 
     def detect_names(self, names: Iterable[str]) -> bool:
         low = [n.lower() for n in names]
-        if any(n.endswith(".love") for n in low):
+        if any(n.endswith(".love") for n in low) or webexport.love_names(low):
             return True
         has_main = any(n.rsplit("/", 1)[-1] == "main.lua" for n in low)
         has_love_dll = any(n.rsplit("/", 1)[-1] in ("love.dll", "lua51.dll") for n in low)
@@ -383,8 +390,11 @@ class LoveSystem(GameSystem):
         game_dir = gdir / "game"
         game_dir.mkdir()
         rep(0.0, "Unpacking the game…")
-        if det.extra.get("form") == "zip":
-            extract_zip(det.root / det.main_file, game_dir, cancel)
+        if det.extra.get("form") in ("zip", "web"):
+            if det.extra.get("form") == "web":
+                webexport.extract_love_export(det.extra["web"], game_dir, cancel)
+            else:
+                extract_zip(det.root / det.main_file, game_dir, cancel)
             # a .love may wrap everything in one top folder
             entries = [p for p in game_dir.iterdir() if p.name.lower() != "__macosx"]
             if len(entries) == 1 and entries[0].is_dir() and (entries[0] / "main.lua").is_file():
@@ -405,6 +415,7 @@ class LoveSystem(GameSystem):
         if not (game_dir / "main.lua").is_file():
             raise RPGPocketError("This LÖVE game has no main.lua, so it can't be started.")
         prep = apply_general_fixes(gdir, game_dir, title, rep, cancel, det.extra.get("itch_slug", ""))
+        prep.notes = list(det.notes) + prep.notes
         prep.title_auto = det.title_auto
         return prep
 

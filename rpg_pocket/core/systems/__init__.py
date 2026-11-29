@@ -63,6 +63,11 @@ def detect(folder: Path) -> Detected:
             return d
     if unsupported is not None:
         raise unsupported
+    from . import webexport
+    engine = webexport.web_engine_in_folder(folder)
+    if engine is not None:
+        from ..detect import engine_message
+        raise UnsupportedGameError(engine_message(engine), engine)
     raise NoGameFoundError(NO_GAME_MSG)
 
 

@@ -164,8 +164,8 @@
     "71bd1a17d5cb3bfcb6c72dad0789fbf81cc703e3bb71780d63accfb6c426055a"
    ],
    "wrapper/love_psp.lua": [
-    59414,
-    "6733331a02e3782eadac80358c5f5e41492941f84dce1f0c993952f0130ca08b"
+    59900,
+    "50c1e57ec1257ede9ccb057f5b715431188338b63bdd39c49b8361dd29d4d833"
    ],
    "wrapper/psp_ffi.lua": [
     12073,

@@ -951,17 +951,26 @@ def verdicts_file() -> Path:
     return paths.app_cache_dir() / "itch-engines.json"
 
 
+VERDICTS_VERSION = 2   # 2: love.js and PICO-8 web exports are importable (older "Browser game" verdicts dropped)
+
+
 def load_verdicts() -> dict:
     """``{"id:123": "Unreal Engine", "url:https://…": "Unity"}`` – games known not to run on the PSP."""
     try:
         d = json.loads(verdicts_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return d if isinstance(d, dict) else {}
+    if not isinstance(d, dict):
+        return {}
+    if d.get("_v", 1) < VERDICTS_VERSION:
+        # verdicts from before web exports were taken apart: a "Browser game" may be a love.js / PICO-8 export
+        d = {k: v for k, v in d.items() if v != detect.BROWSER_ONLY and not k.startswith("_")}
+    return d
 
 
 def remember_verdict(game: ItchGame, engine: str) -> None:
     d = load_verdicts()
+    d["_v"] = VERDICTS_VERSION
     if game.game_id is not None:
         d[f"id:{game.game_id}"] = engine
     if game.url:
@@ -1023,7 +1032,10 @@ def precheck_upload(client: ItchClient, game: ItchGame, upload: Upload, url: str
         return
     from . import systems
     if systems.detect_from_names(names) is not None:
-        return                        # a ROM, cart, Bitsy data or LÖVE game inside: fine
+        return                        # a ROM, cart, Bitsy data or LÖVE game (also a love.js export) inside: fine
+    from .systems import webexport
+    if webexport.pico8_names(names):
+        return                        # page + one script: maybe a PICO-8 web export (the import takes the cart out)
     engine = detect.engine_from_names(names)
     if engine is None and upload.is_html and not any(n.lower().endswith((".html", ".htm")) for n in names):
         engine = detect.BROWSER_ONLY   # an HTML5 build with no page at all: not something we can play

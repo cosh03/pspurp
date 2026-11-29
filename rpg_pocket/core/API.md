@@ -49,7 +49,16 @@ FAKE-08 port), `bitsy` (our Bitsy player), `love` (LOVE-WrapLua native engine, *
 - Detection: `systems.detect(folder) -> Detected(system, root, title, main_file, notes, extra)` (RPG Maker first, then
   ROM extensions / `.p8` / `.p8.png` / a Bitsy page (`exportedGameData` script, or raw `.bitsy` data) / LÖVE (folder
   with main.lua, `.love`, or a fused Windows `.exe` with the zip appended); raises `UnsupportedGameError` for other
-  engines and `NoGameFoundError` (message lists what is supported). `detect_from_names(names) -> id | None` for zip
+  engines (browser-only ones named from the page: Unity, Godot, Construct, GameMaker, GDevelop, Twine, Defold, Ren'Py,
+  Phaser, PuzzleScript) and `NoGameFoundError` (message lists what is supported).
+- Web exports (`systems/webexport.py`) are taken apart, nothing executed: **love.js** (`game.data` + `game.js`
+  `loadPackage({"files":[{filename,start,end}]})`: the data file itself as the .love, one `/game.love` slice, or the
+  file_packager layout file by file) → LÖVE pipeline (`Detected.extra["form"] == "web"`); **PICO-8 web export**
+  (`var _cartname=[…]` / `var _cartdat=[…]`, 32 KB ROM per cart) → each cart rebuilt as a `.p8.png` (FAKE-08 reads
+  `.p8` / `.p8.png` only; label = the cart's sprite sheet; extra carts keep their names for `load()`). Both add the
+  import note `webexport.WEB_NOTE` ("Browser version – converted for PSP: …"). Listings: `love_names` (a `.data` next
+  to love.js / love.wasm → `detect_from_names` = "love"), `pico8_names` (one page + one script, nothing else: only
+  lets the zip through `precheck_upload`, since names alone can't tell it from other browser games). `detect_from_names(names) -> id | None` for zip
   listings; `detect_card_folder(folder, card_root) -> CardFolderInfo | None` recognises hand-installed folders
   (our loader + `rpgp-launch.txt`, a PICO-8 / Bitsy / LÖVE player folder).
 - Per system: `prepare(det, gdir, rep, cancel) -> Prepared(title, rom, notes, audio_failed)` fills the library game
@@ -206,7 +215,10 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
 - Engine pre-check: `zip_listing(url, http)` (one or two Range requests, `parse_zip_directory(tail, total)`),
   `precheck_upload(client, game, upload, url)` raises `UnsupportedGameError(msg, engine)` using
   `detect.engine_from_names / engine_message`; verdicts per game: `remember_verdict(game, engine)`,
-  `verdict_for(game)`, `verdict_chip(engine)` (cache file `itch-engines.json`). `pick_uploads` falls back to the
+  `verdict_for(game)`, `verdict_chip(engine)` (cache file `itch-engines.json`, `_v` = `VERDICTS_VERSION`; "Browser
+  game" verdicts from before web exports were converted are dropped on load). Discover shows a browser-only game of
+  the LÖVE / PICO-8 lists (or tags) as "Browser version – converted for PSP"; after a failed download the reason is
+  shown once, in the warning box. `pick_uploads` falls back to the
   `type == "html"` zip when there is no Windows upload.
 - Covers: `cached_cover(url, http) -> Path | None` (disk cache in `paths.app_cache_dir()/itch-covers`); keep
   `COVER_WORKERS` (4) downloads at a time.

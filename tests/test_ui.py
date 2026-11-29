@@ -211,6 +211,14 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     page.view.setCurrentIndex(page.proxy.index(page.model.games.index(browser_only[0]), 0))
     assert page.details.primary.isVisible() and page.details.state_chip.text() == "Browser version"
     assert "browser version" in page.details.note.text()
+    # a browser-only LÖVE / PICO-8 game: the web export is converted, said in one small note
+    from rpg_pocket.ui.discover_page import WEB_EXPORT_CHIP
+    saved_tags = browser_only[0].tags
+    browser_only[0].tags = ["pico-8"]
+    page.details.show_game(browser_only[0])
+    assert page.details.state_chip.text() == WEB_EXPORT_CHIP and "PICO-8 game" in page.details.note.text()
+    browser_only[0].tags = saved_tags
+    page.details.show_game(browser_only[0])
     # a game that lists platforms but none RPG Pocket can use is greyed out (games with no platform flags at
     # all — ROMs, carts — are downloadable, so the fixture may hold none of these)
     none = next((x for x in page.model.games if x.platforms and not x.downloadable), None)
@@ -227,6 +235,10 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     page.view.setCurrentIndex(page.proxy.index(page.model.games.index(browser_only[0]), 0))
     assert page.details.state_chip.text() == "Unreal Engine – won't run on PSP" and not page.details.primary.isEnabled()
     assert "modern PCs" in page.details.note.text()
+    # after a failed download the warning box holds the reason: it is not repeated as body text
+    page.details._failed(detect_msg := "PAUSED is an Unreal Engine game. It's made for modern PCs.", "")
+    assert page.details.banner.isVisibleTo(page.details) and detect_msg in page.details.banner.text.text()
+    assert not page.details.note.text() and not page.details.note.isVisibleTo(page.details)
     # a list that fails to load shows the friendly error state
     page.windows_only.setChecked(False)
     page.select_source("rm2000")

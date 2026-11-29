@@ -137,7 +137,16 @@ ENGINE_MARKERS: tuple = (
     (EngineKind.VX.value, lambda p: _base(p) in ("game.rgss2a", "game.rvproj") or p.endswith(".rvdata")),
     (EngineKind.XP.value, lambda p: _base(p) in ("game.rgssad", "game.rxproj") or p.endswith(".rxdata")),
     ("Wolf RPG Editor", lambda p: _base(p) in ("data.wolf", "gamefile.dat")),
+    # browser builds of other engines (love.js and PICO-8 web exports are taken apart instead: systems/webexport.py)
+    ("Unity", lambda p: _base(p) in ("unityloader.js",) or ".unityweb" in p or p.endswith((".framework.js",
+     ".framework.js.gz", ".framework.js.br")) or (p.endswith(".loader.js") and "build" in _dirs(p))),
+    ("Construct", lambda p: _base(p) in ("c3runtime.js", "c2runtime.js", "c3main.js", "offlineclient.js")),
+    ("GameMaker", lambda p: "html5game" in _dirs(p)),
+    ("GDevelop", lambda p: "gdjs" in _base(p) or "pixi-renderers" in _dirs(p)),
+    ("Defold", lambda p: _base(p) == "dmloader.js" or p.endswith((".arcd", ".dmanifest"))),
 )
+# engines that only ever make browser games: the refusal says so instead of "made for modern PCs"
+BROWSER_ENGINES = {"Construct", "GDevelop", "Twine", "Phaser", "PuzzleScript"}
 _MV_MZ_PAIR = ("package.json", "nw.dll")   # NW.js shell without the js/ folder visible: MV or MZ
 
 
@@ -175,6 +184,9 @@ def engine_message(engine: str, title: str = "") -> str:
         return (f"{title or 'This game'} only plays in a web browser (it isn't an EasyRPG web build), "
                 "so RPG Pocket can't prepare it for the PSP.")
     article = "an" if engine[:1].lower() in "aeiou" else "a"
+    if engine in BROWSER_ENGINES:
+        return (f"{title or 'This'} is {article} {engine} game. It only plays in a web browser, so it can't run "
+                "on the PSP.")
     return MODERN_MSG.format(title=title or "This", article=article, kind=engine)
 
 

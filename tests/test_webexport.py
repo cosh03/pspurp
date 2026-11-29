@@ -1,0 +1,167 @@
+"""Web exports that carry a real game: love.js (LÖVE) and PICO-8 web exports are taken apart and imported;
+browser-only engines (Unity WebGL, Construct, Twine…) stay refused by name."""
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from rpg_pocket.core import detect, import_game, itch, systems
+from rpg_pocket.core.errors import UnsupportedGameError
+from rpg_pocket.core.systems import p8png, webexport
+
+CONF = b'function love.conf(t)\n  t.identity = "webgame"\n  t.window.title = "Web Bunny"\nend\n'
+MAIN = b"function love.draw() love.graphics.print('hi', 10, 10) end\n"
+
+
+def zip_bytes(files: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, data in files.items():
+            z.writestr(n, data)
+    return buf.getvalue()
+
+
+def love_bytes() -> bytes:
+    return zip_bytes({"main.lua": MAIN, "conf.lua": CONF, "img/a.txt": b"x"})
+
+
+def game_js(files: list, package="game.data") -> bytes:
+    meta = {"package_uuid": "x", "remote_package_size": 1,
+            "files": [{"filename": n, "crunched": 0, "start": s, "end": e, "audio": False} for n, s, e in files]}
+    return (f"var Module;\n(function() {{\n var loadPackage = function(metadata) {{\n"
+            f"    var REMOTE_PACKAGE_BASE = '{package}';\n  }};\n"
+            f" loadPackage({json.dumps(meta)});\n}})();\n").encode()
+
+
+def lovejs_zip(data: bytes, js: bytes) -> bytes:
+    return zip_bytes({"index.html": b"<html><script src='game.js'></script></html>", "love.js": b"// love",
+                      "love.wasm": b"\0asm", "game.js": js, "game.data": data, "theme/love.css": b""})
+
+
+def test_lovejs_data_is_the_love_file(tmp_path, lib):
+    # the stock template game.js names other offsets; the data file itself is the .love (PAUSED's layout)
+    lv = love_bytes()
+    z = tmp_path / "paused-lovejs.zip"
+    z.write_bytes(lovejs_zip(lv, game_js([("/game.love", 0, 8834385)])))
+    names = zipfile.ZipFile(z).namelist()
+    assert systems.detect_from_names(names) == "love" and detect.engine_from_names(names) is None
+    rec = import_game(z, lib)
+    gdir = lib.game_dir(rec.id)
+    assert rec.system == "love" and rec.title == "Web Bunny"
+    assert (gdir / "game" / "main.lua").read_bytes().startswith(MAIN) and (gdir / "game" / "img" / "a.txt").is_file()
+    assert not list(gdir.rglob("*.wasm")) and not list(gdir.rglob("game.data"))
+    assert any(webexport.WEB_NOTE in n for n in rec.import_notes)
+    assert (gdir / "boot.lua").is_file() and (gdir / "game" / "psp_shims_rpgp.lua").is_file()
+
+
+def test_lovejs_single_love_inside_the_package(tmp_path, lib):
+    lv = love_bytes()
+    data = b"\x01" * 100 + lv + b"\x02" * 50
+    src = tmp_path / "web"
+    src.mkdir()
+    (src / "love.js").write_bytes(b"//")
+    (src / "game.js").write_bytes(game_js([("/other.txt", 0, 100), ("/game.love", 100, 100 + len(lv))]))
+    (src / "game.data").write_bytes(data)
+    found = webexport.find_love_export(src)
+    assert found is not None and found.form == "slice"
+    rec = import_game(src, lib)
+    assert rec.system == "love" and (lib.game_dir(rec.id) / "game" / "conf.lua").read_bytes() == CONF
+
+
+def test_lovejs_file_packager_layout(tmp_path, lib):
+    # older love.js: the game folder packed file by file (no .love)
+    parts = [("/main.lua", MAIN), ("/conf.lua", CONF), ("/sprites/hero.txt", b"hero"), ("/../evil.lua", b"no")]
+    data, files, pos = b"", [], 0
+    for name, body in parts:
+        files.append((name, pos, pos + len(body)))
+        data += body
+        pos += len(body)
+    z = tmp_path / "old-lovejs.zip"
+    z.write_bytes(zip_bytes({"index.html": b"<html>", "love.js": b"//", "game.js": game_js(files), "game.data": data}))
+    rec = import_game(z, lib)
+    game = lib.game_dir(rec.id) / "game"
+    assert rec.title == "Web Bunny" and (game / "sprites" / "hero.txt").read_bytes() == b"hero"
+    assert not (lib.game_dir(rec.id) / "evil.lua").exists() and not (game / "evil.lua").exists()
+
+
+def test_package_metadata_parser():
+    js = game_js([("/game.love", 0, 10)]).decode() + "\nloadPackage(metadata);\n"
+    assert webexport.package_files(js) == [("/game.love", 0, 10)]
+    assert webexport.package_files("no package here") == []
+
+
+def pico_rom(code: bytes, gfx_byte: int = 0x21) -> bytes:
+    rom = bytearray(webexport.ROM_SIZE)
+    rom[0:0x2000] = bytes([gfx_byte]) * 0x2000
+    rom[0x4300:0x4300 + len(code)] = code
+    return bytes(rom)
+
+
+def pico_js(carts: list) -> bytes:
+    names = ",".join(f"`{n}`" for n, _ in carts)
+    dat = ",".join(str(b) for _, rom in carts for b in rom)
+    return (f"var _cartname=[{names}];\nvar _cdpos=0; var iii=0; var ciii=0;\nvar _cartdat=[\n{dat}\n];\n\n"
+            "var Module=typeof Module!=='undefined'?Module:{};").encode()
+
+
+def test_pico8_web_export_rebuilt_as_png_cart(tmp_path, lib):
+    main = pico_rom(b"-- tiny cart\n-- by me\nload('level2.p8')\n")
+    level2 = pico_rom(b"-- level two\nprint(2)\n")
+    z = tmp_path / "Tiny Cart 1.0.zip"
+    z.write_bytes(zip_bytes({"index.html": b"<html><script src='tiny.js'></script></html>",
+                             "tiny.js": pico_js([("tiny.p8.png", main), ("level2.p8", level2)])}))
+    assert webexport.pico8_names(zipfile.ZipFile(z).namelist())   # let through by the pre-download check
+    rec = import_game(z, lib)
+    gdir = lib.game_dir(rec.id)
+    assert rec.system == "pico8" and rec.rom == "tiny.p8.png" and rec.title == "Tiny Cart"
+    assert (gdir / "level2.p8.png").is_file() and "rom=tiny.p8.png" in (gdir / "rpgp-launch.txt").read_text()
+    rom = p8png.rom_from_png(gdir / "tiny.p8.png")
+    assert rom[:webexport.ROM_SIZE] == main            # FAKE-08 reads exactly these bytes back
+    assert p8png.code_from_png(gdir / "level2.p8.png").startswith("-- level two")
+    assert any(webexport.WEB_NOTE in n for n in rec.import_notes)
+    # the label is the cart's own sprite sheet (colour 1 / 2 of the PICO-8 palette, high bits of the picture)
+    from PIL import Image
+    px = Image.open(gdir / "tiny.p8.png").convert("RGB").getpixel((16, 24))
+    assert all(abs(a - b) <= 3 for a, b in zip(px, webexport.PICO8_PALETTE[1]))
+
+
+def test_pico8_listing_heuristic():
+    assert webexport.pico8_names(["game.html", "game.js"])
+    assert not webexport.pico8_names(["index.html", "index.js", "index.wasm", "index.pck"])        # Godot web
+    assert not webexport.pico8_names(["index.html", "a.js", "b.js"])
+    assert not webexport.pico8_names(["index.html", "love.js"])
+
+
+def test_browser_only_engines_stay_refused(tmp_path, lib):
+    unity = ["index.html", "Build/web.loader.js", "Build/web.framework.js", "Build/web.data", "Build/web.wasm"]
+    assert systems.detect_from_names(unity) is None and detect.engine_from_names(unity) == "Unity"
+    assert detect.engine_from_names(["index.html", "c3runtime.js", "data.json"]) == "Construct"
+    assert detect.engine_from_names(["index.html", "html5game/game.js"]) == "GameMaker"
+    assert detect.engine_from_names(["index.html", "dmloader.js", "game.arcd"]) == "Defold"
+    assert detect.engine_from_names(["index.html", "index.pck", "index.wasm"]) == "Godot"
+    # a Twine story is one page: refused after unpacking, by name, with the browser wording
+    twine = tmp_path / "story"
+    twine.mkdir()
+    (twine / "index.html").write_text('<html><tw-storydata name="Story" format="Harlowe"></tw-storydata></html>')
+    with pytest.raises(UnsupportedGameError) as ei:
+        import_game(twine, lib)
+    assert ei.value.engine == "Twine" and "web browser" in str(ei.value)
+    # a .data file alone (Unity-style) is no love.js export
+    odd = tmp_path / "odd"
+    odd.mkdir()
+    (odd / "game.data").write_bytes(b"\0" * 64)
+    (odd / "game.js").write_bytes(game_js([("/x.bin", 0, 64)]))
+    assert webexport.find_love_export(odd) is None
+
+
+def test_old_browser_verdicts_are_dropped(app_home):
+    g = itch.ItchGame("https://cyfo.itch.io/paused", "PAUSED", platforms=["html"], game_id=1983403)
+    other = itch.ItchGame("https://x.itch.io/unity", "U", platforms=["html"], game_id=7)
+    f = itch.verdicts_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"id:1983403": detect.BROWSER_ONLY, "id:7": "Unity"}))
+    assert itch.verdict_for(g) == "" and itch.verdict_for(other) == "Unity"
+    itch.remember_verdict(g, detect.BROWSER_ONLY)   # remembered again after this version: kept
+    assert itch.verdict_for(g) == detect.BROWSER_ONLY and itch.verdict_for(other) == "Unity"

@@ -14,6 +14,7 @@ from typing import Iterable, Optional
 from PIL import Image
 
 from ..report import CompatReport, Issue, Severity
+from . import webexport
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256, folder_game_size,
                    humanise_name, read_launch_file, resolve_card_path, walk_files, write_launch_file)
 
@@ -84,7 +85,7 @@ class Pico8System(GameSystem):
     def detect(self, root: Path) -> Optional[Detected]:
         carts = [p for p in walk_files(root) if is_cart(p.name)]
         if not carts:
-            return None
+            return self._detect_web(root)
         carts.sort(key=lambda p: (0 if p.name.lower().endswith(".png") else 1, len(p.parts), p.name.lower()))
         pick = carts[0]
         title, guessed = cart_title(pick)
@@ -94,7 +95,25 @@ class Pico8System(GameSystem):
                              "you want that one.")
         return det
 
+    def _detect_web(self, root: Path) -> Optional[Detected]:
+        """A PICO-8 web export (page + .js with the carts as byte lists): the carts are rebuilt as .p8.png."""
+        found = webexport.find_pico8_export(root)
+        if found is None:
+            return None
+        js, carts = found
+        from .p8png import code_from_rom
+        code = code_from_rom(carts[0][1])
+        title = _title_from_code(code) if code else None
+        stem = webexport.png_cart_name(carts[0][0])[:-len(".p8.png")]
+        det = Detected(self.id, js.parent, title or humanise_name(stem), js.name, title_auto=not title,
+                       extra={"form": "web", "carts": carts})
+        det.notes.append(webexport.WEB_NOTE + ": the cart was taken out of its PICO-8 web export."
+                         + (f" It comes with {len(carts) - 1} more cart(s) it loads itself." if len(carts) > 1 else ""))
+        return det
+
     def detect_names(self, names: Iterable[str]) -> bool:
+        # a web export (page + script) can't be told from other browser games by its names alone: the pre-download
+        # check lets such html zips through (itch.precheck_upload) and the import decides
         return any(is_cart(n.rsplit("/", 1)[-1]) for n in names)
 
     def detect_card_folder(self, folder: Path, card_root: Optional[Path] = None) -> Optional[CardFolderInfo]:
@@ -117,9 +136,21 @@ class Pico8System(GameSystem):
                               (folder / "EBOOT.PBP").is_file())
 
     def prepare(self, det: Detected, gdir: Path, rep, cancel) -> Prepared:
+        from ..names import safe_file_part
+        if det.extra.get("form") == "web":
+            rep(0.2, "Rebuilding the cart from the web export…")
+            names: list[str] = []
+            for cart_name, rom in det.extra["carts"]:
+                name = safe_file_part(webexport.png_cart_name(cart_name))
+                if name.lower() in (n.lower() for n in names):
+                    continue
+                (gdir / name).write_bytes(webexport.rom_to_png(rom))
+                names.append(name)
+            write_launch_file(gdir, self.id, names[0])
+            rep(1.0, "Cart ready.")
+            return Prepared(det.title, names[0], list(det.notes), title_auto=det.title_auto)
         rep(0.2, "Copying the cart…")
         src = det.root / det.main_file
-        from ..names import safe_file_part
         name = safe_file_part(src.name)
         shutil.copyfile(src, gdir / name)
         write_launch_file(gdir, self.id, name)

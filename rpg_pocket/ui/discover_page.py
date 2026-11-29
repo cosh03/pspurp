@@ -30,6 +30,7 @@ ROLE_GAME = Qt.ItemDataRole.UserRole + 1
 OWNED_KEY = "owned"
 LOVE_DOWNLOAD_NOTE = ("Experimental: LÖVE games may need fixes to run well on the PSP. RPG Pocket checks the game after "
                       "downloading and lists what it found.")
+WEB_EXPORT_CHIP = "Browser version – converted for PSP"
 NOT_SET_UP = ("itch.io sign-in isn't set up in this build yet. You can still browse the lists and open any game on "
               "itch.io in your browser.")
 
@@ -164,7 +165,7 @@ class GamesModel(QAbstractListModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             v = self.verdict(g)
             bits = [g.title, f"by {g.author}" if g.author else "", g.price_label,
-                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build or Bitsy game)" if g.browser_only else g.availability)]
+                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build, Bitsy, LÖVE or PICO-8 game)" if g.browser_only else g.availability)]
             return "\n".join(b for b in bits if b)
         return None
 
@@ -441,6 +442,7 @@ class GameDetails(QWidget):
         self.model = model
         self.game: Optional[ItchGame] = None
         self.job: Job | None = None
+        self.reason_in_banner = False   # the failed download's warning box holds the "can't go on the PSP" reason
         self.setMinimumWidth(300)
         self.setMaximumWidth(400)
 
@@ -512,6 +514,7 @@ class GameDetails(QWidget):
         if game is None:
             return
         self.banner.setVisible(False)
+        self.reason_in_banner = False
         self.scroll.verticalScrollBar().setValue(0)
         self.title.setText(game.title)
         self.author.setText(f"by {game.author}" if game.author else "")
@@ -556,7 +559,8 @@ class GameDetails(QWidget):
         elif verdict:
             self.state_chip.set(itch.verdict_chip(verdict), "neutral")
             self.state_chip.setVisible(True)
-            self.note.setText(detect.engine_message(verdict, g.title))
+            if not self.reason_in_banner:   # the warning box after a failed download already explains it
+                self.note.setText(detect.engine_message(verdict, g.title))
             self.primary.setText("Can't run on the PSP")
             self.primary.setEnabled(False)
         elif not g.downloadable:
@@ -582,13 +586,29 @@ class GameDetails(QWidget):
             self.primary.setText("Download && add")
             self.primary.setIcon(icons.icon("download", 18, theme.tokens().accent_text))
         if g.browser_only and not verdict and rec is None:
-            self.state_chip.set("Browser version", "info")
+            web_system = self.web_export_system(g)
+            if web_system:
+                self.state_chip.set(WEB_EXPORT_CHIP, "info")
+                browser = (f"itch.io only has the browser version. It holds the whole {web_system} game, which RPG "
+                           "Pocket takes out and converts for the PSP.")
+            else:
+                self.state_chip.set("Browser version", "info")
+                browser = ("itch.io only has the browser version of this game. EasyRPG web builds and Bitsy games "
+                           "carry the whole game, so RPG Pocket can download it all the same.")
             self.state_chip.setVisible(True)
-            browser = ("itch.io only has the browser version of this game. EasyRPG web builds and Bitsy games carry "
-                       "the whole game, so RPG Pocket can download it all the same.")
             self.note.setText(browser + ("\n\n" + self.note.text() if self.note.text() else ""))
         self.note.setVisible(bool(self.note.text()))
         self.exp_note.setVisible(self.is_love(g) and not verdict and rec is None and self.primary.isVisible())
+
+    def web_export_system(self, g: ItchGame) -> str:
+        """"LÖVE" / "PICO-8" when the browser version is a web export RPG Pocket converts (by list or tag), else ""."""
+        if self.is_love(g):
+            return "LÖVE"
+        src = self.source_provider() if self.source_provider else None
+        tags = {str(t).lower().replace(" ", "").replace("-", "") for t in (g.tags or [])}
+        if (src is not None and getattr(src, "system", "") == "pico8") or tags & {"pico8"}:
+            return "PICO-8"
+        return ""
 
     def is_love(self, g: ItchGame) -> bool:
         """A LÖVE game: the current list is the LÖVE one, or the game is tagged so."""
@@ -677,6 +697,7 @@ class GameDetails(QWidget):
         if self.game is not None and self.model.verdict(self.game):
             self.banner.show_result("warn", "This game can't go on the PSP", message)
             self.banner.setVisible(True)
+            self.reason_in_banner = True
         else:
             show_error(self, message, details, title="The game couldn't be added")
         self._refresh_actions()

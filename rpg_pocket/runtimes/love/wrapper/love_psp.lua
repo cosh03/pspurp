@@ -644,9 +644,11 @@ function g.newImageFont(src, glyphs, extra)
         if not ranges[n] then break end
         gl[ch] = ranges[n]
     end
+    -- like LÖVE's ImageRasterizer: glyph i takes the i-th run of the image; extra runs are ignored and glyphs past
+    -- the last run are simply missing (LÖVE raises no error for a count mismatch, and games ship such fonts)
     local total = select(2, glyphs:gsub(CHAR, ""))
-    if total ~= #ranges then
-        error(("Number of glyphs in the ImageFont image (%d) does not match the glyph string (%d)"):format(#ranges, total), 2)
+    if total ~= #ranges and PSP_LOG then
+        PSP_LOG(("newImageFont: %d glyphs in the image, %d in the string"):format(#ranges, total))
     end
     return setmetatable({ _g = gl, _img = img, h = h, size = h, asc = h, desc = 0, lh = h, extra = extra or 0, lineheight = 1 }, Font)
 end
@@ -1291,6 +1293,10 @@ do
         return setmetatable({ w = a, h = h }, love.graphics._ImageData)      -- blank: size only
     end
     love.window.minimize = noop
+    -- modules LÖVE always has but the PSP engine doesn't implement: present (empty), so games that keep a reference
+    -- (font = love.font) or store their own fields in them (font.main = …) still start
+    love.font = love.font or {}
+    love.video = love.video or {}
     love.mouse.isCursorSupported = function() return false end
     love.keyboard.getKeyFromScancode = function(sc) return sc end
     love.keyboard.getScancodeFromKey = function(k) return k end

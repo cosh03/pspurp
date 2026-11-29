@@ -98,10 +98,8 @@ def _decompress_pxa(data: bytes) -> str:
             mtf.insert(0, ch)
             out.append(ch)
         else:                             # back-reference, or a raw block
-            if br.get():
-                offset_bits = 5
-            elif br.get():
-                offset_bits = 10
+            if br.get():                  # 1 1 → 5 bits, 1 0 → 10 bits, 0 → 15 bits (zepto8 / FAKE-08)
+                offset_bits = 5 if br.get() else 10
             else:
                 offset_bits = 15
             offset = br.bits(offset_bits) + 1
