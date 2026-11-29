@@ -836,6 +836,10 @@ def test_discover_details_show_screenshots_tags_and_more_by_developer(ctx, qtbot
     # a "More by" card opens in the panel, with engine chips judged from its tags
     d.more_cards[0].click()
     assert d.title.text() == "Other" and [c.text() for c in d.engine_chips] == ["EasyRPG", "RM2003"]
+    # the list no longer shows the first game as picked, and clicking it brings it back
+    assert not page.view.selectionModel().hasSelection() and not page.view.currentIndex().isValid()
+    page.view.setCurrentIndex(page.proxy.index(0, 0))
+    assert d.title.text() == g.title
 
 
 def _animated_gif(path, frames=3):

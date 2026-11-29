@@ -745,6 +745,7 @@ class GameDetails(QWidget):
     """Right-hand panel: cover, description, price, links, Download & add with progress."""
 
     sign_in_requested = Signal()
+    other_shown = Signal()       # a 'More by this developer' game replaced the one picked in a list
 
     def __init__(self, ctx: AppContext, model: GamesModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1027,6 +1028,7 @@ class GameDetails(QWidget):
         if not game.engines:
             game.engines = game_info.engines_for_tags(game.tags, itch.SOURCES)
         self.show_game(game)
+        self.other_shown.emit()
 
     def _image_loaded(self, url: str, _path: str) -> None:
         pm = self.model.pixmaps.get(url)
@@ -1704,6 +1706,7 @@ class DiscoverPage(QWidget):
         split.addWidget(left)
         self.details = GameDetails(ctx, self.model)
         self.details.sign_in_requested.connect(self.account.start_login)
+        self.details.other_shown.connect(lambda: (self._unpick(self.view), self._unpick(self.api_view)))
         self.details.setVisible(False)
         split.addWidget(self.details)
         split.setStretchFactor(0, 1)
@@ -2409,14 +2412,24 @@ class DiscoverPage(QWidget):
         self.search.setText(query)
         self.search.setFocus()
 
+    @staticmethod
+    def _unpick(view: QListView) -> None:
+        """Drop the list's highlighted card (and its current index, so clicking that card again picks it)
+        without the change blanking the details panel."""
+        sm = view.selectionModel()
+        sm.blockSignals(True)
+        sm.clear()
+        sm.blockSignals(False)
+        view.viewport().update()
+
     def _current_changed(self, current: QModelIndex, _prev: QModelIndex) -> None:
         if current.isValid():
-            self.api_view.clearSelection()
+            self._unpick(self.api_view)
         self._show_details(current.data(ROLE_GAME) if current.isValid() else None, self.model)
 
     def _api_current_changed(self, current: QModelIndex, _prev: QModelIndex) -> None:
         if current.isValid():
-            self.view.clearSelection()
+            self._unpick(self.view)
             self._show_details(current.data(ROLE_GAME), self.api_model)
 
     def _show_details(self, game: Optional[ItchGame], model: GamesModel) -> None:
