@@ -59,20 +59,20 @@
   }
  },
  "pico8": {
-  "version": "cb69019ddc11",
+  "version": "82424789ef65",
   "files": {
    "EBOOT.PBP": [
-    2041208,
-    "9c29545da1358bb5303d54db91853c29070c2aa3ff8a1851bb3835e8165c0acd"
+    2054256,
+    "ecd9035db5704bf3d3f04fb58b97b1d00dac8c0dcfa4334f636b04b57d6d32c7"
    ]
   }
  },
  "bitsy": {
-  "version": "afd4aa95c6d7",
+  "version": "973beb76f408",
   "files": {
    "EBOOT.PBP": [
-    254116,
-    "2c59f31208086014b1efd48e95f12b41ab9484390073911fa3872c9e029634bb"
+    260564,
+    "aa4482e2c79d4697da544ba9337f2cedcc315bfc75a960453b7fc1959eee8ac3"
    ],
    "fonts/ascii_small.txt": [
     16556,
@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "64e179f14d9b",
+  "version": "a8f2d067b16b",
   "files": {
    "EBOOT.PBP": [
-    720310,
-    "361585902b7df873369ab28e67d5b396d7f5e3a33648cff3de4af0dc433c94c2"
+    734486,
+    "9c759d5e751d714ac40b1f49857b8e17d3aea8f3b85e87a89e607f073135937b"
    ],
    "default.ttf": [
     65932,
@@ -168,8 +168,8 @@
     "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
    ],
    "wrapper/boot.lua": [
-    11609,
-    "d24592e14d251df622a8869847278eb98691b7ef7efda33d48d732d40d8aa190"
+    13801,
+    "92a692df32e90d182cef957d4a5b815483940d908da24b721b4be26bb55cef5e"
    ],
    "wrapper/extras.lua": [
     39475,
@@ -192,10 +192,10 @@
  "tuprp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    392644,
-    "11bd6440907af1e0ee63ec617e0caf49783d2523ae4257639850556962a4ba51"
+    408036,
+    "489633f7906a2159f11f1cdedfa67cdef3cf38c7a9a70ae6c439675c637858e7"
    ]
   },
-  "version": "30f173eff9fe"
+  "version": "9b445bf6ec6a"
  }
 }

@@ -138,17 +138,21 @@ STEP("begin_frame")
 native.begin_frame()
 STEP("begin_frame done")
 
-local function crash(msg)
+-- lastrun.log (native.lastrun & co, the standard per-run log in the game folder): no-ops on an older host
+local LR = native.lastrun or function() end
+local function crash_screen(msg)
     if PSP_COMPAT_OFF then PSP_COMPAT_OFF() end   -- the crash screen draws with 0-1 colours
     if PSP_LINES then PSP_LOG("LAST LINES:\n" .. PSP_LINES()) end
     PSP_LOG("FATAL: " .. tostring(msg) .. string.format("  [lua %dKB, free %dKB, largest block %dKB, tex %dKB]", collectgarbage("count"), native.mem() / 1024, select(2, native.mem()) / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
     local lines = {}
-    for l in tostring(msg):gmatch("[^\n]+") do lines[#lines + 1] = l end
+    for l in tostring(msg):gmatch("[^\n]+") do lines[#lines + 1] = l:gsub("\t", "  ") end
     local ok, font = pcall(love.graphics.newFont, 12)
+    -- no font (low memory) or nothing to say: the debug-font screen of the host, which needs no memory
+    if (not ok or not font or #lines == 0) and native.fatal then native.fatal(msg) end
     lines[#lines + 1] = ""
     lines[#lines + 1] = "Press any button to leave."
     for i = 1, 1800 do
-        if native.home and native.home() then break end
+        if native.home and native.home() then return "home" end
         if i > 60 and band(native.pad(), 0xF3F9) ~= 0 then break end   -- any button after 1 s (not HOLD/MS bits)
         love.graphics.clear(0.4, 0, 0, 1)
         love.graphics.setColor(1, 1, 1, 1)
@@ -158,6 +162,22 @@ local function crash(msg)
         end
         love.graphics.present()
     end
+    return "error"
+end
+-- The game stopped with an error: log it (before drawing anything), show it, leave (launcher or XMB).
+local function crash(msg)
+    msg = tostring(msg or "")
+    if not msg:match("^[^\n]*%S") then msg = "Error (the game gave no message; details in lastrun.log)\n" .. msg end
+    LR("error", msg)
+    -- the host's debug-font screen needs no memory, font or GPU state (a LÖVE font under low memory can fail
+    -- or stall); the LÖVE-drawn screen is only the fallback for an older host
+    if native.fatal then native.fatal(msg) end
+    local ok, how = pcall(crash_screen, msg)
+    if not ok then
+        LR("note", "error screen failed: " .. tostring(how))
+        if native.fatal then native.fatal(msg) end
+    end
+    native.exit(how == "home" and "home" or "error")
 end
 
 -- Standard LÖVE 11 main loop, used when the game does not define love.run.
@@ -165,6 +185,7 @@ local function default_run()
     STEP("love.load")
     if love.load then love.load(arg, arg) end
     STEP("love.load done")
+    if native.milestone then native.milestone("game_loaded") end
     if love.timer then love.timer.step() end
     local dt = 0
     return function()
@@ -199,6 +220,7 @@ local ok, err = xpcall(function()
             local t = { window = {}, modules = {}, audio = {}, version = "11.5", identity = nil }
             love.conf(t)
             conf_version = t.version
+            LR("title", (PSP_CONFIG or {}).title or (t.window and t.window.title) or t.title or "")
         end
     end
     -- a game made for LÖVE 0.10 / 0.9 (conf.lua t.version, or psp_config.lua love_version from the app's check):
@@ -219,10 +241,22 @@ local ok, err = xpcall(function()
     PSP_LOG("love.run returned loop")
     STEP("main loop")
     local frames = 0
+    local getTime = love.timer and love.timer.getTime or function() return 0 end
+    local st0, stn, worst, tprev = getTime(), 0, 0, getTime()
     while true do
         if frames < 3 then STEP("frame " .. (frames + 1)) end
         local r = loop()
         frames = frames + 1
+        if frames == 1 and native.milestone then native.milestone("first_frame") end
+        -- lastrun.log stats every ~30 s: frames per second, worst frame, Lua heap, free memory
+        local now = getTime()
+        if now - tprev > worst then worst = now - tprev end
+        tprev = now; stn = stn + 1
+        if now - st0 >= 30 and native.stats then
+            native.stats(string.format("fps=%.1f worst_ms=%d lua_kb=%d free_kb=%d tex_kb=%d", stn / (now - st0), math.floor(worst * 1000),
+                collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
+            st0, stn, worst = now, 0, 0
+        end
         if frames == 3 then STEP("frame 3 done; boot trace off"); PSP_BOOT_DONE = true end
         if frames == 1 or frames % 300 == 0 then
             PSP_LOG(string.format("frame %d t=%.1f lua=%dKB free=%dKB tex=%dKB", frames, love.timer.getTime(), collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
@@ -236,7 +270,7 @@ local ok, err = xpcall(function()
         end
     end
 end, function(e) return debug.traceback(tostring(e), 2) end)
-if not ok then STEP("FATAL " .. tostring(err):sub(1, 400)); crash(err) end
--- back to the TUPRP launcher (PSP_RETURN) or the XMB; stops audio first
-STEP("exit" .. (PSP_RETURN and (" -> " .. PSP_RETURN) or ""))
+if not ok then pcall(STEP, "FATAL " .. tostring(err):sub(1, 400)); crash(err) end
+-- back to the TUPRP launcher (PSP_RETURN) or the XMB; stops audio first. Reason quit, or home after HOME -> Yes.
+pcall(STEP, "exit" .. (PSP_RETURN and (" -> " .. PSP_RETURN) or ""))
 native.exit()

@@ -569,7 +569,7 @@ class LoveSystem(GameSystem):
     standalone_only = True
     manifest_kind = "love"
     extensions = (".love",)
-    sfo_memsize = False
+    sfo_memsize = True     # MEMSIZE=1: the 52 MB of a PSP-2000/3000/Street (a PSP-1000 ignores it)
     controls_hint = ("Buttons arrive as a gamepad: Cross = A, Circle = B, Square = X, Triangle = Y, d-pad or stick to "
                      "move, Start = start, Select = back (also switches 1.5x fill / pixel-perfect). HOME quits.")
     saves_hint = "The game's saves are in the save folder of the game on the memory stick."

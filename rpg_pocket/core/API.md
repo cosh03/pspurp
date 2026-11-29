@@ -70,7 +70,7 @@ FAKE-08 port), `bitsy` (our Bitsy player), `love` (LOVE-WrapLua native engine, *
   folder exactly as it goes on the card (minus EBOOT.PBP / rpgpocket.json); `report(gdir, rom) -> CompatReport`;
   `pickable_images(gdir)`, `title_screen(gdir)`, `load_cover(path)` (a PICO-8 cart's 128x128 label); `engine_eboot()`
   (bundled player under `rpg_pocket/runtimes/<system>/`), `brand(title, disc_id, icon0, pic1)` keeps the player's SFO
-  flags (LÖVE: MEMSIZE stripped); `launcher_entry(title, rom)` = the keys the PSP game picker reads from the top of
+  flags (LÖVE: MEMSIZE=1 forced, for 64 MB models); `launcher_entry(title, rom)` = the keys the PSP game picker reads from the top of
   `rpgpocket.json` (`kind`, `title`, `rom`, `core`; the engine reads only the first 4 KB); `save_files(folder,
   card_root, rom) -> [SaveFile(label, path)]` / `save_target(folder, card_root, rom, label)` (RetroArch:
   `PSP/RETROARCH/SAVEFILES/<rom>.srm` + `SAVESTATES/`; PICO-8: `cdata/`; LÖVE: `save/`; Bitsy: none);

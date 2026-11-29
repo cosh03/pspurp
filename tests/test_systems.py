@@ -232,7 +232,7 @@ def test_love_fix_registry_matches_by_hash_and_applies(tmp_path, lib, monkeypatc
 
 
 # ---- branding + game-picker entries --------------------------------------------------------------------
-def test_branding_keeps_player_flags_and_love_has_no_memsize(src, lib):
+def test_branding_keeps_player_flags_and_love_asks_for_large_memory(src, lib):
     gba = import_game(src / "goodboy-demo-en.gba", lib)
     sfo = pbp.Pbp.read(lib.eboot_path(gba.id)).sfo.values
     loader = pbp.Pbp.read(systems.GBA.engine_eboot()).sfo.values
@@ -240,7 +240,7 @@ def test_branding_keeps_player_flags_and_love_has_no_memsize(src, lib):
     assert sfo.get("MEMSIZE") == loader.get("MEMSIZE") and sfo["CATEGORY"] == "MG"
     assert pbp.Pbp.read(lib.eboot_path(gba.id)).sections["DATA.PSP"] == pbp.Pbp.read(systems.GBA.engine_eboot()).sections["DATA.PSP"]
     lv = import_game(src / "love", lib)
-    assert "MEMSIZE" not in pbp.Pbp.read(lib.eboot_path(lv.id)).sfo.values
+    assert pbp.Pbp.read(lib.eboot_path(lv.id)).sfo.values["MEMSIZE"] == 1
     p8 = import_game(src / "dankrelease.p8.png", lib)
     assert pbp.Pbp.read(lib.eboot_path(p8.id)).sections["DATA.PSP"] == pbp.Pbp.read(systems.PICO8.engine_eboot()).sections["DATA.PSP"]
     rm = import_game(src / "rm" / "Tiny", lib)
