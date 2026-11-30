@@ -74,9 +74,13 @@ def _single_file(src: Path, work: Path) -> Optional[Path]:
     """A game that is one file (ROM, cart, Bitsy page, .love): a folder holding just it, so detection runs on a
     folder like for everything else. Archives and installers go through ``archives.extract`` instead."""
     low = src.name.lower()
-    if not src.is_file() or archives.sniff(src) is not None:
+    if not src.is_file():
         return None
-    if low.endswith(systems.single_file_extensions()) or low.endswith((".html", ".htm")):
+    from .systems import ags
+    ags_exe = low.endswith(".exe") and ags.has_appended_data(src)    # a Windows AGS game: the .exe is the game
+    if archives.sniff(src) is not None and not ags_exe:
+        return None
+    if ags_exe or low.endswith(systems.single_file_extensions()) or low.endswith((".html", ".htm")):
         d = work / "x"
         d.mkdir(parents=True, exist_ok=True)
         t = d / names.safe_file_part(src.name)
@@ -97,7 +101,8 @@ def _locate(src: Path, work: Path, rep: Reporter, cancel: Optional[CancelToken])
     # installer or archive inside the archive: unpack one more level (a LÖVE .exe is a game itself, not a wrapper)
     for i, inner in enumerate(archives.nested_archives(root)):
         check(cancel)
-        if inner.suffix.lower() == ".exe" and systems.LOVE.detect(inner.parent) is not None:
+        if inner.suffix.lower() == ".exe" and (systems.LOVE.detect(inner.parent) is not None
+                                               or systems.ags.has_appended_data(inner)):
             continue
         try:
             sub = archives.extract(inner, work / f"n{i}", rep.sub(0.8, 1.0), cancel)

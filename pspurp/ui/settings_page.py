@@ -43,6 +43,7 @@ SYSTEM_HOW = {
     "tic80": "with our TIC-80 player (Lua carts).",
     "bitsy": "with our Bitsy player.",
     "love": "experimental — may need fixes.",
+    "ags": "with our Adventure Game Studio player (AGS 2.5 – 3.6 games).",
 }
 
 

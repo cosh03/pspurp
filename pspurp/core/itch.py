@@ -426,6 +426,9 @@ SOURCES = (
     FeedSource("bitsy", "Bitsy", "made-with-bitsy", "bitsy", "Other systems", "Bitsy", extra=("tag-bitsy",)),
     FeedSource("love2d", "LÖVE (experimental)", "made-with-love2d", "love", "Other systems", "LÖVE",
                extra=("tag-love2d", "tag-love-2d")),
+    # checked 2026-11-30: tag-ags lists AGS games (Jammer, Black Sect 2…), tag-adventuregamestudio is small
+    FeedSource("ags", "Adventure Game Studio", "made-with-adventure-game-studio", "ags", "Other systems", "AGS",
+               extra=("tag-adventure-game-studio", "tag-ags", "tag-adventuregamestudio")),
 )
 
 
@@ -916,6 +919,7 @@ def parse_upload(d: dict) -> Upload:
 PICO8_TAGS = {"pico8", "madewithpico8"}
 TIC80_TAGS = {"tic80", "madewithtic80"}
 LOVE_TAGS = {"love2d", "löve", "madewithlove2d"}     # not "love": on itch that is as often a romance tag
+AGS_TAGS = {"adventuregamestudio", "ags", "madewithadventuregamestudio"}
 _NATIVE_NAME = re.compile(r"(?:^|[_\-. ])(?:win|win32|win64|windows|osx|mac|macos|linux|linux64|raspi|rpi|pi)(?:[_\-. ]|$)",
                           re.I)
 CART_EXTS = (".p8", ".p8.png")
@@ -928,7 +932,7 @@ def _tag_key(t: str) -> str:
 def guess_system(uploads: list[Upload], tags=(), hint: str = "") -> str:
     """"pico8" / "love" when the game is one (the list it came from, its itch tags, or what itch found inside
     its uploads), else "" (RPG Maker or a ROM: the usual Windows-first choice)."""
-    if hint in ("pico8", "love", "tic80"):
+    if hint in ("pico8", "love", "tic80", "ags"):
         return hint
     keys = {_tag_key(t) for t in tags or ()}
     if keys & PICO8_TAGS or any("pico8" in u.engines or "pico8-cart" in u.flavors or u.ext in CART_EXTS
@@ -938,6 +942,8 @@ def guess_system(uploads: list[Upload], tags=(), hint: str = "") -> str:
         return "tic80"
     if keys & {_tag_key(t) for t in LOVE_TAGS} or any("love" in u.engines or u.ext == ".love" for u in uploads):
         return "love"
+    if keys & AGS_TAGS or any(u.ext == ".ags" for u in uploads):
+        return "ags"
     return ""
 
 
@@ -1007,6 +1013,8 @@ def pick_uploads(uploads: list[Upload], system: str = "") -> list[Upload]:
         picked = [u for u in uploads if u.ext == ".tic" and u.storage != "external"]
         picked += [u for u in uploads if u.is_html and u.ext == ".zip" and _hosted(u)]
         return sorted(picked, key=lambda u: (u.ext != ".tic", u.demo, u.rank))
+    if system == "ags":
+        return pick_ags_uploads(uploads)
     if system == "love":
         picked = [u for u in uploads if u.suitable]
         picked += [u for u in uploads if u.is_html and u.ext == ".zip" and _hosted(u) and u not in picked]
@@ -1016,6 +1024,39 @@ def pick_uploads(uploads: list[Upload], system: str = "") -> list[Upload]:
         picked = sorted((u for u in uploads if u.is_html and u.ext == ".zip" and u.storage != "external"),
                         key=lambda u: u.rank)
     return picked
+
+
+def _ags_rank(u: Upload) -> tuple:
+    """Windows builds carry the game data in the .exe, Linux builds as a .ags: both are complete. A build with no
+    platform flag may be either; the browser version (AGS web export, holds the .ags) comes last."""
+    if u.is_html:
+        plat = 3
+    elif "windows" in u.platforms:
+        plat = 0
+    elif "linux" in u.platforms:
+        plat = 1
+    else:
+        plat = 2
+    return (u.demo, plat, ARCHIVE_PREFERENCE.index(u.ext) if u.ext in ARCHIVE_PREFERENCE else 9, -u.size)
+
+
+def pick_ags_uploads(uploads: list[Upload]) -> list[Upload]:
+    """AGS games: Windows / Linux builds (zip, 7z, rar, or the bare game .exe / .ags), then the browser version.
+    Mac-only and Android builds are left out (the data is there too, but packed in ways not handled here)."""
+    out = []
+    for u in uploads:
+        if not _hosted(u) or (u.type and u.type != "default" and u.type in UPLOAD_TYPE_SKIP):
+            continue
+        if u.is_html:
+            if u.ext == ".zip":
+                out.append(u)
+            continue
+        if u.ext not in ARCHIVE_PREFERENCE + (".ags",):
+            continue
+        if u.platforms and not ({"windows", "linux"} & set(u.platforms)):
+            continue
+        out.append(u)
+    return sorted(out, key=_ags_rank)
 
 
 PLATFORM_LABELS = (("windows", "Windows"), ("linux", "Linux"), ("osx", "Mac"), ("android", "Android"))
@@ -1094,6 +1135,12 @@ def recommend_reason(u: Upload, system: str = "") -> str:
         if u.ext == ".tic":
             return "The game's own TIC-80 cart: the PSP's TIC-80 player runs it as it is (Lua carts)."
         return "The browser version carries the game's cart; PSPURP takes it out for the PSP."
+    if system == "ags":
+        if u.is_html:
+            return "The browser version carries the game's data; PSPURP takes it out for the PSP's AGS player."
+        if "linux" in u.platforms and "windows" not in u.platforms:
+            return "The Linux version holds the game data (.ags); PSPURP keeps it and leaves the Linux program out."
+        return "The Windows version holds the game data inside its .exe; PSPURP takes it out for the PSP's AGS player."
     if system == "love":
         if u.ext == ".love":
             return "The .love file is the game itself: the same on every system, with no Windows program around it."
@@ -1115,6 +1162,9 @@ def pick_hint(system: str = "") -> str:
     if system == "tic80":
         return ("This is a TIC-80 game. The .tic cart is best; the browser version also works, since the cart is "
                 "inside it. The PSP player runs carts written in Lua.")
+    if system == "ags":
+        return ("This is an Adventure Game Studio game. Take the Windows or Linux version: the game data inside is "
+                "what the PSP's AGS player runs.")
     if system == "love":
         return ("This is a LÖVE game. The .love file is best: it is the game itself, the same on every system. A "
                 "Windows zip also works (PSPURP takes the game out of the .exe).")
@@ -1368,6 +1418,7 @@ RUNNABLE_TAGS = {
     "tic80": "TIC-80", "madewithtic80": "TIC-80",
     "bitsy": "Bitsy", "madewithbitsy": "Bitsy",
     "love2d": "LÖVE", "löve": "LÖVE", "madewithlove2d": "LÖVE",
+    "adventuregamestudio": "AGS", "madewithadventuregamestudio": "AGS", "ags": "AGS",
     "gbstudio": "Game Boy", "madewithgbstudio": "Game Boy", "gameboy": "Game Boy", "gbc": "Game Boy",
     "gameboycolor": "Game Boy",
     "gba": "Game Boy Advance", "gameboyadvance": "Game Boy Advance",

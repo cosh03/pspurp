@@ -10,7 +10,7 @@ Card layout (contract: ~/psp-easyrpg/tuprp-launcher/DESIGN.md, sections 1-2)::
     PSP/GAME/PSPURP/staged.json                CFW installers the modding wizard copied (modding.py writes it)
     PSP/GAME/PSPURP/library/index.json         the library, written here only
     PSP/GAME/PSPURP/library/covers/<id>.png    144x80 RGB
-    PSP/GAME/PSPURP/players/<player>/…         shared players: easyrpg, pico8 (+ cdata/ saves), tic80, bitsy, love
+    PSP/GAME/PSPURP/players/<player>/…         shared players: easyrpg, pico8 (+ cdata/ saves), tic80, bitsy, love, ags
     PSP/GAME/PSPURP/games/<id>/…               one folder per game, with its pspurp.json like every layout
     PSP/GAME/RetroArch/                       RetroArch stays where it is (runtimes.py), cores are started directly
 
@@ -59,8 +59,8 @@ COVER_CACHE = "pspurp-cover.png"
 WIDE_ENOUGH = 1.3          # a picture at least this wide (w/h) makes a cover without losing much to the crop
 
 # system id (library) → shared player folder under players/. RetroArch systems have none (their core is the EBOOT).
-PLAYERS = {"rpgmaker": "easyrpg", "pico8": "pico8", "tic80": "tic80", "bitsy": "bitsy", "love": "love"}
-INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "tic80", "bitsy", "love")
+PLAYERS = {"rpgmaker": "easyrpg", "pico8": "pico8", "tic80": "tic80", "bitsy": "bitsy", "love": "love", "ags": "ags"}
+INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "tic80", "bitsy", "love", "ags")
 _ID_BAD = re.compile(r"[^a-z0-9-]+")
 
 
@@ -123,8 +123,8 @@ def player_sources(player: str, engine: Path) -> dict[str, Path]:
         return {"EBOOT.PBP": Path(engine)}
     if player == "pico8":
         return {"EBOOT.PBP": bundled_runtime("pico8", "EBOOT.PBP")}
-    if player == "tic80":
-        return {"EBOOT.PBP": bundled_runtime("tic80", "EBOOT.PBP")}
+    if player in ("tic80", "ags"):
+        return {"EBOOT.PBP": bundled_runtime(player, "EBOOT.PBP")}
     if player == "bitsy":
         out = {"EBOOT.PBP": bundled_runtime("bitsy", "EBOOT.PBP")}
         fonts = bundled_runtime("bitsy", "fonts")
@@ -231,6 +231,8 @@ def saves_hint(system: str, gid: str, rom: str = "", folder: Optional[Path] = No
         return f"{MS0_RA_SAVES}/{Path(rom).stem}.srm" if rom else None
     if system == "love":
         return ms0_game(gid, "save")
+    if system == "ags":
+        return ms0_game(gid, "saves")
     if system == "pico8" and folder is not None:
         from .systems.pico8 import cartdata_keys
         keys = cartdata_keys(folder)
