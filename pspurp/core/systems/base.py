@@ -260,6 +260,10 @@ class GameSystem:
         return pbp.brand_eboot(engine or self.engine_eboot(), title, disc_id, icon0, pic1,
                                keep_flags=self.keep_sfo_flags, memsize=self.sfo_memsize)
 
+    def card_sources(self, gdir: Path) -> dict[str, tuple[Path, int, str]]:
+        """Files whose memory-stick copy differs from the library copy: {rel: (path, size, sha256)}."""
+        return {}
+
     def effective_layout(self, layout: Layout) -> Layout:
         """The PSPURP launcher starts every system's shared player, so every game follows the stick's layout."""
         return layout

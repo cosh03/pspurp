@@ -155,3 +155,66 @@ def test_itch_source_and_picks():
            U(id=6, filename="ost.zip", size=9, type="soundtrack")]
     assert itch.guess_system(ups, ["Adventure Game Studio"]) == "ags"
     assert [u.id for u in itch.pick_uploads(ups, "ags")] == [4, 3, 2, 5]
+
+
+# ---- PSP card copy: sprites repacked to 16-bit + deflate --------------------------------------------------
+def game_dta_with_flags(flags: bytes, depth: int = 4) -> bytes:
+    compiled = b"3.6.0.50"
+    out = ags.GAME_SIG + struct.pack("<i", 50) + struct.pack("<i", len(compiled)) + compiled + struct.pack("<i", 0)
+    base = bytearray(1796 + 2092)
+    base[:6] = b"Sprite"
+    struct.pack_into("<ii", base, 1760, 1, depth)                # numfonts, colour depth (bytes)
+    struct.pack_into("<i", base, 1792, 1)                        # resolution type 320x200
+    return out + bytes(base) + bytes(110) + bytes(20) + struct.pack("<i", len(flags)) + flags
+
+
+def sprite_file_v11(sprites: list) -> bytes:
+    """Uncompressed v11 sprite file; ``sprites`` = [None | (w, h, [ARGB ints])]."""
+    out = struct.pack("<h", 11) + b" Sprite File " + bytes([0]) + struct.pack("<ii", 1234, len(sprites) - 1)
+    for s in sprites:
+        if s is None:
+            out += b"\0\0"
+            continue
+        w, h, px = s
+        out += bytes([4, 0]) + struct.pack("<hh", w, h) + struct.pack(f"<{len(px)}I", *px)
+    return out
+
+
+def test_sprites_repacked_for_the_card(tmp_path, lib, card, monkeypatch):
+    import zlib
+    from pspurp.core.systems import ags_repack
+    monkeypatch.setattr(ags_repack, "MIN_SPRITE_FILE", 0)
+    opaque = [0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0x00FF00FF]        # red, green, blue, magenta key
+    soft = [0x80FFFFFF, 0x7FFFFFFF, 0x00000000, 0xFF102030]           # alpha sprite: >=128 opaque, <128 cut
+    spr = sprite_file_v11([(32, 32, opaque * 256), None, (32, 32, soft * 256)])     # big enough to pay off
+    src = tmp_path / "dl"
+    src.mkdir()
+    (src / "Sprite.ags").write_bytes(clib_v30({"game28.dta": game_dta_with_flags(bytes([0, 0, 0x10])),
+                                               "acsprset.spr": spr * 1}))
+    rec = import_game(src, lib)
+    gdir = lib.game_dir(rec.id)
+    assert (gdir / "Sprite.ags").read_bytes() == (src / "Sprite.ags").read_bytes()      # library keeps the original
+    cards = ags.AGS.card_sources(gdir)
+    assert "Sprite.ags" in cards
+    packed = cards["Sprite.ags"][0].read_bytes()
+    toc = {e[0]: e for e in ags.read_toc(cards["Sprite.ags"][0])}
+    assert set(toc) == {"game28.dta", "acsprset.spr", "sprindex.dat"}
+    s = packed[toc["acsprset.spr"][2]:][:toc["acsprset.spr"][3]]
+    assert struct.unpack_from("<h", s, 0)[0] == 12 and struct.unpack_from("<ii", s, 16) == (1234, 2)
+    idx = packed[toc["sprindex.dat"][2]:][:toc["sprindex.dat"][3]]
+    assert idx[:8] == b"SPRINDEX" and struct.unpack_from("<iiii", idx, 8) == (11, 1234, 2, 3)
+    offs = struct.unpack_from("<3q", idx, 24 + 6 + 6)          # after the header, widths and heights
+    assert offs[1] == 0 and offs[0] == 28
+
+    def pixels(off):
+        bpp, fmt, palc, comp, w, h = struct.unpack_from("<BBBBhh", s, off)
+        n = struct.unpack_from("<I", s, off + 8)[0]
+        data = s[off + 12:off + 12 + n]
+        assert (bpp, fmt, w, h) == (2, 0, 32, 32) and comp == 3
+        return struct.unpack("<4H", zlib.decompress(data)[:8])
+    assert pixels(offs[0]) == (0xF800, 0x07E0, 0x001F, 0xF81F)
+    assert pixels(offs[2]) == (0xFFFF, 0xF81F, 0xF81F, 0x1106)
+    res = sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [rec.id]))
+    assert not res.failed
+    on_card = [d / "Sprite.ags" for d in (card / "PSP" / "GAME").iterdir() if (d / "Sprite.ags").is_file()]
+    assert len(on_card) == 1 and on_card[0].read_bytes() == packed

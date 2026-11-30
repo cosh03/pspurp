@@ -1,0 +1,431 @@
+"""PSP card copy of an AGS game: the sprite file repacked for the PSP player.
+
+The PSP player runs 32-bit games in 16-bit (RGB565, magenta = transparent) and reads the memory stick at about
+1 MB/s, so the original sprite file (often uncompressed 32-bit) is both too big and slow to stream. The card copy
+gets a new ``acsprset.spr`` (format v12) where
+
+* 32-bit sprites (in 16 / 32-bit games) are stored as 16-bit RGB565, exactly as the player converts them at load:
+  alpha-channel sprites lose alpha below 128 to the transparent colour (alpha above stays opaque; the player has no
+  16-bit alpha format), the magenta key colour stays transparent. Sprites with many colours (gradients, photos)
+  get a 4x4 ordered dither instead of plain rounding, which also hides the 16-bit banding;
+* every sprite is deflate-compressed (the player inflates with miniz; kept raw when that is not smaller);
+* palette / RLE / LZW records are passed through unchanged (the player decodes them as before).
+
+A matching ``sprindex.dat`` is written and the library (``CLIB`` v30, one part) is rebuilt with the new files.
+The library copy of the game stays untouched: the card copy lives in ``<library>/games/<id>/card/`` and
+:func:`card_files` swaps it in for the card.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import struct
+import zlib
+from pathlib import Path
+from typing import Callable, Optional
+
+from PIL import Image, ImageChops
+
+REPACK_VERSION = 1
+MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files are not worth a second copy
+SPRITE_FILE = "acsprset.spr"
+INDEX_FILE = "sprindex.dat"
+MAIN_DATA = ("game28.dta", "ac2game.dta")
+SPF_ALPHACHANNEL = 0x10
+DITHER_MIN_COLOURS = 256
+DEFLATE_LEVEL = 6
+CARD_META = "card.json"
+
+_BAYER4 = (0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
+
+
+class RepackError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------------------------- library (CLIB)
+def _cstr(d: bytes, i: int) -> tuple[bytes, int]:
+    j = d.index(b"\0", i)
+    return d[i:j], j + 1
+
+
+def read_library(path: Path) -> tuple[list[str], list[tuple[str, int, int]]]:
+    """(part names, [(asset name, offset, size)]) of a standalone single-part library; RepackError otherwise."""
+    from .ags import lib_info, read_toc
+    info = lib_info(path)
+    if info is None or not info.is_base or info.offset != 0:
+        raise RepackError("not a standalone base library")
+    toc = read_toc(path, info)
+    if not toc:
+        raise RepackError("table of contents unreadable")
+    if any(e[1] != 0 for e in toc):
+        raise RepackError("multi-part library")
+    parts = [path.name]
+    if info.version >= 30:
+        with open(path, "rb") as f:
+            d = f.read(1 << 16)
+        i, n = 11, struct.unpack_from("<I", d, 7)[0]
+        parts = []
+        for _ in range(n):
+            s, i = _cstr(d, i)
+            parts.append(s.decode("latin-1"))
+    return parts, [(e[0], e[2], e[3]) for e in toc]
+
+
+def _toc_bytes(parts: list[str], assets: list[tuple[str, int, int]]) -> bytes:
+    out = io.BytesIO()
+    out.write(b"CLIB\x1a" + bytes([30, 0]))
+    out.write(struct.pack("<iI", 0, len(parts)))
+    for p in parts:
+        out.write(p.encode("latin-1") + b"\0")
+    out.write(struct.pack("<I", len(assets)))
+    for name, off, size in assets:
+        out.write(name.encode("latin-1") + b"\0" + bytes([0]) + struct.pack("<qq", off, size))
+    return out.getvalue()
+
+
+# --------------------------------------------------------------------------------------------- game data
+def read_sprite_flags(data: bytes) -> tuple[int, Optional[bytes]]:
+    """(colour depth in bytes, sprite flags or None) from the main game data (game28.dta)."""
+    sig = b"Adventure Creator Game File v2"
+    if not data.startswith(sig):
+        raise RepackError("main game data not recognised")
+    i = len(sig)
+    ver = struct.unpack_from("<i", data, i)[0]; i += 4
+    if ver < 32:
+        raise RepackError("game data older than AGS 2.72")
+    n = struct.unpack_from("<i", data, i)[0]; i += 4 + n
+    if ver >= 48:
+        cnt = struct.unpack_from("<i", data, i)[0]; i += 4
+        for _ in range(cnt):
+            i += 4 + struct.unpack_from("<i", data, i)[0]
+    base = i
+    numfonts, depth = struct.unpack_from("<ii", data, base + 1760)
+    rtype = struct.unpack_from("<i", data, base + 1792)[0]
+    i = base + 1796 + (8 if rtype == 8 and ver >= 43 else 0) + 2092
+    if ver > 32:
+        i += 110
+    try:
+        if not 0 < numfonts < 1000:
+            raise ValueError
+        if ver < 50:
+            i += numfonts * 2 + (numfonts * 4 if ver >= 48 else 0) + (numfonts * 4 if ver >= 49 else 0)
+        else:
+            i += numfonts * 20
+        count = struct.unpack_from("<i", data, i)[0]
+        if not 0 < count <= 90001 or i + 4 + count > len(data):
+            raise ValueError
+        return depth, data[i + 4:i + 4 + count]
+    except (ValueError, struct.error):
+        return depth, None
+
+
+# --------------------------------------------------------------------------------------------- pixels
+_bayer_cache: list = [None]
+
+
+def _bayer_offsets(w: int, h: int, dither: bool) -> Image.Image:
+    """Per-pixel offsets added before truncating to 5/6/5 bits: ordered 4x4 dither or plain rounding."""
+    if not dither:
+        return Image.new("RGB", (w, h), (4, 2, 4))
+    big = _bayer_cache[0]
+    if big is None or big.width < w or big.height < h:
+        tile = Image.new("RGB", (4, 4))
+        tile.putdata([(v >> 1, v >> 2, v >> 1) for v in _BAYER4])
+        block = Image.new("RGB", (64, 64))
+        for y in range(0, 64, 4):
+            for x in range(0, 64, 4):
+                block.paste(tile, (x, y))
+        size = max(1024, w + 63 & ~63, h + 63 & ~63)
+        big = Image.new("RGB", (size, size))
+        for y in range(0, size, 64):
+            for x in range(0, size, 64):
+                big.paste(block, (x, y))
+        _bayer_cache[0] = big
+    return big.crop((0, 0, w, h))
+
+
+_LUT_R = [v & 0xF8 for v in range(256)]
+_LUT_GH = [v >> 5 for v in range(256)]
+_LUT_GL = [(v << 3) & 0xE0 for v in range(256)]
+_LUT_B = [v >> 3 for v in range(256)]
+_LUT_ALPHA_MASK = [255 if v < 128 else 0 for v in range(256)]
+_LUT_IS255 = [255 if v == 255 else 0 for v in range(256)]
+_LUT_IS0 = [255 if v == 0 else 0 for v in range(256)]
+
+
+def to_rgb565(raw: bytes, w: int, h: int, alpha: bool) -> bytes:
+    """32-bit AGS pixels (little-endian ARGB) -> 16-bit RGB565 the way the PSP player shows them."""
+    im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
+    r, g, b, a = im.split()
+    rgb = Image.merge("RGB", (r, g, b))
+    mask = ImageChops.multiply(ImageChops.multiply(r.point(_LUT_IS255), g.point(_LUT_IS0)), b.point(_LUT_IS255))
+    if alpha:
+        mask = ImageChops.lighter(mask, a.point(_LUT_ALPHA_MASK))
+    dither = rgb.getcolors(DITHER_MIN_COLOURS) is None
+    rgb = ImageChops.add(rgb, _bayer_offsets(w, h, dither))
+    if mask.getbbox() is not None:
+        rgb = Image.composite(Image.new("RGB", (w, h), (255, 0, 255)), rgb, mask)
+    r, g, b = rgb.split()
+    hi = ImageChops.add(r.point(_LUT_R), g.point(_LUT_GH))
+    lo = ImageChops.add(g.point(_LUT_GL), b.point(_LUT_B))
+    return Image.merge("LA", (lo, hi)).tobytes()
+
+
+# --------------------------------------------------------------------------------------------- sprite file
+def _record(bpp: int, fmt: int, palc: int, comp: int, w: int, h: int, pal: bytes, data: bytes) -> bytes:
+    return struct.pack("<BBBBhh", bpp, fmt, max(palc - 1, 0), comp, w, h) + pal + struct.pack("<I", len(data)) + data
+
+
+def _packed(bpp: int, w: int, h: int, pixels: bytes) -> bytes:
+    z = zlib.compress(pixels, DEFLATE_LEVEL)
+    if len(z) < len(pixels):
+        return _record(bpp, 0, 0, 3, w, h, b"", z)
+    return _record(bpp, 0, 0, 0, w, h, b"", pixels)
+
+
+def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
+                   progress: Optional[Callable[[float], None]] = None, cancel=None) -> tuple[int, list, list, list]:
+    """Read a sprite file (v4-v12) from ``src`` (binary file object at its start), write v12 to ``dst``.
+    Returns (file id, widths, heights, offsets) for the index."""
+    head = src.read(15)
+    ver = struct.unpack_from("<h", head, 0)[0]
+    if head[2:15] != b" Sprite File " or not 4 <= ver <= 12:
+        raise RepackError(f"sprite file version {ver} not supported")
+    fid, gcomp = 0, 0
+    if ver < 5:
+        src.read(768)
+    elif ver == 5:
+        gcomp = 1
+    else:
+        gcomp = src.read(1)[0]
+        fid = struct.unpack("<i", src.read(4))[0]
+    top = struct.unpack("<H", src.read(2))[0] if ver < 11 else struct.unpack("<i", src.read(4))[0]
+    if ver < 4:
+        top = 200
+    if ver >= 12:
+        src.read(4)
+    count = top + 1
+    header = struct.pack("<h", 12) + b" Sprite File " + bytes([0]) + struct.pack("<ii", fid, top) + bytes(4)
+    dst.write(header)
+    widths, heights, offsets = [0] * count, [0] * count, [0] * count
+    pos = len(header)                     # index offsets are relative to the start of the sprite file
+    for k in range(count):
+        if cancel is not None:
+            from ..jobs import check
+            check(cancel)
+        hd = src.read(2)
+        if len(hd) < 2:
+            break
+        bpp, fmt = hd[0], hd[1]
+        if bpp == 0:
+            dst.write(b"\0\0")
+            pos += 2
+            continue
+        if ver >= 12:
+            palc, comp = src.read(1)[0] + 1, src.read(1)[0]
+            w, h = struct.unpack("<hh", src.read(4))
+            palb = {32: 3, 33: 4, 34: 2}.get(fmt, 0)
+            pal = src.read(palc * palb) if palb else b""
+            data = src.read(struct.unpack("<I", src.read(4))[0])
+        else:
+            fmt, palc, pal, comp = 0, 0, b"", gcomp
+            w, h = struct.unpack("<hh", src.read(4))
+            n = struct.unpack("<I", src.read(4))[0] if comp else w * h * bpp
+            data = src.read(n)
+        if w <= 0 or h <= 0:
+            raise RepackError(f"sprite {k}: bad size {w}x{h}")
+        if fmt == 0 and comp in (0, 3):
+            pixels = data if comp == 0 else zlib.decompress(data)
+            if len(pixels) != w * h * bpp:
+                raise RepackError(f"sprite {k}: pixel data size mismatch")
+            if bpp == 4 and game_depth >= 2:
+                alpha = bool(flags[k] & SPF_ALPHACHANNEL) if flags is not None and k < len(flags) else True
+                rec = _packed(2, w, h, to_rgb565(pixels, w, h, alpha))
+            else:
+                rec = _packed(bpp, w, h, pixels)
+        else:
+            rec = _record(bpp, fmt, palc, comp, w, h, pal, data)
+        offsets[k], widths[k], heights[k] = pos, w, h
+        dst.write(rec)
+        pos += len(rec)
+        if progress is not None and k % 64 == 0:
+            progress(k / count)
+    return fid, widths, heights, offsets
+
+
+def index_bytes(fid: int, widths: list, heights: list, offsets: list) -> bytes:
+    n = len(widths)
+    return (b"SPRINDEX" + struct.pack("<iiii", 11, fid, n - 1, n) + struct.pack(f"<{n}h", *widths)
+            + struct.pack(f"<{n}h", *heights) + struct.pack(f"<{n}q", *offsets))
+
+
+# --------------------------------------------------------------------------------------------- whole library
+def repack_library(src_path: Path, dst_path: Path, progress: Optional[Callable[[float], None]] = None,
+                   cancel=None) -> dict:
+    """Write the PSP card copy of a standalone .ags library. Returns size information."""
+    parts, assets = read_library(src_path)
+    names = {a[0].lower(): a for a in assets}
+    spr = names.get(SPRITE_FILE)
+    if spr is None:
+        raise RepackError("no sprite file in the library")
+    main = next((names[n] for n in MAIN_DATA if n in names), None)
+    if main is None:
+        raise RepackError("no main game data in the library")
+    with open(src_path, "rb") as f:
+        f.seek(main[1])
+        depth, flags = read_sprite_flags(f.read(main[2]))
+    out_assets = list(assets)
+    if INDEX_FILE not in names:
+        out_assets.append((INDEX_FILE, 0, 0))
+    out_parts = [dst_path.name] + parts[1:] if parts else [dst_path.name]
+    head_len = len(_toc_bytes(out_parts, out_assets))
+    tmp = dst_path.with_name(dst_path.name + ".part")
+    sizes: dict[str, int] = {}
+    with open(src_path, "rb") as fi, open(tmp, "wb") as fo:
+        fo.write(bytes(head_len))
+        new_assets = []
+        spr_index = None
+        for name, off, size in out_assets:
+            if name.lower() == INDEX_FILE:
+                continue                       # written after the sprite file
+            start = fo.tell()
+            if name.lower() == SPRITE_FILE:
+                fi.seek(off)
+                src = io.BufferedReader(_Section(fi, off, size), 1 << 20)
+                fid, ws, hs, offs = repack_sprites(src, fo, depth, flags, progress, cancel)
+                spr_index = index_bytes(fid, ws, hs, offs)
+            else:
+                fi.seek(off)
+                left = size
+                while left > 0:
+                    b = fi.read(min(left, 4 << 20))
+                    if not b:
+                        raise RepackError(f"{name}: library is truncated")
+                    fo.write(b)
+                    left -= len(b)
+            new_assets.append((name, start, fo.tell() - start))
+            sizes[name] = fo.tell() - start
+        start = fo.tell()
+        fo.write(spr_index)
+        idx_name = names[INDEX_FILE][0] if INDEX_FILE in names else INDEX_FILE
+        new_assets.append((idx_name, start, len(spr_index)))
+        order = {a[0]: i for i, a in enumerate(out_assets)}
+        order.setdefault(idx_name, len(order))
+        new_assets.sort(key=lambda a: order.get(a[0], 1 << 30))
+        fo.seek(0)
+        toc = _toc_bytes(out_parts, new_assets)
+        assert len(toc) == head_len
+        fo.write(toc)
+    os.replace(tmp, dst_path)
+    return {"source_size": src_path.stat().st_size, "card_size": dst_path.stat().st_size,
+            "sprites_before": spr[2], "sprites_after": sizes.get(spr[0], 0), "game_depth": depth * 8,
+            "sprite_flags": flags is not None}
+
+
+class _Section(io.RawIOBase):
+    """Read-only window [off, off + size) of an open file, for BufferedReader."""
+
+    def __init__(self, f, off: int, size: int):
+        self.f, self.pos, self.end = f, off, off + size
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b) -> int:
+        n = min(len(b), self.end - self.pos)
+        if n <= 0:
+            return 0
+        self.f.seek(self.pos)
+        data = self.f.read(n)
+        b[:len(data)] = data
+        self.pos += len(data)
+        return len(data)
+
+
+# --------------------------------------------------------------------------------------------- card copy
+def card_dir(gdir: Path) -> Path:
+    """``<library>/games/<id>/card``: next to the game folder, so the library copy is never changed."""
+    return gdir.parent / "card"
+
+
+def _stamp(p: Path) -> list:
+    st = p.stat()
+    return [st.st_size, st.st_mtime_ns]
+
+
+def make_card_copy(gdir: Path, rel: str, progress: Optional[Callable[[float], None]] = None,
+                   cancel=None) -> Optional[dict]:
+    """Repack ``gdir/rel`` into the card folder (when it pays off). Returns the size information or None."""
+    from .base import file_sha256
+    src = gdir / rel
+    try:
+        parts, assets = read_library(src)
+    except (RepackError, OSError, ValueError, struct.error, IndexError):
+        return None
+    spr = next((a for a in assets if a[0].lower() == SPRITE_FILE), None)
+    if spr is None or spr[2] < MIN_SPRITE_FILE:
+        return None
+    cd = card_dir(gdir)
+    cd.mkdir(exist_ok=True)
+    dst = cd / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        info = repack_library(src, dst, progress, cancel)
+    except BaseException as e:
+        dst.unlink(missing_ok=True)
+        dst.with_name(dst.name + ".part").unlink(missing_ok=True)
+        if isinstance(e, (RepackError, OSError, ValueError, IndexError, struct.error, zlib.error)):
+            return None
+        raise                                   # cancelled
+    if info["card_size"] >= info["source_size"]:
+        dst.unlink()
+        return None
+    info.update(rel=rel, version=REPACK_VERSION, source=_stamp(src), sha=file_sha256(dst))
+    meta = _read_meta(cd)
+    meta[rel] = info
+    (cd / CARD_META).write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    return info
+
+
+def _read_meta(cd: Path) -> dict:
+    try:
+        return json.loads((cd / CARD_META).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def card_files(gdir: Path) -> dict[str, tuple[Path, int, str]]:
+    """{rel: (card copy path, size, sha256)} for the repacked files that are still current."""
+    cd = card_dir(gdir)
+    out = {}
+    for rel, info in _read_meta(cd).items():
+        try:
+            p = cd / rel
+            if info.get("version") == REPACK_VERSION and _stamp(gdir / rel) == info["source"] \
+                    and p.stat().st_size == info["card_size"]:
+                out[rel] = (p, info["card_size"], info["sha"])
+        except (OSError, KeyError, TypeError):
+            continue
+    return out
+
+
+def main(argv=None) -> int:
+    """``python -m pspurp.core.systems.ags_repack <library>/games/<id>/game [file.ags]``: make the card copy of an
+    AGS game that was imported before the repack existed."""
+    import sys
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        print(main.__doc__)
+        return 2
+    gdir = Path(args[0])
+    rels = args[1:] or [p.name for p in gdir.iterdir() if p.suffix.lower() in (".ags", ".dat")]
+    for rel in rels:
+        info = make_card_copy(gdir, rel, lambda x: print(f"\r{rel}: {x * 100:5.1f}%", end="", flush=True))
+        print(f"\r{rel}: " + (json.dumps(info) if info else "not repacked"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

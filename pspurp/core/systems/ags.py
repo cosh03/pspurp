@@ -23,6 +23,7 @@ from typing import BinaryIO, Iterable, Optional
 from ..errors import UnsupportedGameError
 from ..jobs import check
 from ..report import CompatReport, Issue, Severity, human_size
+from . import ags_repack
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256,
                    folder_game_size, humanise_name, tidy_title, walk_files)
 
@@ -505,6 +506,13 @@ class AgsSystem(GameSystem):
             t.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p, t)
         self._fix_config(gdir, name)
+        rep(0.8, "Packing the sprites for the PSP…")
+        packed = ags_repack.make_card_copy(gdir, name, lambda x: rep(0.8 + 0.18 * x, "Packing the sprites for the PSP…"),
+                                           cancel)
+        if packed:
+            notes.append(f"Sprites packed for the PSP (16-bit, compressed): the memory stick copy of {name} is "
+                         f"{human_size(packed['card_size'])} instead of {human_size(packed['source_size'])}; "
+                         "the library keeps the original.")
         missing = plugin_dlls(root)
         if missing:
             notes.append("The game comes with plugin(s) the PSP player doesn't have: " + ", ".join(missing)
@@ -535,8 +543,17 @@ class AgsSystem(GameSystem):
             p = found[0][0] if found else None
         return read_header(p) if p is not None else None
 
+    def card_sources(self, gdir: Path) -> dict[str, tuple[Path, int, str]]:
+        return ags_repack.card_files(Path(gdir))
+
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)
+        card_bytes = rep.total_bytes
+        for rel, (_p, size, _sha) in self.card_sources(gdir).items():
+            try:
+                card_bytes += size - (Path(gdir) / rel).stat().st_size
+            except OSError:
+                pass
         h = self._header(gdir, rom)
         if h is not None and h.width and h.height:
             if h.width <= PSP_W and h.height <= PSP_H:
@@ -555,13 +572,13 @@ class AgsSystem(GameSystem):
             rep.issues.append(Issue(Severity.INFO, "ags_16bit",
                                     "32-bit colour game: the PSP player shows it in 16-bit colour (soft gradients "
                                     "and fades may look banded)."))
-        if rep.total_bytes >= HUGE_GAME:
+        if card_bytes >= HUGE_GAME:
             rep.issues.append(Issue(Severity.WARNING, "ags_size",
-                                    f"Big game: {human_size(rep.total_bytes)} on the memory stick. Check there is "
+                                    f"Big game: {human_size(card_bytes)} on the memory stick. Check there is "
                                     "room, and expect longer loading."))
-        elif rep.total_bytes >= BIG_GAME:
+        elif card_bytes >= BIG_GAME:
             rep.issues.append(Issue(Severity.INFO, "ags_size",
-                                    f"Takes {human_size(rep.total_bytes)} on the memory stick."))
+                                    f"Takes {human_size(card_bytes)} on the memory stick."))
         return rep
 
     def pickable_images(self, gdir: Path) -> list[Path]:
