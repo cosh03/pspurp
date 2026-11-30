@@ -185,11 +185,13 @@ def test_sprites_repacked_for_the_card(tmp_path, lib, card, monkeypatch):
     from pspurp.core.systems import ags_repack
     monkeypatch.setattr(ags_repack, "MIN_SPRITE_FILE", 0)
     opaque = [0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0x00FF00FF]        # red, green, blue, magenta key
-    soft = [0x80FFFFFF, 0x7FFFFFFF, 0x00000000, 0xFF102030]           # alpha sprite: >=128 opaque, <128 cut
-    spr = sprite_file_v11([(32, 32, opaque * 256), None, (32, 32, soft * 256)])     # big enough to pay off
+    # alpha sprite with only a few semi-transparent pixels (antialiased edges): 16-bit, >=128 opaque, <128 cut
+    edges = [0x80FFFFFF, 0x7FFFFFFF, 0x00000000, 0xFF102030] + [0xFF102030] * 12
+    soft = [0x80FFFFFF, 0x7FFFFFFF, 0x00000000, 0xFF102030]   # mostly semi-transparent: stays 32-bit ARGB
+    spr = sprite_file_v11([(32, 32, opaque * 256), None, (32, 32, edges * 64), (32, 32, soft * 256)])
     src = tmp_path / "dl"
     src.mkdir()
-    (src / "Sprite.ags").write_bytes(clib_v30({"game28.dta": game_dta_with_flags(bytes([0, 0, 0x10])),
+    (src / "Sprite.ags").write_bytes(clib_v30({"game28.dta": game_dta_with_flags(bytes([0, 0, 0x10, 0x10])),
                                                "acsprset.spr": spr * 1}))
     rec = import_game(src, lib)
     gdir = lib.game_dir(rec.id)
@@ -200,20 +202,21 @@ def test_sprites_repacked_for_the_card(tmp_path, lib, card, monkeypatch):
     toc = {e[0]: e for e in ags.read_toc(cards["Sprite.ags"][0])}
     assert set(toc) == {"game28.dta", "acsprset.spr", "sprindex.dat"}
     s = packed[toc["acsprset.spr"][2]:][:toc["acsprset.spr"][3]]
-    assert struct.unpack_from("<h", s, 0)[0] == 12 and struct.unpack_from("<ii", s, 16) == (1234, 2)
+    assert struct.unpack_from("<h", s, 0)[0] == 12 and struct.unpack_from("<ii", s, 16) == (1234, 3)
     idx = packed[toc["sprindex.dat"][2]:][:toc["sprindex.dat"][3]]
-    assert idx[:8] == b"SPRINDEX" and struct.unpack_from("<iiii", idx, 8) == (11, 1234, 2, 3)
-    offs = struct.unpack_from("<3q", idx, 24 + 6 + 6)          # after the header, widths and heights
+    assert idx[:8] == b"SPRINDEX" and struct.unpack_from("<iiii", idx, 8) == (11, 1234, 3, 4)
+    offs = struct.unpack_from("<4q", idx, 24 + 8 + 8)          # after the header, widths and heights
     assert offs[1] == 0 and offs[0] == 28
 
-    def pixels(off):
+    def pixels(off, want_bpp=2):
         bpp, fmt, palc, comp, w, h = struct.unpack_from("<BBBBhh", s, off)
         n = struct.unpack_from("<I", s, off + 8)[0]
         data = s[off + 12:off + 12 + n]
-        assert (bpp, fmt, w, h) == (2, 0, 32, 32) and comp == 3
-        return struct.unpack("<4H", zlib.decompress(data)[:8])
+        assert (bpp, fmt, w, h) == (want_bpp, 0, 32, 32) and comp == 3
+        return struct.unpack("<4H" if bpp == 2 else "<4I", zlib.decompress(data)[:4 * bpp])
     assert pixels(offs[0]) == (0xF800, 0x07E0, 0x001F, 0xF81F)
     assert pixels(offs[2]) == (0xFFFF, 0xF81F, 0xF81F, 0x1106)
+    assert pixels(offs[3], 4) == tuple(soft)
     res = sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [rec.id]))
     assert not res.failed
     on_card = [d / "Sprite.ags" for d in (card / "PSP" / "GAME").iterdir() if (d / "Sprite.ags").is_file()]

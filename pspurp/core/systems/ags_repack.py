@@ -5,8 +5,9 @@ The PSP player runs 32-bit games in 16-bit (RGB565, magenta = transparent) and r
 gets a new ``acsprset.spr`` (format v12) where
 
 * 32-bit sprites (in 16 / 32-bit games) are stored as 16-bit RGB565, exactly as the player converts them at load:
-  alpha-channel sprites lose alpha below 128 to the transparent colour (alpha above stays opaque; the player has no
-  16-bit alpha format), the magenta key colour stays transparent. Sprites with many colours (gradients, photos)
+  alpha below 128 becomes the transparent colour, the magenta key colour stays transparent; alpha-channel sprites
+  that are largely semi-transparent (shadows, lighting and vignette overlays; ``soft_alpha``) stay 32-bit ARGB,
+  which the player keeps and draws blended. Sprites with many colours (gradients, photos)
   get a 4x4 ordered dither instead of plain rounding, which also hides the 16-bit banding;
 * every sprite is deflate-compressed (the player inflates with miniz; kept raw when that is not smaller);
 * palette / RLE / LZW records are passed through unchanged (the player decodes them as before).
@@ -27,7 +28,7 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageChops
 
-REPACK_VERSION = 1
+REPACK_VERSION = 2                     # 2: sprites with soft alpha stay 32-bit
 MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files are not worth a second copy
 SPRITE_FILE = "acsprset.spr"
 INDEX_FILE = "sprindex.dat"
@@ -155,6 +156,20 @@ _LUT_IS255 = [255 if v == 255 else 0 for v in range(256)]
 _LUT_IS0 = [255 if v == 0 else 0 for v in range(256)]
 
 
+SOFT_ALPHA_SHARE = 0.25   # share of semi-transparent pixels (among the visible ones) that makes alpha "soft"
+
+
+def soft_alpha(raw: bytes, w: int, h: int) -> bool:
+    """Shadows, glows, lighting / vignette overlays: much of the sprite is semi-transparent. Such sprites keep
+    their 32-bit alpha (the PSP player blends them); sprites with only antialiased edges become 16-bit with
+    the transparent colour, as before (half the memory)."""
+    a = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1).getchannel("A")
+    hist = a.histogram()
+    visible = sum(hist[1:])
+    semi = sum(hist[1:255])
+    return visible > 0 and semi >= SOFT_ALPHA_SHARE * visible
+
+
 def to_rgb565(raw: bytes, w: int, h: int, alpha: bool) -> bytes:
     """32-bit AGS pixels (little-endian ARGB) -> 16-bit RGB565 the way the PSP player shows them."""
     im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
@@ -242,7 +257,10 @@ def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
                 raise RepackError(f"sprite {k}: pixel data size mismatch")
             if bpp == 4 and game_depth >= 2:
                 alpha = bool(flags[k] & SPF_ALPHACHANNEL) if flags is not None and k < len(flags) else True
-                rec = _packed(2, w, h, to_rgb565(pixels, w, h, alpha))
+                if alpha and flags is not None and soft_alpha(pixels, w, h):
+                    rec = _packed(4, w, h, pixels)       # the player draws it blended (GE 4444 / 8888)
+                else:
+                    rec = _packed(2, w, h, to_rgb565(pixels, w, h, alpha))
             else:
                 rec = _packed(bpp, w, h, pixels)
         else:
