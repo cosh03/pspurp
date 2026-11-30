@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pspurp.core import Cancelled, ItchError, Library, Settings, itch  # noqa: E402
 from pspurp.ui import theme  # noqa: E402
 from pspurp.ui.context import AppContext  # noqa: E402
-from pspurp.ui.download_queue import CONVERTING, DONE, FAILED, QUEUED, DownloadQueue  # noqa: E402
+from pspurp.ui.download_queue import CONVERTING, DONE, FAILED, QUEUED, DownloadQueue, failure_reason  # noqa: E402
 
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def test_failure_shows_and_retry_requeues(ctx, qtbot):
     b = q.enqueue(_game("b"), itch.Upload(2, "b.zip"))
     r.release("a")
     qtbot.waitUntil(lambda: a.state == FAILED, timeout=3000)
-    assert a.error == "itch.io stopped the download halfway." and a.badge() == "Failed – retry"
+    assert a.error == "itch.io stopped the download halfway." and a.badge() == "Failed: itch.io stopped the download halfway"
     qtbot.waitUntil(lambda: q.running is b, timeout=3000)   # the queue goes on
     q.retry(a)
     assert a.state == QUEUED and q.items[-1] is a
@@ -113,6 +113,17 @@ def test_failure_shows_and_retry_requeues(ctx, qtbot):
     qtbot.waitUntil(lambda: r.started == ["a", "b", "a"], timeout=3000)
     r.release("a")
     qtbot.waitUntil(lambda: a.state == DONE, timeout=3000)
+
+
+def test_failure_chip_says_why():
+    from pspurp.core.errors import UnsupportedGameError
+    from pspurp.core.systems import love
+    err = UnsupportedGameError(love.LUAJIT_MSG, love.LUAJIT_ENGINE)
+    assert failure_reason(err, str(err)) == "LÖVE (compiled LuaJIT code) – won't run on PSP"
+    assert failure_reason(ItchError("x"), "The download stopped before the file was complete. Please try again.") \
+        == "The download stopped before the file was complete"
+    assert failure_reason(RuntimeError("boom"), "Something unexpected went wrong.") == "RuntimeError – retry"
+    assert len(failure_reason(None, "a" * 200)) == 58
 
 
 def test_waiting_games_survive_a_restart(ctx, qtbot):

@@ -844,6 +844,32 @@ def test_love_game_needing_a_native_library_is_refused(tmp_path, lib, extra):
     assert not lib.games()
 
 
+def test_love_game_compiled_to_luajit_bytecode_is_refused_with_its_reason(tmp_path, lib):
+    """Zenkai Taillight (itch): a Windows zip holding a fused .exe whose .lua files are LuaJIT bytecode. The fused zip
+    is taken out, but the PSP's Lua can't load bytecode: refused by name (not as a false "needs a native library"
+    from a string constant inside the bytecode)."""
+    game = love_folder(tmp_path / "zk", title="Zenkai", with_wav=False, shader=False)
+    (game / "check.lua").write_bytes(b"\x1bLJ\x02\x0a\x00game/a.lua local x = require(\"socket\")\x00\x01\x02")
+    assert lovemod.native_library_needs(game) == []          # bytecode is not scanned as text
+    assert lovemod.luajit_bytecode_files(game) == ["check.lua"]
+    exe_dir = tmp_path / "ZK"
+    exe_dir.mkdir()
+    exe = fused_exe(exe_dir / "ZK.exe", game)
+    exe.write_bytes(b"MZ" + b"\0" * 70000 + exe.read_bytes()[2:])   # a real love.exe stub is well over 64 KB
+    (exe_dir / "love.dll").write_bytes(b"MZ")
+    (exe_dir / "lua51.dll").write_bytes(b"MZ")
+    zpath = tmp_path / "zk-windows.zip"
+    with zipfile.ZipFile(zpath, "w") as z:
+        for p in exe_dir.iterdir():
+            z.write(p, f"ZK/{p.name}")
+    with pytest.raises(UnsupportedGameError) as e:
+        import_game(zpath, lib)
+    assert e.value.engine == lovemod.LUAJIT_ENGINE and "LuaJIT bytecode" in str(e.value)
+    assert not lib.games()
+    from pspurp.core import detect
+    assert "LuaJIT bytecode" in detect.engine_message(lovemod.LUAJIT_ENGINE, "Zenkai")
+
+
 def test_love_game_without_native_libraries_is_not_flagged(tmp_path):
     game = love_folder(tmp_path / "plain", with_wav=False, shader=False)
     (game / "util.lua").write_text("local ok = pcall(require, 'ffi') -- feature check only\nlocal t = {}\n")

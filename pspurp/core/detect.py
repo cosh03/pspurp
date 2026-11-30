@@ -183,6 +183,9 @@ def engine_message(engine: str, title: str = "") -> str:
     if engine == BROWSER_ONLY:
         return (f"{title or 'This game'} only plays in a web browser (it isn't an EasyRPG web build), "
                 "so PSPURP can't prepare it for the PSP.")
+    if engine == "LÖVE (compiled LuaJIT code)":   # systems.love.LUAJIT_ENGINE
+        return (f"{title or 'This game'} is a LÖVE game whose code ships compiled to LuaJIT bytecode instead of Lua "
+                "source. The PSP's LÖVE engine runs Lua source only, so it can't run on the PSP.")
     if engine.startswith("TIC-80 (") and engine.endswith(")"):
         return (f"{title or 'This game'} is a TIC-80 game written in {engine[8:-1]}. The PSP's TIC-80 player "
                 "runs Lua carts only.")

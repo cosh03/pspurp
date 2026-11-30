@@ -34,6 +34,7 @@ class DownloadItem:
     fraction: float = 0.0
     message: str = ""
     error: str = ""
+    reason: str = ""          # short "why it failed" for the card chip (the full text is ``error``)
     record: object = None     # the GameRecord once added
 
     @property
@@ -57,8 +58,26 @@ class DownloadItem:
         if self.state == CONVERTING:
             return "Converting"
         if self.state == FAILED:
-            return "Failed – retry"
+            return f"Failed: {self.reason}" if self.reason else "Failed – retry"
         return "Added ✓" if self.state == DONE else ""
+
+
+def failure_reason(error: Optional[BaseException], message: str = "") -> str:
+    """A few words saying why a download failed, for the card chip (the banner shows the whole message)."""
+    from pspurp.core.errors import UnsupportedGameError
+    if isinstance(error, UnsupportedGameError) and error.engine:
+        return itch.verdict_chip(error.engine)
+    if isinstance(error, itch.ItchAuthError) or "sign in again" in message:
+        return "sign in to itch.io again"
+    text = (message or str(error or "")).strip()
+    if not text or text == "Something unexpected went wrong.":
+        return f"{type(error).__name__} – retry" if error is not None else ""
+    first = text.split("\n", 1)[0]
+    for end in (". ", "! ", "? "):
+        if end in first:
+            first = first.split(end, 1)[0]
+    first = first.rstrip(".!?")
+    return (first[:57] + "…") if len(first) > 60 else first
 
 
 def queue_file() -> Path:
@@ -127,7 +146,7 @@ class DownloadQueue(QObject):
         if it.state != FAILED:
             return
         self.items.remove(it)
-        it.state, it.error, it.fraction, it.message = QUEUED, "", 0.0, ""
+        it.state, it.error, it.reason, it.fraction, it.message = QUEUED, "", "", 0.0, ""
         self.items.append(it)   # back of the line
         self._changed()
         self._kick()
@@ -204,8 +223,10 @@ class DownloadQueue(QObject):
         it = self._item()
         if it is None:
             return
+        err = getattr(self.job, "error", None)
         self.job = None
         it.state, it.error = FAILED, message or "The download didn't work."
+        it.reason = failure_reason(err, it.error)
         if "sign in again" in message:
             self.ctx.itch_signed_out()
         self._changed()

@@ -99,7 +99,7 @@ def love_version(game_dir: Path) -> tuple[Optional[str], str]:
     old = new = 0          # setColor(...) calls written with literal numbers: 0-255 (any value above 1) or 0-1
     removed = False
     for p in lua_files(game_dir):
-        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -133,7 +133,7 @@ def keyboard_only(game_dir: Path) -> bool:
     """The game reads the keyboard and never a joystick / gamepad: the PSP pad then presses keys (extras.lua)."""
     kb = False
     for p in lua_files(game_dir):
-        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -174,6 +174,26 @@ _NET_REQUIRE_RE = re.compile(r"""require\s*\(?\s*["'](socket|socket\.[\w.]+|ssl|
 _NATIVE_EXT = (".dll", ".so", ".dylib")
 
 
+LUAJIT_MSG = ("This game's code is compiled LuaJIT bytecode, not Lua source. The PSP's LÖVE engine runs plain Lua "
+              "only, so it can't run on the PSP.")
+LUAJIT_ENGINE = "LÖVE (compiled LuaJIT code)"
+_LUAJIT_MAGIC = b"\x1bLJ"
+
+
+def is_luajit_bytecode(path: Path) -> bool:
+    """A .lua file that is really LuaJIT bytecode (``string.dump`` / ``luajit -b``), as some games ship."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(3) == _LUAJIT_MAGIC
+    except OSError:
+        return False
+
+
+def luajit_bytecode_files(game_dir: Path) -> list[str]:
+    """The game's Lua files that are LuaJIT bytecode (relative paths; empty for a source-code game)."""
+    return [p.relative_to(game_dir).as_posix() for p in lua_files(game_dir, limit=100000) if is_luajit_bytecode(p)]
+
+
 def native_library_needs(game_dir: Path) -> list[str]:
     """Why the game needs a PC-only library, as "file: reason" lines (empty when it doesn't): ffi.load of a native
     library, package.cpath with .dll/.so/.dylib modules shipped, an FMOD Studio folder, LuaSocket / LuaSec / https."""
@@ -186,7 +206,7 @@ def native_library_needs(game_dir: Path) -> list[str]:
             out.append(f"{p.relative_to(game_dir).as_posix()}: FMOD Studio")
             break
     for p in lua_files(game_dir):
-        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -207,7 +227,7 @@ def compat_issues(game_dir: Path) -> list[Issue]:
     """Scan the game's Lua for things the PSP engine can't do."""
     hits: dict[str, list[str]] = {}
     for p in lua_files(game_dir):
-        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -609,7 +629,7 @@ def guess_audio_names(game_dir: Path) -> list[str]:
     ogg = wav = 0
     texts: list[str] = []
     for p in lua_files(game_dir):
-        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="replace").lower()
@@ -972,6 +992,8 @@ class LoveSystem(GameSystem):
             title = det.title
         if not (game_dir / "main.lua").is_file():
             raise PSPURPError("This LÖVE game has no main.lua, so it can't be started.")
+        if luajit_bytecode_files(game_dir):   # compiled code: the PSP's Lua can't load it (and can't be scanned)
+            raise UnsupportedGameError(LUAJIT_MSG, LUAJIT_ENGINE)
         if native_library_needs(game_dir):   # refused like other engines the PSP can't run (not added, not synced)
             raise UnsupportedGameError(NATIVE_LIB_MSG, NATIVE_LIB_ENGINE)
         prep = apply_general_fixes(gdir, game_dir, title, rep, cancel, det.extra.get("itch_slug", ""))
