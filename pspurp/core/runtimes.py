@@ -7,7 +7,10 @@ unusable: its package lacks kernel_functions.prx, so cores can't be chain-loaded
 
 Settings RetroArch needs, merged into ``PSP/RETROARCH/retroarch.cfg`` (other lines untouched, a backup is written
 first): ``video_smooth = "false"``, ``menu_swap_ok_cancel_buttons = "true"``, ``audio_out_rate = "48000"`` (44100
-stutters on hardware). The gpSP remap ``CONFIG/gpSP/gpSP.rmp`` puts A on Cross and B on Circle. A ``gpSP.opt``
+stutters on hardware). A core remap per shipped core (``CONFIG/<core>/<core>.rmp`` for gpSP, Gambatte, QuickNES)
+puts the console's A on Cross and B on Circle (RetroArch's own PSP layout has them the other way round) and the
+analog stick on the D-pad (``input_player1_analog_dpad_mode = "1"``, also in the cfg with a 0.3 dead zone); L/R,
+Start/Select and the rest stay as they are, other lines in those files are kept. A ``gpSP.opt``
 core-options file is renamed away: on hardware it silenced the sound. All of this was tested on the owner's PSP-1000.
 """
 from __future__ import annotations
@@ -31,8 +34,11 @@ RA_CARD_DIR = ("PSP", "GAME", "RetroArch")
 RA_CONFIG_DIR = ("PSP", "RETROARCH")
 RUNTIME_MANIFEST = "pspurp.json"
 BACKUP_SUFFIX = ".pspurp-backup"
-CFG_KEYS = {"video_smooth": "false", "menu_swap_ok_cancel_buttons": "true", "audio_out_rate": "48000"}
-RMP_KEYS = {"input_player1_btn_b": "8", "input_player1_btn_a": "0"}   # gpSP: A on Cross, B on Circle
+CFG_KEYS = {"video_smooth": "false", "menu_swap_ok_cancel_buttons": "true", "audio_out_rate": "48000",
+            "input_player1_analog_dpad_mode": "1", "input_analog_deadzone": "0.300000"}
+# A on Cross, B on Circle; left stick = D-pad (the remap's own dpad mode wins over the cfg once a remap is loaded)
+RMP_KEYS = {"input_player1_btn_b": "8", "input_player1_btn_a": "0", "input_player1_analog_dpad_mode": "1"}
+REMAP_CORES = ("gpSP", "Gambatte", "QuickNES")   # library names = remap folder + file names (GBA, GB/GBC, NES)
 OFFICIAL_FILES = ("EBOOT.PBP", "kernel_functions.prx", "ICON0.PNG", "PIC1.PNG",
                   "info/gpsp_libretro.info", "info/gambatte_libretro.info", "info/quicknes_libretro.info")
 CORE_FILES = ("cores/gpsp_libretro.PBP", "cores/gambatte_libretro.PBP", "cores/quicknes_libretro.PBP")
@@ -246,10 +252,15 @@ def apply_cfg(path: Path, keys: dict[str, str]) -> list[str]:
     return changed
 
 
-def _remap_dirs(card_root: Path) -> list[Path]:
-    """Where gpSP's remap goes: CONFIG/gpSP (proven on hardware), plus the folder the cfg names if different."""
+def _remap_files(card_root: Path) -> list[Path]:
+    """Every core's remap file: in each remap base folder, <core>/<core>.rmp."""
+    return [_ci(base, core) / f"{core}.rmp" for base in _remap_bases(card_root) for core in REMAP_CORES]
+
+
+def _remap_bases(card_root: Path) -> list[Path]:
+    """Where core remaps go: CONFIG/ (proven on hardware), plus the folder the cfg names if different."""
     cfg = config_dir(card_root)
-    dirs = [_ci(cfg, "CONFIG") / "gpSP"]
+    dirs = [_ci(cfg, "CONFIG")]
     try:
         text = (cfg / "retroarch.cfg").read_text(encoding="utf-8", errors="replace")
         m = re.search(r'^\s*input_remapping_directory\s*=\s*"([^"]+)"', text, re.M)
@@ -259,7 +270,6 @@ def _remap_dirs(card_root: Path) -> list[Path]:
             for part in rest.split("/"):
                 if part:
                     d = _ci(d, part)
-            d = d / "gpSP"
             if d.resolve() != dirs[0].resolve():
                 dirs.append(d)
     except OSError:
@@ -335,11 +345,10 @@ def plan_install(card_root: Path, official: Optional[Path] = None) -> RuntimePla
     if missing:
         plan.config_changes.append("RetroArch settings: " + ", ".join(
             {"video_smooth": "sharp pixels", "menu_swap_ok_cancel_buttons": "Cross confirms in the menu",
-             "audio_out_rate": "48 kHz sound"}.get(k, k) for k in missing))
-    for d in _remap_dirs(card_root):
-        if cfg_needs(d / "gpSP.rmp", RMP_KEYS):
-            plan.config_changes.append("Game Boy Advance buttons: A on Cross, B on Circle")
-            break
+             "audio_out_rate": "48 kHz sound", "input_player1_analog_dpad_mode": "analog stick as D-pad",
+             "input_analog_deadzone": "stick dead zone 0.3"}.get(k, k) for k in missing))
+    if any(cfg_needs(f, RMP_KEYS) for f in _remap_files(card_root)):
+        plan.config_changes.append("Game Boy / GBA / NES buttons: A on Cross, B on Circle, stick as D-pad")
     if _opt_files(card_root):
         plan.config_changes.append("a gpSP options file that mutes the sound is set aside")
     return plan
@@ -366,9 +375,8 @@ def install(plan: RuntimePlan, cancel: Optional[CancelToken] = None, on_bytes: O
     if plan.config_changes:
         cfgdir = config_dir(plan.card_root, create=True)
         apply_cfg(cfgdir / "retroarch.cfg", CFG_KEYS)
-        for d in _remap_dirs(plan.card_root):
-            d.mkdir(parents=True, exist_ok=True)
-            apply_cfg(d / "gpSP.rmp", RMP_KEYS)
+        for f in _remap_files(plan.card_root):
+            apply_cfg(f, RMP_KEYS)
         for p in _opt_files(plan.card_root):
             try:
                 os.replace(p, p.with_name(p.name + ".disabled"))
@@ -391,6 +399,6 @@ def export_entries() -> tuple[list[tuple[str, RuntimeFile]], dict[str, str]]:
     texts = {
         base + RUNTIME_MANIFEST: json.dumps(plan.manifest(), indent=1),
         cfgbase + "retroarch.cfg": merge_cfg_text("", CFG_KEYS)[0],
-        cfgbase + "CONFIG/gpSP/gpSP.rmp": merge_cfg_text("", RMP_KEYS)[0],
+        **{f"{cfgbase}CONFIG/{c}/{c}.rmp": merge_cfg_text("", RMP_KEYS)[0] for c in REMAP_CORES},
     }
     return entries, texts

@@ -5,19 +5,19 @@
   "official_url": "https://buildbot.libretro.com/stable/1.21.0/playstation/psp/RetroArch.7z",
   "official_sha256": "995116d70a331cd75fd9360e497720fddf96d5ef2fd510e9d06cf5d9183e1a9b",
   "official_archive_dir": "retroarch",
-  "cores_build": "pspurp2-gcc11.2",
+  "cores_build": "pspurp3-gcc11.2",
   "files": {
    "cores/gambatte_libretro.PBP": [
-    3924808,
-    "d922784d564ffe0046254b997596a7f073c158db3c0895ffbb63919347b16bb4"
+    3925352,
+    "4b7e44ff88dfbedfef227d599b0167300292642cf7adfb9412fd0c35be132f38"
    ],
    "cores/gpsp_libretro.PBP": [
-    3454764,
-    "d599e3eae3b93723fbbfec9f23c406e5b06b190a5dbe7b266834e42139f8b1b3"
+    3455276,
+    "74c1f6766ab218e1bcd5856116b3a8b2933872f08d57b837a7c7bf7dc36868df"
    ],
    "cores/quicknes_libretro.PBP": [
-    3254984,
-    "6e987fa093f66424e95d878a76e6057a4f1fb83f1bc1785ddc77d40d3e13d770"
+    3255544,
+    "6032eece07b2fa98aa998368224bb3d511f6d2bceba7a8916d16dc48f08d0298"
    ],
    "official/EBOOT.PBP": [
     354031,

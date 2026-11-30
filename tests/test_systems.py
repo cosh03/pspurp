@@ -339,6 +339,8 @@ def test_runtime_install_idempotent_and_merges_config(card):
     (cfgdir / "retroarch.cfg").write_text('audio_out_rate = "48000"\nvideo_smooth = "true"\nmenu_driver = "rgui"\n')
     (cfgdir / "CONFIG" / "gpSP").mkdir(parents=True)
     (cfgdir / "CONFIG" / "gpSP" / "gpSP.opt").write_text('gpsp_frameskip = "auto"\n')
+    (cfgdir / "CONFIG" / "Gambatte").mkdir(parents=True)
+    (cfgdir / "CONFIG" / "Gambatte" / "Gambatte.rmp").write_text('input_player1_btn_l = "10"\ninput_player1_btn_b = "0"\n')
     plan = runtimes.plan_install(card)
     assert plan.needed and plan.first_install and len(plan.files) == 10 and plan.bytes_to_write > 10_000_000
     runtimes.install(plan)
@@ -350,9 +352,13 @@ def test_runtime_install_idempotent_and_merges_config(card):
     cfg = (cfgdir / "retroarch.cfg").read_text()
     assert 'video_smooth = "false"' in cfg and 'menu_swap_ok_cancel_buttons = "true"' in cfg
     assert 'audio_out_rate = "48000"' in cfg and 'menu_driver = "rgui"' in cfg      # user's line kept
+    assert 'input_player1_analog_dpad_mode = "1"' in cfg and 'input_analog_deadzone = "0.300000"' in cfg
     assert (cfgdir / "retroarch.cfg.pspurp-backup").read_text().count("video_smooth") == 1
-    rmp = (cfgdir / "CONFIG" / "gpSP" / "gpSP.rmp").read_text()
-    assert 'input_player1_btn_b = "8"' in rmp and 'input_player1_btn_a = "0"' in rmp
+    for core in ("gpSP", "Gambatte", "QuickNES"):   # A on Cross, B on Circle for GBA, GB/GBC, NES
+        rmp = (cfgdir / "CONFIG" / core / f"{core}.rmp").read_text()
+        assert 'input_player1_btn_b = "8"' in rmp and 'input_player1_btn_a = "0"' in rmp, core
+        assert 'input_player1_analog_dpad_mode = "1"' in rmp, core
+    assert 'input_player1_btn_l = "10"' in (cfgdir / "CONFIG" / "Gambatte" / "Gambatte.rmp").read_text()  # user line kept
     assert not (cfgdir / "CONFIG" / "gpSP" / "gpSP.opt").exists() and (cfgdir / "CONFIG" / "gpSP" / "gpSP.opt.disabled").exists()
     assert (cfgdir / "SAVEFILES").is_dir()
     # second time: nothing to do
@@ -386,6 +392,7 @@ def test_runtime_in_export_and_two_way(src, lib, card, tmp_path):
     out = export_for_psp(lib, [gba.id], tmp_path / "exp", Layout.PER_GAME)
     files = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
     assert "PSP/GAME/RetroArch/cores/gpsp_libretro.PBP" in files and "PSP/RETROARCH/retroarch.cfg" in files
+    assert "PSP/RETROARCH/CONFIG/Gambatte/Gambatte.rmp" in files and "PSP/RETROARCH/CONFIG/QuickNES/QuickNES.rmp" in files
     assert "PSP/RETROARCH/CONFIG/gpSP/gpSP.rmp" in files and "PSP/GAME/GoodboyDemo/EBOOT.PBP" in files
     assert "RetroArch" in (out / "READ-ME.txt").read_text()
     plan = twoway.plan_two_way(lib, card, Layout.PER_GAME)

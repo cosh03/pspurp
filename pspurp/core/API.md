@@ -87,8 +87,8 @@ RetroArch for the retro systems, installed on the card once (`PSP/GAME/RetroArch
 kernel_functions.prx + info + ICON0/PIC1 from a pinned buildbot download (sha256) with the bundled copy as fallback
 (`official_dir(allow_download)`), plus our rebuilt cores). `plan_install(card_root) -> RuntimePlan(.needed, .files,
 .config_changes, .bytes_to_write, .first_install)`, `install(plan, cancel, on_bytes)`; settings merged into
-`PSP/RETROARCH/retroarch.cfg` (`CFG_KEYS`, backup `.pspurp-backup`, other lines untouched) and `CONFIG/gpSP/gpSP.rmp`
-(`RMP_KEYS`), a `gpSP.opt` is renamed `.disabled`. `export_entries()` for Export. Sync adds an `ActionKind.RUNTIME`
+`PSP/RETROARCH/retroarch.cfg` (`CFG_KEYS`, backup `.pspurp-backup`, other lines untouched) and
+`CONFIG/<core>/<core>.rmp` for gpSP, Gambatte, QuickNES (`RMP_KEYS`: A on Cross, B on Circle, left stick = D-pad; cfg also sets dead zone 0.3), a `gpSP.opt` is renamed `.disabled`. `export_entries()` for Export. Sync adds an `ActionKind.RUNTIME`
 action (first) when a retro game is copied or `CardStatus.runtime_needed`; `TwoWayPlan.runtime_label/runtime_bytes`.
 Bundled runtimes: `pspurp/runtimes/{retroarch,retro-launcher,pico8,bitsy,love}/` (+ `runtimes.json` with versions
 and hashes; ~15 MB: cores 11 MB, PICO-8 2 MB, LÖVE 1.5 MB, Bitsy 0.3 MB, loader 0.2 MB; licences next to each).
