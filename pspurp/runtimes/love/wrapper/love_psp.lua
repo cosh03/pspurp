@@ -347,6 +347,8 @@ local function draw_view_note()
     local m = N.dominant_mag and N.dominant_mag() or 0
     local fill = m > 0 and m or scale
     local text = string.format("Screen: %s  %.2fx", VIEW_NAMES[view_mode + 1], fill)
+    -- a game drawn at the PSP's own size (no virtual screen, no scaled canvas): the modes all look the same
+    if not VIEW_S and (m == 0 or math.abs(m - 1) < 0.02) then text = "Screen: native 480x272 (no scaling)" end
     N.canvas_set(nil); N.view(); N.origin(); N.scissor(); N.blend(0)
     local w = N.font_width(view_font._f, text)
     N.set_color(0, 0, 0, 0.7); N.fill_rect(4, 4, w + 12, 20)
