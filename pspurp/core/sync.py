@@ -1036,6 +1036,7 @@ def _copy_verified(sf: StagedFile, dst: Path, cancel: Optional[CancelToken], on_
 
 def _delete_managed(folder: Path, rels, keep_manifest: bool = False, system: str = "rpgmaker") -> None:
     sysm = systems.get(system)
+    deleted = []
     for rel in rels:
         if is_save(rel) or sysm.is_user_file(rel):
             continue
@@ -1043,11 +1044,15 @@ def _delete_managed(folder: Path, rels, keep_manifest: bool = False, system: str
         try:
             if p.is_file():
                 p.unlink()
+            deleted.append(rel)
         except OSError:
             pass
-    # prune empty sub-folders we created (never the save files)
-    for d in sorted({(folder / r).parent for r in rels}, key=lambda x: len(x.parts), reverse=True):
+    # prune sub-folders emptied by these deletions; never a player's folder (an empty saves/ stays: the player
+    # writes into it, and some engines will not create it themselves)
+    for d in sorted({(folder / r).parent for r in deleted}, key=lambda x: len(x.parts), reverse=True):
         while d != folder and d.is_dir():
+            if sysm.is_user_file(d.relative_to(folder).as_posix() + "/"):
+                break
             try:
                 d.rmdir()
             except OSError:

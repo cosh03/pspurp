@@ -218,3 +218,17 @@ def test_sprites_repacked_for_the_card(tmp_path, lib, card, monkeypatch):
     assert not res.failed
     on_card = [d / "Sprite.ags" for d in (card / "PSP" / "GAME").iterdir() if (d / "Sprite.ags").is_file()]
     assert len(on_card) == 1 and on_card[0].read_bytes() == packed
+
+
+def test_sync_never_removes_the_saves_folder(tmp_path):
+    """Deleting replaced game files prunes the folders they emptied, but never the player's saves/ (AGS will not
+    create it again and would fall back to saving next to the game)."""
+    g = tmp_path / "game"
+    (g / "saves").mkdir(parents=True)
+    (g / "data").mkdir()
+    (g / "data" / "old.bin").write_bytes(b"x")
+    (g / "agssave.023").write_bytes(b"save")
+    sync._delete_managed(g, ["data/old.bin", "saves/agssave.001", "agssave.023"], system="ags")
+    assert not (g / "data").exists()
+    assert (g / "saves").is_dir() and (g / "agssave.023").is_file()
+    assert ags.AGS.is_user_file("lastrun.1.log") and ags.AGS.is_user_file("playersettings.dat")
