@@ -22,13 +22,16 @@ end
 --   files_count  the open-file count (files=) in the frame log and lastrun stats (reads libc's file table: the prime
 --                suspect for the frame-1 crash on hardware, keep it off)
 --   sound_cache  a static Source loaded again from the same path shares the decoded sound of an earlier one
+--   sound_prefetch  with sound_cache: when a short sound loads, the other short MP3s of its folder are decoded into
+--                the cache by a background thread, so a game that loads each jump/hit sound on first use does not
+--                freeze there (default on)
 --   profile      frame split and the cause of every frame over 50 ms in native_log.txt (default off)
 --   catchup      game time keeps up with real time when frames are slow (default on): a frame that took n/60 s
 --                runs love.update up to 3 times (dt split between them) before the one draw, so games that count
 --                frames or use a fixed dt (Disk Mayhem: dt = 1/60 per update) are not in slow motion; only while
 --                love.update is cheap next to the frame. Each update gets at most 0.1 s of dt.
-PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true, catchup = true }
-local FLAG_NAMES = { "image_cache", "sound_cache", "push_all", "gc_texture", "files_count", "profile", "catchup" }
+PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true, sound_prefetch = true, catchup = true }
+local FLAG_NAMES = { "image_cache", "sound_cache", "sound_prefetch", "push_all", "gc_texture", "files_count", "profile", "catchup" }
 for _, dir in ipairs({ P, "" }) do
     local f = io.open(dir .. "engine_flags.txt", "r")
     if f then
@@ -60,7 +63,7 @@ do local all, seen = {}, {}   -- every flag with its state, e.g. "image_cache=1 
    for k, v in pairs(PSP_FLAGS) do if not seen[k] then all[#all + 1] = k .. "=" .. (v and "1" or "0") end end
    if native.lastrun then native.lastrun("flags", table.concat(all, " ")) end
    if native.gc_texture then native.gc_texture(PSP_FLAGS.gc_texture and true or false) end
-   if native.audio_cache then native.audio_cache(PSP_FLAGS.sound_cache and true or false) end end
+   if native.audio_cache then native.audio_cache(PSP_FLAGS.sound_cache and true or false, PSP_FLAGS.sound_prefetch and true or false) end end
 local function run_file(name)
     name = P .. name
     STEP("open " .. name)
@@ -394,8 +397,10 @@ local ok, err = xpcall(function()
         if now - tprev > worst then worst = now - tprev end
         tprev = now; stn = stn + 1
         if now - st0 >= 30 and native.stats then
+            -- profile=1: where the frame time went (native.prof_stats, averages per frame in ms; see engine.c)
+            local prof = PSP_FLAGS.profile and native.prof_stats and (" " .. native.prof_stats()) or ""
             native.stats(string.format("fps=%.1f worst_ms=%d lua_kb=%d free_kb=%d tex_kb=%d files=%d", stn / (now - st0), math.floor(worst * 1000),
-                collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, PSP_FLAGS.files_count and native.files and native.files() or -1))
+                collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, PSP_FLAGS.files_count and native.files and native.files() or -1) .. prof)
             st0, stn, worst = now, 0, 0
         end
         if frames == 3 then STEP("frame 3 done; boot trace off"); PSP_BOOT_DONE = true end

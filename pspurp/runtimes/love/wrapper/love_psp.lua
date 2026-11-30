@@ -767,9 +767,11 @@ function g.newFont(path, size, ...)
     -- global scale (a 320x180 game shown at 1.5x): the glyph texels then land 1:1 on screen pixels.
     -- On a virtual screen the glyphs are rasterised at the size they appear on the PSP (an 800x600 game's 32 px text
     -- is 14.5 px on screen), so they stay sharp instead of losing rows to nearest sampling.
+    -- Without font_raster_scale the engine also follows the size text really appears at (inside canvases drawn
+    -- scaled, under love.graphics.scale): native font_variant keeps up to three more rasterisations per font.
     local rsize = size * (CFG.font_raster_scale or VIEW_S or 1)
     if rsize > 40 then rsize = 40 end
-    local nf, asc, desc, lh = N.font_load(p, size, rsize, default_linear)
+    local nf, asc, desc, lh = N.font_load(p, size, rsize, default_linear, not CFG.font_raster_scale)
     if not nf then error("font load failed: " .. tostring(asc), 2) end
     local f = setmetatable({ _f = nf, size = size, asc = asc, desc = desc, lh = lh, lineheight = 1, linear = default_linear, _path = p, _rsize = rsize }, Font)
     live_fonts[f] = true
@@ -781,7 +783,7 @@ function g._reraster()
         local rsize = f.size * (CFG.font_raster_scale or VIEW_S or 1)
         if rsize > 40 then rsize = 40 end
         if rsize ~= f._rsize then
-            local nf = N.font_load(f._path, f.size, rsize, f.linear)
+            local nf = N.font_load(f._path, f.size, rsize, f.linear, not CFG.font_raster_scale)
             if nf then f._f = nf; f._rsize = rsize end
         end
     end
