@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "b8f4def50793",
+  "version": "6901c0979740",
   "files": {
    "EBOOT.PBP": [
-    862458,
-    "4865bcbbc8f54a994e2735be93b4aba54574f89f6a7d1b798e1ff5bb4a6920e2"
+    863898,
+    "81278bd55d8d6e31c2fe2bc6709d5f3f35e7d0614ff7ed879c57ae0a4895b7c8"
    ],
    "default.ttf": [
     65932,
@@ -164,8 +164,8 @@
     "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
    ],
    "wrapper/boot.lua": [
-    24770,
-    "a6d8a2d4e6234d198193fb4ced9f9a8b20ef90c005c771c6b4912b28b66f9e53"
+    25566,
+    "5596c7b804303fa112776c6a202466f15eecab8d6c95ccc8f6c422e9b57aa4d7"
    ],
    "wrapper/extras.lua": [
     47793,

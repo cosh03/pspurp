@@ -235,6 +235,24 @@ end
 
 -- love.update for one frame of real length dt (see the catchup flag). k updates of dt/k each when the frame was
 -- longer than 1.5/60 s and the extra updates cost at most half the frame (no spiral on update-bound games).
+-- profile=1: file I/O the game does (love.filesystem, io.open/read/write) is timed for event=hitch io=
+if PSP_FLAGS.profile and native.prof_io and native.time then
+    local clock, note = native.time, native.prof_io
+    local function timed(f)
+        return function(...)
+            local t0 = clock()
+            local a, b, c, d = f(...)
+            note(clock() - t0)
+            return a, b, c, d
+        end
+    end
+    local fs = love.filesystem
+    for _, k in ipairs({ "read", "write", "append", "getInfo", "load", "lines", "getDirectoryItems", "exists",
+                         "isFile", "isDirectory", "newFile", "createDirectory", "remove" }) do
+        if type(fs[k]) == "function" then fs[k] = timed(fs[k]) end
+    end
+    if io and io.open then io.open = timed(io.open) end
+end
 local MAX_DT, TICK = 0.1, 1 / 60
 local upd_cost = 0
 local sample_dump   -- engine flag sample: writes the sampling profile (set in the main loop)
