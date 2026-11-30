@@ -409,6 +409,7 @@ local ok, err = xpcall(function()
     local frames = 0
     local getTime = love.timer and love.timer.getTime or function() return 0 end
     local st0, stn, worst, tprev = getTime(), 0, 0, getTime()
+    local stats_every = 10
     while true do
         if frames < 3 then STEP("frame " .. (frames + 1)) end
         local r = loop()
@@ -419,7 +420,8 @@ local ok, err = xpcall(function()
         local now = getTime()
         if now - tprev > worst then worst = now - tprev end
         tprev = now; stn = stn + 1
-        if now - st0 >= 30 and native.stats then
+        if now - st0 >= stats_every and native.stats then
+            stats_every = 30   -- the first window at 10 s (a short session still gets one), then every 30 s
             -- profile=1: where the frame time went (native.prof_stats, averages per frame in ms; see engine.c)
             local prof = PSP_FLAGS.profile and native.prof_stats and (" " .. native.prof_stats()) or ""
             if sample_dump then sample_dump() end

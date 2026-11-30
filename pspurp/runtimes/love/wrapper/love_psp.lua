@@ -466,7 +466,29 @@ local ImageData = {}; ImageData.__index = ImageData
 -- changed after creation here (ImageData edits make a new texture), so sharing is invisible to the game; the one
 -- per-Image state, the filter, is applied at draw time for shared textures (_sf).
 local image_cache = setmetatable({}, { __mode = "v" })
-local IMAGE_KEEP_PIXELS = 512 * 1024
+local present_n, draws_n   -- frames presented (set below, with the frame log)
+local warm_frame, warm_count, warm_done, warm_dirs = -1, 0, {}, {}
+local WARM_FILE_MAX, WARM_PIXELS = 64 * 1024, 256 * 1024   -- per folder
+-- at the end of a loading frame: the other small pictures of the folders it loaded from, into the image cache
+local function warm_folders()
+    local dirs = warm_dirs; warm_dirs = {}
+    for _, dir in ipairs(dirs) do
+        local px = 0   -- per folder: backgrounds in one folder do not crowd out another folder's sprites
+        local ok, items = pcall(love.filesystem.getDirectoryItems, dir)
+        for _, name in ipairs(ok and items or {}) do
+            local low = name:lower()
+            if low:match("%.png$") or low:match("%.jpe?g$") then
+                local rel = dir .. "/" .. name
+                local info = love.filesystem.getInfo(rel)
+                if info and (info.size or 0) <= WARM_FILE_MAX and px < WARM_PIXELS then
+                    local ok2, img = pcall(love.graphics.newImage, rel)   -- a cache hit when already loaded
+                    if ok2 and img and img.w then px = px + img.w * img.h end
+                end
+            end
+        end
+    end
+end
+local IMAGE_KEEP_PIXELS = 1024 * 1024   -- recently used images kept decoded after the game drops them (was 512K)
 local kept, kept_px = {}, 0
 local function image_keep(p, img)
     for i = #kept, 1, -1 do if kept[i][1] == p then kept_px = kept_px - kept[i][3]; table.remove(kept, i) end end
@@ -474,7 +496,7 @@ local function image_keep(p, img)
     if px > IMAGE_KEEP_PIXELS / 2 then return end   -- large images (backgrounds) are loaded once anyway
     kept[#kept + 1] = { p, img, px }
     kept_px = kept_px + px
-    while kept_px > IMAGE_KEEP_PIXELS or #kept > 32 do kept_px = kept_px - kept[1][3]; table.remove(kept, 1) end
+    while kept_px > IMAGE_KEEP_PIXELS or #kept > 128 do kept_px = kept_px - kept[1][3]; table.remove(kept, 1) end
 end
 -- Images the app stored smaller at import (bigger than they can ever appear on the PSP) keep their original size for
 -- the game: psp_imgsizes.lua next to the game maps "game/<path>" -> { width, height }, and the engine draws the
@@ -519,10 +541,22 @@ function g.newImage(path)
         return setmetatable({ _tex = hit._tex, w = hit.w, h = hit.h, linear = default_linear, _sf = true }, Image)
     end
     local o = orig_size(p)
+    local t0 = N.time and N.time()
     local tex, w, h = N.image_load(p, o and o[1], o and o[2])
     if not tex then
         collectgarbage("collect")
         tex, w, h = N.image_load(p, o and o[1], o and o[2])
+    end
+    -- a picture loaded while the game runs (after its first frames) holds up a frame: name it in lastrun.log
+    if t0 and (present_n or 0) > 3 and N.event then
+        N.event(string.format("image_load path=%s ms=%d", p, math.floor((N.time() - t0) * 1000 + 0.5)))
+        -- a burst of loads in one frame is a level loading: its folders' other small pictures are loaded at the
+        -- end of that frame too (warm_folders), so the ones the game makes on first use later (Disposable's lash
+        -- and explosion sprites at the first attack: 130 ms in PPSSPP, ~500 ms on a PSP) are already decoded
+        if warm_frame ~= present_n then warm_frame, warm_count = present_n, 0 end
+        warm_count = warm_count + 1
+        local dir = p:match("^game/(.*)/[^/]+$")
+        if warm_count >= 3 and dir and not warm_done[dir] then warm_done[dir] = true; warm_dirs[#warm_dirs + 1] = dir end
     end
     if not tex then error("Could not load image " .. p .. ": " .. tostring(w), 2) end
     N.tex_filter(tex, default_linear)
@@ -766,7 +800,7 @@ function Canvas:clear(...)
     g.setCanvas(prev)
 end
 
-local present_n, draws_n = 0, 0   -- frame log (PSP_FRAMELOG)
+present_n, draws_n = 0, 0   -- frame log (PSP_FRAMELOG); declared before newImage
 -- draw: (drawable, [quad,] x, y, r, sx, sy, ox, oy)
 local nativedraw, fontdraw = N.draw, N.font_draw
 
@@ -1230,6 +1264,7 @@ local function flushScreenshots()
     end
 end
 function g.present()
+    if warm_dirs[1] then warm_folders() end
     present_n = present_n + 1
     draw_view_note()
     if PSP_FRAMELOG and present_n % PSP_FRAMELOG == 0 then
