@@ -3,7 +3,7 @@
 -- Optional psp_config.lua in the game folder: return { identity=, title=, os=, font= }.
 -- The working directory is the game folder (game/, save/, psp_config.lua, manifest.lua, psp.ini, logs, *.flag).
 -- PSP_PLAYER_DIR (set by the host) is where this wrapper lives: "" when everything sits next to the EBOOT
--- (standalone folder), "ms0:/PSP/GAME/TUPRP/players/love/" when the TUPRP launcher started the shared player.
+-- (standalone folder), "ms0:/PSP/GAME/PSPURP/players/love/" when the PSPURP launcher started the shared player.
 local P = PSP_PLAYER_DIR or ""
 local band = bit.band   -- kept before the game can touch the global
 PSP_PLAYER_DIR = P
@@ -48,11 +48,11 @@ lv1lua = lv1lua or {}
 lv1lua.dataloc = P   -- LOVE-WrapLua/ (shared modules) is loaded from the player folder
 -- game modules first, then the game folder (utf8.lua of a standalone folder), then the player (utf8.lua, shims)
 package.path = "game/?.lua;game/?/init.lua;./?.lua" .. (P ~= "" and (";" .. P .. "?.lua") or "")
--- the app's general shim (require("psp_shims_rpgp") at the end of main.lua) comes from the player when it has one:
+-- the app's general shim (require("psp_shims_pspurp") at the end of main.lua) comes from the player when it has one:
 -- a copy an older import left in game/ would keep that import's version of it
 if P ~= "" then
-    local shim = loadfile(P .. "psp_shims_rpgp.lua")
-    if shim then package.preload.psp_shims_rpgp = shim end
+    local shim = loadfile(P .. "psp_shims_pspurp.lua")
+    if shim then package.preload.psp_shims_pspurp = shim end
 end
 -- LÖVE sets the global `arg` (command-line arguments, arg[0] = game path); games read #arg
 arg = arg or { [0] = "game" }
@@ -125,6 +125,26 @@ do
     wrap(love.graphics, "newFont", "font")
     wrap(love.graphics, "newImageData", "imagedata")
     wrap(love.image, "newImageData", "imagedata")
+end
+-- The game's print and io.write go to psp_log.txt through the engine's writer thread (native.log_print, 64 KB a run):
+-- written on the main thread they cost a Memory Stick write each (~85 ms on a PSP; Disposable prints on every jump)
+if native.log_print then
+    local tostring, concat, select, lp = tostring, table.concat, select, native.log_print
+    function print(...)
+        local n = select("#", ...)
+        local t = { ... }
+        for i = 1, n do t[i] = tostring(t[i]) end
+        lp(concat(t, "\t", 1, n))
+    end
+    local stdout, iowrite = io.stdout, io.write
+    io.write = function(...)
+        if io.output() ~= stdout then return iowrite(...) end
+        local n = select("#", ...)
+        local t = { ... }
+        for i = 1, n do t[i] = tostring(t[i]) end
+        lp(concat(t, "", 1, n), true)
+        return stdout
+    end
 end
 -- trace_require.flag next to the EBOOT: log every require (enter/leave) to find where a boot stops
 if loadfile("trace_require.flag") then
@@ -382,18 +402,18 @@ local ok, err = xpcall(function()
     STEP("load game/main.lua")
     local main, perr = loadfile("game/main.lua")
     if not main then
-        -- RPG Pocket appends require("psp_shims_rpgp") to main.lua; after a top-level `return` (MoonScript output
+        -- PSPURP appends require("psp_shims_pspurp") to main.lua; after a top-level `return` (MoonScript output
         -- and others end with one) that line is a syntax error: load the game's own text, the shim runs below
         local f = io.open("game/main.lua", "rb")
         local src = f and f:read("*a"); if f then f:close() end
-        local stripped = src and src:gsub("%s*require%(\"psp_shims_rpgp\"%)%s*$", "\n")
+        local stripped = src and src:gsub("%s*require%(\"psp_shims_pspurp\"%)%s*$", "\n")
         if stripped and stripped ~= src then main = loadstring(stripped, "@game/main.lua") end
         if not main then error(perr, 0) end
     end
     PSP_LOG("conf ok; running main.lua"); STEP("run game/main.lua"); main(); PSP_LOG("main.lua ok; love.run=" .. tostring(love.run ~= nil))
     -- the general shim must run even when main.lua returned before its last line (an early top-level return)
-    if not package.loaded["psp_shims_rpgp"] and love.filesystem.getInfo and love.filesystem.getInfo("psp_shims_rpgp.lua") then
-        require("psp_shims_rpgp")
+    if not package.loaded["psp_shims_pspurp"] and love.filesystem.getInfo and love.filesystem.getInfo("psp_shims_pspurp.lua") then
+        require("psp_shims_pspurp")
     end
     STEP("main.lua done")
     local loop
@@ -462,6 +482,6 @@ local ok, err = xpcall(function()
     end
 end, function(e) return debug.traceback(tostring(e), 2) end)
 if not ok then pcall(STEP, "FATAL " .. tostring(err):sub(1, 400)); crash(err) end
--- back to the TUPRP launcher (PSP_RETURN) or the XMB; stops audio first. Reason quit, or home after HOME -> Yes.
+-- back to the PSPURP launcher (PSP_RETURN) or the XMB; stops audio first. Reason quit, or home after HOME -> Yes.
 pcall(STEP, "exit" .. (PSP_RETURN and (" -> " .. PSP_RETURN) or ""))
 native.exit()

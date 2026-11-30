@@ -267,6 +267,7 @@ end
 function File:open(mode)
     if self._f then return false, "File is already open" end
     if mode ~= "r" and mode ~= "w" and mode ~= "a" then error("Invalid file mode: " .. tostring(mode), 2) end
+    if mode ~= "r" and love.filesystem._saveChanged then love.filesystem._saveChanged() end   -- cached stats (love_psp.lua)
     local f = open_path(self._path, mode)
     if not f then return false, "Could not open file " .. self._path end
     self._f, self._mode = f, mode

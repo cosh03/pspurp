@@ -60,12 +60,29 @@ love.filesystem = fs
 PSP_FSCOUNT = {}
 
 local function exists(p) return N.stat(p) ~= nil end
+-- A stat on the Memory Stick takes 20-40 ms on a PSP, and every newSource / newImage / getInfo resolved its path with
+-- two of them (save folder, then game folder): Disposable's first jump of each kind spent ~85 ms there. The game
+-- folder does not change while the game runs, so its answers are kept; the save folder's are kept until the game
+-- writes, removes or makes something there (fs.write / append / remove / createDirectory clear them).
+local game_seen, save_seen = {}, {}
+local function cached_stat(cache, p)   -- kind, size, mtime (nil when absent), from the cache when known
+    local v = cache[p]
+    if v == nil then
+        local kind, size, mtime = N.stat(p)
+        v = kind and { kind, size, mtime } or false
+        cache[p] = v
+    end
+    if v then return v[1], v[2], v[3] end
+end
+local function cached_exists(cache, p) return cached_stat(cache, p) ~= nil end
 local function resolve(path)
     path = path:gsub("^/", "")
-    if exists(SAVE .. path) then return SAVE .. path end
-    if exists(GAME .. path) then return GAME .. path end
+    if cached_exists(save_seen, SAVE .. path) then return SAVE .. path end
+    if cached_exists(game_seen, GAME .. path) then return GAME .. path end
     return nil
 end
+local function save_changed() save_seen = {} end
+fs._saveChanged = save_changed   -- extras.lua File objects opened for writing
 local function ensure_dirs(path)
     local dir = ""
     for part in path:gmatch("([^/]+)/") do
@@ -89,11 +106,13 @@ function fs.read(path, size)
     return data, #data
 end
 function fs.write(path, data)
+    save_changed()
     ensure_dirs(path)
     local f = io.open(SAVE .. path, "wb"); if not f then return false, "cannot write " .. path end
     f:write(data); f:close(); return true
 end
 function fs.append(path, data)
+    save_changed()
     ensure_dirs(path)
     local f = io.open(SAVE .. path, "ab")
     if not f then f = io.open(SAVE .. path, "wb") end   -- the emulator host FS cannot append to a missing file
@@ -103,15 +122,17 @@ end
 function fs.getInfo(path, filter)
     local p = resolve(path)
     if not p then return nil end
-    local kind, size, mtime = N.stat(p)
+    local kind, size, mtime = cached_stat(p:sub(1, #SAVE) == SAVE and save_seen or game_seen, p)
     if filter and filter ~= kind then return nil end
     return { type = kind, size = size, modtime = mtime }
 end
 function fs.createDirectory(path)
+    save_changed()
     ensure_dirs(path .. "/")
     return true
 end
 function fs.remove(path)
+    save_changed()
     local p = SAVE .. path
     return exists(p) and N.remove(p) or false
 end
