@@ -201,19 +201,8 @@ def unconverted_audio(game_dir: Path) -> list[str]:
 # ImageData:mapPixel the engine can't do), replace (regex → text in a file, must match once), shim (the per-game
 # psp_shims.lua instead of the general one), note (shown in the game's details).
 FIXES: dict[str, dict] = {
-    "spectral-slash": {
-        "title": "Spectral Slash",
-        "keys": ["sha256:7d057898bffd2a4d05b9ce118e093e0fe9078a44f8abb82526b3362d7a2c181e", "itch:spectral-slash"],
-        "whiten": ["Textures/tileset.png"],
-        "replace": [["main.lua",
-                     r'local tilesetImageData = love\.image\.newImageData\("Textures/tileset\.png"\);.*?'
-                     r'Texture\.textures\[1\]\.image = love\.graphics\.newImage\(tilesetImageData\)',
-                     'Texture.textures[1].image = love.graphics.newImage("Textures/tileset.png") -- PSP: pre-whitened file']],
-        "shim": "spectral-slash/psp_shims.lua",
-        "note": ("Fixes for Spectral Slash are built in: the tileset is pre-whitened (the game did that pixel by pixel), "
-                 "the game draws straight to the screen, and particles and parallax stars are off by default (they halve "
-                 "the frame rate; the Options menu can switch them on)."),
-    },
+    # kept (2026-11-30, checked without it in PPSSPP): the intro's alpha loop never ends under the engine's single
+    # precision Lua, player 1 reads the second gamepad (two-player game), and the arena cache is a speed-up; no generic cure yet
     "disk-mayhem": {
         "title": "Disk Mayhem",
         "keys": ["sha256:7ca8d56ffbf6e43c6228176cdbc6194516fd3f1a07ce6f2093c4fc40602fd584", "itch:disk-mayhem"],
@@ -254,19 +243,6 @@ FIXES: dict[str, dict] = {
         "note": ("Disk Mayhem is a two-player versus game: on the PSP the pad plays player 1 and player 2 is picked "
                  "for you and stands still (a sparring partner). The intro no longer hangs, and the arena is drawn once instead of "
                  "tile by tile every frame."),
-    },
-    "disposable": {
-        "title": "Disposable",
-        "keys": ["sha256:8a9b43b0f9b8b6f43265ee8cb0dce5fe0223ad6a2857cd108144c8205cadfcbd", "itch:disposable"],
-        "replace": [
-            # the game draws at 3x for a 1440x810 window and derives its view from getWidth() / scale: on the
-            # 480x272 screen it saw a 160x90 corner of the level. At 1x it shows its intended 480x270 view.
-            ["config.lua", r"scale = 3", "scale = 1"],
-            # jump (and the up-lash) is Up / W only: Cross (Space) jumps too
-            ["game/input.lua", r"self\.mapping\[C\.KEY_UP\] = \{'up', 'w'\}",
-             "self.mapping[C.KEY_UP] = {'up', 'w', ' ', 'space'}"],
-        ],
-        "note": "Disposable is drawn at its real 480x270 size on the PSP. Cross jumps (like Up).",
     },
 }
 
@@ -531,7 +507,8 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itc
 LIBRARY_FIXES = (
     # deflatelua (Advanced Tiled Loader and others): the PSP engine's Lua numbers are single precision, so the
     # 32-bit Adler-32 / CRC-32 checksums never match and every compressed Tiled map fails with "crc error". The
-    # check is skipped; the data itself decompresses correctly.
+    # check is skipped; the data itself decompresses correctly. Still needed (2026-11-30: Soulstice stops with a deflate
+    # error without it).
     ("deflatelua.lua", re.compile(r"if disable_crc == nil then disable_crc = false end"),
      "if disable_crc == nil then disable_crc = true end -- PSP: 32-bit checksums need double precision",
      "The game's deflate library skips its 32-bit checksums (the PSP's Lua numbers can't hold them)."),
@@ -600,6 +577,9 @@ def refresh_wrapper(gdir: Path) -> bool:
     return refresh_fixes(gdir) or changed
 
 
+# first lines of per-game shims whose fix was retired (the engine runs the game unchanged now): an old copy is
+# replaced by the general shim
+RETIRED_SHIMS = (b"-- PSP shims for Spectral Slash on LOVE-WrapLua (native PSP backend; OneLua also works, slower).",)
 FIX_MARK = "psp_fix.txt"   # next to psp_config.lua: the per-game fix already applied to this copy
 
 
@@ -618,24 +598,28 @@ def refresh_fixes(gdir: Path) -> bool:
                 changed = True
         except OSError:
             pass
-    # a per-game shim (FIXES "shim") is brought up to the bundled one too: a copy made by an older import keeps
-    # that import's version otherwise (Spectral Slash kept a shim without its virtual-screen opt-out and was
-    # drawn at half size in the top-left corner). The copy is matched to its source by the first line.
+    # a per-game shim (FIXES "shim") is brought up to the bundled one; one whose fix was retired because the engine
+    # now runs the game unchanged becomes the general shim (main.lua keeps its require("psp_shims")). Copies made
+    # by an older import would keep that import's version otherwise (Spectral Slash kept a shim from before the
+    # engine's virtual screen and was drawn at half size in the top-left corner). Matched by the first line.
     own = game / "psp_shims.lua"
     if own.is_file():
         try:
             data = own.read_bytes()
             head = data.split(b"\n", 1)[0].strip()
+            src = None
             for fix in FIXES.values():
                 rel = fix.get("shim")
-                if not rel or not head:
-                    continue
-                src = bundled_runtime("love", "fixes", *rel.split("/"))
-                new = src.read_bytes()
-                if new.split(b"\n", 1)[0].strip() == head and new != data:
-                    shutil.copyfile(src, own)
-                    changed = True
-                    break
+                if rel:
+                    cand = bundled_runtime("love", "fixes", *rel.split("/"))
+                    if cand.read_bytes().split(b"\n", 1)[0].strip() == head:
+                        src = cand
+                        break
+            if src is None and head in RETIRED_SHIMS:
+                src = bundled_runtime("love", "fixes", GENERAL_SHIM)
+            if src is not None and src.read_bytes() != data:
+                shutil.copyfile(src, own)
+                changed = True
         except OSError:
             pass
     mark = Path(gdir) / FIX_MARK

@@ -81,23 +81,19 @@
   }
  },
  "love": {
-  "version": "dbb38c6178ff",
+  "version": "56b91990d5fa",
   "files": {
    "EBOOT.PBP": [
-    788946,
-    "29a67f5d089d777c2995c509e8768d2d82e3aefbfe146ca3500bf1c636327358"
+    814570,
+    "ab63b715ba2a8576051d362e9c0ed36109545821e74d12fc2927de2da0ca7b10"
    ],
    "default.ttf": [
     65932,
     "c4c45690b345435b2cba52ecabe275f05e49b389b39fe68ad03afbb551288d3d"
    ],
    "fixes/psp_shims_rpgp.lua": [
-    7348,
-    "5e0b775eedf8efdeb037caa6b9af0c6e537afd7638b985d43558a85234aba93e"
-   ],
-   "fixes/spectral-slash/psp_shims.lua": [
-    6948,
-    "501e427a522cd178eb39d958ea30ce73cf21b4d2d771bc29c64c5164851b5651"
+    7333,
+    "4571df18d2d0bb791e61e9bfb777f13fca857306a07f99c774cb2c674c29eba0"
    ],
    "fixes/utf8.lua": [
     1803,
@@ -168,16 +164,16 @@
     "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
    ],
    "wrapper/boot.lua": [
-    21573,
-    "c511e7709203aaaed294c682d2830d15ad5d9b748e4fb7db16485672702db790"
+    22223,
+    "0d17c35c72ab2b3574dc8bbe999e0812981037395c8aa39717c84d2e0f7bd47f"
    ],
    "wrapper/extras.lua": [
-    46713,
-    "62a0989331e4fe226ba0358d7cd06efa933cbe67575336a398284fe4efca5fab"
+    46925,
+    "ab8d57d46788fa213609ba19f24770e5d907ae985db9dd26d82ec5529f84c755"
    ],
    "wrapper/love_psp.lua": [
-    72072,
-    "eaeb1b519b55289c46592e5aa15bb7a5e173002711fe947a8d4a5bd0c7cf7a3f"
+    77415,
+    "0aa6fd6ef48e440258dd416c963b5d2d1284812642b6427909ca408629016dec"
    ],
    "wrapper/psp_ffi.lua": [
     13010,

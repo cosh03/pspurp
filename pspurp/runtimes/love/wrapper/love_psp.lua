@@ -368,8 +368,11 @@ function g.replaceTransform(t)
     local m = t and t._m
     if m then N.set_matrix(m[1], m[2], m[4], m[5], m[7], m[8]) end
 end
+-- LÖVE's reset: the current transform back to the origin (the stack itself stays, so a push ... reset() ... pop()
+-- still pops), colour white, no canvas, no scissor, alpha blending, line width 1
 function g.reset()
-    N.reset_stack(); g.setColor(1, 1, 1, 1)
+    N.origin(); g.setColor(1, 1, 1, 1)
+    if g.setCanvas then g.setCanvas() end
     g.setBlendMode("alpha"); g.setScissor(); linew = 1
 end
 
@@ -605,8 +608,12 @@ function g.newCanvas(w, h)
     if type(w) ~= "number" then w, h = W, H end   -- the screen size the game sees
     h = type(h) == "number" and h or w
     local tex = N.canvas_new(w, h)
+    local rec = false
+    -- no VRAM for it (over 512, or the pool is used up): a recorded canvas keeps its draws and replays them when
+    -- it is drawn (native.canvas_rec), so "draw into a 960x540 canvas, then draw it scaled" still shows everything
+    if not tex and N.canvas_rec then tex = N.canvas_rec(w, h); rec = tex ~= nil end
     if tex then N.tex_filter(tex, default_linear) end
-    return setmetatable({ _tex = tex, w = w, h = h, linear = default_linear, _null = tex == nil }, Canvas)
+    return setmetatable({ _tex = tex, w = w, h = h, linear = default_linear, _null = tex == nil, _rec = rec }, Canvas)
 end
 function Canvas:type() return "Canvas" end
 function Canvas:typeOf(t) return t == "Canvas" or t == "Texture" or t == "Drawable" or t == "Object" end
@@ -665,6 +672,80 @@ function g.draw(obj, a, b, c, d, e, f, h, i)
     end
     -- Canvas / Video / Shader stubs draw nothing
 end
+
+-- Native SpriteBatch (native.sb_*): the sprites (quad, placement, colour) live in C and one call draws them all, so a
+-- whole tile map costs one draw call instead of one per tile. extras.lua puts it in place of the shared Lua batch
+-- (core/spritebatch.lua, which replays love.graphics.draw per sprite and stays for hosts without the C side).
+if N.sb_new then
+    local sb_add, sb_addm, sb_count, sb_color = N.sb_add, N.sb_addm, N.sb_count, N.sb_color
+    local SpriteBatch = {}; SpriteBatch.__index = SpriteBatch
+    g._SpriteBatch = SpriteBatch
+    local function tmat(t) local m = t._m; return m[1], m[2], m[4], m[5], m[7], m[8] end
+    -- add / set: (quad, x, y, r, sx, sy, ox, oy, kx, ky), (x, y, ...), (transform) or (quad, transform)
+    local function put(self, id, a, b, c, d, e, f, h, i, j, k)
+        if type(a) == "table" then
+            if getmetatable(a) == Quad then
+                if type(b) == "table" and b._m then return sb_addm(self._n, id, a.x, a.y, a.w, a.h, tmat(b)) end
+                return sb_add(self._n, id, a.x, a.y, a.w, a.h, b, c, d, e, f, h, i, j, k)
+            elseif a._m then
+                local img = self._image
+                return sb_addm(self._n, id, 0, 0, img.w or 0, img.h or 0, tmat(a))
+            end
+        end
+        local img = self._image
+        return sb_add(self._n, id, 0, 0, img.w or 0, img.h or 0, a, b, c, d, e, f, h, i, j)
+    end
+    function SpriteBatch:add(a, b, c, d, e, f, h, i, j, k)
+        if type(a) == "table" and getmetatable(a) == Quad and type(b) ~= "table" then
+            return sb_add(self._n, 0, a.x, a.y, a.w, a.h, b, c, d, e, f, h, i, j, k)
+        end
+        return put(self, 0, a, b, c, d, e, f, h, i, j, k)
+    end
+    function SpriteBatch:set(id, a, b, c, d, e, f, h, i, j, k)
+        if type(id) ~= "number" or id < 1 then return end
+        put(self, floor(id), a, b, c, d, e, f, h, i, j, k)
+    end
+    function SpriteBatch:clear() N.sb_clear(self._n) end
+    function SpriteBatch:flush() end
+    function SpriteBatch:getImage() return self._image end
+    SpriteBatch.getTexture = SpriteBatch.getImage
+    function SpriteBatch:setTexture(t) self._image = t end
+    SpriteBatch.setImage = SpriteBatch.setTexture
+    function SpriteBatch:getCount() return (sb_count(self._n)) end
+    function SpriteBatch:getBufferSize() local _, cap = sb_count(self._n); return max(cap, self._size) end
+    function SpriteBatch:setBufferSize(n) self._size = n; N.sb_reserve(self._n, n) end
+    function SpriteBatch:setColor(r, gg, b, a)
+        if type(r) == "table" then r, gg, b, a = r[1], r[2], r[3], r[4] end
+        if r == nil then self._color = nil; sb_color(self._n)
+        else self._color = { r, gg, b, a or 1 }; sb_color(self._n, r, gg, b, a or 1) end
+    end
+    function SpriteBatch:getColor() local c = self._color; if c then return c[1], c[2], c[3], c[4] end end
+    function SpriteBatch:setDrawRange(s, c)
+        if s == nil then self._range = nil; N.sb_range(self._n) else self._range = { s, c }; N.sb_range(self._n, s, c) end
+    end
+    function SpriteBatch:getDrawRange() local r = self._range; if r then return r[1], r[2] end; return 1, self:getCount() end
+    function SpriteBatch:attachAttribute() end
+    function SpriteBatch:detachAttribute() end
+    function SpriteBatch:release() return true end
+    function SpriteBatch:type() return "SpriteBatch" end
+    function SpriteBatch:typeOf(t) return t == "SpriteBatch" or t == "Drawable" or t == "Object" end
+    -- draw(batch, ...) through the Lua path (a Transform argument)
+    function SpriteBatch:_draw(x, y, r, sx, sy, ox, oy, kx, ky)
+        local img = self._image
+        if type(img) ~= "table" or img._null or not img._tex then return end
+        if img._sf then N.tex_filter(img._tex, img.linear) end
+        N.sb_draw(self._n, img._tex, x, y, r, sx, sy, ox, oy, kx, ky)
+    end
+    function g._newSpriteBatchNative(image, size, usage)
+        size = tonumber(size) or 1000
+        local sb = setmetatable({ _image = image, _n = N.sb_new(size), _size = size }, SpriteBatch)
+        if lv1lua and lv1lua.util and lv1lua.util.registerDrawObject then lv1lua.util.registerDrawObject(sb) end
+        return sb
+    end
+end
+-- love.graphics.draw in C for Images, Canvases, Quads and native SpriteBatches (one call, no Lua frame); everything
+-- else falls back to the Lua g.draw above with the same arguments
+if N.gdraw_make then g.draw = N.gdraw_make(g.draw, Image, Canvas, Quad, g._SpriteBatch) end
 
 -- fonts
 local font_cache = {}
@@ -954,7 +1035,7 @@ function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy)
 end
 
 -- primitives (transform + colour applied in C)
-local fill_poly, fill_rect, nline = N.fill_poly, N.fill_rect, N.line
+local fill_poly, fill_rect, nline, rect_line, nellipse = N.fill_poly, N.fill_rect, N.line, N.rect_line, N.ellipse
 local function segment(x1, y1, x2, y2) nline(x1, y1, x2, y2, linew) end
 local function rounded(x, y, w, h, rx, ry)
     rx = min(rx, w / 2); ry = min(ry or rx, h / 2)
@@ -978,6 +1059,7 @@ function g.rectangle(mode, x, y, w, h, rx, ry)
         local pts = rounded(x, y, w, h, rx, ry)
         if mode == "fill" then fill_poly(pts) else outline(pts) end
     elseif mode == "fill" then fill_rect(x, y, w, h)
+    elseif rect_line then rect_line(x, y, w, h, linew)
     else outline({ x, y, x + w, y, x + w, y + h, x, y + h }) end
 end
 function g.polygon(mode, ...)
@@ -991,6 +1073,7 @@ function g.line(...)
     for i = 1, #pts - 3, 2 do nline(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], linew) end
 end
 function g.circle(mode, x, y, r, segs)
+    if nellipse then return nellipse(mode == "fill", x, y, r, r, segs or 24, linew) end
     segs = segs or 24
     local pts = {}
     for i = 0, segs - 1 do local a = 2 * math.pi * i / segs; pts[#pts + 1] = x + cos(a) * r; pts[#pts + 1] = y + sin(a) * r end
@@ -1441,6 +1524,7 @@ if PSP_STEP then PSP_STEP("love_psp: extra API") end
 do
     local g, noop = love.graphics, function() end
     function g.ellipse(mode, x, y, rx, ry, segs)
+        if N.ellipse then return N.ellipse(mode == "fill", x, y, rx, ry or rx, segs or 24, g.getLineWidth()) end
         segs = segs or 24
         local pts = {}
         for i = 0, segs - 1 do local a = i / segs * 2 * math.pi; pts[#pts + 1] = x + cos(a) * rx; pts[#pts + 1] = y + sin(a) * (ry or rx) end

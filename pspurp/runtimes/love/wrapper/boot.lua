@@ -43,6 +43,12 @@ lv1lua = lv1lua or {}
 lv1lua.dataloc = P   -- LOVE-WrapLua/ (shared modules) is loaded from the player folder
 -- game modules first, then the game folder (utf8.lua of a standalone folder), then the player (utf8.lua, shims)
 package.path = "game/?.lua;game/?/init.lua;./?.lua" .. (P ~= "" and (";" .. P .. "?.lua") or "")
+-- the app's general shim (require("psp_shims_rpgp") at the end of main.lua) comes from the player when it has one:
+-- a copy an older import left in game/ would keep that import's version of it
+if P ~= "" then
+    local shim = loadfile(P .. "psp_shims_rpgp.lua")
+    if shim then package.preload.psp_shims_rpgp = shim end
+end
 -- LÖVE sets the global `arg` (command-line arguments, arg[0] = game path); games read #arg
 arg = arg or { [0] = "game" }
 -- Boot trace into native_log.txt (each line appended and closed): the last line names the step a hardware-only
@@ -326,13 +332,16 @@ local ok, err = xpcall(function()
         end
     end
     -- Virtual screen (love_psp.lua g._setVirtual): a game whose conf.lua asks for a fixed window larger than 480x272
-    -- (not resizable, not fullscreen) is drawn at that size and scaled down to fit. psp_config.lua virtual_screen:
+    -- (resizable and fullscreen ones too, see below) is drawn at that size and scaled down to fit. psp_config.lua virtual_screen:
     -- false = never (a game with its own PSP fix), true = always (800x600, LÖVE's default, when conf.lua gives none).
     do
         local vs = (PSP_CONFIG or {}).virtual_screen
         local cw = conf_window or {}
         local w, h = tonumber(cw.width), tonumber(cw.height)
-        local auto = w and h and (w > 480 or h > 272) and not cw.resizable and not cw.fullscreen
+        -- fullscreen and resizable games that name a window size get that size too: on a desktop they would get the
+        -- monitor's size or the window they asked for, and games that derive their scale from it (Disposable divides
+        -- 1440x810 by 3; 1,000,000 shrimp floors 480/960 to a scale of 0) would see a corner or nothing at 480x272
+        local auto = w and h and (w > 480 or h > 272)
         if vs == true or (vs == nil and auto) then
             w, h = w or 800, h or 600
             if love.graphics._setVirtual(w, h) then

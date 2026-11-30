@@ -15,6 +15,7 @@ local noop = function() end
 lv1lua.load("LOVE-WrapLua/core/drawobject.lua")
 lv1lua.load("LOVE-WrapLua/core/spritebatch.lua")
 lv1lua.load("LOVE-WrapLua/core/particles.lua")
+if g._newSpriteBatchNative then g.newSpriteBatch = g._newSpriteBatchNative end   -- the C batch (love_psp.lua)
 
 -- ── Mesh ─────────────────────────────────────────────────────────
 -- Vertices live in one flat table (x, y, u, v, r, g, b, a per vertex) that native.draw_mesh reads directly. Only the
@@ -738,6 +739,7 @@ do
             if type(r) == "table" then r, gg, b, a = r[1], r[2], r[3], r[4] end
             return rs(c01(r), c01(gg), c01(b), c01(a or 255))
         end
+        if rs == N.set_color and N.set_color255 then g.setColor = N.set_color255 end   -- the same conversion in one C call
         g.getColor = function() local r, gg, b, a = rgc(); return up(r), up(gg), up(b), up(a) end
         g.setBackgroundColor = function(r, gg, b, a)
             if type(r) == "table" then r, gg, b, a = r[1], r[2], r[3], r[4] end
@@ -937,6 +939,5 @@ if PSP_FLAGS and PSP_FLAGS.push_all then
         if nd and nd < depth then for i = nd + 1, depth do saved[i] = nil end; depth = nd end
         return origin()
     end
-    local reset = g.reset
-    if reset then function g.reset(...) depth = 0; saved = {}; return reset(...) end end
+    -- reset() leaves the stack alone (LÖVE), so the saved push("all") states stay with it
 end

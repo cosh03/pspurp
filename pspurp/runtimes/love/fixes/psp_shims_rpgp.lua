@@ -136,11 +136,8 @@ lg.setCanvas = function(c, ...)
         pushed = true
     end
 end
-local draw = lg.draw
-lg.draw = function(obj, ...)
-    if type(obj) == "table" and virtual[obj] then return end   -- already on the screen
-    return draw(obj, ...)
-end
+-- (drawing such a canvas itself draws nothing: the wrapper skips canvases without VRAM, so lg.draw stays unwrapped
+-- and keeps its one-call fast path)
 local present = lg.present
 if present then
     lg.present = function(...)

@@ -219,21 +219,29 @@ def test_love_fix_registry_matches_by_hash_and_applies(tmp_path, lib, monkeypatc
     (game / "main.lua").write_text('local tilesetImageData = love.image.newImageData("Textures/tileset.png");\n'
                                    'Texture = {textures = {{}}}\nTexture.textures[1].image = love.graphics.newImage(tilesetImageData)\n')
     sha = systems.base.file_sha256(game / "main.lua")
-    fix = dict(lovemod.FIXES["spectral-slash"])
-    fix["keys"] = ["sha256:" + sha]
-    monkeypatch.setitem(lovemod.FIXES, "spectral-slash", fix)
+    fix = {"title": "T", "keys": ["sha256:" + sha], "whiten": ["Textures/tileset.png"],
+           "replace": [["main.lua", r'local tilesetImageData = .*?newImage\(tilesetImageData\)',
+                        'Texture.textures[1].image = love.graphics.newImage("Textures/tileset.png") -- PSP: pre-whitened file']],
+           "note": "T fixed"}
+    monkeypatch.setitem(lovemod.FIXES, "t", fix)
     rec = import_game(game, lib)
     gd = lib.game_dir(rec.id) / "game"
-    assert (gd / "psp_shims.lua").is_file() and not (gd / "psp_shims_rpgp.lua").is_file()
     main = (gd / "main.lua").read_text()
-    assert "pre-whitened" in main and main.rstrip().endswith('require("psp_shims")')
+    assert "pre-whitened" in main and main.rstrip().endswith('require("psp_shims_rpgp")')
     assert Image.open(gd / "Textures" / "tileset.png").convert("RGB").getpixel((0, 0)) == (255, 255, 255)
-    assert any("Spectral Slash" in n for n in rec.import_notes)
-    # an older import's copy of the per-game shim (same first line) is brought up to the bundled one
-    shim = gd / "psp_shims.lua"
-    fresh = shim.read_bytes()
-    shim.write_bytes(fresh.split(b"\n", 1)[0] + b"\n-- old version\n")
-    assert lovemod.refresh_wrapper(lib.game_dir(rec.id)) and shim.read_bytes() == fresh
+    assert any("T fixed" in n for n in rec.import_notes)
+
+
+def test_love_retired_game_shim_becomes_the_general_shim(tmp_path, lib):
+    # Spectral Slash's own shim was retired: a copy an older import left behind turns into the general shim
+    game = love_folder(tmp_path / "s", with_wav=False)
+    rec = import_game(game, lib)
+    gdir = lib.game_dir(rec.id)
+    own = gdir / "game" / "psp_shims.lua"
+    own.write_bytes(lovemod.RETIRED_SHIMS[0] + b"\n-- old version\n")
+    assert lovemod.refresh_wrapper(gdir)
+    assert own.read_bytes() == (gdir / "game" / lovemod.GENERAL_SHIM).read_bytes()
+    assert not lovemod.refresh_wrapper(gdir)
 
 
 def test_love_fix_without_shim_keeps_general_shim_and_reaches_prepared_games(tmp_path, lib, monkeypatch):
