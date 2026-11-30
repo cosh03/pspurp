@@ -768,26 +768,46 @@ def test_converted_sounds_keep_their_names_in_the_listing(tmp_path, lib):
     assert lovemod.read_audio_names(gdir) == ["sfx/boom.ogg"]
 
 
-def test_love_shrink_images_keeps_original_size(tmp_path):
-    """Pictures that can never appear at full size on the PSP are stored smaller; psp_imgsizes.lua keeps the size
-    the game sees. Pixel art under one texture tile and small pictures stay as they are."""
+
+def test_love_big_pictures_go_to_the_card_copy_and_the_library_keeps_the_originals(tmp_path, lib):
+    """Pictures that can never appear at full size on the PSP are stored smaller in the card copy only, with
+    psp_imgsizes.lua (original sizes); the library's files stay byte-identical to the source after import and after
+    a refresh of a game imported before the card copy existed, and the sync stages the card copy."""
     import random
-    gdir = tmp_path / "g"
-    game = gdir / "game"
-    (game / "img").mkdir(parents=True)
+    import shutil
+    from pspurp.core import Layout
+    game = love_folder(tmp_path / "dud", title="Dud", with_wav=False, shader=False)
     (game / "conf.lua").write_text("function love.conf(c) c.window.width=1600 c.window.height=900 end\n")
+    (game / "img").mkdir()
     rnd = random.Random(1)
     big = Image.new("RGB", (1000, 800))
     big.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(1000 * 800)])
     big.save(game / "img" / "big.png")
     Image.new("P", (400, 400)).save(game / "img" / "pixel.png")
     Image.new("RGB", (100, 100), (1, 2, 3)).save(game / "img" / "small.png")
-    assert lovemod.window_size(game) == (1600, 900)
-    notes = lovemod.shrink_images(game, gdir)
-    assert notes
-    assert Image.open(game / "img" / "big.png").size == (300, 240)
-    assert Image.open(game / "img" / "pixel.png").size == (400, 400)
-    assert Image.open(game / "img" / "small.png").size == (100, 100)
-    text = (gdir / lovemod.IMGSIZES).read_text()
-    assert '["game/img/big.png"] = { 1000, 800 }' in text
-    assert "pixel.png" not in text and "small.png" not in text
+    source = {n: (game / "img" / n).read_bytes() for n in ("big.png", "pixel.png", "small.png")}
+    rec = import_game(game, lib)
+    gdir = lib.game_dir(rec.id)
+
+    def library_untouched():
+        for n, data in source.items():
+            assert (gdir / "game" / "img" / n).read_bytes() == data
+        assert not (gdir / lovemod.IMGSIZES).exists()
+
+    library_untouched()
+    cd = lovemod.card_dir(gdir)
+    assert Image.open(cd / "game" / "img" / "big.png").size == (300, 240)
+    assert not (cd / "game" / "img" / "pixel.png").exists() and not (cd / "game" / "img" / "small.png").exists()
+    side = (cd / lovemod.IMGSIZES).read_text()
+    assert '["game/img/big.png"] = { 1000, 800 }' in side and "pixel.png" not in side
+    staged = sync.staged_files(lib, rec.id, Layout.PSPURP)
+    big_rel = next(r for r in staged if r.endswith("img/big.png"))
+    assert staged[big_rel].src == cd / "game" / "img" / "big.png"
+    assert any(f.src == cd / lovemod.IMGSIZES for f in staged.values())
+    assert next(f for r, f in staged.items() if r.endswith("img/pixel.png")).src == gdir / "game" / "img" / "pixel.png"
+    # imported before the card copy existed: the refresh makes it and never touches the library
+    shutil.rmtree(cd)
+    assert lovemod.refresh_wrapper(gdir)
+    library_untouched()
+    assert (cd / lovemod.IMGSIZES).is_file() and lovemod.card_copy_current(gdir)
+    assert not lovemod.refresh_wrapper(gdir)

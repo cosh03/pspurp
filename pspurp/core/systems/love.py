@@ -389,23 +389,43 @@ def window_size(game_dir: Path) -> tuple[int, int]:
     return found.get("width", 800), found.get("height", 600)
 
 
-def shrink_images(game_dir: Path, gdir: Path, cancel=None) -> list[str]:
-    """Store images that can never appear at full size on the PSP smaller: a game drawn for a window larger than
-    480x272 runs on a virtual screen scaled by s = min(480/w, 272/h), so a picture is kept at s times its size (at most
-    1024 px a side) when it is over 512 px, or a full-colour one over 128 px on a screen scaled below 0.75 (DUD's 200
-    341x341 pictures at 0.3 would otherwise take 50 MB as textures). The engine still shows it at its original size: psp_imgsizes.lua maps
-    "game/<path>" to {width, height} and getWidth, quads and draws use those (the PSP decoding a 1333x1333 PNG needs
-    ~14 MB, more than a game has free). Pictures of up to 256 colours (pixel art) are resized nearest-neighbour.
-    Writes psp_imgsizes.lua (empty when nothing was shrunk) and returns notes."""
+CARD_META = "love_card.json"
+CARD_VERSION = 1
+
+
+def card_dir(gdir: Path) -> Path:
+    """``<library>/games/<id>/card``: the memory-stick copies of files that differ from the library's (the library
+    keeps the original game; same place as the AGS card copy)."""
+    return Path(gdir).parent / "card"
+
+
+def _stamp(p: Path) -> list:
+    st = p.stat()
+    return [st.st_size, st.st_mtime_ns]
+
+
+def make_card_copy(gdir: Path, cancel=None) -> list[str]:
+    """Pictures that can never appear at full size on the PSP, stored smaller in the card copy (the library's files
+    are never written). A game drawn for a window larger than 480x272 runs on a virtual screen scaled by
+    s = min(480/w, 272/h); a picture is kept at s times its size (at most 1024 px a side) when it is over 512 px, or
+    a full-colour one over 128 px on a screen scaled below 0.75 (DUD's 200 341x341 pictures at 0.3 would otherwise
+    take 50 MB as textures). Pixel art (<= 256 colours) is resized nearest-neighbour and left alone under 512 px.
+    The card copy also gets psp_imgsizes.lua: "game/<path>" -> {original width, height}, which the engine reports
+    and draws at, so the game behaves as with the original files. Returns notes."""
     from PIL import Image
+    gdir = Path(gdir)
+    game_dir = gdir / "game"
+    cd = card_dir(gdir)
     w, h = window_size(game_dir)
     s = min(480 / w, 272 / h, 1.0)
+    meta: dict = {"version": CARD_VERSION, "files": {}}
     sizes: dict[str, tuple[int, int]] = {}
     for p in walk_files(game_dir, max_depth=10):
         if p.suffix.lower() not in (".png", ".jpg", ".jpeg"):
             continue
         if cancel is not None:
             check(cancel)
+        rel = p.relative_to(gdir).as_posix()
         try:
             with Image.open(p) as im:
                 ow, oh = im.size
@@ -424,18 +444,59 @@ def shrink_images(game_dir: Path, gdir: Path, cancel=None) -> list[str]:
                 fmt = "PNG" if p.suffix.lower() == ".png" else "JPEG"
                 if fmt == "JPEG" and out.mode not in ("RGB", "L"):
                     out = out.convert("RGB")
-            out.save(p, fmt, **({"quality": 92} if fmt == "JPEG" else {"optimize": True}))
-            sizes["game/" + p.relative_to(game_dir).as_posix()] = (ow, oh)
+            dst = cd / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            out.save(dst, fmt, **({"quality": 92} if fmt == "JPEG" else {"optimize": True}))
+            meta["files"][rel] = {"source": _stamp(p), "card_size": dst.stat().st_size, "sha": file_sha256(dst)}
+            sizes[p.relative_to(game_dir.parent).as_posix()] = (ow, oh)   # "game/<path>", as the engine resolves it
         except (OSError, ValueError):
             continue
-    lines = ["-- images stored smaller for the PSP (pspurp import): path -> original width, height", "return {"]
+    cd.mkdir(parents=True, exist_ok=True)
+    lines = ["-- images stored smaller for the PSP (pspurp card copy): path -> original width, height", "return {"]
     lines += [f"  [{lua_quote(k)}] = {{ {v[0]}, {v[1]} }}," for k, v in sorted(sizes.items())]
     lines.append("}")
-    (Path(gdir) / IMGSIZES).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    side = cd / IMGSIZES
+    side.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    meta["imgsizes"] = {"card_size": side.stat().st_size, "sha": file_sha256(side)}
+    (cd / CARD_META).write_text(json.dumps(meta), encoding="utf-8")
     if sizes:
-        return [f"{len(sizes)} large picture(s) are stored smaller for the PSP's memory; the game still sees their "
-                f"original size."]
+        return [f"{len(sizes)} large picture(s) go to the PSP stored smaller (the library keeps the originals); the "
+                f"game still sees their original size."]
     return []
+
+
+def card_files(gdir: Path) -> dict[str, tuple[Path, int, str]]:
+    """{rel: (card copy path, size, sha256)} of the card copy, for the pictures whose library file is unchanged
+    since; psp_imgsizes.lua with them."""
+    cd = card_dir(Path(gdir))
+    try:
+        meta = json.loads((cd / CARD_META).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if meta.get("version") != CARD_VERSION:
+        return {}
+    out: dict[str, tuple[Path, int, str]] = {}
+    for rel, info in meta.get("files", {}).items():
+        try:
+            p = cd / rel
+            if _stamp(Path(gdir) / rel) == info["source"] and p.stat().st_size == info["card_size"]:
+                out[rel] = (p, info["card_size"], info["sha"])
+        except (OSError, KeyError, TypeError):
+            continue
+    side = meta.get("imgsizes")
+    if side and (cd / IMGSIZES).is_file():
+        out[IMGSIZES] = (cd / IMGSIZES, side["card_size"], side["sha"])
+    return out
+
+
+def card_copy_current(gdir: Path) -> bool:
+    """The card copy exists and every picture in it still matches its library file."""
+    cd = card_dir(Path(gdir))
+    try:
+        meta = json.loads((cd / CARD_META).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return meta.get("version") == CARD_VERSION and len(card_files(gdir)) == len(meta.get("files", {})) + 1
 
 
 def lua_quote(s: str) -> str:
@@ -529,7 +590,7 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itc
     write_audio_names(gdir, converted)
     check(cancel)
     rep(0.66, "Fitting large pictures to the PSP…")
-    notes += shrink_images(game_dir, gdir, cancel)
+    notes += make_card_copy(gdir, cancel)
     notes += apply_library_fixes(game_dir)
     rep(0.7, "Adding the PSP wrapper…")
     wrapper = bundled_runtime("love", "wrapper")
@@ -687,10 +748,11 @@ def refresh_fixes(gdir: Path) -> bool:
                 changed = True
         except OSError:
             pass
-    # games prepared before pictures were fitted at import: once (psp_imgsizes.lua marks it done)
-    if game.is_dir() and not (Path(gdir) / IMGSIZES).is_file():
+    # the card copy of big pictures (games prepared before it existed, or whose pictures changed): made next to the
+    # library folder, never in it
+    if game.is_dir() and not card_copy_current(gdir):
         try:
-            shrink_images(game, gdir)
+            make_card_copy(gdir)
             changed = True
         except Exception:   # a picture PIL cannot handle must not stop the refresh
             pass
@@ -746,6 +808,10 @@ class LoveSystem(GameSystem):
     controls_hint = ("Buttons arrive as a gamepad: Cross = A, Circle = B, Square = X, Triangle = Y, d-pad or stick to "
                      "move, Start = start, Select = back (also switches 1.5x fill / pixel-perfect). HOME quits.")
     saves_hint = "The game's saves are in the save folder of the game on the memory stick."
+
+    def card_sources(self, gdir: Path) -> dict[str, tuple[Path, int, str]]:
+        """Big pictures stored smaller for the PSP and psp_imgsizes.lua, from the card copy (see make_card_copy)."""
+        return card_files(Path(gdir))
     settings_hint = "psp.ini next to the game on the memory stick: pixel_perfect=1 shows the game 1:1 instead of filling the screen."
 
     # ---- detection ----------------------------------------------------------------------------

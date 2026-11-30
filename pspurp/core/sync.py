@@ -74,8 +74,9 @@ def staged_files(lib: Library, game_id: str, layout: Layout, engine: Optional[Pa
     gdir = lib.game_dir(game_id)
     out = {rel: StagedFile(gdir / rel, v[0], v[1]) for rel, v in lib.file_index(game_id).items()}
     for rel, (p, size, sha) in rec.sys.card_sources(gdir).items():
-        if rel in out:
-            out[rel] = StagedFile(p, size, sha)     # e.g. an AGS library repacked for the PSP
+        # e.g. an AGS library repacked for the PSP, LÖVE pictures stored smaller; a card-only file (LÖVE's
+        # psp_imgsizes.lua) is added
+        out[rel] = StagedFile(p, size, sha)
     gl = game_layout(rec, layout)
     if gl == Layout.PER_GAME:
         eb = lib.eboot_path(game_id, engine)
