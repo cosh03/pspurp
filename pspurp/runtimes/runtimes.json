@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "fb2b6860d422",
+  "version": "515d9f6c2f34",
   "files": {
    "EBOOT.PBP": [
-    837298,
-    "9819eadf64d77d463e661a6aa13fa312f270a95ce589ad88d47a65c1322edff1"
+    838146,
+    "e1bc71f566b44c199fdbb7f08882eae5ee3ae83f25f3ca43e7f94013b74d3e1f"
    ],
    "default.ttf": [
     65932,
