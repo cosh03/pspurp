@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "89581aa38536",
+  "version": "268e8c06c9b0",
   "files": {
    "EBOOT.PBP": [
     865066,
-    "7fb69d041db7a1115c3daa10b09ca3ad16e34e22baa0f5b2d29b7dfff752af3d"
+    "063dd3f4bbee4eac3837818412ef458fafa93f691be5e5af000df96b61d89adb"
    ],
    "default.ttf": [
     65932,
@@ -164,8 +164,8 @@
     "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
    ],
    "wrapper/boot.lua": [
-    26736,
-    "52f71652237957ca3a43eb0a7b0fd4280e26c34d5b57c72ab9ac24ed95349b48"
+    27791,
+    "32024965498077a2fe77fa4c05331253436d3550cc8778dc4d724ab5abcfe0f4"
    ],
    "wrapper/extras.lua": [
     47918,
@@ -206,14 +206,14 @@
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6644104,
-    "e0f55feb0032a092eda45928e15d3f70601c8b2bebaa3070aade7b53a00cc901"
+    6645304,
+    "a38cd443cf2edcd4986c4e2a278c486f26c117d8c72f62cad9d274b85bd4c3ea"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "b1b1f489070c"
+  "version": "649ab74f419f"
  }
 }

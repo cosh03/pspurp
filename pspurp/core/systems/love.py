@@ -467,12 +467,15 @@ _WINDOW_RE = re.compile(r"\.window\.(width|height)\s*=\s*(\d+)")
 
 
 def window_size(game_dir: Path) -> tuple[int, int]:
-    """conf.lua's ``t.window.width/height`` (any name for ``t``; LÖVE's 800x600 when absent)."""
+    """conf.lua's ``t.window.width/height`` (any name for ``t``; LÖVE's 800x600 when absent, 1920x1080 for a
+    fullscreen window without a size)."""
     try:
         text = (game_dir / "conf.lua").read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
     found = {m.group(1): int(m.group(2)) for m in _WINDOW_RE.finditer(text)}
+    if "width" not in found and "height" not in found and re.search(r"\.window\.fullscreen\s*=\s*true", text):
+        return 1920, 1080   # fullscreen without a size: the desktop's resolution (the engine assumes 1920x1080 too)
     return found.get("width", 800), found.get("height", 600)
 
 

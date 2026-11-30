@@ -390,7 +390,12 @@ local ok, err = xpcall(function()
         local auto = w and h and (w > 480 or h > 272)
         -- no size in conf.lua: LÖVE opens 800x600, and games lay out for it (Don't Get a Virus places its windows
         -- at random(100, getWidth() - w - 100)); a game that sets its own mode later gets that one (g._remode)
-        if not (w or h) and conf_window then w, h, auto = 800, 600, true end
+        if not (w or h) and conf_window then
+            -- fullscreen without a size takes the desktop's resolution in LÖVE: 1920x1080, the common one (Don't
+            -- Get a Virus lays out for 1920x1080: sys.w / 1920)
+            if conf_window.fullscreen then w, h = 1920, 1080 else w, h = 800, 600 end
+            auto = true
+        end
         if vs == true or (vs == nil and auto) then
             w, h = w or 800, h or 600
             if love.graphics._setVirtual(w, h) then
@@ -402,6 +407,19 @@ local ok, err = xpcall(function()
     -- a game made for LÖVE 0.10 / 0.9 (conf.lua t.version, or psp_config.lua love_version from the app's check):
     -- 0-255 colours and the old APIs (extras.lua)
     if PSP_COMPAT then PSP_COMPAT((PSP_CONFIG or {}).love_version or conf_version) end
+    -- load watchdog: a game still loading after 20 s (no first frame) gets its Lua traceback in lastrun.log, once,
+    -- from a count hook (every 1M instructions; removed at the first frame). Finds a load that loops in Lua.
+    if debug and debug.sethook and native.time then
+        local t0, dumped = native.time(), false
+        PSP_LOAD_HOOK = true
+        debug.sethook(function()
+            if not dumped and native.time() - t0 > 20 then
+                dumped = true
+                local tb = debug.traceback("load still running after 20 s", 2)
+                LR("note", tb:sub(1, 1500)); pcall(PSP_LOG, tb)
+            end
+        end, "", 1000000)
+    end
     STEP("load game/main.lua")
     local main, perr = loadfile("game/main.lua")
     if not main then
@@ -456,6 +474,7 @@ local ok, err = xpcall(function()
         local r = loop()
         frames = frames + 1
         if frames == 1 and native.milestone then native.milestone("first_frame") end
+        if frames == 1 and PSP_LOAD_HOOK and debug and debug.sethook then debug.sethook(); PSP_LOAD_HOOK = nil end
         if frames <= 3 then STEP("frame " .. frames .. " done") end
         -- lastrun.log stats every ~30 s: frames per second, worst frame, Lua heap, free memory
         local now = getTime()
