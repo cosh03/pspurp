@@ -28,7 +28,7 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageChops
 
-REPACK_VERSION = 3                     # 2: soft alpha stays 32-bit; 3: huge ones as 2x2 screen door
+REPACK_VERSION = 4                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door
 MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files are not worth a second copy
 SPRITE_FILE = "acsprset.spr"
 INDEX_FILE = "sprindex.dat"
@@ -170,21 +170,21 @@ def soft_alpha(raw: bytes, w: int, h: int) -> bool:
     return visible > 0 and semi >= SOFT_ALPHA_SHARE * visible
 
 
-# soft-alpha sprites bigger than this stay 16-bit, their alpha as a 2x2 ordered "screen door" pattern: 32-bit would
-# need one 8+ MB block in the player (a 2994x720 lighting overlay); the player's half-size textures of shrunk
-# games average each 2x2 block back into 5 alpha levels
+# soft-alpha sprites bigger than this stay 16-bit, their alpha as a 4x4 ordered "screen door" pattern: 32-bit would
+# need one 8+ MB block in the player (a 2994x720 lighting overlay); the player keeps such sprites in quarter-size
+# textures that average each 4x4 block back into 17 alpha levels, drawn with linear filtering
 SOFT_ALPHA_MAX_PIXELS = 1_200_000
-_BAYER2 = (32, 160, 224, 96)
 
 
 def _alpha_screen_door(a: Image.Image) -> Image.Image:
-    """255 where a pixel is cut (alpha below its 2x2 ordered threshold)."""
+    """255 where a pixel is cut (alpha below its 4x4 ordered threshold: 17 levels once the player averages
+    each 4x4 block of its quarter-size texture)."""
     w, h = a.size
-    t = Image.new("L", (2, 2))
-    t.putdata(_BAYER2)
-    th = Image.new("L", (w + 1, h + 1))
-    for y in range(0, h + 1, 2):
-        for x in range(0, w + 1, 2):
+    t = Image.new("L", (4, 4))
+    t.putdata([v * 16 + 8 for v in _BAYER4])
+    th = Image.new("L", (w + 3, h + 3))
+    for y in range(0, h + 3, 4):
+        for x in range(0, w + 3, 4):
             th.paste(t, (x, y))
     return ImageChops.subtract(th.crop((0, 0, w, h)), a).point(lambda v: 255 if v > 0 else 0)
 
