@@ -28,7 +28,7 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageChops
 
-REPACK_VERSION = 2                     # 2: sprites with soft alpha stay 32-bit
+REPACK_VERSION = 3                     # 2: soft alpha stays 32-bit; 3: huge ones as 2x2 screen door
 MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files are not worth a second copy
 SPRITE_FILE = "acsprset.spr"
 INDEX_FILE = "sprindex.dat"
@@ -170,14 +170,33 @@ def soft_alpha(raw: bytes, w: int, h: int) -> bool:
     return visible > 0 and semi >= SOFT_ALPHA_SHARE * visible
 
 
-def to_rgb565(raw: bytes, w: int, h: int, alpha: bool) -> bytes:
+# soft-alpha sprites bigger than this stay 16-bit, their alpha as a 2x2 ordered "screen door" pattern: 32-bit would
+# need one 8+ MB block in the player (a 2994x720 lighting overlay); the player's half-size textures of shrunk
+# games average each 2x2 block back into 5 alpha levels
+SOFT_ALPHA_MAX_PIXELS = 1_200_000
+_BAYER2 = (32, 160, 224, 96)
+
+
+def _alpha_screen_door(a: Image.Image) -> Image.Image:
+    """255 where a pixel is cut (alpha below its 2x2 ordered threshold)."""
+    w, h = a.size
+    t = Image.new("L", (2, 2))
+    t.putdata(_BAYER2)
+    th = Image.new("L", (w + 1, h + 1))
+    for y in range(0, h + 1, 2):
+        for x in range(0, w + 1, 2):
+            th.paste(t, (x, y))
+    return ImageChops.subtract(th.crop((0, 0, w, h)), a).point(lambda v: 255 if v > 0 else 0)
+
+
+def to_rgb565(raw: bytes, w: int, h: int, alpha: bool, screen_door: bool = False) -> bytes:
     """32-bit AGS pixels (little-endian ARGB) -> 16-bit RGB565 the way the PSP player shows them."""
     im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
     r, g, b, a = im.split()
     rgb = Image.merge("RGB", (r, g, b))
     mask = ImageChops.multiply(ImageChops.multiply(r.point(_LUT_IS255), g.point(_LUT_IS0)), b.point(_LUT_IS255))
     if alpha:
-        mask = ImageChops.lighter(mask, a.point(_LUT_ALPHA_MASK))
+        mask = ImageChops.lighter(mask, _alpha_screen_door(a) if screen_door else a.point(_LUT_ALPHA_MASK))
     dither = rgb.getcolors(DITHER_MIN_COLOURS) is None
     rgb = ImageChops.add(rgb, _bayer_offsets(w, h, dither))
     if mask.getbbox() is not None:
@@ -258,7 +277,10 @@ def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
             if bpp == 4 and game_depth >= 2:
                 alpha = bool(flags[k] & SPF_ALPHACHANNEL) if flags is not None and k < len(flags) else True
                 if alpha and flags is not None and soft_alpha(pixels, w, h):
-                    rec = _packed(4, w, h, pixels)       # the player draws it blended (GE 4444 / 8888)
+                    if w * h <= SOFT_ALPHA_MAX_PIXELS:
+                        rec = _packed(4, w, h, pixels)   # the player draws it blended (GE 4444 / 8888)
+                    else:
+                        rec = _packed(2, w, h, to_rgb565(pixels, w, h, True, screen_door=True))
                 else:
                     rec = _packed(2, w, h, to_rgb565(pixels, w, h, alpha))
             else:
