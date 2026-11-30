@@ -250,10 +250,7 @@ def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, dest: Path) -> None
 
 def pspurp_dir(card_root: Path) -> Optional[Path]:
     g = cardmod.game_root(Path(card_root))
-    d = cardmod._ci(g, "PSPURP") if g.is_dir() else None
-    if d is None and g.is_dir():
-        d = cardmod._ci(g, "TUPRP")     # not renamed by a sync yet: the launcher there reads it
-    return d
+    return cardmod._ci(g, "PSPURP") if g.is_dir() else None
 
 
 def write_staged(card_root: Path, item: dict) -> bool:

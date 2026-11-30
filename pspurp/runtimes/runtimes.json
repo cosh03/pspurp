@@ -5,7 +5,7 @@
   "official_url": "https://buildbot.libretro.com/stable/1.21.0/playstation/psp/RetroArch.7z",
   "official_sha256": "995116d70a331cd75fd9360e497720fddf96d5ef2fd510e9d06cf5d9183e1a9b",
   "official_archive_dir": "retroarch",
-  "cores_build": "rpgp2-gcc11.2",
+  "cores_build": "pspurp2-gcc11.2",
   "files": {
    "cores/gambatte_libretro.PBP": [
     3924808,
@@ -50,29 +50,29 @@
   }
  },
  "retro-launcher": {
-  "version": "bf86a69a63b7",
+  "version": "a0e9fe5326ae",
   "files": {
    "EBOOT.PBP": [
-    152312,
-    "7eb7cdcbe8ef900aec86c35de851c1d958d0ca4b63ebaacde7fb363ed56899c7"
+    152264,
+    "52b2c3adb178585bf778091103628ef9be58bc72bd03d25a9f124bbbfc09f910"
    ]
   }
  },
  "pico8": {
-  "version": "c6ae7e6f90c4",
+  "version": "81d692ba60e7",
   "files": {
    "EBOOT.PBP": [
-    2055280,
-    "e5400dbede0f84247a9127dd07eed5797908f01e3cad8f1a870db55c885b88cb"
+    2062412,
+    "e7849fb1d72714ad7aacc27d019ccd36d57afaf27f5dd546453f9832750a54b7"
    ]
   }
  },
  "bitsy": {
-  "version": "babfc9bc2433",
+  "version": "959a79e2137a",
   "files": {
    "EBOOT.PBP": [
-    265608,
-    "1bf787f9e30732f7542ba7488582eae0dfa19525f4845d61567e428c70fab75f"
+    266648,
+    "59d0b88f8c1221a617ebae18fa8ed6d34e3d1ce454a623209990e5a6eb1198d6"
    ],
    "fonts/ascii_small.txt": [
     16556,
@@ -91,9 +91,9 @@
     65932,
     "c4c45690b345435b2cba52ecabe275f05e49b389b39fe68ad03afbb551288d3d"
    ],
-   "fixes/psp_shims_rpgp.lua": [
-    7333,
-    "4571df18d2d0bb791e61e9bfb777f13fca857306a07f99c774cb2c674c29eba0"
+   "fixes/psp_shims_pspurp.lua": [
+    6660,
+    "9c8c9d94eac02cfefc455d7be7b502fbcf2efd4c9a8ce34d257c2d367dcda9f1"
    ],
    "fixes/utf8.lua": [
     1803,
@@ -188,28 +188,28 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    414558,
-    "a870b6757d1ae37acdcdecba886de3da141acc3401716a9bbf02ec302d0eef10"
+    414510,
+    "5be281422b12a3b770f4324b0bf328903f9bf5b3df4c06ca56b6973e597092ac"
    ]
   },
-  "version": "f2bfa8303336"
+  "version": "d4d13658fbab"
  },
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    929700,
-    "133f7f2a0da3c37fe5162846f068f2d3b84d7bf7630a62f72f6a8318cbb032bd"
+    936848,
+    "10c38c906d386d7344f198952a56ce12f017c84206812d176bece90acd3f3871"
    ]
   },
-  "version": "f57ff5330016"
+  "version": "0739c2a30b82"
  },
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6615368,
-    "e9aed6e8d3ef5b76c63a2a66ce1913bcaf1eb47e504beb098a1900c24b8cd9c5"
+    6616888,
+    "52b2dd7600678b23050632da9150a4753ebf178201f5653bdfdea4b9b4aedfd6"
    ]
   },
-  "version": "8204e6fb9372"
+  "version": "40364fbf8c0c"
  }
 }

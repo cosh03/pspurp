@@ -185,11 +185,10 @@ def parse_device_json(text: str) -> Optional[DeviceReport]:
 
 
 def device_json_path(card_root: Path) -> Optional[Path]:
-    """PSP/GAME/PSPURP/device.json (case-insensitive), or PSP/PSPURP/device.json; PSP/GAME/TUPRP/device.json on a
-    card the next sync hasn't renamed yet."""
+    """PSP/GAME/PSPURP/device.json (case-insensitive), or PSP/PSPURP/device.json."""
     root = Path(card_root)
     game = cardmod.game_root(root)
-    for base in (game / "PSPURP", (cardmod.find_psp_dir(root) or root / "PSP") / "PSPURP", game / "TUPRP"):
+    for base in (game / "PSPURP", (cardmod.find_psp_dir(root) or root / "PSP") / "PSPURP"):
         d = cardmod._ci(base.parent, base.name) if base.parent.is_dir() else None
         if d is None:
             continue

@@ -47,7 +47,7 @@ def _meta() -> dict:
 
 def retroarch_version() -> str:
     m = _meta().get(RETROARCH, {})
-    return f"{m.get('version', '1.21.0')}+{m.get('cores_build', 'rpgp')}"
+    return f"{m.get('version', '1.21.0')}+{m.get('cores_build', 'pspurp')}"
 
 
 # ---- the official package: download on first need, bundled copy as the fallback ------------------------
@@ -181,13 +181,11 @@ def config_dir(card_root: Path, create: bool = False) -> Path:
 
 
 def read_runtime_manifest(card_root: Path) -> Optional[dict]:
-    for name in (RUNTIME_MANIFEST, "rpgpocket.json"):     # the second: before the PSPURP rename
-        try:
-            d = json.loads((card_dir(card_root) / name).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        return d if isinstance(d, dict) and d.get("kind") == "runtime" else None
-    return None
+    try:
+        d = json.loads((card_dir(card_root) / RUNTIME_MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("kind") == "runtime" else None
 
 
 # ---- config merging ----------------------------------------------------------------------------------

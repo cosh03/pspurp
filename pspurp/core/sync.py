@@ -2,7 +2,7 @@
 
 Rules: files are copied to a temporary name and renamed, then verified by size + SHA-256.
 Saves (``Save*.lsd``) are never deleted or overwritten. Folders without our ``pspurp.json``
-manifest (``rpgpocket.json`` before the PSPURP rename) are never touched.
+manifest are never touched.
 """
 from __future__ import annotations
 
@@ -24,10 +24,6 @@ from .version import APP_VERSION
 
 MANIFEST = "pspurp.json"
 APP_TAG = "PSPURP"                      # "app" in every manifest we write
-# Names from before the PSPURP rename (RPG Pocket / TUPRP). Read everywhere; migrate_card renames them on the card.
-LEGACY_MANIFEST = "rpgpocket.json"
-LEGACY_APP_TAGS = ("RPG Pocket",)
-LEGACY_LAUNCHER_DIR = "RPGPocket"       # the removed text-list launcher: PSP/GAME/RPGPocket/EBOOT.PBP + <Game>/
 SAVE_RE = re.compile(r"^save\d+\.lsd$", re.IGNORECASE)
 PART_SUFFIX = ".pspurp-part"
 SPACE_MARGIN = 1 << 20
@@ -99,18 +95,16 @@ def game_build_hash(lib: Library, rec: GameRecord, files: dict[str, StagedFile],
 
 
 def is_our_manifest(d) -> bool:
-    return isinstance(d, dict) and (d.get("app") == APP_TAG or d.get("app") in LEGACY_APP_TAGS)
+    return isinstance(d, dict) and d.get("app") == APP_TAG
 
 
 def read_manifest(folder: Path) -> Optional[dict]:
-    """Our manifest of a folder: ``pspurp.json``, else the pre-rename ``rpgpocket.json`` (not migrated yet)."""
-    for name in (MANIFEST, LEGACY_MANIFEST):
-        try:
-            d = json.loads((Path(folder) / name).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        return d if is_our_manifest(d) else None
-    return None
+    """Our manifest of a folder (``pspurp.json``), else None."""
+    try:
+        d = json.loads((Path(folder) / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if is_our_manifest(d) else None
 
 
 def write_manifest(folder: Path, data: dict) -> None:
@@ -121,7 +115,6 @@ def write_manifest(folder: Path, data: dict) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, f)
-    (Path(folder) / LEGACY_MANIFEST).unlink(missing_ok=True)   # the new name replaces a pre-rename manifest
 
 
 @dataclass
@@ -131,7 +124,6 @@ class CardGame:
     title: str
     path: Path
     manifest: dict                  # {} for a hand-copied game
-    in_launcher: bool = False       # sits under PSP/GAME/RPGPocket/ (the removed list launcher; moves on the next sync)
     in_pspurp: bool = False          # sits under PSP/GAME/PSPURP/games/
     has_eboot: bool = False
     icon0_png: bytes = b""          # ICON0 from the folder's own EBOOT (hand-copied games)
@@ -178,37 +170,31 @@ class CardGame:
         return [sf.path for sf in self.save_files()]
 
 
-def _game_dirs(card_root: Path) -> list[tuple[Path, bool, bool]]:
-    """(folder, in_launcher, in_pspurp) for PSP/GAME/*, PSP/GAME/RPGPocket/* and PSP/GAME/PSPURP/games/*."""
+def _game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
+    """(folder, in_pspurp) for PSP/GAME/* and PSP/GAME/PSPURP/games/*."""
     groot = cardmod.game_root(card_root)
     if not groot.is_dir():
         return []
     try:
-        dirs = [(d, False, False) for d in groot.iterdir() if d.is_dir()]
+        dirs = [(d, False) for d in groot.iterdir() if d.is_dir()]
     except OSError:
         return []
-    launcher = next((d for d, _, _ in dirs if d.name.lower() == LEGACY_LAUNCHER_DIR.lower()), None)
-    if launcher is not None:
+    tgames = pspurp.games_dir(card_root)
+    if tgames.is_dir():
         try:
-            dirs += [(d, True, False) for d in launcher.iterdir() if d.is_dir()]
+            dirs += [(d, True) for d in tgames.iterdir() if d.is_dir()]
         except OSError:
             pass
-    for tgames in (pspurp.games_dir(card_root), pspurp.legacy_games_dir(card_root)):
-        if tgames is not None and tgames.is_dir():
-            try:
-                dirs += [(d, False, True) for d in tgames.iterdir() if d.is_dir()]
-            except OSError:
-                pass
-    return sorted(dirs, key=lambda t: (t[1], t[2], t[0].name.lower()))
+    return sorted(dirs, key=lambda t: (t[1], t[0].name.lower()))
 
 
-def _managed(m: dict, d: Path, in_launcher: bool, card_root: Path, in_pspurp: bool = False) -> Optional[CardGame]:
+def _managed(m: dict, d: Path, card_root: Path, in_pspurp: bool = False) -> Optional[CardGame]:
     """CardGame for one of our manifests (any system); None for the launcher / runtime folders."""
     sysm = systems.by_manifest_kind(m.get("kind", "game"))
     if sysm is None or not m.get("game_id"):
         return None
     rom = m.get("rom", "")
-    cg = CardGame(m["game_id"], m.get("title", d.name), d, m, in_launcher=in_launcher, in_pspurp=in_pspurp,
+    cg = CardGame(m["game_id"], m.get("title", d.name), d, m, in_pspurp=in_pspurp,
                   has_eboot=(d / "EBOOT.PBP").is_file(), system=m.get("system", sysm.id), rom=rom,
                   rom_path=(d / rom) if rom else None, card_root=Path(card_root))
     if in_pspurp:   # no EBOOT of its own: the launcher's cover stands in for its icon
@@ -222,10 +208,10 @@ def _managed(m: dict, d: Path, in_launcher: bool, card_root: Path, in_pspurp: bo
 def scan_card(card_root: Path) -> list[CardGame]:
     """Every game folder on the card that has our manifest (both layouts, every system)."""
     out: list[CardGame] = []
-    for d, in_launcher, in_pspurp in _game_dirs(card_root):
+    for d, in_pspurp in _game_dirs(card_root):
         m = read_manifest(d)
         if m:
-            cg = _managed(m, d, in_launcher, card_root, in_pspurp)
+            cg = _managed(m, d, card_root, in_pspurp)
             if cg is not None:
                 out.append(cg)
     return out
@@ -240,7 +226,7 @@ def pspurp_orphans(lib: Library, card_root: Path) -> dict[str, list[Path]]:
     second copy), so the name tells the game. The plain-id folder comes first."""
     ids = {pspurp.card_id(r.id): r.id for r in lib.games()}
     out: dict[str, list[Path]] = {}
-    for d, _l, in_pspurp in _game_dirs(card_root):
+    for d, in_pspurp in _game_dirs(card_root):
         if not in_pspurp or read_manifest(d) is not None:
             continue
         name = d.name.lower()
@@ -295,7 +281,7 @@ def _eboot_info(folder: Path) -> tuple[str, bytes, bytes]:
         return "", b"", b""
 
 
-def _unmanaged_game(d: Path, in_launcher: bool, card_root: Optional[Path] = None) -> Optional[CardGame]:
+def _unmanaged_game(d: Path, card_root: Optional[Path] = None) -> Optional[CardGame]:
     """A hand-copied RPG Maker 2000/2003 game (RPG_RT.ldb + RPG_RT.lmt), or a hand-installed folder of another
     system we know (a ROM with our loader, a PICO-8 / Bitsy / LÖVE player folder). Anything else is not ours: None."""
     if not detect.is_2k_game_dir(d):
@@ -314,7 +300,7 @@ def _unmanaged_game(d: Path, in_launcher: bool, card_root: Optional[Path] = None
                     size += rom_path.stat().st_size
                 except OSError:
                     pass
-        return CardGame("", title, d, {}, in_launcher=in_launcher, has_eboot=info.has_eboot, icon0_png=icon,
+        return CardGame("", title, d, {}, has_eboot=info.has_eboot, icon0_png=icon,
                         pic1_png=pic, ldb_sha=info.content_sha, size_bytes=size, system=info.system,
                         rom=info.rom, rom_path=rom_path, card_root=Path(card_root) if card_root else None)
     title, icon, pic = _eboot_info(d)
@@ -336,7 +322,7 @@ def _unmanaged_game(d: Path, in_launcher: bool, card_root: Optional[Path] = None
                 size += p.stat().st_size
     except OSError:
         pass
-    return CardGame("", title, d, {}, in_launcher=in_launcher, has_eboot=bool(detect._ci_child(d, "EBOOT.PBP")),
+    return CardGame("", title, d, {}, has_eboot=bool(detect._ci_child(d, "EBOOT.PBP")),
                     icon0_png=icon, pic1_png=pic, ldb_sha=sha, size_bytes=size,
                     card_root=Path(card_root) if card_root else None)
 
@@ -348,16 +334,16 @@ def scan_all_games(card_root: Path) -> list[CardGame]:
     until :func:`match_library` links them to a library game.
     """
     out: list[CardGame] = []
-    for d, in_launcher, in_pspurp in _game_dirs(card_root):
+    for d, in_pspurp in _game_dirs(card_root):
         m = read_manifest(d)
         if m:
-            cg = _managed(m, d, in_launcher, card_root, in_pspurp)
+            cg = _managed(m, d, card_root, in_pspurp)
             if cg is not None:
                 out.append(cg)
             continue   # our launcher / runtime folder or a removed-game folder: not a hand copy
         if in_pspurp:
             continue   # only PSPURP writes PSP/GAME/PSPURP/games
-        cg = _unmanaged_game(d, in_launcher, card_root)
+        cg = _unmanaged_game(d, card_root)
         if cg is not None:
             out.append(cg)
     return out
@@ -523,7 +509,7 @@ def _pspurp_base_plan(lib: Library, card_root: Path, adding: set[str], engine: P
 def pspurp_label(tp: "pspurp.BasePlan") -> str:
     if tp.files and tp.first_install:
         return "Install the PSPURP launcher"
-    if tp.files:
+    if tp.files or tp.remove:
         return "Update the PSPURP launcher"
     return "Update the PSPURP game list"
 
@@ -661,7 +647,7 @@ def target_parent(card_root: Path, layout: Layout) -> Path:
 def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set[str],
                  adopt: Optional[CardGame] = None) -> Path:
     parent = target_parent(card_root, layout)
-    if adopt is not None and adopt.layout == layout and not adopt.in_launcher:
+    if adopt is not None and adopt.layout == layout:
         return adopt.path        # a hand-copied folder of this game: take it over instead of a second copy
     base, max_len = rec.folder, 24
     if layout == Layout.PSPURP:
@@ -708,125 +694,6 @@ def _manifest(lib: Library, rec: GameRecord, files: dict[str, StagedFile], layou
     return m
 
 
-# ---- the PSPURP rename, on the card ------------------------------------------------------------------------
-# Before 0.3.0 the app was "RPG Pocket" and the cover launcher "TUPRP"; there was also a text-list launcher
-# (PSP/GAME/RPGPocket). migrate_card brings such a card to the PSPURP names IN PLACE: folders and files are only
-# renamed on the same card (nothing copied, saves never touched); the sync that follows refreshes the launcher, the
-# players and the game list. Renames that would clash with something already there are skipped: then the normal
-# sync moves that game (copy, then delete, saves follow it).
-
-def _rename_legacy_manifest(folder: Path) -> bool:
-    """``rpgpocket.json`` → ``pspurp.json`` (new names inside: app, base kind, layout). False if nothing to do."""
-    old = _child_ci(folder, LEGACY_MANIFEST)
-    if old is None or not old.is_file() or (folder / MANIFEST).exists():
-        return False
-    try:
-        d = json.loads(old.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not is_our_manifest(d):
-        return False
-    d["app"] = APP_TAG
-    if d.get("kind") in pspurp.LEGACY_BASE_KINDS:
-        d["kind"] = pspurp.BASE_KIND
-    write_manifest(folder, d)       # writes pspurp.json, then drops rpgpocket.json
-    return True
-
-
-def needs_migration(card_root: Path) -> bool:
-    groot = cardmod.game_root(Path(card_root))
-    psp = cardmod.find_psp_dir(Path(card_root))
-    if pspurp.legacy_card_dir(card_root) is not None or _child_ci(groot, LEGACY_LAUNCHER_DIR) is not None:
-        return True
-    if psp is not None and _child_ci(psp, LEGACY_CARD_PREFS_FILE) is not None:
-        return True
-    return any((d / LEGACY_MANIFEST).is_file() for d, _l, _t in _game_dirs(card_root)) or \
-        (pspurp.card_dir(card_root) / LEGACY_MANIFEST).is_file() or (runtimes.card_dir(card_root) / LEGACY_MANIFEST).is_file()
-
-
-def migrate_card(card_root: Path, lib: Optional[Library] = None) -> list[str]:
-    """Rename an older card to the PSPURP names, in place. Returns what was done (plain sentences)."""
-    card_root = Path(card_root)
-    groot = cardmod.game_root(card_root)
-    if not groot.is_dir() or not needs_migration(card_root):
-        return []
-    done: list[str] = []
-    try:
-        # 1. PSP/GAME/TUPRP → PSP/GAME/PSPURP (one rename: launcher, players, games and their saves)
-        old = pspurp.legacy_card_dir(card_root)
-        if old is not None:
-            new = groot / pspurp.PSPURP_DIR
-            if _child_ci(groot, pspurp.PSPURP_DIR) is None:
-                os.rename(old, new)
-                done.append("Launcher folder PSP/GAME/TUPRP renamed to PSP/GAME/PSPURP")
-            else:   # both there: games the new folder lacks move over; the rest of TUPRP is left alone
-                og, ng = _child_ci(old, pspurp.GAMES_DIR), pspurp.games_dir(card_root)
-                for d in (sorted(og.iterdir()) if og is not None else []):
-                    if d.is_dir() and _child_ci(ng, d.name) is None:
-                        ng.mkdir(parents=True, exist_ok=True)
-                        os.rename(d, ng / d.name)
-                        done.append(f"PSP/GAME/TUPRP/games/{d.name} moved into PSP/GAME/PSPURP")
-        # 2. PSP/RPGPOCKET.JSON → PSP/PSPURP.JSON (old layout values map to the PSPURP launcher)
-        psp = cardmod.find_psp_dir(card_root)
-        lp = _child_ci(psp, LEGACY_CARD_PREFS_FILE) if psp is not None else None
-        if lp is not None and lp.is_file():
-            if _child_ci(psp, CARD_PREFS_FILE) is None:
-                try:
-                    data = json.loads(lp.read_text(encoding="utf-8"))
-                    data = data if isinstance(data, dict) else {}
-                except ValueError:
-                    data = {}
-                try:
-                    data["layout"] = Layout(data.get("layout", "")).value
-                except ValueError:
-                    data.pop("layout", None)
-                data["app"] = f"{APP_TAG} {APP_VERSION}"
-                tmp = psp / (CARD_PREFS_FILE + ".tmp")
-                tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                os.replace(tmp, psp / CARD_PREFS_FILE)
-            lp.unlink()
-            done.append("Memory stick settings PSP/RPGPOCKET.JSON renamed to PSP/PSPURP.JSON")
-        # 3. games of the removed text-list launcher → the cover launcher's games/<id> (renamed, saves inside)
-        ld = _child_ci(groot, LEGACY_LAUNCHER_DIR)
-        for d in (sorted(ld.iterdir()) if ld is not None and ld.is_dir() else []):
-            m = read_manifest(d) if d.is_dir() else None
-            if not m or m.get("removed") or not m.get("game_id") or systems.by_manifest_kind(m.get("kind", "game")) is None:
-                continue
-            gd = pspurp.games_dir(card_root)
-            name = pspurp.card_id(m["game_id"])
-            if gd.is_dir() and _child_ci(gd, name) is not None:
-                continue        # taken: the sync moves this one the normal way
-            gd.mkdir(parents=True, exist_ok=True)
-            os.rename(d, gd / name)
-            done.append(f"“{m.get('title', d.name)}” moved from the game list launcher to the PSPURP launcher")
-        # 4. manifests (+ the PICO-8 saves note) get the new names
-        from .systems.pico8 import CDATA_NOTE, LEGACY_CDATA_NOTE
-        folders = [d for d, _l, _t in _game_dirs(card_root)] + [pspurp.card_dir(card_root), runtimes.card_dir(card_root)]
-        if ld is not None and ld.is_dir():
-            folders.append(ld)
-        n = 0
-        for d in folders:
-            if d.is_dir() and _rename_legacy_manifest(d):
-                n += 1
-            note = _child_ci(d, LEGACY_CDATA_NOTE) if d.is_dir() else None
-            if note is not None and not (d / CDATA_NOTE).exists():
-                os.rename(note, d / CDATA_NOTE)
-        if n:
-            done.append(f"{n} manifest file(s) renamed to {MANIFEST}")
-    except OSError as e:
-        raise SyncError("The memory stick couldn't be updated to the PSPURP folder names. "
-                        "Is it still connected and not write-protected?") from e
-    # the game list holds ms0:/PSP/GAME/... paths: rewrite it for the new folder
-    if lib is not None and done and pspurp.read_base_manifest(card_root) is not None:
-        try:
-            pspurp.write_index(lib, card_root)
-        except OSError:
-            pass
-    if ld is not None and ld.is_dir():
-        _remove_unused_launcher(card_root)
-    return done
-
-
 def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str] = (),
               remove_ids: list[str] = (), engine: Optional[Path] = None) -> SyncPlan:
     """Plan copying/updating ``game_ids`` onto the card and removing ``remove_ids`` (library or Only-on-PSP ids)."""
@@ -834,7 +701,6 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
     card_root = Path(card_root)
     if cardmod.find_psp_dir(card_root) is None:
         raise PSPURPError("This memory stick has no PSP folder. Format it in the PSP first, or pick the right drive.")
-    migrate_card(card_root, lib)
     try:
         free = cardmod.card_from_path(card_root).free_bytes
     except PSPURPError:
@@ -1193,8 +1059,6 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
             msg = str(e) if isinstance(e, PSPURPError) else (
                 "Writing to the memory stick failed. Is it still connected and not write-protected?")
             res.failed[a.title] = msg
-    if not res.cancelled:
-        _remove_unused_launcher(plan.card_root)
     _after_sync_pspurp(plan, res)
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
@@ -1308,24 +1172,6 @@ def _merge_user_file(src: Path, dst: Path, src_wins: bool, tag: str) -> None:
         pass        # left where it is: the duplicate folder then stays, marked removed
 
 
-def _remove_unused_launcher(card_root: Path) -> None:
-    """The removed text-list launcher (PSP/GAME/RPGPocket): drop its game picker once no game is left under it."""
-    d = _child_ci(cardmod.game_root(card_root), LEGACY_LAUNCHER_DIR)
-    m = read_manifest(d) if d is not None else None
-    if not m or m.get("kind") != "launcher":
-        return
-    try:
-        if any(p.is_dir() for p in d.iterdir()):
-            return
-        eb = d / "EBOOT.PBP"
-        if eb.is_file() and eb.stat().st_size and _cached_sha(eb) == m.get("sha"):
-            eb.unlink()
-        (d / MANIFEST).unlink(missing_ok=True)
-        d.rmdir()   # only if nothing else (the user's own files) is left
-    except OSError:
-        pass
-
-
 def _same_dir(a: Path, b: Path) -> bool:
     try:
         return a.resolve() == b.resolve() or (a.exists() and b.exists() and os.path.samefile(a, b))
@@ -1351,7 +1197,6 @@ def _copy_save(src: Path, dst: Path) -> None:
 # (PSP/PSPURP.JSON), so it travels with the card between computers.
 
 CARD_PREFS_FILE = "PSPURP.JSON"
-LEGACY_CARD_PREFS_FILE = "RPGPOCKET.JSON"
 
 
 class LayoutSource(str, Enum):
@@ -1367,8 +1212,6 @@ def _prefs_path(card_root: Path) -> Optional[Path]:
 
 def read_card_layout_choice(card_root: Path) -> Optional[Layout]:
     p = _prefs_path(card_root)
-    if p is not None and not p.is_file():
-        p = p.with_name(LEGACY_CARD_PREFS_FILE)
     if p is None or not p.is_file():
         return None
     try:
@@ -1398,13 +1241,12 @@ def write_card_layout_choice(card_root: Path, layout: Layout) -> None:
 
 def detect_card_layout(card_root: Path) -> Optional[Layout]:
     """Layout of the games already on the stick (majority; ties → one icon per game). Standalone players (PICO-8,
-    Bitsy, LÖVE) only count in the PSPURP layout: elsewhere they always have their own icon. Games of the removed
-    text-list launcher (PSP/GAME/RPGPocket) count as PSPURP: that is where they move."""
+    Bitsy, LÖVE) only count in the PSPURP layout: elsewhere they always have their own icon."""
     games = [g for g in scan_all_games(card_root) if not g.removed
-             and (g.layout == Layout.PSPURP or g.in_launcher or not g.sys.standalone_only)]
+             and (g.layout == Layout.PSPURP or not g.sys.standalone_only)]
     if not games:
         return None
-    t = sum(1 for g in games if g.layout == Layout.PSPURP or g.in_launcher)
+    t = sum(1 for g in games if g.layout == Layout.PSPURP)
     return Layout.PSPURP if t > len(games) - t else Layout.PER_GAME
 
 

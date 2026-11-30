@@ -20,7 +20,7 @@ from .library import GameRecord, Library, now_iso, rmtree_force
 EXCLUDE_PATTERNS = ("*.exe.old", "playgame_*.exe", "*.r3proj", "*.lzh", "setup.*", "unlha32.*")
 EXCLUDE_NAMES = {"harmony.dll", "[bonus wallpapers]", "[documents]", "thumbs.db", "desktop.ini", ".ds_store",
                  # left over when a game is added back from a PSP memory stick
-                 "eboot.pbp", "pspurp.json", "rpgpocket.json", "easyrpg-player.log"}
+                 "eboot.pbp", "pspurp.json", "easyrpg-player.log"}
 SAVE_RE = re.compile(r"^save\d+\.lsd$", re.IGNORECASE)
 
 
@@ -193,7 +193,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         taken = {g.disc_id for g in library.games()}
         disc = pbp.disc_id_for(gid)
         while disc in taken:
-            disc = f"RPGP{(int(disc[4:]) + 1) % 100000:05d}"
+            disc = f"{pbp.DISC_PREFIX}{(int(disc[4:]) + 1) % 100000:05d}"
         rec = GameRecord(
             id=gid, title=found.title, folder=folder, launcher_folder=lfolder, kind=found.kind.value,
             source=source.name, added=now_iso(), disc_id=disc, full_package=found.full_package,
@@ -227,7 +227,7 @@ def _unique_disc_id(library: Library, gid: str) -> str:
     taken = {g.disc_id for g in library.games()}
     disc = pbp.disc_id_for(gid)
     while disc in taken:
-        disc = f"RPGP{(int(disc[4:]) + 1) % 100000:05d}"
+        disc = f"{pbp.DISC_PREFIX}{(int(disc[4:]) + 1) % 100000:05d}"
     return disc
 
 

@@ -77,21 +77,21 @@ def test_no_game(tmp_path):
 
 
 def test_sfo_roundtrip():
-    s = pbp.make_sfo("Space Funeral ☆", "RPGP00001", "01.00")
+    s = pbp.make_sfo("Space Funeral ☆", "PSPU00001", "01.00")
     s2 = pbp.Sfo.parse(s.build())
     assert s2.values["TITLE"] == "Space Funeral ☆" and s2.values["MEMSIZE"] == 1
-    assert s2.values["DISC_ID"] == "RPGP00001" and s2.values["APP_VER"] == "01.00"
+    assert s2.values["DISC_ID"] == "PSPU00001" and s2.values["APP_VER"] == "01.00"
     assert s2.values["CATEGORY"] == "MG" and s2.values["BOOTABLE"] == 1
 
 
 def test_sfo_long_title_truncated():
-    s = pbp.Sfo.parse(pbp.make_sfo("x" * 300, "RPGP1").build())
+    s = pbp.Sfo.parse(pbp.make_sfo("x" * 300, "PSPU1").build())
     assert len(s.values["TITLE"]) == 127
 
 
 def test_pbp_brand(tmp_path):
     eng = make_fake_engine(tmp_path / "EBOOT.PBP")
-    out = pbp.brand_eboot(eng, "Game", "RPGP12345", b"icon", b"pic")
+    out = pbp.brand_eboot(eng, "Game", "PSPU12345", b"icon", b"pic")
     p = pbp.Pbp.parse(out)
     assert p.sections["ICON0.PNG"] == b"icon" and p.sections["PIC1.PNG"] == b"pic"
     assert p.sections["DATA.PSP"] == pbp.Pbp.read(eng).sections["DATA.PSP"]
@@ -102,7 +102,7 @@ def test_pbp_brand(tmp_path):
 
 def test_disc_id_unique_and_valid():
     ids = {pbp.disc_id_for(f"g{i}") for i in range(50)}
-    assert len(ids) > 45 and all(len(i) == 9 and i.startswith("RPGP") for i in ids)
+    assert len(ids) > 45 and all(len(i) == 9 and i.startswith("PSPU") for i in ids)
 
 
 @pytest.mark.skipif(not (PSP_EASYRPG / "rel-EBOOT.PBP").exists(), reason="real engine not present")

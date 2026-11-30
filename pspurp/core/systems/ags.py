@@ -53,7 +53,7 @@ KNOWN_PLUGINS = {"agsflashlight", "agsblend", "ags_snowrain", "ags_snowrain20", 
 # left out of the game folder: Windows / Linux / Mac engine files, the setup program, junk
 DROP_EXTS = {".dll", ".exe", ".so", ".dylib", ".pdb", ".sh", ".icns", ".command", ".bat", ".url", ".lnk"}
 DROP_DIRS = {"lib", "lib32", "lib64", "licenses", "__macosx", "macos", "frameworks", "_codesignature"}
-DROP_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "eboot.pbp", "pspurp.json", "rpgpocket.json", "lastrun.log",
+DROP_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "eboot.pbp", "pspurp.json", "lastrun.log",
               "agsdebug.log", "debuglog", "warnings.log"}
 WEB_EXTS = {".js", ".wasm", ".html", ".htm", ".ico"}
 

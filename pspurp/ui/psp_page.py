@@ -547,7 +547,7 @@ class PspPage(QWidget):
                 self.remove_checks[cg.game_id] = row.check
                 self.list_layout.addWidget(frame)
             for cg in status.unmanaged:
-                where = "in the game picker folder" if cg.in_launcher else cg.path.name
+                where = cg.path.name
                 sys_label = systems.get(getattr(cg, "system", "rpgmaker")).label
                 row = GameRow(cg.title, Path("/nonexistent"), "Only on PSP", "info",
                               f"{sys_label}  ·  {human_size(cg.size_bytes)}  ·  copied by hand ({where})", checkable=False,

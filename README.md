@@ -2,7 +2,7 @@
 
 # PSPURP
 
-*PSP Ultimate Revival Project* (formerly RPG Pocket)
+*PSP Ultimate Revival Project*
 
 **Play RPG Maker 2000 and 2003 games on your PSP.**
 
@@ -24,7 +24,7 @@ are **not** supported (the PSP can't run them).
 
 ## Download
 
-Get the latest version from the [Releases page](https://github.com/cosh03/rpg-pocket/releases/latest):
+Get the latest version from the [Releases page](https://github.com/cosh03/pspurp/releases/latest):
 
 - **Windows:** `PSPURP-…-windows.exe` — just double-click it, nothing to install.
   Windows may show "Windows protected your PC" the first time because the app isn't signed:
@@ -121,7 +121,7 @@ Those engines are different and can't run on the PSP. Sorry!
 
 **A game runs slowly or crashes on my PSP.**
 The PSP has very little memory (especially the PSP-1000). Very large games may not fit. Please open an
-[issue](https://github.com/cosh03/rpg-pocket/issues) with the game's name.
+[issue](https://github.com/cosh03/pspurp/issues) with the game's name.
 
 ## Credits
 
@@ -129,7 +129,7 @@ The PSP has very little memory (especially the PSP-1000). Very large games may n
   that runs the games on the PSP (GPLv3).
 - **xeonliu** for the PSP port of EasyRPG Player.
 - The PSP engine shipped with PSPURP includes extra fixes for real PSP hardware. Its complete source code
-  is at **[cosh03/Player, branch psp-rpgpocket](https://github.com/cosh03/Player/tree/psp-rpgpocket)**.
+  is at **[cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree/psp-pspurp)**.
 - Bundled helpers: [FFmpeg](https://ffmpeg.org/) (GPL; Linux build by John Van Sickle, Windows build by
   gyan.dev) and [7-Zip](https://www.7-zip.org/) by Igor Pavlov (LGPL).
 

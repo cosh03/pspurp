@@ -18,10 +18,9 @@ REAL_EBOOT = ROOT / "pspurp" / "engine" / "EBOOT.PBP"
 
 
 def hand_copy(card: Path, name: str, title: str, src: Path | None = None, eboot_title: str | None = None,
-              launcher: bool = False, saves_: dict | None = None) -> Path:
+              saves_: dict | None = None) -> Path:
     """A game folder copied to the card by hand: game data + a branded EBOOT, no pspurp.json."""
-    parent = card / "PSP" / "GAME" / ("RPGPocket" if launcher else "")
-    d = parent / name
+    d = card / "PSP" / "GAME" / name
     if src is None:
         make_game(d, title=title, full_package=True)
         ldb = d / "RPG_RT.ldb"
@@ -63,18 +62,15 @@ def test_scan_all_games_finds_hand_copies_and_hides_other_homebrew(card):
     hand_copy(card, "NoEboot", "Ini Game")                                        # title from RPG_RT.ini
     d = hand_copy(card, "Bare", "x")
     (d / "RPG_RT.ini").unlink()                                                   # title from the folder name
-    hand_copy(card, "InLauncher", "Launcher Game", eboot_title=None, launcher=True)
     homebrew(card, "Emu")
-    (card / "PSP" / "GAME" / "RPGPocket" / "notes").mkdir(parents=True)
     found = {cg.path.name: cg for cg in sync.scan_all_games(card)}
-    assert set(found) == {"YumeNikki", "NoEboot", "Bare", "InLauncher"}
+    assert set(found) == {"YumeNikki", "NoEboot", "Bare"}
     yn = found["YumeNikki"]
     assert yn.title == "Yume Nikki" and not yn.managed and yn.has_eboot
     assert yn.icon0_png.startswith(b"\x89PNG-icon") and yn.pic1_png.startswith(b"\x89PNG-pic")
     assert yn.ldb_sha and yn.size_bytes > 0 and yn.layout == PG
     assert found["NoEboot"].title == "Ini Game" and not found["NoEboot"].has_eboot
     assert found["Bare"].title == "Bare"
-    assert found["InLauncher"].in_launcher and found["InLauncher"].layout == PG
     assert sync.scan_card(card) == []     # nothing managed yet
 
 

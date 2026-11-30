@@ -11,9 +11,9 @@ Per-game folder on the card (what ``lovepsp.lua package`` makes, built here in P
     PSP/GAME/<Folder>/save/                     the game's save folder (love.filesystem)
 
 Automatic fixes for every game (``apply_general_fixes``): sounds to MP3 (the engine decodes MP3 only, on the
-Media Engine), ``utf8.lua``, a default font, and the general shim ``psp_shims_rpgp.lua`` (window/mouse stubs,
-refresh rate, garbage collector kept running, oversized canvases drawn straight to the screen with 1.5x fill or
-1x pixel-perfect, Select toggles). Per-game fixes come from :data:`FIXES`, keyed by the SHA-256 of the original
+Media Engine), ``utf8.lua``, a default font, and the general shim ``psp_shims_pspurp.lua`` (window/mouse stubs,
+refresh rate, garbage collector kept running, oversized canvases drawn straight to the screen, fitted; view modes
+are the engine's Select+L). Per-game fixes come from :data:`FIXES`, keyed by the SHA-256 of the original
 ``main.lua`` (or an itch.io slug). The compatibility check (``compat_issues``) names what the PSP can't do.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bun
 
 WRAPPER_FILES = ("boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua")
 AUDIO_CONVERT = (".wav", ".ogg", ".oga", ".flac")
-GENERAL_SHIM = "psp_shims_rpgp.lua"
+GENERAL_SHIM = "psp_shims_pspurp.lua"
 EXPERIMENTAL_NOTE = ("LÖVE support is experimental: the PSP engine covers 2D drawing, sound and input, but not "
                      "shaders or pixel-by-pixel picture edits. The game may need fixes to play well.")
 

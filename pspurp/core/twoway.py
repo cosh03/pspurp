@@ -225,7 +225,6 @@ class TwoWayPlan:
     runtime_bytes: int = 0         # RetroArch and / or PSPURP launcher install / update, when the games need it
     runtime_label: str = ""        # "" = nothing to do for RetroArch or the PSPURP launcher
     engine: Optional[Path] = None
-    migrated: list = field(default_factory=list)   # what migrate_card renamed on an older card (shown as done)
 
     def get(self, key: str) -> SyncItem:
         for it in self.items:
@@ -330,7 +329,6 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     except PSPURPError:
         free, total = 0, 0
     plan = TwoWayPlan(card_root, layout, free_bytes=free, total_bytes=total, engine=engine)
-    plan.migrated = sync.migrate_card(card_root, lib)     # older card: PSPURP folder names first (renames only)
     # PICO-8 games that lost their sprite-sheet icon: their itch cover first, so this sync carries it over
     from .itch import fetch_pending_covers
     fetch_pending_covers(lib)
@@ -463,7 +461,6 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
         raise ValueError("lib is required")
     rep = Reporter(progress)
     res = TwoWayResult()
-    res.done.extend(plan.migrated)
     pulls = [it for it in plan.items if sel.save_dir(it) == Direction.TO_PC and it.can_pull()]
     adds = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PC]
     to_psp = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP]

@@ -188,7 +188,7 @@ def _mount_read_only(root: Path) -> bool:
 
 
 def _game_file_damage(lib, root: Path, rep: HealthReport) -> None:
-    for d, _l, _t in sync._game_dirs(root):
+    for d, _t in sync._game_dirs(root):
         mf = d / sync.MANIFEST
         try:
             if mf.is_file() and mf.stat().st_size == 0:

@@ -1,11 +1,11 @@
--- RPG Pocket: general PSP shims for LÖVE games on the LOVE-WrapLua native backend.
--- Appended to the end of the game's main.lua as  require("psp_shims_rpgp")  so the game's own callbacks exist.
+-- PSPURP: general PSP shims for LÖVE games on the LOVE-WrapLua native backend.
+-- Appended to the end of the game's main.lua as  require("psp_shims_pspurp")  so the game's own callbacks exist.
 --  1. love.window / love.mouse calls the wrapper lacks, a refresh rate for games that derive their step from it,
 --     and love.resize(480, 272) for a game that asked for another window size
 --  2. a game that stops the garbage collector (manual GC on PC) gets it back: 32 MB can't afford that
 --  3. canvases too big for the PSP's VRAM are drawn straight to the screen, fitted: the common
 --     "render to a low-res canvas, then draw it scaled up" pattern fills the 480x272 screen (1.5x for 320x180)
---     or shows every pixel 1:1 (pixel_perfect=1 in psp.ini next to the EBOOT; Select toggles and saves it)
+--     (view modes such as pixel-perfect are the engine's: Select+L)
 local SW, SH = 480, 272
 local lg = love.graphics
 
@@ -89,19 +89,7 @@ end
 rawcollect("restart")
 
 -- 3. oversized canvases → the screen ---------------------------------------------------------------
-local INI = "psp.ini"
-local function readIni()
-    local f = io.open(INI, "r")
-    if not f then return false end
-    local t = f:read("*a") or ""
-    f:close()
-    return t:match("pixel_perfect%s*=%s*1") ~= nil
-end
-local pixelPerfect = readIni()
-local function savePixelPerfect()
-    local f = io.open(INI, "w")
-    if f then f:write("pixel_perfect=", pixelPerfect and "1" or "0", "\n"); f:close() end
-end
+local pixelPerfect = false   -- fitted; the engine's Select+L view modes handle pixel-perfect
 
 local virtual = setmetatable({}, { __mode = "k" })   -- canvas object -> {w, h} for canvases the VRAM can't hold
 local newCanvas = lg.newCanvas
@@ -144,14 +132,4 @@ if present then
         if pushed then lg.pop(); lg.setScissor(); pushed = false end
         return present(...)
     end
-end
-
--- Select (gamepad "back") toggles pixel-perfect; the game's own handler still runs.
-local gp = love.gamepadpressed
-love.gamepadpressed = function(js, button, ...)
-    if button == "back" then
-        pixelPerfect = not pixelPerfect
-        savePixelPerfect()
-    end
-    if gp then return gp(js, button, ...) end
 end

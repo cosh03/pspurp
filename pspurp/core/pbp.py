@@ -139,10 +139,13 @@ def engine_version(eboot: Path) -> str:
 
 
 
+DISC_PREFIX = "PSPU"
+
+
 def disc_id_for(game_id: str) -> str:
-    """Unique 9-character DISC_ID per game, e.g. RPGP12345."""
+    """Unique 9-character DISC_ID per game, e.g. PSPU12345."""
     n = int(hashlib.sha256(game_id.encode()).hexdigest(), 16) % 100000
-    return f"RPGP{n:05d}"
+    return f"{DISC_PREFIX}{n:05d}"
 
 
 def brand_eboot(engine: Path, title: str, disc_id: str, icon0_png: Optional[bytes], pic1_png: Optional[bytes],

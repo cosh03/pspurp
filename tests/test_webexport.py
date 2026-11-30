@@ -54,7 +54,7 @@ def test_lovejs_data_is_the_love_file(tmp_path, lib):
     assert (gdir / "game" / "main.lua").read_bytes().startswith(MAIN) and (gdir / "game" / "img" / "a.txt").is_file()
     assert not list(gdir.rglob("*.wasm")) and not list(gdir.rglob("game.data"))
     assert any(webexport.WEB_NOTE in n for n in rec.import_notes)
-    assert (gdir / "boot.lua").is_file() and (gdir / "game" / "psp_shims_rpgp.lua").is_file()
+    assert (gdir / "boot.lua").is_file() and (gdir / "game" / "psp_shims_pspurp.lua").is_file()
 
 
 def test_lovejs_single_love_inside_the_package(tmp_path, lib):

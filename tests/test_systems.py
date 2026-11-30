@@ -187,12 +187,12 @@ def test_library_layouts_per_system(src, lib):
     lv = import_game(src / "love", lib)
     files = lib.file_index(lv.id)
     for want in ("boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua", "utf8.lua", "psp_config.lua",
-                 "manifest.lua", "game/main.lua", "game/conf.lua", "game/default.ttf", "game/psp_shims_rpgp.lua",
+                 "manifest.lua", "game/main.lua", "game/conf.lua", "game/default.ttf", "game/psp_shims_pspurp.lua",
                  "LOVE-WrapLua/core/loader.lua"):
         assert want in files, want
     assert "game/Sounds/Jump.wav" not in files and ("game/Sounds/Jump.mp3" in files or lv.audio_failed)
     main = (lib.game_dir(lv.id) / "game" / "main.lua").read_text()
-    assert main.rstrip().endswith('require("psp_shims_rpgp")')
+    assert main.rstrip().endswith('require("psp_shims_pspurp")')
     cfg = (lib.game_dir(lv.id) / "psp_config.lua").read_text()
     assert 'identity = "spectest"' in cfg and 'title = "Spectral Test"' in cfg
     manifest = (lib.game_dir(lv.id) / "manifest.lua").read_text()
@@ -227,7 +227,7 @@ def test_love_fix_registry_matches_by_hash_and_applies(tmp_path, lib, monkeypatc
     rec = import_game(game, lib)
     gd = lib.game_dir(rec.id) / "game"
     main = (gd / "main.lua").read_text()
-    assert "pre-whitened" in main and main.rstrip().endswith('require("psp_shims_rpgp")')
+    assert "pre-whitened" in main and main.rstrip().endswith('require("psp_shims_pspurp")')
     assert Image.open(gd / "Textures" / "tileset.png").convert("RGB").getpixel((0, 0)) == (255, 255, 255)
     assert any("T fixed" in n for n in rec.import_notes)
 
@@ -256,7 +256,7 @@ def test_love_fix_without_shim_keeps_general_shim_and_reaches_prepared_games(tmp
     monkeypatch.setitem(lovemod.FIXES, "t", fix)
     assert lovemod.refresh_wrapper(gdir)
     main = (gdir / "game" / "main.lua").read_text()
-    assert "getJoysticks()[1]" in main and main.rstrip().endswith('require("psp_shims_rpgp")')
+    assert "getJoysticks()[1]" in main and main.rstrip().endswith('require("psp_shims_pspurp")')
     assert (gdir / lovemod.FIX_MARK).read_text().strip() == "t"
     assert not lovemod.refresh_wrapper(gdir)                      # applied once
     # a new import applies it and still gets the general shim
@@ -264,7 +264,7 @@ def test_love_fix_without_shim_keeps_general_shim_and_reaches_prepared_games(tmp
     (game2 / "main.lua").write_bytes((game / "main.lua").read_bytes())
     rec2 = import_game(game2, lib)
     g2 = lib.game_dir(rec2.id) / "game"
-    assert "getJoysticks()[1]" in (g2 / "main.lua").read_text() and (g2 / "psp_shims_rpgp.lua").is_file()
+    assert "getJoysticks()[1]" in (g2 / "main.lua").read_text() and (g2 / "psp_shims_pspurp.lua").is_file()
 
 
 def test_love_version_sees_aliased_graphics_colours(tmp_path):
@@ -279,7 +279,7 @@ def test_branding_keeps_player_flags_and_love_asks_for_large_memory(src, lib):
     gba = import_game(src / "goodboy-demo-en.gba", lib)
     sfo = pbp.Pbp.read(lib.eboot_path(gba.id)).sfo.values
     loader = pbp.Pbp.read(systems.GBA.engine_eboot()).sfo.values
-    assert sfo["TITLE"] == "Goodboy Demo" and sfo["DISC_ID"].startswith("RPGP")
+    assert sfo["TITLE"] == "Goodboy Demo" and sfo["DISC_ID"].startswith("PSPU")
     assert sfo.get("MEMSIZE") == loader.get("MEMSIZE") and sfo["CATEGORY"] == "MG"
     assert pbp.Pbp.read(lib.eboot_path(gba.id)).sections["DATA.PSP"] == pbp.Pbp.read(systems.GBA.engine_eboot()).sections["DATA.PSP"]
     lv = import_game(src / "love", lib)
@@ -444,19 +444,19 @@ def test_hand_installed_folders_are_recognised_and_matched(src, lib, card):
     g.mkdir()
     (g / "goodboy-demo-en.gba").write_bytes(gba_rom())
     (g / "pspurp-launch.txt").write_text("kind=gba\nrom=goodboy-demo-en.gba\nreturn=none\n")
-    (g / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.GBA.engine_eboot(), "Goodboy Galaxy (demo)", "RPGP00001", None, None, keep_flags=True))
+    (g / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.GBA.engine_eboot(), "Goodboy Galaxy (demo)", "PSPU00001", None, None, keep_flags=True))
     picker = game_root / "PSPURP-PICO8" / "roms"
     picker.mkdir(parents=True)
     p8_png(picker / "dankrelease.p8.png")
     dt = game_root / "DankTomb"
     dt.mkdir()
     (dt / "pspurp-launch.txt").write_text("kind=pico8\nrom=ms0:/PSP/GAME/PSPURP-PICO8/roms/dankrelease.p8.png\nreturn=none\n")
-    (dt / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.PICO8.engine_eboot(), "Dank Tomb (PICO-8)", "RPGP00002", None, None, keep_flags=True))
+    (dt / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.PICO8.engine_eboot(), "Dank Tomb (PICO-8)", "PSPU00002", None, None, keep_flags=True))
     bt = game_root / "InThePines"
     bt.mkdir()
     (bt / "game.bitsy").write_text(BITSY_GAME.lstrip("\n"))
     (bt / "font.txt").write_text("FONT ascii_small\n")
-    (bt / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.BITSY.engine_eboot(), "In the Pines", "RPGP00003", None, None, keep_flags=True))
+    (bt / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.BITSY.engine_eboot(), "In the Pines", "PSPU00003", None, None, keep_flags=True))
     other = game_root / "SomeHomebrew"
     other.mkdir()
     (other / "EBOOT.PBP").write_bytes(b"\0PBP")
@@ -590,7 +590,7 @@ def test_hand_copy_title_is_adopted_for_guessed_titles(tmp_path, lib, card):
     g.mkdir()
     (g / "goodboy-demo-en.gba").write_bytes(gba_rom(b"GOODBOY0"))
     (g / "pspurp-launch.txt").write_text("kind=gba\nrom=goodboy-demo-en.gba\nreturn=none\n")
-    (g / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.GBA.engine_eboot(), "Goodboy Galaxy (demo)", "RPGP00001", None, None, keep_flags=True))
+    (g / "EBOOT.PBP").write_bytes(pbp.brand_eboot(systems.GBA.engine_eboot(), "Goodboy Galaxy (demo)", "PSPU00001", None, None, keep_flags=True))
     single = tmp_path / "goodboy-demo-en.gba"
     single.write_bytes(gba_rom(b"GOODBOY0"))
     rec = import_game(single, lib)

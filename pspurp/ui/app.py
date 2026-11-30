@@ -60,13 +60,7 @@ def _enable_crash_log() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from pspurp.core.paths import migrate_app_data
-    migrated = migrate_app_data()       # first start after the RPG Pocket → PSPURP rename (before anything writes)
     _enable_crash_log()
-    f = getattr(_enable_crash_log, "file", None)
-    if migrated and f is not None:
-        f.write("".join(f"data folder: {m}\n" for m in migrated))
-        f.flush()
     app = create_app(argv)
     try:
         ctx = AppContext()

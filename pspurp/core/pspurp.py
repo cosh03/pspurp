@@ -1,6 +1,6 @@
 """The PSPURP launcher layout: one XMB icon ("PSPURP") with a cover home screen that starts every system's game.
 
-Card layout (contract: ~/psp-easyrpg/tuprp-launcher/DESIGN.md, sections 1-2)::
+Card layout (contract: ~/psp-easyrpg/pspurp-launcher/DESIGN.md, sections 1-2)::
 
     PSP/GAME/PSPURP/EBOOT.PBP                  the launcher (bundled runtime "pspurp-launcher")
     PSP/GAME/PSPURP/kernel_functions.prx       chain-load helper (RetroArch 1.21.0 official file)
@@ -40,8 +40,6 @@ from .systems.base import bundled_runtime, file_sha256
 from .version import APP_VERSION
 
 PSPURP_DIR = "PSPURP"
-LEGACY_DIR = "TUPRP"            # the launcher folder before the PSPURP rename (sync.migrate_card renames it)
-LEGACY_BASE_KINDS = ("tuprp",)
 LAUNCHER_RUNTIME = "pspurp-launcher"
 BASE_KIND = "pspurp"
 MANIFEST = "pspurp.json"
@@ -93,7 +91,7 @@ def love_layout() -> tuple[dict[str, Path], Callable[[str], bool]]:
     ``games/<id>/``).
 
     players/love/: EBOOT.PBP, the wrapper (boot.lua, love_psp.lua, psp_ffi.lua, shared.lua, extras.lua,
-    LOVE-WrapLua/), utf8.lua, default.ttf and the general shim psp_shims_rpgp.lua.
+    LOVE-WrapLua/), utf8.lua, default.ttf and the general shim psp_shims_pspurp.lua.
     games/<id>/: game/ (the game with its fixes, untouched, so its manifest.lua listing stays true),
     psp_config.lua, manifest.lua, save/, psp.ini — i.e. the library folder minus the wrapper files."""
     from .systems import love as lovemod
@@ -178,17 +176,6 @@ def games_dir(card_root: Path) -> Path:
     return _ci(card_dir(card_root), GAMES_DIR)
 
 
-def legacy_card_dir(card_root: Path) -> Optional[Path]:
-    """PSP/GAME/TUPRP of a card not migrated yet, else None."""
-    d = _ci(cardmod.game_root(Path(card_root)), LEGACY_DIR)
-    return d if d.is_dir() else None
-
-
-def legacy_games_dir(card_root: Path) -> Optional[Path]:
-    d = legacy_card_dir(card_root)
-    return _ci(d, GAMES_DIR) if d is not None else None
-
-
 def card_id(game_id: str) -> str:
     """The id on the card (``[a-z0-9-]``, 1–32 chars): the library id, which already is one."""
     s = _ID_BAD.sub("-", (game_id or "").lower()).strip("-")[:32].strip("-")
@@ -200,14 +187,11 @@ def ms0_game(gid: str, rel: str = "") -> str:
 
 
 def read_base_manifest(card_root: Path) -> Optional[dict]:
-    from .sync import LEGACY_MANIFEST
-    for name in (MANIFEST, LEGACY_MANIFEST):
-        try:
-            d = json.loads((card_dir(card_root) / name).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        return d if isinstance(d, dict) and d.get("kind") in (BASE_KIND,) + LEGACY_BASE_KINDS else None
-    return None
+    try:
+        d = json.loads((card_dir(card_root) / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("kind") == BASE_KIND else None
 
 
 # ---- launch entries -------------------------------------------------------------------------------------
@@ -483,10 +467,11 @@ class BasePlan:
     bytes_freed: int = 0
     first_install: bool = True
     index_stale: bool = False
+    remove: list = field(default_factory=list)       # rel: files we put in a player's folder that it no longer has
 
     @property
     def needed(self) -> bool:
-        return bool(self.files) or self.index_stale
+        return bool(self.files) or bool(self.remove) or self.index_stale
 
     @property
     def headroom_bytes(self) -> int:
@@ -516,7 +501,24 @@ def plan_base(card_root: Path, systems_needed: Iterable[str], engine: Path, lib=
     plan.first_install = m is None and not (base / "EBOOT.PBP").is_file()
     known = dict((m or {}).get("files", {}))
     plan.all_files = {r: v for r, v in known.items() if (base / r).is_file()}
-    for rel, src in base_sources(systems_needed, engine).items():
+    sources = base_sources(systems_needed, engine)
+    # a player that is (re)installed loses the files of ours it no longer ships (e.g. a renamed shim); a file the
+    # owner changed since stays
+    players = {rel.split("/", 2)[1] for rel in sources if rel.startswith(PLAYERS_DIR + "/") and rel.count("/") >= 2}
+    for rel, v in sorted(plan.all_files.items()):
+        parts = rel.split("/")
+        if rel in sources or len(parts) < 3 or parts[0] != PLAYERS_DIR or parts[1] not in players:
+            continue
+        try:
+            same = (base / rel).stat().st_size == v[0] and _sha(base / rel) == v[1]
+        except (OSError, IndexError, TypeError):
+            same = False
+        if same:
+            plan.remove.append(rel)
+            plan.bytes_freed += v[0]
+    for rel in plan.remove:
+        del plan.all_files[rel]
+    for rel, src in sources.items():
         sf = StagedFile(src, src.stat().st_size, _sha(src))
         plan.all_files[rel] = [sf.size, sf.sha]
         on = base / rel
@@ -532,9 +534,9 @@ def plan_base(card_root: Path, systems_needed: Iterable[str], engine: Path, lib=
             plan.bytes_freed += size
         plan.files[rel] = sf
         plan.bytes_to_write += sf.size
-    if lib is not None and not plan.files and (base / INDEX_REL).is_file():
+    if lib is not None and not plan.files and not plan.remove and (base / INDEX_REL).is_file():
         plan.index_stale = not index_up_to_date(lib, card_root)
-    elif lib is not None and not plan.files:
+    elif lib is not None and not plan.files and not plan.remove:
         plan.index_stale = bool(live_games(card_root))
     return plan
 
@@ -548,6 +550,11 @@ def install_base(plan: BasePlan, cancel: Optional[CancelToken] = None,
     for rel, sf in plan.files.items():
         check(cancel)
         _copy_verified(sf, base / rel, cancel, on_bytes)
+    for rel in plan.remove:
+        try:
+            (base / rel).unlink(missing_ok=True)
+        except OSError:
+            pass
     (base / GAMES_DIR).mkdir(exist_ok=True)
     write_manifest(base, plan.manifest())
     _seed_engine_config(plan.card_root)
@@ -598,7 +605,6 @@ def remove_unused(card_root: Path) -> None:
             if p.is_file() and p.suffix.lower() == ".png":
                 p.unlink(missing_ok=True)
     (base / MANIFEST).unlink(missing_ok=True)
-    (base / "rpgpocket.json").unlink(missing_ok=True)
     for d in sorted((d for d in base.rglob("*") if d.is_dir()), key=lambda d: len(d.parts), reverse=True):
         try:
             d.rmdir()

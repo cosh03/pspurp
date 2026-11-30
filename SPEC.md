@@ -7,14 +7,14 @@ Target users have no technical knowledge: every message is plain language, nothi
 ## Owner decisions (fixed)
 - Python 3.11+ + PySide6 (Qt Widgets, native look). Packaged: Windows one-file .exe, Linux AppImage (PyInstaller).
 - PSP layout: user setting. Default **per-game** (each game = own XMB entry, own EBOOT with title + ICON0 144x80
-  + PIC1 480x272). Alternative **launcher** (removed in 0.3.0, replaced by the PSPURP cover launcher): one `PSP/GAME/RPGPocket/EBOOT.PBP` + games in subfolders,
-  picked in the engine's built-in game browser (engine falls back to it when no game sits next to the EBOOT).
+  + PIC1 480x272). Alternative **PSPURP launcher**: one `PSP/GAME/PSPURP/EBOOT.PBP` cover home screen
+  + shared players + games in `games/<id>/` (see `pspurp/core/pspurp.py`).
 - Bundled audio-only ffmpeg (static, per-OS) in `pspurp/bin/`; fall back to system ffmpeg in dev.
 - RTP: user picks an RTP folder once (link to the free official RTP download); per game, copy in only the RTP
   files the game references and lacks.
 - Imports: folder, .zip, .7z, .rar, .lzh, .exe self-extracting installers (extract, never run). Libraries:
   py7zr, rarfile (+ bundled unrar/7z if needed), lhafile or own LZH decoder; for .exe try 7z/zip/lzh payload sniffing.
-- Published on GitHub (cosh03/rpg-pocket, made public only after owner OK). App checks GitHub releases for app
+- Published on GitHub (cosh03/pspurp, made public only after owner OK). App checks GitHub releases for app
   and engine updates (offer, never auto-install silently).
 - Name: PSPURP.
 
@@ -67,7 +67,7 @@ AppImage script, ffmpeg fetch script), `.github/workflows/release.yml`.
    saves, export, settings, update dialog. Light/dark following the system. Jobs on QThreads.
 3. **Packaging + release** (Opus): PyInstaller onefile Windows + AppImage Linux, bundled ffmpeg/7z/unrar,
    GitHub Actions on tag; engine EBOOT pulled from an engine release. Also: commit the engine fixes to a fork
-   (cosh03/Player branch psp-rpgpocket), verify launcher mode in PPSSPP (~/psp-easyrpg/tools/play.sh).
+   (cosh03/Player branch psp-pspurp), verify launcher mode in PPSSPP (~/psp-easyrpg/tools/play.sh).
 4. **Final review + one fix round**; end-to-end: import Space Funeral + Kidnapped (.lzh) + a zip, export,
    sync to a fake card dir, back up / restore saves, run an exported game in PPSSPP.
 

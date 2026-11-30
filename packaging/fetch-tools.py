@@ -29,7 +29,7 @@ CACHE = Path(os.environ.get("PSPURP_TOOLS_CACHE", Path.home() / ".cache" / "pspu
 SEVENZIP = "https://github.com/ip7z/7zip/releases/download/26.06/"
 DOWNLOADS = {
     # johnvansickle.com blocks CI runners, so the identical file is mirrored on our own "tools-1" release first
-    "ffmpeg-linux": (["https://github.com/cosh03/rpg-pocket/releases/download/tools-1/ffmpeg-7.0.2-amd64-static.tar.xz",
+    "ffmpeg-linux": (["https://github.com/cosh03/pspurp/releases/download/tools-1/ffmpeg-7.0.2-amd64-static.tar.xz",
                       "https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz",
                       "https://johnvansickle.com/ffmpeg/old-releases/ffmpeg-7.0.2-amd64-static.tar.xz"],
                      "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67"),

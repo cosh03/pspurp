@@ -20,7 +20,7 @@ from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bun
 
 LABEL_BOX = (16, 24, 144, 152)   # the 128x128 label inside a 160x205 .p8.png cart
 CDATA_NOTE = "pspurp-cdata.txt"
-LEGACY_CDATA_NOTE = "rpgp-cdata.txt"   # before the PSPURP rename (sync.migrate_card renames it)    # PSPURP layout: save files of this game in the shared players/pico8/cdata/
+# PSPURP layout: save files of this game in the shared players/pico8/cdata/
 _CARTDATA_RE = re.compile(r"""\bcartdata\s*\(?\s*(?:"([^"\n]+)"|'([^'\n]+)'|\[\[([^\]\n]+)\]\])""")
 
 
@@ -382,7 +382,7 @@ class Pico8System(GameSystem):
         if not cdata.is_dir():
             return []
         want = {f"{k}.p8d.txt".lower() for k in cartdata_keys(folder)}
-        for note in (CDATA_NOTE, LEGACY_CDATA_NOTE):
+        for note in (CDATA_NOTE,):
             try:
                 want |= {ln.strip().lower() for ln in (folder / note).read_text(encoding="utf-8").splitlines() if ln.strip()}
             except OSError:
@@ -410,4 +410,4 @@ class Pico8System(GameSystem):
 
     def is_user_file(self, rel: str) -> bool:
         low = rel.lower()
-        return low.startswith("cdata/") or low in ("psp.ini", "settings.ini", "pico.log", CDATA_NOTE, LEGACY_CDATA_NOTE)
+        return low.startswith("cdata/") or low in ("psp.ini", "settings.ini", "pico.log", CDATA_NOTE)

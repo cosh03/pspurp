@@ -17,4 +17,4 @@ CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFT
 DEALINGS IN THE SOFTWARE.
 
 EBOOT.PBP: the PSPURP retro loader (reads pspurp-launch.txt and chain-loads a RetroArch core with the ROM).
-Source: cosh03/rpg-pocket, folder psp/retro-launcher (to be published).
+Source: cosh03/pspurp, folder psp/retro-launcher (to be published).

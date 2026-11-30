@@ -12,4 +12,4 @@ starts the EBOOT given as argv[2] (so the PSP returns to the PSPURP game picker 
 Built with pspdev v20230818 (GCC 11.2). Core sources: https://github.com/libretro/gpsp,
 https://github.com/libretro/gambatte-libretro, https://github.com/libretro/libretro-quicknes (pinned to the
 revisions that shipped with 1.21.0). The patch and build script are published with the app's source
-(cosh03/rpg-pocket, folder psp/retroarch, to be published) so the GPL's source requirement is met.
+(cosh03/pspurp, folder psp/retroarch, to be published) so the GPL's source requirement is met.

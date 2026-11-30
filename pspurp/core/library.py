@@ -380,7 +380,7 @@ class Library:
         """(per-game, launcher) folder names; ``alts`` (source name, game id) stand in for a title that gives no
         readable name (one letter, punctuation only, no Latin letters)."""
         others = [g for g in self._games.values() if g.id != exclude]
-        a = names.dedupe(names.ascii_folder_name(title, alts=alts), [g.folder for g in others] + ["RPGPocket", "EasyRPG"], 24)
+        a = names.dedupe(names.ascii_folder_name(title, alts=alts), [g.folder for g in others] + ["PSPURP", "EasyRPG"], 24)
         r = names.dedupe(names.readable_folder_name(title, alts=alts), [g.launcher_folder for g in others], 40)
         return a, r
 

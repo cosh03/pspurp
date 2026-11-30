@@ -8,7 +8,7 @@ progress callbacks arrive on that worker thread.
 
 ## Settings — `settings.py`
 - `Settings.load() / .save()` — JSON in the app data dir (`paths.app_data_dir()`; env `PSPURP_HOME` overrides).
-  Fields: `layout: Layout` (`DEFAULT_LAYOUT` = `Layout.PER_GAME` / `Layout.PSPURP`; the old values "tuprp" and "launcher" (the removed text-list launcher) read as `Layout.PSPURP`), `library_dir`, `rtp_dir` (a folder the
+  Fields: `layout: Layout` (`DEFAULT_LAYOUT` = `Layout.PER_GAME` / `Layout.PSPURP`), `library_dir`, `rtp_dir` (a folder the
   user picked by hand, used when no downloaded pack fits), `auto_rtp` (download the official packs when a game needs
   them; the first-run guide sets it from the user's answer), `check_updates`, `last_card`; `extra["onboarding"]`
   = `{"step": n, "done": bool}` (UI). The itch.io token lives in its own file (`itch.token_file()`), not here.
@@ -76,8 +76,8 @@ FAKE-08 port), `bitsy` (our Bitsy player), `love` (LOVE-WrapLua native engine, *
   `PSP/RETROARCH/SAVEFILES/<rom>.srm` + `SAVESTATES/`; PICO-8: `cdata/`; LÖVE: `save/`; Bitsy: none);
   `is_user_file(rel)` (saves, `psp.ini`, logs: never deleted or overwritten by a sync).
 - LÖVE fixes (`systems/love.py`): `apply_general_fixes` (sounds → MP3 44.1 kHz, `utf8.lua`, default font, the general
-  shim `psp_shims_rpgp.lua`: window/mouse stubs, refresh rate, GC kept running, oversized canvases drawn straight to the
-  screen at 1.5x fill or 1x pixel-perfect with Select); `FIXES` registry keyed by `sha256:<main.lua>` / `itch:<slug>`
+  shim `psp_shims_pspurp.lua`: window/mouse stubs, refresh rate, GC kept running, oversized canvases drawn straight to the
+  screen, fitted; view modes are the engine's Select+L); `FIXES` registry keyed by `sha256:<main.lua>` / `itch:<slug>`
   (Disk Mayhem; Spectral Slash's and Disposable's were retired: the engine runs it unchanged, and an old copy of its shim
   becomes the general one via `RETIRED_SHIMS`); `compat_issues(game_dir)` (shaders, ImageData,
   physics, threads, canvas, video, mouse) — the first issue is always `love_experimental` (`EXPERIMENTAL_NOTE`).
@@ -137,9 +137,9 @@ part of a PSPURP game's build hash. PICO-8 saves there: shared `players/pico8/cd
   `looks_like_memory_stick(folder) -> (ok, reason)` to warn before using a picked folder.
   `Card.root, .label, .free_bytes, .total_bytes, .refresh()`.
 - `scan_all_games(card.root) -> [CardGame]`: every game of a known system on the card (`PSP/GAME/*` and
-  `PSP/GAME/RPGPocket/*` of the removed list launcher, still read until the next sync moves them): ours (`.managed`, has `pspurp.json` with a known `kind`) and hand-copied ones (RPG Maker:
+  `PSP/GAME/PSPURP/games/*`): ours (`.managed`, has `pspurp.json` with a known `kind`) and hand-copied ones (RPG Maker:
   `RPG_RT.ldb` + `RPG_RT.lmt`; other systems: `systems.detect_card_folder`). Other homebrew is never listed or touched.
-  `CardGame`: `game_id, title, path, manifest, in_launcher, has_eboot, icon0_png, pic1_png` (from the folder's EBOOT),
+  `CardGame`: `game_id, title, path, manifest, in_pspurp, has_eboot, icon0_png, pic1_png` (from the folder's EBOOT),
   `ldb_sha` (fingerprint of RPG_RT.ldb / the ROM / game.bitsy), `size_bytes, system, rom, rom_path, card_root`,
   `.sys`, `save_files() -> [SaveFile]`, `saves()` (paths), `save_target(label)`.
   Title: manifest → EBOOT PARAM.SFO → `RPG_RT.ini GameTitle` → folder name. `scan_card()` = managed ones only.
@@ -348,17 +348,7 @@ exactly what the engine's language picker loads). No review step; every model st
 ## Misc
 - `report.human_size(bytes)`, `version.APP_VERSION`, `paths.engine_eboot()`, `audio.find_ffmpeg()` (None → tell user).
 
-## PSPURP rename (0.3.0) — `paths.migrate_app_data`, `sync.migrate_card`
-- `paths.migrate_app_data()` runs first in `ui.app.main`: `~/.local/share/rpg-pocket` → `~/.local/share/pspurp`
-  (cache `~/.cache/rpg-pocket` → `~/.cache/pspurp`; Windows `%LOCALAPPDATA%\RPGPocket` → `PSPURP`, cache inside),
-  only when the new folder doesn't exist; rename, else copy + verify and keep the old folder with a note; settings.json
-  paths inside the old folder are rewritten; `migrated-from-rpg-pocket.txt` in the new one. `PSPURP_HOME` (old:
-  `RPG_POCKET_HOME`) skips it.
-- `sync.migrate_card(card_root, lib)` (first thing in `plan_sync` and `twoway.plan_two_way`; `needs_migration`):
-  renames `PSP/GAME/TUPRP` → `PSPURP`, `PSP/RPGPOCKET.JSON` → `PSPURP.JSON`, moves managed games of the removed
-  `PSP/GAME/RPGPocket` list launcher into `PSPURP/games/<id>` (rename; saves inside), renames every `rpgpocket.json`
-  → `pspurp.json` and `rpgp-cdata.txt` → `pspurp-cdata.txt`, rewrites index.json, drops the unused old picker.
-  Clashes are skipped (the normal move code handles them). Before that, readers accept the old names
-  (`read_manifest`, `read_base_manifest`, `read_card_layout_choice`, `_game_dirs`, `device_json_path`).
-- Launch files: `pspurp-launch.txt` is written (old `rpgp-launch.txt` removed on rewrite); readers here and in every
-  PSP player accept both. Players send `pspurp-return=`; the launcher accepts `tuprp-return=` too (LÖVE still sends it).
+## Launch protocol names
+- Launch files: `pspurp-launch.txt` next to a player EBOOT (per-game layout). Players send `pspurp-return=<reason>`
+  to the launcher, which accepts only that tag.
+- `pspurp.plan_base` drops files of ours a re-installed player no longer ships (unchanged ones only; `BasePlan.remove`).

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python}
 CACHE=${PSPURP_TOOLS_CACHE:-$HOME/.cache/pspurp-tools}
-WORK=${RPGP_BUILD_DIR:-build}
+WORK=${PSPURP_BUILD_DIR:-build}
 mkdir -p "$CACHE" "$WORK" dist
 
 fetch() {  # url sha256 -> path in cache

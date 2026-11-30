@@ -27,10 +27,9 @@ from ..report import CompatReport
 from ..settings import Layout
 
 LAUNCH_FILE = "pspurp-launch.txt"          # read by the retro loader and the PICO-8 / TIC-80 players next to their EBOOT
-LEGACY_LAUNCH_FILE = "rpgp-launch.txt"     # before the PSPURP rename; still read here and by every player
 SKIP_DIRS = {"__macosx", ".git", "node_modules"}
 # left behind by our own installs / players: never game data when a card folder is imported back
-CARD_EXTRAS = {"eboot.pbp", "pspurp.json", "rpgpocket.json", LAUNCH_FILE, LEGACY_LAUNCH_FILE, "psp.ini", "pico.log", "bitsy.log", "native_log.txt",
+CARD_EXTRAS = {"eboot.pbp", "pspurp.json", LAUNCH_FILE, "psp.ini", "pico.log", "bitsy.log", "native_log.txt",
                "psp_log.txt", "spectral.log", "settings.ini"}
 
 
@@ -140,10 +139,8 @@ def tidy_title(text: str, limit: int = 40) -> str:
 
 
 def read_launch_file(folder: Path) -> dict[str, str]:
-    """``pspurp-launch.txt`` (or the older ``rpgp-launch.txt``) next to a player EBOOT: ``kind=``, ``rom=``, ``return=``…"""
+    """``pspurp-launch.txt`` next to a player EBOOT: ``kind=``, ``rom=``, ``return=``…"""
     p = Path(folder) / LAUNCH_FILE
-    if not p.is_file():
-        p = Path(folder) / LEGACY_LAUNCH_FILE
     out: dict[str, str] = {}
     try:
         for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -162,7 +159,6 @@ def write_launch_file(folder: Path, kind: str, rom: str, ret: str = "none", extr
     for k, v in (extra or {}).items():
         lines.append(f"{k}={v}")
     (Path(folder) / LAUNCH_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    (Path(folder) / LEGACY_LAUNCH_FILE).unlink(missing_ok=True)
 
 
 def resolve_card_path(value: str, folder: Path, card_root: Optional[Path]) -> Optional[Path]:

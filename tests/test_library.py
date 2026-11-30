@@ -42,7 +42,7 @@ def test_import_folder(lib, game_dir):
     steps = []
     rec = import_game(game_dir, lib, progress=lambda f, m: steps.append((f, m)))
     assert rec.title == "Tiny Quest" and rec.folder == "TinyQuest" and rec.launcher_folder == "Tiny Quest"
-    assert rec.disc_id.startswith("RPGP") and len(rec.disc_id) == 9
+    assert rec.disc_id.startswith("PSPU") and len(rec.disc_id) == 9
     assert rec.status == GameStatus.NEEDS_RTP  # no FullPackageFlag and no RTP folder
     assert (lib.game_dir(rec.id) / "RPG_RT.ldb").exists()
     assert not (lib.game_dir(rec.id) / "RPG_RT.exe.old").exists()

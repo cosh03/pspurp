@@ -102,7 +102,7 @@ def test_card_tree_for_a_mixed_library(lib, card, mixed, launcher):
                 "players/bitsy/fonts/ascii_small.txt", "players/love/EBOOT.PBP", "players/love/boot.lua",
                 "players/love/love_psp.lua", "players/love/psp_ffi.lua", "players/love/shared.lua",
                 "players/love/extras.lua", "players/love/LOVE-WrapLua/core/loader.lua", "players/love/utf8.lua",
-                "players/love/default.ttf", "players/love/psp_shims_rpgp.lua"):
+                "players/love/default.ttf", "players/love/psp_shims_pspurp.lua"):
         assert (base / rel).is_file(), rel
     # RetroArch stays in its own folder; nothing else gets an XMB icon
     assert (card / "PSP" / "GAME" / "RetroArch" / "EBOOT.PBP").is_file()
@@ -189,6 +189,24 @@ def test_resync_is_idempotent_and_title_change_updates_index(lib, card, mixed, l
     _sync(lib, card, TU, ids)
     assert "Tiny Adventure DX" in [e["title"] for e in _index(card)["games"]]
     assert sync.plan_sync(lib, card, TU, ids).is_empty
+
+
+def test_player_files_it_no_longer_ships_are_removed(lib, card, mixed, launcher):
+    ids = [r.id for r in mixed.values()]
+    _sync(lib, card, TU, ids)
+    base = _base(card)
+    m = json.loads((base / "pspurp.json").read_text())
+    for rel, data in (("players/love/old_shim.lua", b"-- old"), ("players/love/owner_edit.lua", b"-- mine")):
+        (base / rel).write_bytes(data)
+        m["files"][rel] = [len(data), pspurp.file_sha256(base / rel)]
+    (base / "players/love/owner_edit.lua").write_bytes(b"-- changed by the owner")
+    (base / "pspurp.json").write_text(json.dumps(m))
+    plan = pspurp.plan_base(card, {r.system for r in mixed.values()}, lib.engine_for(ids[0], None), lib)
+    assert plan.remove == ["players/love/old_shim.lua"] and plan.needed
+    pspurp.install_base(plan)
+    assert not (base / "players/love/old_shim.lua").exists() and (base / "players/love/owner_edit.lua").is_file()
+    m = json.loads((base / "pspurp.json").read_text())
+    assert "players/love/old_shim.lua" not in m["files"]
 
 
 def test_index_rewritten_when_it_went_missing(lib, card, mixed, launcher):

@@ -15,17 +15,6 @@ class Layout(str, Enum):
     PER_GAME = "per-game"   # PSP/GAME/<Folder>/EBOOT.PBP + game data, one XMB entry per game
     PSPURP = "pspurp"       # PSP/GAME/PSPURP/EBOOT.PBP (cover launcher) + players/<system>/ + games/<id>/ (core/pspurp.py)
 
-    @classmethod
-    def _missing_(cls, value):
-        # older values: "tuprp" (the cover launcher's old name) and "launcher" (the removed text-list launcher,
-        # whose games move to the cover launcher on the next sync)
-        if isinstance(value, str) and value.lower() in LEGACY_LAYOUT_VALUES:
-            return cls.PSPURP
-        return None
-
-
-LEGACY_LAYOUT_VALUES = ("tuprp", "launcher")
-
 
 # The layout a new memory stick gets until the owner picks one. PSPURP is meant to become the default:
 # flipping it is this one line (Settings, onboarding and sync all read DEFAULT_LAYOUT).

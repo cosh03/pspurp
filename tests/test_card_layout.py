@@ -23,13 +23,6 @@ def test_hand_copied_per_game_detected(tmp_path):
     assert resolve_card_layout(tmp_path, Layout.PSPURP) == (Layout.PER_GAME, LayoutSource.DETECTED)
 
 
-def test_launcher_detected(tmp_path):
-    _game(tmp_path / "PSP" / "GAME" / "RPGPocket" / "Yume Nikki")
-    _game(tmp_path / "PSP" / "GAME" / "RPGPocket" / "Ebb")
-    _game(tmp_path / "PSP" / "GAME" / "Solo")
-    assert detect_card_layout(tmp_path) == Layout.PSPURP
-
-
 def test_choice_is_stored_on_the_stick_and_wins(tmp_path):
     _game(tmp_path / "PSP" / "GAME" / "YumeNikki")
     write_card_layout_choice(tmp_path, Layout.PSPURP)

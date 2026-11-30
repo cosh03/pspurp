@@ -318,8 +318,8 @@ def test_engine_config_new_file(card):
 # ---- updates ---------------------------------------------------------------------
 RELEASES = json.dumps([
     {"tag_name": "v0.2.0", "name": "PSPURP 0.2", "body": "New stuff", "html_url": "https://x/v0.2.0",
-     "assets": [{"name": "RPGPocket-windows.exe", "browser_download_url": "https://x/w.exe", "size": 5},
-                {"name": "RPGPocket-x86_64.AppImage", "browser_download_url": "https://x/l.AppImage", "size": 6}]},
+     "assets": [{"name": "PSPURP-windows.exe", "browser_download_url": "https://x/w.exe", "size": 5},
+                {"name": "PSPURP-x86_64.AppImage", "browser_download_url": "https://x/l.AppImage", "size": 6}]},
     {"tag_name": "v9.0.0", "prerelease": True, "assets": []},
     {"tag_name": "engine-3", "name": "Engine 3", "body": "faster",
      "assets": [{"name": "EBOOT.PBP", "browser_download_url": "https://x/EBOOT.PBP", "size": 7}]},
