@@ -121,8 +121,15 @@ def player_sources(player: str, engine: Path) -> dict[str, Path]:
         return {"EBOOT.PBP": Path(engine)}
     if player == "pico8":
         return {"EBOOT.PBP": bundled_runtime("pico8", "EBOOT.PBP")}
-    if player in ("tic80", "ags"):
+    if player == "tic80":
         return {"EBOOT.PBP": bundled_runtime(player, "EBOOT.PBP")}
+    if player == "ags":
+        # exception.prx: kernel helper the player loads to log crash addresses into lastrun.log
+        out = {"EBOOT.PBP": bundled_runtime("ags", "EBOOT.PBP")}
+        prx = bundled_runtime("ags", "exception.prx")
+        if prx.is_file():
+            out["exception.prx"] = prx
+        return out
     if player == "bitsy":
         out = {"EBOOT.PBP": bundled_runtime("bitsy", "EBOOT.PBP")}
         fonts = bundled_runtime("bitsy", "fonts")
