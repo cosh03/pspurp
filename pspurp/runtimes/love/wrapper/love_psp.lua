@@ -4,6 +4,9 @@ PSP_THREAD_COS = PSP_THREAD_COS or setmetatable({}, { __mode = "k" })
 --   identity (save name), title, os (love.system.getOS), font (default TTF path inside game/).
 -- Sits on the C module `native` (GPU sprites, polygons, TTF text, pad, fs, zlib).
 local N = native
+-- the engine's own files are loaded with the real loadfile: a game may replace the global one (TrainPlanner's
+-- lua_reload asks getInfo for every file loadfile loads, and psp_imgsizes.lua is not a game file)
+local raw_loadfile = loadfile
 PSP_CONFIG = PSP_CONFIG or (loadfile("psp_config.lua") or function() return {} end)()
 local CFG = PSP_CONFIG
 -- Garbage collector: the PSP has ~40 MB of Lua heap, so collect earlier than stock Lua (pause 200).
@@ -127,7 +130,7 @@ function fs.getInfo(path, filter)
     if not p then return nil end
     local kind, size, mtime = cached_stat(p:sub(1, #SAVE) == SAVE and save_seen or game_seen, p)
     if filter and filter ~= kind then return nil end
-    return { type = kind, size = size, modtime = mtime }
+    return { type = kind, size = size or 0, modtime = mtime or 0 }
 end
 function fs.createDirectory(path)
     save_changed()
@@ -528,7 +531,7 @@ end
 local imgsizes
 local function orig_size(p)
     if imgsizes == nil then
-        local f = loadfile("psp_imgsizes.lua")
+        local f = raw_loadfile("psp_imgsizes.lua")
         local ok, t = pcall(function() return f and f() end)
         imgsizes = ok and type(t) == "table" and t or false
     end

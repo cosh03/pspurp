@@ -388,6 +388,9 @@ local ok, err = xpcall(function()
         -- monitor's size or the window they asked for, and games that derive their scale from it (Disposable divides
         -- 1440x810 by 3; 1,000,000 shrimp floors 480/960 to a scale of 0) would see a corner or nothing at 480x272
         local auto = w and h and (w > 480 or h > 272)
+        -- no size in conf.lua: LÖVE opens 800x600, and games lay out for it (Don't Get a Virus places its windows
+        -- at random(100, getWidth() - w - 100)); a game that sets its own mode later gets that one (g._remode)
+        if not (w or h) and conf_window then w, h, auto = 800, 600, true end
         if vs == true or (vs == nil and auto) then
             w, h = w or 800, h or 600
             if love.graphics._setVirtual(w, h) then
