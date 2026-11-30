@@ -206,10 +206,10 @@
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6605416,
-    "0e01530aa6ed2271328f61d6c09c0b70fafc4b910f44f0439985a21a0c959ce9"
+    6610648,
+    "dbe8cf528d2dc15e7f5b4aa6038c7dac7d228a2655eb337211598bae41ec5138"
    ]
   },
-  "version": "5a3c0942c20b"
+  "version": "c66ecafcaad4"
  }
 }
