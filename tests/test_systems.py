@@ -825,6 +825,7 @@ def test_love_big_pictures_go_to_the_card_copy_and_the_library_keeps_the_origina
     {"lib/fmodstudio/readme.txt": "x"},
     {"main.lua": 'package.cpath = package.cpath .. ";./?.dll"\nlocal steam = require("luasteam")\n', "luasteam.dll": "MZ"},
     {"net.lua": 'local http = require("socket.http")\n'},
+    {"audio.lua": 'local fmod = require "fmodlua"\n'},
 ])
 def test_love_game_needing_a_native_library_is_refused(tmp_path, lib, extra):
     """Ines in: Not enough time (FMOD through FFI) and the like: a clear refusal, the game is not added."""
@@ -894,3 +895,14 @@ def test_love_short_sounds_go_to_the_card_copy_decoded(tmp_path, lib):
     assert not (gdir / "game" / "Sounds" / "Jump.pcm").exists()
     staged = sync.staged_files(lib, rec.id, Layout.PSPURP)
     assert any(f.src == pcm for f in staged.values())
+
+
+def test_love_3d_game_is_refused(tmp_path, lib):
+    """Spell Sling / Hoarder's Horrible House are built on g3d (custom vertex formats, a depth buffer)."""
+    game = love_folder(tmp_path / "spell", with_wav=False, shader=False)
+    (game / "g3d").mkdir()
+    (game / "g3d" / "init.lua").write_text("return {}\n")
+    assert lovemod.three_d_needs(game)
+    with pytest.raises(UnsupportedGameError) as e:
+        import_game(game, lib)
+    assert "3D" in str(e.value) and not lib.games()

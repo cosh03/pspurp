@@ -76,9 +76,12 @@ local function cached_stat(cache, p)   -- kind, size, mtime (nil when absent), f
 end
 local function cached_exists(cache, p) return cached_stat(cache, p) ~= nil end
 local function resolve(path)
-    path = path:gsub("^/", "")
+    path = path:gsub("^%./", ""):gsub("/%./", "/"):gsub("//+", "/"):gsub("^/", "")
     if cached_exists(save_seen, SAVE .. path) then return SAVE .. path end
     if cached_exists(game_seen, GAME .. path) then return GAME .. path end
+    -- a path that already names the game folder (what our require hands to loadfile, e.g. "game/Engine/x.lua";
+    -- TrainPlanner's lua_reload asks getInfo(...).modtime for the files it loaded)
+    if GAME ~= "" and path:sub(1, #GAME) == GAME and cached_exists(game_seen, path) then return path end
     return nil
 end
 local function save_changed() save_seen = {} end
@@ -773,6 +776,10 @@ function Stub:newImageData() return {} end
 function Stub:getWarnings() return "" end
 g.newShader = function() return setmetatable({ _stub = true }, Stub) end
 g.newVideo = function() return setmetatable({ _stub = true }, Stub) end
+-- cube / array / volume textures (skyboxes, shader inputs): an Image that draws nothing, so a game that makes one for
+-- an effect still runs without it (Hoarder's Horrible House of Stuff)
+local function null_image() return setmetatable({ w = 1, h = 1, _null = true, linear = false }, Image) end
+g.newCubeImage, g.newArrayImage, g.newVolumeImage = null_image, null_image, null_image
 g.setShader = noop
 g.getShader = function() return nil end
 -- Canvas: render-to-texture in spare VRAM (native.canvas_*): ~960 KB next to the screen buffers, a canvas takes

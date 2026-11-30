@@ -172,6 +172,11 @@ _FFI_LOAD_RE = re.compile(r"\bffi\.load\s*\(")
 _CPATH_RE = re.compile(r"package\.cpath")
 _NET_REQUIRE_RE = re.compile(r"""require\s*\(?\s*["'](socket|socket\.[\w.]+|ssl|ssl\.[\w.]+|https|luasocket|luasec)["']""")
 _NATIVE_EXT = (".dll", ".so", ".dylib")
+# C modules a game may require without shipping them as Lua (Catabasi di Norina: require "fmodlua", no .dll left)
+_REQUIRE_RE = re.compile(r"""\brequire\s*\(?\s*["']([\w.]+)["']""")
+_NATIVE_MODULE_RE = re.compile(r"^(fmod\w*|luasteam|steamworks\w*|discord\w*|lfs|lpeg|lsqlite3\w*|luasql\w*)$", re.I)
+THREE_D_MSG = "This game draws in 3D (depth buffer and 3D meshes), which the PSP's LÖVE engine can't do."
+THREE_D_ENGINE = "LÖVE (3D)"
 
 
 LUAJIT_MSG = ("This game's code is compiled LuaJIT bytecode, not Lua source. The PSP's LÖVE engine runs plain Lua "
@@ -220,6 +225,25 @@ def native_library_needs(game_dir: Path) -> list[str]:
         m = _NET_REQUIRE_RE.search(text)
         if m:
             out.append(f"{rel}: require {m.group(1)}")
+        for m in _REQUIRE_RE.finditer(text):
+            mod = m.group(1)
+            if _NATIVE_MODULE_RE.match(mod):
+                lua = game_dir / (mod.replace(".", "/") + ".lua")
+                init = game_dir / mod.replace(".", "/") / "init.lua"
+                if not lua.is_file() and not init.is_file():
+                    out.append(f"{rel}: require {mod} (a C module)")
+                    break
+    return out
+
+
+def three_d_needs(game_dir: Path) -> list[str]:
+    """Why the game is a 3D game (empty when it isn't): a 3D library it is built on (g3d, 3DreamEngine, Menori).
+    A 2D game that uses a depth effect somewhere (Hoarder's Horrible House: one cutscene) is not refused."""
+    out: list[str] = []
+    for lib in ("g3d", "3DreamEngine", "menori"):
+        if (game_dir / lib / "init.lua").is_file() or (game_dir / "libs" / lib / "init.lua").is_file() \
+                or (game_dir / "lib" / lib / "init.lua").is_file() or (game_dir / f"{lib}.lua").is_file():
+            out.append(f"{lib} (a 3D library)")
     return out
 
 
@@ -247,6 +271,9 @@ def compat_issues(game_dir: Path) -> list[Issue]:
     native = native_library_needs(game_dir)
     if native:
         out.append(Issue(Severity.WARNING, "love_native_library", NATIVE_LIB_MSG, native[:40]))
+    three = three_d_needs(game_dir)
+    if three:
+        out.append(Issue(Severity.WARNING, "love_3d", THREE_D_MSG, three[:40]))
     return out
 
 
@@ -450,7 +477,8 @@ def window_size(game_dir: Path) -> tuple[int, int]:
 
 
 CARD_META = "love_card.json"
-CARD_VERSION = 2
+CARD_VERSION = 3
+TEXTURE_BUDGET = 14 * 1024 * 1024   # bytes of textures the pictures may take on the PSP (see make_card_copy)
 PCM_FILE_MAX = 96 * 1024        # MP3s up to this size (sound effects, ~5 s) go to the card decoded as well
 PCM_BUDGET = 8 * 1024 * 1024    # card bytes of decoded sound per game
 
@@ -482,25 +510,39 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
     s = min(480 / w, 272 / h, 1.0)
     meta: dict = {"version": CARD_VERSION, "files": {}}
     sizes: dict[str, tuple[int, int]] = {}
+    # first pass: every picture's size, colours and the scale the rules give it
+    plan: list[tuple[Path, int, int, bool, float]] = []
     for p in walk_files(game_dir, max_depth=10):
         if p.suffix.lower() not in (".png", ".jpg", ".jpeg"):
             continue
         if cancel is not None:
             check(cancel)
-        rel = p.relative_to(gdir).as_posix()
         try:
             with Image.open(p) as im:
                 ow, oh = im.size
                 big = max(ow, oh)
-                if big <= 128 or (big <= 512 and s > 0.75):
-                    continue
+                few = im.mode == "P" or (big <= 2048 and im.mode in ("RGB", "RGBA", "L", "LA")
+                                         and im.getcolors(256) is not None)
+        except (OSError, ValueError):
+            continue
+        k = 1.0
+        if not (big <= 128 or (big <= 512 and s > 0.75) or (few and big <= 512)):
+            k = min(s, 1024 / big)
+        plan.append((p, ow, oh, few, k))
+    # the textures all the pictures would take (4 bytes a pixel in full colour, 1 for <= 256 colours): over
+    # TEXTURE_BUDGET, the full-colour pictures over 128 px are scaled down further by the same factor (Don't Get a
+    # Virus: 32 Mpx of 2000-3200 px art ran out of memory on a PSP even at 0.45)
+    total = sum(ow * k * oh * k * (1 if few else 4) for _p, ow, oh, few, k in plan)
+    if total > TEXTURE_BUDGET:
+        f = (TEXTURE_BUDGET / total) ** 0.5
+        plan = [(p, ow, oh, few, k * f if not few and max(ow, oh) * k > 128 else k) for p, ow, oh, few, k in plan]
+    for p, ow, oh, few, k in plan:
+        if k > 0.85 or max(ow, oh) * k < 32:
+            continue
+        rel = p.relative_to(gdir).as_posix()
+        try:
+            with Image.open(p) as im:
                 im.load()
-                few = im.mode == "P" or (im.mode in ("RGB", "RGBA", "L", "LA") and im.getcolors(256) is not None)
-                if few and big <= 512:
-                    continue   # pixel art under one texture tile: the engine keeps it exact
-                k = min(s, 1024 / big)
-                if k > 0.85 or big * k < 32:
-                    continue
                 nw, nh = max(1, round(ow * k)), max(1, round(oh * k))
                 out = im.resize((nw, nh), Image.NEAREST if few else Image.LANCZOS)
                 fmt = "PNG" if p.suffix.lower() == ".png" else "JPEG"
@@ -996,6 +1038,8 @@ class LoveSystem(GameSystem):
             raise UnsupportedGameError(LUAJIT_MSG, LUAJIT_ENGINE)
         if native_library_needs(game_dir):   # refused like other engines the PSP can't run (not added, not synced)
             raise UnsupportedGameError(NATIVE_LIB_MSG, NATIVE_LIB_ENGINE)
+        if three_d_needs(game_dir):
+            raise UnsupportedGameError(THREE_D_MSG, THREE_D_ENGINE)
         prep = apply_general_fixes(gdir, game_dir, title, rep, cancel, det.extra.get("itch_slug", ""))
         prep.notes = list(det.notes) + prep.notes
         prep.title_auto = det.title_auto
