@@ -412,7 +412,8 @@ class AgsSystem(GameSystem):
     prefers_store_cover = True
     controls_hint = ("Stick moves the cursor (d-pad for 1-pixel steps), Cross = left click, Circle = right click, "
                      "L / R jump to the previous / next clickable thing, Start = Esc, Select = Tab, Square = Space, "
-                     "Triangle = Enter. Hold L + R + Start for a second, or HOME, to quit.")
+                     "Triangle = Enter. Select + L changes the screen mode (Sharp, Pixel-perfect, Nearest; remembered per "
+                     "game). Hold L + R + Start for a second, or HOME, to quit.")
     saves_hint = "Saves are in the saves folder of the game on the memory stick."
     settings_hint = ("Runs AGS 2.5 – 3.6 games. A psp.cfg file next to the game (same format as acsetup.cfg) "
                      "overrides the player's settings, e.g. [graphics] driver=Software.")
@@ -621,7 +622,7 @@ class AgsSystem(GameSystem):
 
     def is_user_file(self, rel: str) -> bool:
         low = rel.lower()
-        return (low.startswith("saves/") or low in ("psp.cfg", "debuglog", "agsdebug.log", "lastrun.log")
+        return (low.startswith("saves/") or low in ("psp.cfg", "debuglog", "agsdebug.log", "lastrun.log", "screen.cfg")
                 or low.endswith(".log"))
 
 
