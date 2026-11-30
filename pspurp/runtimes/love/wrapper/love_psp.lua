@@ -263,6 +263,7 @@ function g._setVirtual(w, h)
         local was = VIEW_S
         VIEW_S = nil; W, H = SW, SH; N.view()
         if was and g._reraster then g._reraster() end
+        if g._viewChanged then g._viewChanged() end
         return false
     end
     local s = math.min(SW / w, SH / h)
@@ -272,8 +273,87 @@ function g._setVirtual(w, h)
     VIEW_S = s; W, H = w, h
     N.view(s, ox, oy, ox, oy, rw, rh)
     if was ~= s and g._reraster then g._reraster() end
+    if g._viewChanged then g._viewChanged() end
     return true
 end
+
+-- View modes (Select+L cycles, a 2 s note in the corner, kept per game in psp_view.txt): how the game's picture is
+-- scaled to the PSP's screen. See view_mode in native/src/engine.c.
+--   Nearest (fill)  the game's own resolution scaled to fill, nearest neighbour (the default: as fast as the old
+--                   per-game fixes, pixel art stays hard-edged)
+--   Sharp (fill)    the same, linear filtering where a fraction scale would double rows unevenly
+--   Pixel-perfect   a whole-number scale of the main canvas (or of the virtual screen), centred
+--   Full-res        canvases and text rasterised at their final size: crispest text, more GPU and glyph work
+local VIEW_NAMES = { "Nearest (fill)", "Sharp (fill)", "Pixel-perfect", "Full-res (crisp text)" }
+local view_mode, view_note_until, view_pp = 0, 0, nil   -- view_pp: the scale Pixel-perfect applied
+do
+    local f = io.open("psp_view.txt", "r")
+    if f then
+        local m = tonumber((f:read("*l") or ""):match("mode=(%d)"))
+        f:close()
+        if m and m >= 0 and m <= 3 then view_mode = m end
+    end
+end
+if N.view_mode then N.view_mode(view_mode) end
+local function base_view()   -- the game's own view: scale, width, height (1, 480, 272 without a virtual screen)
+    return VIEW_S or 1, W, H
+end
+local function set_scale(s)
+    local _, w, h = base_view()
+    local rw, rh = math.floor(w * s + 0.5), math.floor(h * s + 0.5)
+    local ox, oy = math.floor((SW - rw) / 2), math.floor((SH - rh) / 2)
+    N.view(s, ox, oy, math.max(ox, 0), math.max(oy, 0), math.min(rw, SW), math.min(rh, SH))
+end
+local function restore_view()
+    view_pp = nil
+    if VIEW_S then set_scale(VIEW_S) else N.view() end
+end
+-- Pixel-perfect: the main canvas (the one covering most of the screen) at a whole-number scale, or, without one, the
+-- virtual screen at 1/n; checked every 30 frames, so a game that changes canvases settles again
+local pp_tick = 0
+local function pixel_perfect_step()
+    pp_tick = pp_tick + 1
+    if pp_tick % 30 ~= 1 then return end
+    local s0 = base_view()
+    local cur = view_pp or s0
+    local m = N.dominant_mag and N.dominant_mag() or 0
+    local bm = m > 0 and m * s0 / cur or s0              -- what the main canvas's scale is under the game's own view
+    local t = bm >= 1 and math.floor(bm + 1e-3) or 1 / math.ceil(1 / bm - 1e-3)
+    local s = s0 * t / bm
+    if math.abs(s - cur) > 1e-3 then view_pp = s; set_scale(s) end
+end
+function g._viewChanged() if view_mode == 2 then view_pp = nil; pp_tick = 0 end end
+function g._cycleView()
+    view_mode = (view_mode + 1) % 4
+    if N.view_mode then N.view_mode(view_mode) end
+    if view_mode == 2 then pp_tick = 0 elseif view_pp then restore_view() end
+    if g._reraster then g._reraster() end
+    view_note_until = (N.time and N.time() or 0) + 2
+    local f = io.open("psp_view.txt", "w")   -- written only when the choice changes
+    if f then f:write("mode=", view_mode, "\n"); f:close() end
+    PSP_LOG("view mode: " .. VIEW_NAMES[view_mode + 1])
+end
+local view_font
+local function draw_view_note()
+    if view_mode == 2 then pixel_perfect_step() end
+    if view_note_until == 0 or not N.time or N.time() > view_note_until then return end
+    if not view_font then
+        local ok, f = pcall(g.newFont, 12)
+        view_font = ok and f or false
+    end
+    if not view_font then return end
+    local s0 = base_view()
+    local scale = view_pp or s0
+    local m = N.dominant_mag and N.dominant_mag() or 0
+    local fill = m > 0 and m or scale
+    local text = string.format("Screen: %s  %.2fx", VIEW_NAMES[view_mode + 1], fill)
+    N.canvas_set(nil); N.view(); N.origin(); N.scissor(); N.blend(0)
+    local w = N.font_width(view_font._f, text)
+    N.set_color(0, 0, 0, 0.7); N.fill_rect(4, 4, w + 12, 20)
+    N.set_color(1, 1, 1, 1); N.font_draw(view_font._f, text, 10, 7)
+    if view_pp then set_scale(view_pp) elseif VIEW_S then set_scale(VIEW_S) end
+end
+g._drawViewNote = draw_view_note
 function g._getVirtual() if VIEW_S then return W, H, VIEW_S end end
 -- setMode / updateMode on a virtual screen: a game with love.resize adapts to whatever window it gets (resolution
 -- libraries such as push.lua), so it gets the real 480x272 screen and the app's shim sends love.resize(480, 272);
@@ -1121,6 +1201,7 @@ local function flushScreenshots()
 end
 function g.present()
     present_n = present_n + 1
+    draw_view_note()
     if PSP_FRAMELOG and present_n % PSP_FRAMELOG == 0 then
         PSP_LOG(string.format("present #%d t=%.1f lua=%dKB tex=%dKB draws/frame~%d canvas=%s", present_n, love.timer.getTime(), collectgarbage("count"), (N.tex_mem and N.tex_mem() or 0) / 1024, draws_n, tostring(current_canvas ~= nil)))
     end
@@ -1483,6 +1564,7 @@ local BUTTONS = {
     { 0x100, "leftshoulder" }, { 0x200, "rightshoulder" }, { 0x1000, "y" }, { 0x2000, "b" }, { 0x4000, "a" }, { 0x8000, "x" },
 }
 local prev_mask, frame_no = 0, 0
+local sel_chord, l_eaten = false, false
 -- autoplay.lua returns either a list {frame, "press"|"release", button} or a function(api) run as a
 -- coroutine, one step per pump: api.tap(btn), api.wait(frames), api.wait_until(fn), api.log(msg)
 local autoplay, autoplay_co
@@ -1519,7 +1601,22 @@ function event.pump()
     local mask, lx, ly = N.pad()
     for _, b in ipairs(BUTTONS) do
         local was, now = bit.band(prev_mask, b[1]) ~= 0, bit.band(mask, b[1]) ~= 0
-        if was ~= now then btn_event(b[2], now) end
+        if was ~= now then
+            local bit1 = b[1]
+            if bit1 == 0x1 then
+                -- Select is a chord key: Select+L cycles the view mode (no Select for the game then); alone, the game
+                -- gets its press and release when Select is let go
+                if now then sel_chord = false
+                elseif not sel_chord then btn_event("back", true); btn_event("back", false) end
+            elseif bit1 == 0x100 and bit.band(mask, 0x1) ~= 0 and now then
+                sel_chord = true; l_eaten = true
+                if g._cycleView then g._cycleView() end
+            elseif bit1 == 0x100 and not now and l_eaten then
+                l_eaten = false
+            else
+                btn_event(b[2], now)
+            end
+        end
     end
     prev_mask = mask
     axis_event("leftx", lx); axis_event("lefty", ly)

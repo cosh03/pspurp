@@ -806,13 +806,14 @@ class LoveSystem(GameSystem):
     extensions = (".love",)
     sfo_memsize = True     # MEMSIZE=1: the 52 MB of a PSP-2000/3000/Street (a PSP-1000 ignores it)
     controls_hint = ("Buttons arrive as a gamepad: Cross = A, Circle = B, Square = X, Triangle = Y, d-pad or stick to "
-                     "move, Start = start, Select = back (also switches 1.5x fill / pixel-perfect). HOME quits.")
+                     "move, Start = start, Select = back, Select+L = screen mode (Nearest / Sharp / Pixel-perfect / Full-res text). HOME quits.")
     saves_hint = "The game's saves are in the save folder of the game on the memory stick."
 
     def card_sources(self, gdir: Path) -> dict[str, tuple[Path, int, str]]:
         """Big pictures stored smaller for the PSP and psp_imgsizes.lua, from the card copy (see make_card_copy)."""
         return card_files(Path(gdir))
-    settings_hint = "psp.ini next to the game on the memory stick: pixel_perfect=1 shows the game 1:1 instead of filling the screen."
+    settings_hint = ("Select+L on the PSP cycles the screen mode (Nearest fill, Sharp fill, Pixel-perfect, Full-res text); "
+                     "the choice is kept per game in psp_view.txt next to the game on the memory stick.")
 
     # ---- detection ----------------------------------------------------------------------------
     def detect(self, root: Path) -> Optional[Detected]:
@@ -948,7 +949,8 @@ class LoveSystem(GameSystem):
 
     def is_user_file(self, rel: str) -> bool:
         low = rel.lower()
-        return low.startswith("save/") or low in ("psp.ini", "native_log.txt", "psp_log.txt") or low.endswith(".log")
+        # psp_view.txt: the screen mode chosen on the PSP with Select+L
+        return low.startswith("save/") or low in ("psp.ini", "psp_view.txt", "native_log.txt", "psp_log.txt") or low.endswith(".log")
 
 
 LOVE = LoveSystem()

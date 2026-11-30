@@ -28,10 +28,10 @@ end
 --   profile      frame split and the cause of every frame over 50 ms in native_log.txt (default off)
 --   sample       Lua sampling profiler (default off, slows the game): every 1000 VM instructions the running Lua
 --                function is counted; the top 25 go to psp_log.txt with each stats line (where update/draw time goes)
---   catchup      game time keeps up with real time when frames are slow (default on): a frame that took n/60 s
---                runs love.update up to 3 times (dt split between them) before the one draw, so games that count
+--   catchup      game time keeps up with real time when frames are slow (default on): a frame that took 2/60 s or
+--                more runs love.update twice (dt split between them) before the one draw, so games that count
 --                frames or use a fixed dt (Disk Mayhem: dt = 1/60 per update) are not in slow motion; only while
---                love.update is cheap next to the frame. Each update gets at most 0.1 s of dt.
+--                two updates take under 40% of the frame. Each update gets at most 0.1 s of dt.
 PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true, sound_prefetch = true, catchup = true }
 local FLAG_NAMES = { "image_cache", "sound_cache", "sound_prefetch", "push_all", "gc_texture", "files_count", "profile", "catchup", "sample" }
 for _, dir in ipairs({ P, "" }) do
@@ -237,15 +237,18 @@ end
 -- longer than 1.5/60 s and the extra updates cost at most half the frame (no spiral on update-bound games).
 local MAX_DT, TICK = 0.1, 1 / 60
 local upd_cost = 0
+local sample_dump   -- engine flag sample: writes the sampling profile (set in the main loop)
+local ups_sum, ups_n = 0, 0   -- updates per drawn frame (stats ups=); locals: strict-mode games forbid new globals
 local function run_update(dt)
     local upd = love.update
     if not upd then return end
     local k = 1
-    if PSP_FLAGS.catchup and dt > TICK * 1.5 then
-        k = math.floor(dt / TICK + 0.5)
-        if k > 3 then k = 3 end
-        while k > 1 and upd_cost * (k - 1) > dt * 0.5 do k = k - 1 end
-    end
+    -- catch-up: one extra update when a frame took two ticks or more, only while two updates stay under 40% of the
+    -- frame. When the game's update is itself what makes frames slow (Spectral Slash on a PSP: 15+ ms a call),
+    -- more updates per frame only make the next frame slower still (60 -> 13 fps spiral with 3 updates): the game
+    -- runs a little slow instead.
+    if PSP_FLAGS.catchup and dt > TICK * 1.5 and upd_cost * 2 <= dt * 0.4 then k = 2 end
+    ups_sum, ups_n = ups_sum + k, ups_n + 1
     local sub = dt / k
     if sub > MAX_DT then sub = MAX_DT end
     local clock = native.time
@@ -394,7 +397,7 @@ local ok, err = xpcall(function()
                 counts[k] = (counts[k] or 0) + 1; total = total + 1
             end
         end, "", 1000)
-        function PSP_SAMPLE_DUMP()
+        sample_dump = function()
             local list = {}
             for k, v in pairs(counts) do list[#list + 1] = { k, v } end
             table.sort(list, function(a, b) return a[2] > b[2] end)
@@ -419,7 +422,8 @@ local ok, err = xpcall(function()
         if now - st0 >= 30 and native.stats then
             -- profile=1: where the frame time went (native.prof_stats, averages per frame in ms; see engine.c)
             local prof = PSP_FLAGS.profile and native.prof_stats and (" " .. native.prof_stats()) or ""
-            if PSP_SAMPLE_DUMP then PSP_SAMPLE_DUMP() end
+            if sample_dump then sample_dump() end
+            if ups_n > 0 then prof = prof .. string.format(" ups=%.2f", ups_sum / ups_n); ups_sum, ups_n = 0, 0 end
             native.stats(string.format("fps=%.1f worst_ms=%d lua_kb=%d free_kb=%d tex_kb=%d files=%d", stn / (now - st0), math.floor(worst * 1000),
                 collectgarbage("count"), native.mem() / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024, PSP_FLAGS.files_count and native.files and native.files() or -1) .. prof)
             st0, stn, worst = now, 0, 0
