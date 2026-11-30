@@ -384,3 +384,27 @@ def test_zeroed_files_on_the_card_are_repaired(lib, card, two_games):
     st = sync.card_status(lib, card, PG).games[a.id]
     assert st.state == SyncState.SYNCED and st.damaged == 0
     assert (d / "Save01.lsd").read_bytes() == b""
+
+
+def test_update_that_shrinks_a_big_file_fits_with_little_free_space(lib, card, two_games, monkeypatch):
+    """The old file is deleted before the new one is written, so a shrinking update needs no extra room."""
+    from pspurp.core import twoway
+    a, _ = two_games
+    gd = lib.game_dir(a.id)
+    (gd / "big.dat").write_bytes(b"\x01" * (4 << 20))
+    lib.refresh(a.id)
+    sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
+    d = card / "PSP" / "GAME" / "AlphaGame"
+    (d / "Save01.lsd").write_bytes(b"my progress")
+    (gd / "big.dat").write_bytes(b"\x02" * (1 << 20))     # repacked: much smaller
+    lib.refresh(a.id)
+    monkeypatch.setattr(cardmod.shutil, "disk_usage", lambda p: type("U", (), {"free": 512 << 10, "total": 8 << 20})())
+    plan = sync.plan_sync(lib, card, PG, [a.id])
+    (act,) = plan.actions
+    assert act.copy["big.dat"].size > plan.free_bytes and act.headroom_bytes == 0
+    assert plan.space_needed == 0 and plan.fits
+    tw = twoway.plan_two_way(lib, card, PG)
+    assert twoway.fits(tw, twoway.Selection.proposed(tw)) and twoway.selected_bytes(tw, twoway.Selection.proposed(tw)) == 0
+    res = sync.run_sync(plan)
+    assert not res.failed and _status(lib, card)[a.id] == SyncState.SYNCED
+    assert (d / "big.dat").read_bytes() == b"\x02" * (1 << 20) and (d / "Save01.lsd").read_bytes() == b"my progress"

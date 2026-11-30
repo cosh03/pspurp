@@ -32,10 +32,10 @@ def test_take_over_writes_only_differences_and_counts_net_space(lib, card, tmp_p
     assert it.hand_copied and it.game_action == Direction.TO_PSP and not it.whole_game
     assert it.game_files <= 2 and it.game_bytes < rec.size_bytes / 2        # EBOOT (+ EasyRPG.ini), not the game
     assert it.game_detail().startswith("Update ") and "whole game" not in it.game_detail()
-    # net = new bytes minus the old EBOOT replaced in place; headroom = the one file copied next to its old version
+    # net = new bytes minus the old EBOOT replaced in place; no headroom: the old file is deleted before the new one is written
     old_eboot = (d / "EBOOT.PBP").stat().st_size
     assert it.game_net_bytes == it.game_bytes - old_eboot
-    assert it.game_headroom == max(sf.size for sf in sync.plan_sync(lib, card, PG, [rec.id]).actions[0].copy.values())
+    assert it.game_headroom == 0
     sel = Selection.proposed(plan)
     assert twoway.selected_bytes(plan, sel) == max(0, it.game_net_bytes) + it.game_headroom
     # a brand-new copy needs its full size and no extra headroom

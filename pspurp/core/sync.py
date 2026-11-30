@@ -630,9 +630,10 @@ class SyncPlan:
 def space_needed(actions) -> int:
     """Free space a set of actions needs together.
 
-    Files are written to a temporary name next to the old one and renamed, so while one file copies both
-    versions exist; a layout move writes the whole new folder before the old one goes. The peak is the net
-    growth of everything plus the room the largest single step takes."""
+    Games that free space run first. An in-place update deletes the files it replaces or drops before writing,
+    so it never needs more than its net growth; a save or user file is still written to a temporary name and
+    renamed, and a layout move writes the whole new folder before the old one goes (``headroom_bytes``). The
+    peak is the net growth of everything plus the room the largest single step takes."""
     actions = list(actions)
     net = sum(a.net_bytes for a in actions)
     head = max((a.headroom_bytes for a in actions), default=0)
@@ -919,7 +920,8 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             a.bytes_to_write += sf.size
             if on.is_file():
                 a.bytes_freed += on.stat().st_size
-                a.headroom_bytes = max(a.headroom_bytes, sf.size)
+                if not _freed_first(a, rel):    # saves/user files are replaced by copy-then-rename
+                    a.headroom_bytes = max(a.headroom_bytes, sf.size)
         for rel in old:
             if rel not in files and not is_save(rel):
                 a.delete.append(rel)
@@ -950,6 +952,8 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         a.delete = [r for r in a.old_files if not is_save(r)]
         a.bytes_freed = sum(a.old_files[r][0] for r in a.delete)
         plan.actions.append(a)
+    # games that free space go first, so the peak is never above the net growth (+ one step's headroom)
+    plan.actions.sort(key=lambda a: a.net_bytes >= 0)
     if layout == Layout.PSPURP:
         adding = {lib.get(a.game_id).system for a in plan.actions
                   if a.game_id and a.kind in (ActionKind.COPY, ActionKind.UPDATE)}
@@ -961,6 +965,12 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         if ra:
             plan.actions.insert(0, ra)
     return plan
+
+
+def _freed_first(a: SyncAction, rel: str) -> bool:
+    """An in-place update deletes the old version of this game file before writing the new one, so the card
+    never holds both (a game that shrinks always fits). Saves and the user's own files are never deleted."""
+    return a.old_dir is None and not is_save(rel) and not systems.get(a.system).is_user_file(rel)
 
 
 def _pspurp_action(lib: Library, card_root: Path, adding: set[str], engine: Path,
@@ -1130,6 +1140,12 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 prov["files"] = ({**a.old_files, **a.manifest["files"], **pending} if a.old_dir is None
                                  else {**a.manifest["files"], **pending})
                 write_manifest(a.dest, prov)
+                if a.old_dir is None:
+                    # free the space first: files the update drops, then the old versions of changed files
+                    _delete_managed(a.dest, a.delete, system=a.system)
+                    for rel in a.copy:
+                        if _freed_first(a, rel):
+                            (a.dest / rel).unlink(missing_ok=True)
                 for rel, sf in a.copy.items():
                     _copy_verified(sf, a.dest / rel, cancel, on_bytes)
                 _delete_managed(a.dest, a.delete, system=a.system)

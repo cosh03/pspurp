@@ -107,3 +107,13 @@ def test_unclean_flag_alone_is_a_note_not_damage(tmp_path):
     assert any("removed cleanly" in r for r in rep.reasons()) and not any("error(s)" in r for r in rep.reasons())
     rep.kernel_errors.append("FAT-fs (sda1): error, fat_get_cluster: invalid cluster chain")
     assert rep.real_errors and any("1 file system error(s)" in r for r in rep.reasons())
+
+
+def test_volume_not_properly_unmounted_is_only_unclean(tmp_path):
+    line = ("FAT-fs (sda1): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.")
+    errs = ch.kernel_fat_errors(f"[912049.106026] r kernel: {line}\n", "/dev/sda1")
+    rep = ch.HealthReport(root=tmp_path, kernel_errors=errs)
+    assert errs and rep.unclean_only == errs and not rep.real_errors and rep.has_errors
+    assert not any("file system error" in r for r in rep.reasons())
+    rep = ch.HealthReport(root=tmp_path, kernel_errors=[line])
+    assert rep.unclean_only and not rep.real_errors
