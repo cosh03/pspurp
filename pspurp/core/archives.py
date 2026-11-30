@@ -1,4 +1,4 @@
-"""Archive extraction: folder, .zip, .7z, .rar, .lzh and self-extracting .exe installers.
+"""Archive extraction: folder, .zip, .7z, .rar, .lzh, .tar(.gz/.bz2/.xz) and self-extracting .exe installers.
 
 Self-extracting .exe files are NEVER run: we look inside them for an embedded zip / 7z / rar / lzh
 payload and extract that. Paths are sanitised so nothing is written outside the target folder.
@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import zipfile
 from enum import Enum
@@ -30,10 +31,33 @@ class ArchiveKind(str, Enum):
     RAR = "rar"
     LZH = "lzh"
     EXE = "exe"
+    TAR = "tar"
 
 
 ARCHIVE_EXTS = {".zip": ArchiveKind.ZIP, ".7z": ArchiveKind.SEVENZ, ".rar": ArchiveKind.RAR,
-                ".lzh": ArchiveKind.LZH, ".lha": ArchiveKind.LZH, ".exe": ArchiveKind.EXE}
+                ".lzh": ArchiveKind.LZH, ".lha": ArchiveKind.LZH, ".exe": ArchiveKind.EXE,
+                ".tar": ArchiveKind.TAR, ".tgz": ArchiveKind.TAR, ".tbz2": ArchiveKind.TAR, ".txz": ArchiveKind.TAR}
+TAR_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz")
+
+
+def archive_ext(path: Path) -> Optional[str]:
+    """The archive extension of ``path`` (".tar.gz" for "x.tar.gz"), or None when it isn't one."""
+    low = Path(path).name.lower()
+    for suf in TAR_SUFFIXES:
+        if low.endswith(suf):
+            return suf
+    suf = Path(low).suffix
+    return suf if suf in ARCHIVE_EXTS else None
+
+
+def _is_tar(path: Path, head: bytes) -> bool:
+    compressed = head.startswith((b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00"))
+    if not (compressed or head[257:262] == b"ustar"):
+        return False
+    try:
+        return tarfile.is_tarfile(path)
+    except (OSError, EOFError, tarfile.TarError):
+        return False
 
 
 def sniff(path: Path) -> Optional[ArchiveKind]:
@@ -43,7 +67,7 @@ def sniff(path: Path) -> Optional[ArchiveKind]:
         return ArchiveKind.FOLDER
     try:
         with open(path, "rb") as f:
-            head = f.read(32)
+            head = f.read(512)
     except OSError:
         return None
     if head.startswith(SIG_7Z):
@@ -56,7 +80,10 @@ def sniff(path: Path) -> Optional[ArchiveKind]:
         return ArchiveKind.LZH
     if head.startswith(b"MZ"):
         return ArchiveKind.EXE
-    return ARCHIVE_EXTS.get(path.suffix.lower())
+    if _is_tar(path, head):
+        return ArchiveKind.TAR
+    ext = archive_ext(path)
+    return ArchiveKind.TAR if ext in TAR_SUFFIXES else ARCHIVE_EXTS.get(ext)
 
 
 def _safe_target(dest: Path, name: str) -> Optional[Path]:
@@ -110,6 +137,38 @@ def _extract_zip(src, dest: Path, rep: Reporter, cancel: Optional[CancelToken]) 
                     shutil.copyfileobj(s, d, 1 << 20)
             except (zipfile.BadZipFile, NotImplementedError, OSError) as e:
                 raise ArchiveError(f"Could not unpack “{info.filename}” from the zip file.") from e
+
+
+def _extract_tar(src: Path, dest: Path, rep: Reporter, cancel: Optional[CancelToken]) -> None:
+    """Streams the members in order; links, devices and anything aiming outside ``dest`` are skipped."""
+    size = max(Path(src).stat().st_size, 1)
+    data_filter = getattr(tarfile, "data_filter", None)
+    try:
+        with open(src, "rb") as raw, tarfile.open(fileobj=raw, mode="r|*") as tf:
+            for m in tf:
+                check(cancel)
+                rep(raw.tell() / size, "Unpacking files…")
+                if data_filter is not None:
+                    try:
+                        m = data_filter(m, str(dest))
+                    except tarfile.FilterError:
+                        continue
+                if not (m.isdir() or m.isreg()):
+                    continue    # symlinks, hard links, devices, fifos
+                target = _safe_target(dest, m.name)
+                if target is None:
+                    continue
+                if m.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                s = tf.extractfile(m)
+                if s is None:
+                    continue
+                with s, open(target, "wb") as d:
+                    shutil.copyfileobj(s, d, 1 << 20)
+    except (tarfile.TarError, EOFError, OSError) as e:
+        raise ArchiveError("This .tar file is damaged or not a .tar file.") from e
 
 
 def _run_7z(src: Path, dest: Path, cancel: Optional[CancelToken]) -> bool:
@@ -298,10 +357,10 @@ def extract(src: Path, dest: Path, progress: Optional[ProgressFn] = None,
     if kind == ArchiveKind.FOLDER:
         return src
     if kind is None:
-        raise ArchiveError("PSPURP can't open this kind of file. Use a game folder or a .zip, .7z, .rar, .lzh or .exe file.")
+        raise ArchiveError("PSPURP can't open this kind of file. Use a game folder or a .zip, .7z, .rar, .lzh, .tar.gz or .exe file.")
     dest.mkdir(parents=True, exist_ok=True)
     fn = {ArchiveKind.ZIP: _extract_zip, ArchiveKind.SEVENZ: _extract_7z, ArchiveKind.RAR: _extract_rar,
-          ArchiveKind.LZH: _extract_lzh, ArchiveKind.EXE: _extract_exe}[kind]
+          ArchiveKind.LZH: _extract_lzh, ArchiveKind.EXE: _extract_exe, ArchiveKind.TAR: _extract_tar}[kind]
     fn(src, dest, rep, cancel)
     rep(1.0, "Unpacked.")
     return dest
@@ -311,7 +370,7 @@ def nested_archives(folder: Path) -> list[Path]:
     """Archives inside an extracted tree (installer payloads etc.), excluding the RPG Maker runtime."""
     out = []
     for p in Path(folder).rglob("*"):
-        if p.is_file() and p.suffix.lower() in ARCHIVE_EXTS and p.name.lower() != "rpg_rt.exe":
+        if p.is_file() and archive_ext(p) and p.name.lower() != "rpg_rt.exe":
             if p.suffix.lower() == ".exe" and p.stat().st_size < 64 * 1024:
                 continue
             out.append(p)

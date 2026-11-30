@@ -16,7 +16,7 @@ from .jobs import Job
 from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, muted_label, primary_button, subtitle_label,
                       title_label)
 
-ARCHIVE_FILTER = ("Games and archives (*.zip *.7z *.rar *.lzh *.lha *.exe *.gba *.gb *.gbc *.nes *.p8 *.png *.html "
+ARCHIVE_FILTER = ("Games and archives (*.zip *.7z *.rar *.lzh *.lha *.tar *.gz *.tgz *.bz2 *.xz *.exe *.gba *.gb *.gbc *.nes *.p8 *.png *.html "
                   "*.htm *.bitsy *.love);;All files (*)")
 
 

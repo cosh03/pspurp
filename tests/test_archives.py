@@ -186,3 +186,30 @@ def test_zip_with_backslash_folder_entries(tmp_path):
     out = archives.extract(z, tmp_path / "out")
     assert (out / "src" / "assets" / "a.png").read_bytes() == b"png"
     assert (out / "main.lua").is_file()
+
+
+def test_tar_gz(tmp_path, game_dir):
+    import tarfile
+    t = tmp_path / "game-linux.tar.gz"
+    with tarfile.open(t, "w:gz") as tf:
+        tf.add(game_dir, arcname="Tiny Quest")
+    assert archives.sniff(t) == ArchiveKind.TAR
+    out = archives.extract(t, tmp_path / "out")
+    assert detect.detect_game(out).title == "Tiny Quest"
+
+
+def test_tar_path_traversal_is_contained(tmp_path):
+    import tarfile
+    t = tmp_path / "evil.tar.gz"
+    with tarfile.open(t, "w:gz") as tf:
+        for name in ("../../evil.txt", "/abs/evil2.txt", "ok/fine.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            tf.addfile(info, io.BytesIO(b"x"))
+        link = tarfile.TarInfo("ok/escape")
+        link.type, link.linkname = tarfile.SYMTYPE, "../../../etc"
+        tf.addfile(link)
+    out = archives.extract(t, tmp_path / "out")
+    assert (out / "ok" / "fine.txt").read_bytes() == b"x"
+    assert not (out / "ok" / "escape").exists() and not (tmp_path / "evil.txt").exists()
+    assert not any(p.is_symlink() for p in out.rglob("*"))

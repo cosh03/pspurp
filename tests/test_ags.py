@@ -154,4 +154,4 @@ def test_itch_source_and_picks():
            U(id=5, filename="web.zip", size=9, type="html"),
            U(id=6, filename="ost.zip", size=9, type="soundtrack")]
     assert itch.guess_system(ups, ["Adventure Game Studio"]) == "ags"
-    assert [u.id for u in itch.pick_uploads(ups, "ags")] == [4, 3, 5]
+    assert [u.id for u in itch.pick_uploads(ups, "ags")] == [4, 3, 2, 5]

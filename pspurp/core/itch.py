@@ -816,7 +816,7 @@ class ItchUser:
 
 UPLOAD_TYPE_SKIP = {"soundtrack", "book", "video", "documentation", "mod", "audio_assets", "graphical_assets",
                     "sourcecode", "other"}
-ARCHIVE_PREFERENCE = (".zip", ".7z", ".rar", ".lzh", ".lha", ".exe")
+ARCHIVE_PREFERENCE = (".zip", ".7z", ".rar", ".lzh", ".lha", ".exe", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar")
 # single-file games: ROMs, PICO-8 carts, LÖVE games, Bitsy pages (ranked after archives)
 GAME_FILE_EXTS = (".gba", ".gb", ".gbc", ".nes", ".p8", ".p8.png", ".tic", ".love", ".html", ".htm", ".bitsy")
 
@@ -844,8 +844,9 @@ class Upload:
     @property
     def ext(self) -> str:
         low = self.filename.lower()
-        if low.endswith(".p8.png"):
-            return ".p8.png"
+        for suf in (".p8.png", ".tar.gz", ".tar.bz2", ".tar.xz"):
+            if low.endswith(suf):
+                return suf
         return Path(self.filename).suffix.lower()
 
     @property
@@ -979,7 +980,7 @@ def _pico8_tier(u: Upload) -> Optional[int]:
         return 0
     if u.is_html:
         return 3 if u.ext in (".zip", ".html", ".htm") else None
-    if u.ext not in (".zip", ".7z", ".rar"):
+    if u.ext not in (".zip", ".7z", ".rar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar"):
         return 4 if is_pico8_native(u) else None
     if "pico8-cart" in u.flavors or re.search(r"cart|\bp8\b|_p8|p8_", u.filename, re.I):
         return 1
