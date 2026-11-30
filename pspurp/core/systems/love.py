@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from .. import audio
-from ..errors import PSPURPError
+from ..errors import PSPURPError, UnsupportedGameError
 from ..jobs import check
 from . import webexport
 from .base import file_sha256
@@ -166,6 +166,43 @@ def lua_files(game_dir: Path, limit: int = 2000) -> list[Path]:
     return [p for p in walk_files(game_dir, max_depth=8, limit=limit) if p.suffix.lower() == ".lua"]
 
 
+NATIVE_LIB_MSG = "This game needs a PC-only library (e.g. FMOD) and won't run on the PSP."
+NATIVE_LIB_ENGINE = "LÖVE (needs a native library)"   # the bench's "needs a native library" class
+_FFI_LOAD_RE = re.compile(r"\bffi\.load\s*\(")
+_CPATH_RE = re.compile(r"package\.cpath")
+_NET_REQUIRE_RE = re.compile(r"""require\s*\(?\s*["'](socket|socket\.[\w.]+|ssl|ssl\.[\w.]+|https|luasocket|luasec)["']""")
+_NATIVE_EXT = (".dll", ".so", ".dylib")
+
+
+def native_library_needs(game_dir: Path) -> list[str]:
+    """Why the game needs a PC-only library, as "file: reason" lines (empty when it doesn't): ffi.load of a native
+    library, package.cpath with .dll/.so/.dylib modules shipped, an FMOD Studio folder, LuaSocket / LuaSec / https."""
+    out: list[str] = []
+    files = list(walk_files(game_dir, max_depth=8))
+    natives = [p for p in files if p.suffix.lower() in _NATIVE_EXT]
+    for p in files:
+        low = p.as_posix().lower()
+        if "/fmodstudio/" in low or p.name.lower().startswith(("fmodstudio", "fmod.", "fmodl.")):
+            out.append(f"{p.relative_to(game_dir).as_posix()}: FMOD Studio")
+            break
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua"):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel = p.relative_to(game_dir).as_posix()
+        if _FFI_LOAD_RE.search(text):
+            out.append(f"{rel}: ffi.load (a native library)")
+        if natives and _CPATH_RE.search(text):
+            out.append(f"{rel}: package.cpath with native modules ({natives[0].name})")
+        m = _NET_REQUIRE_RE.search(text)
+        if m:
+            out.append(f"{rel}: require {m.group(1)}")
+    return out
+
+
 def compat_issues(game_dir: Path) -> list[Issue]:
     """Scan the game's Lua for things the PSP engine can't do."""
     hits: dict[str, list[str]] = {}
@@ -187,6 +224,9 @@ def compat_issues(game_dir: Path) -> list[Issue]:
     for code, _rx, sev, msg in COMPAT_RULES:
         if code in hits:
             out.append(Issue(sev, f"love_{code}", msg, hits[code][:40]))
+    native = native_library_needs(game_dir)
+    if native:
+        out.append(Issue(Severity.WARNING, "love_native_library", NATIVE_LIB_MSG, native[:40]))
     return out
 
 
@@ -390,7 +430,9 @@ def window_size(game_dir: Path) -> tuple[int, int]:
 
 
 CARD_META = "love_card.json"
-CARD_VERSION = 1
+CARD_VERSION = 2
+PCM_FILE_MAX = 96 * 1024        # MP3s up to this size (sound effects, ~5 s) go to the card decoded as well
+PCM_BUDGET = 8 * 1024 * 1024    # card bytes of decoded sound per game
 
 
 def card_dir(gdir: Path) -> Path:
@@ -452,6 +494,10 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
         except (OSError, ValueError):
             continue
     cd.mkdir(parents=True, exist_ok=True)
+    notes: list[str] = []
+    pcms = _card_sounds(gdir, cd, meta, cancel)
+    if pcms:
+        notes.append(f"{pcms} short sound(s) go to the PSP decoded, so playing them costs the game no time.")
     lines = ["-- images stored smaller for the PSP (pspurp card copy): path -> original width, height", "return {"]
     lines += [f"  [{lua_quote(k)}] = {{ {v[0]}, {v[1]} }}," for k, v in sorted(sizes.items())]
     lines.append("}")
@@ -460,9 +506,43 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
     meta["imgsizes"] = {"card_size": side.stat().st_size, "sha": file_sha256(side)}
     (cd / CARD_META).write_text(json.dumps(meta), encoding="utf-8")
     if sizes:
-        return [f"{len(sizes)} large picture(s) go to the PSP stored smaller (the library keeps the originals); the "
-                f"game still sees their original size."]
-    return []
+        notes.insert(0, f"{len(sizes)} large picture(s) go to the PSP stored smaller (the library keeps the originals); "
+                        f"the game still sees their original size.")
+    return notes
+
+
+def _card_sounds(gdir: Path, cd: Path, meta: dict, cancel=None) -> int:
+    """Short MP3s (sound effects) decoded into the card copy as <name>.pcm next to their .mp3: "PCM1", rate,
+    channels, frames (u32 little-endian), then 16-bit stereo frames at 44.1 kHz. The engine loads one with a single
+    file read instead of decoding on the Media Engine (~100-300 ms a sound on a PSP, a visible freeze when a game
+    makes its sounds on first use). Smallest first, at most PCM_BUDGET bytes. Returns how many were written."""
+    import struct
+    ff = audio.find_ffmpeg()
+    if not ff:
+        return 0
+    mp3s = sorted((p.stat().st_size, p) for p in walk_files(Path(gdir) / "game", max_depth=10)
+                  if p.suffix.lower() == ".mp3" and 0 < p.stat().st_size <= PCM_FILE_MAX)
+    used = n = 0
+    for _size, p in mp3s:
+        if cancel is not None:
+            check(cancel)
+        try:
+            raw = subprocess.run([ff, "-v", "error", "-i", str(p), "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "2",
+                                  "-ar", "44100", "-"], check=True, capture_output=True, timeout=120).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        frames = len(raw) // 4
+        if not frames or used + len(raw) > PCM_BUDGET:
+            continue
+        rel = p.relative_to(gdir).as_posix()
+        crel = rel[:-4] + ".pcm"
+        dst = cd / crel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(struct.pack("<4sIII", b"PCM1", 44100, 2, frames) + raw[:frames * 4])
+        meta["files"][crel] = {"src": rel, "source": _stamp(p), "card_size": dst.stat().st_size, "sha": file_sha256(dst)}
+        used += len(raw)
+        n += 1
+    return n
 
 
 def card_files(gdir: Path) -> dict[str, tuple[Path, int, str]]:
@@ -479,7 +559,7 @@ def card_files(gdir: Path) -> dict[str, tuple[Path, int, str]]:
     for rel, info in meta.get("files", {}).items():
         try:
             p = cd / rel
-            if _stamp(Path(gdir) / rel) == info["source"] and p.stat().st_size == info["card_size"]:
+            if _stamp(Path(gdir) / info.get("src", rel)) == info["source"] and p.stat().st_size == info["card_size"]:
                 out[rel] = (p, info["card_size"], info["sha"])
         except (OSError, KeyError, TypeError):
             continue
@@ -892,6 +972,8 @@ class LoveSystem(GameSystem):
             title = det.title
         if not (game_dir / "main.lua").is_file():
             raise PSPURPError("This LÖVE game has no main.lua, so it can't be started.")
+        if native_library_needs(game_dir):   # refused like other engines the PSP can't run (not added, not synced)
+            raise UnsupportedGameError(NATIVE_LIB_MSG, NATIVE_LIB_ENGINE)
         prep = apply_general_fixes(gdir, game_dir, title, rep, cancel, det.extra.get("itch_slug", ""))
         prep.notes = list(det.notes) + prep.notes
         prep.title_auto = det.title_auto

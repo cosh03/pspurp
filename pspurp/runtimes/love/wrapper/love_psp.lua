@@ -634,6 +634,34 @@ function ImageData._fromRGBA(w, h, str)
     end
     return setmetatable({ w = w, h = h, _rg = rg, _ba = ba }, ImageData)
 end
+-- In the engine: the pixels as one C block of 4 bytes a pixel (native.pix_*), not two Lua numbers a pixel (~8x less
+-- memory: Whalelord's ImageData work ran the PSP out of memory). _rg stays the "has CPU pixels" mark for callers.
+if N.pix_new then
+    local pnew, pget, pset, pmap, pstr, pclone, ppaste = N.pix_new, N.pix_get, N.pix_set, N.pix_map, N.pix_string, N.pix_clone, N.pix_paste
+    materialize = function(d)
+        if d._rg then return end
+        d._rg = pnew(d.w, d.h, d._tex)
+        d._tex = nil
+    end
+    ImageData._materialize = materialize
+    function ImageData:getPixel(x, y)
+        if self._rg then return pget(self._rg, x, y) end
+        inRange(self, x, y, 2)
+        if not self._tex then return 0, 0, 0, 0 end
+        local r, gr, b, a = N.tex_pixel(self._tex, x, y)
+        return r / 255, gr / 255, b / 255, a / 255
+    end
+    function ImageData:setPixel(x, y, r, gr, b, a)
+        if type(r) == "table" then r, gr, b, a = r[1], r[2], r[3], r[4] end
+        materialize(self)
+        pset(self._rg, x, y, r, gr, b, a)
+    end
+    function ImageData:mapPixel(fn, sx, sy, sw, sh) materialize(self); pmap(self._rg, fn, sx, sy, sw, sh) end
+    function ImageData:clone() materialize(self); return setmetatable({ w = self.w, h = self.h, _rg = pclone(self._rg) }, ImageData) end
+    function ImageData:paste(src, dx, dy, sx, sy, sw, sh) materialize(self); materialize(src); ppaste(self._rg, src._rg, dx, dy, sx, sy, sw, sh) end
+    function ImageData:getString() materialize(self); return pstr(self._rg) end
+    function ImageData._fromRGBA(w, h, str) return setmetatable({ w = w, h = h, _rg = pnew(w, h, str) }, ImageData) end
+end
 function ImageData:encode(format, filename)
     if format ~= "png" then error("Unsupported image format: " .. tostring(format) .. " (png only)", 2) end
     local png = N.png_encode(self.w, self.h, self:getString())

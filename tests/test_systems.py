@@ -811,3 +811,53 @@ def test_love_big_pictures_go_to_the_card_copy_and_the_library_keeps_the_origina
     library_untouched()
     assert (cd / lovemod.IMGSIZES).is_file() and lovemod.card_copy_current(gdir)
     assert not lovemod.refresh_wrapper(gdir)
+
+
+@pytest.mark.parametrize("extra", [
+    {"main.lua": 'local ffi = require("ffi")\nlocal fmod = ffi.load("fmodstudio")\n'},
+    {"lib/fmodstudio/readme.txt": "x"},
+    {"main.lua": 'package.cpath = package.cpath .. ";./?.dll"\nlocal steam = require("luasteam")\n', "luasteam.dll": "MZ"},
+    {"net.lua": 'local http = require("socket.http")\n'},
+])
+def test_love_game_needing_a_native_library_is_refused(tmp_path, lib, extra):
+    """Ines in: Not enough time (FMOD through FFI) and the like: a clear refusal, the game is not added."""
+    game = love_folder(tmp_path / "ines", title="Ines", with_wav=False, shader=False)
+    for rel, text in extra.items():
+        p = game / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if rel == "main.lua":
+            p.write_text(p.read_text() + text)
+        else:
+            p.write_text(text)
+    assert lovemod.native_library_needs(game)
+    assert any(i.code == "love_native_library" for i in lovemod.compat_issues(game))
+    with pytest.raises(UnsupportedGameError) as e:
+        import_game(game, lib)
+    assert "PC-only library" in str(e.value) and e.value.engine == lovemod.NATIVE_LIB_ENGINE
+    assert not lib.games()
+
+
+def test_love_game_without_native_libraries_is_not_flagged(tmp_path):
+    game = love_folder(tmp_path / "plain", with_wav=False, shader=False)
+    (game / "util.lua").write_text("local ok = pcall(require, 'ffi') -- feature check only\nlocal t = {}\n")
+    assert lovemod.native_library_needs(game) == []
+
+
+def test_love_short_sounds_go_to_the_card_copy_decoded(tmp_path, lib):
+    """A short MP3 gets a <name>.pcm in the card copy (the engine reads it instead of decoding on the PSP); the
+    library keeps only its own files, and the sync stages the .pcm too."""
+    import struct
+    from pspurp.core import Layout, audio
+    if not audio.find_ffmpeg():
+        pytest.skip("ffmpeg missing")
+    game = love_folder(tmp_path / "snd", with_wav=True, shader=False)
+    rec = import_game(game, lib)
+    gdir = lib.game_dir(rec.id)
+    pcm = lovemod.card_dir(gdir) / "game" / "Sounds" / "Jump.pcm"
+    head = pcm.read_bytes()[:16]
+    magic, rate, ch, frames = struct.unpack("<4sIII", head)
+    assert magic == b"PCM1" and rate == 44100 and frames > 0
+    assert pcm.stat().st_size == 16 + frames * 4
+    assert not (gdir / "game" / "Sounds" / "Jump.pcm").exists()
+    staged = sync.staged_files(lib, rec.id, Layout.PSPURP)
+    assert any(f.src == pcm for f in staged.values())
