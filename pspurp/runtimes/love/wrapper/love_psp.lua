@@ -309,7 +309,7 @@ function g.setDefaultFilter(min, mag) default_linear = (min == "linear" or mag =
 function g.getDefaultFilter() return default_linear and "linear" or "nearest", default_linear and "linear" or "nearest" end
 function g.setLineStyle() end
 function g.setLineJoin() end
-function g.setLineWidth(w) linew = w end
+function g.setLineWidth(w) linew = w; if N.line_width then N.line_width(w) end end
 function g.getLineWidth() return linew end
 function g.setPointSize() end
 function g.setColorMask() end
@@ -373,7 +373,7 @@ end
 function g.reset()
     N.origin(); g.setColor(1, 1, 1, 1)
     if g.setCanvas then g.setCanvas() end
-    g.setBlendMode("alpha"); g.setScissor(); linew = 1
+    g.setBlendMode("alpha"); g.setScissor(); linew = 1; if N.line_width then N.line_width(1) end
 end
 
 -- images
@@ -393,6 +393,18 @@ local function image_keep(p, img)
     kept[#kept + 1] = { p, img, px }
     kept_px = kept_px + px
     while kept_px > IMAGE_KEEP_PIXELS or #kept > 32 do kept_px = kept_px - kept[1][3]; table.remove(kept, 1) end
+end
+-- Images the app stored smaller at import (bigger than they can ever appear on the PSP) keep their original size for
+-- the game: psp_imgsizes.lua next to the game maps "game/<path>" -> { width, height }, and the engine draws the
+-- stored pixels at that size (getWidth, quads and draws behave as with the original file).
+local imgsizes
+local function orig_size(p)
+    if imgsizes == nil then
+        local f = loadfile("psp_imgsizes.lua")
+        local ok, t = pcall(function() return f and f() end)
+        imgsizes = ok and type(t) == "table" and t or false
+    end
+    return imgsizes and imgsizes[p] or nil
 end
 function g.newImage(path)
     if type(path) == "table" and getmetatable(path) == ImageData then  -- from love.image.newImageData (shares the texture)
@@ -424,10 +436,11 @@ function g.newImage(path)
         image_keep(p, hit)
         return setmetatable({ _tex = hit._tex, w = hit.w, h = hit.h, linear = default_linear, _sf = true }, Image)
     end
-    local tex, w, h = N.image_load(p)
+    local o = orig_size(p)
+    local tex, w, h = N.image_load(p, o and o[1], o and o[2])
     if not tex then
         collectgarbage("collect")
-        tex, w, h = N.image_load(p)
+        tex, w, h = N.image_load(p, o and o[1], o and o[2])
     end
     if not tex then error("Could not load image " .. p .. ": " .. tostring(w), 2) end
     N.tex_filter(tex, default_linear)
@@ -1064,6 +1077,8 @@ function g.rectangle(mode, x, y, w, h, rx, ry)
     elseif rect_line then rect_line(x, y, w, h, linew)
     else outline({ x, y, x + w, y, x + w, y + h, x, y + h }) end
 end
+-- "fill" / "line" rectangles without rounded corners in one C call (native.rect_make), the rest through the Lua above
+if N.rect_make then g.rectangle = N.rect_make(g.rectangle) end
 function g.polygon(mode, ...)
     local pts = ...
     if type(pts) ~= "table" then pts = { ... } end
@@ -1560,7 +1575,8 @@ do
         if type(a) == "string" or (type(a) == "table" and a.getString) then   -- path or FileData
             local p = type(a) == "string" and (love.filesystem.getInfo(a) and resolve(a)) or nil
             if not p then error("Could not open file " .. tostring(a), 2) end
-            local tex, w, ht = N.image_load(p)
+            local o = orig_size(p)
+            local tex, w, ht = N.image_load(p, o and o[1], o and o[2])
             if not tex then error("Could not decode image " .. p .. ": " .. tostring(w), 2) end
             return setmetatable({ _tex = tex, w = w, h = ht }, love.graphics._ImageData)
         end

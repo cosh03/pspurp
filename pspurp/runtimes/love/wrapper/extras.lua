@@ -940,4 +940,28 @@ if PSP_FLAGS and PSP_FLAGS.push_all then
         return origin()
     end
     -- reset() leaves the stack alone (LÖVE), so the saved push("all") states stay with it
+    -- push / pop in C: a plain one is one call, push("all") levels call back here (native.pushk_make)
+    if N.pushk_make then
+        local function save_all(d)
+            local st = {}
+            for i, k in ipairs(STATE) do
+                local get = g[k[1]]
+                if get and g[k[2]] then st[i] = pack(get()) end
+            end
+            saved[d] = st
+        end
+        local function restore_all(d)
+            local st = saved[d]
+            saved[d] = nil
+            if not st then return end
+            for i, k in ipairs(STATE) do
+                local was = st[i]
+                if was then
+                    local now = pack(g[k[1]]())
+                    if not same(was, now) then g[k[2]](unpack(was, 1, was.n)) end
+                end
+            end
+        end
+        g.push, g.pop = N.pushk_make(save_all, restore_all)
+    end
 end

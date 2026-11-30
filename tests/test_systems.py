@@ -766,3 +766,28 @@ def test_converted_sounds_keep_their_names_in_the_listing(tmp_path, lib):
     assert lovemod.guess_audio_names(game) == []          # a game that ships MP3s itself
     lovemod.write_audio_names(gdir, ["sfx/boom.ogg"])
     assert lovemod.read_audio_names(gdir) == ["sfx/boom.ogg"]
+
+
+def test_love_shrink_images_keeps_original_size(tmp_path):
+    """Pictures that can never appear at full size on the PSP are stored smaller; psp_imgsizes.lua keeps the size
+    the game sees. Pixel art under one texture tile and small pictures stay as they are."""
+    import random
+    gdir = tmp_path / "g"
+    game = gdir / "game"
+    (game / "img").mkdir(parents=True)
+    (game / "conf.lua").write_text("function love.conf(c) c.window.width=1600 c.window.height=900 end\n")
+    rnd = random.Random(1)
+    big = Image.new("RGB", (1000, 800))
+    big.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(1000 * 800)])
+    big.save(game / "img" / "big.png")
+    Image.new("P", (400, 400)).save(game / "img" / "pixel.png")
+    Image.new("RGB", (100, 100), (1, 2, 3)).save(game / "img" / "small.png")
+    assert lovemod.window_size(game) == (1600, 900)
+    notes = lovemod.shrink_images(game, gdir)
+    assert notes
+    assert Image.open(game / "img" / "big.png").size == (300, 240)
+    assert Image.open(game / "img" / "pixel.png").size == (400, 400)
+    assert Image.open(game / "img" / "small.png").size == (100, 100)
+    text = (gdir / lovemod.IMGSIZES).read_text()
+    assert '["game/img/big.png"] = { 1000, 800 }' in text
+    assert "pixel.png" not in text and "small.png" not in text

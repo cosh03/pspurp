@@ -375,6 +375,69 @@ def conf_values(game_dir: Path) -> dict[str, str]:
     return out
 
 
+IMGSIZES = "psp_imgsizes.lua"   # next to psp_config.lua: images stored smaller at import -> their original size
+_WINDOW_RE = re.compile(r"\.window\.(width|height)\s*=\s*(\d+)")
+
+
+def window_size(game_dir: Path) -> tuple[int, int]:
+    """conf.lua's ``t.window.width/height`` (any name for ``t``; LÖVE's 800x600 when absent)."""
+    try:
+        text = (game_dir / "conf.lua").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    found = {m.group(1): int(m.group(2)) for m in _WINDOW_RE.finditer(text)}
+    return found.get("width", 800), found.get("height", 600)
+
+
+def shrink_images(game_dir: Path, gdir: Path, cancel=None) -> list[str]:
+    """Store images that can never appear at full size on the PSP smaller: a game drawn for a window larger than
+    480x272 runs on a virtual screen scaled by s = min(480/w, 272/h), so a picture is kept at s times its size (at most
+    1024 px a side) when it is over 512 px, or a full-colour one over 128 px on a screen scaled below 0.75 (DUD's 200
+    341x341 pictures at 0.3 would otherwise take 50 MB as textures). The engine still shows it at its original size: psp_imgsizes.lua maps
+    "game/<path>" to {width, height} and getWidth, quads and draws use those (the PSP decoding a 1333x1333 PNG needs
+    ~14 MB, more than a game has free). Pictures of up to 256 colours (pixel art) are resized nearest-neighbour.
+    Writes psp_imgsizes.lua (empty when nothing was shrunk) and returns notes."""
+    from PIL import Image
+    w, h = window_size(game_dir)
+    s = min(480 / w, 272 / h, 1.0)
+    sizes: dict[str, tuple[int, int]] = {}
+    for p in walk_files(game_dir, max_depth=10):
+        if p.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+            continue
+        if cancel is not None:
+            check(cancel)
+        try:
+            with Image.open(p) as im:
+                ow, oh = im.size
+                big = max(ow, oh)
+                if big <= 128 or (big <= 512 and s > 0.75):
+                    continue
+                im.load()
+                few = im.mode == "P" or (im.mode in ("RGB", "RGBA", "L", "LA") and im.getcolors(256) is not None)
+                if few and big <= 512:
+                    continue   # pixel art under one texture tile: the engine keeps it exact
+                k = min(s, 1024 / big)
+                if k > 0.85 or big * k < 32:
+                    continue
+                nw, nh = max(1, round(ow * k)), max(1, round(oh * k))
+                out = im.resize((nw, nh), Image.NEAREST if few else Image.LANCZOS)
+                fmt = "PNG" if p.suffix.lower() == ".png" else "JPEG"
+                if fmt == "JPEG" and out.mode not in ("RGB", "L"):
+                    out = out.convert("RGB")
+            out.save(p, fmt, **({"quality": 92} if fmt == "JPEG" else {"optimize": True}))
+            sizes["game/" + p.relative_to(game_dir).as_posix()] = (ow, oh)
+        except (OSError, ValueError):
+            continue
+    lines = ["-- images stored smaller for the PSP (pspurp import): path -> original width, height", "return {"]
+    lines += [f"  [{lua_quote(k)}] = {{ {v[0]}, {v[1]} }}," for k, v in sorted(sizes.items())]
+    lines.append("}")
+    (Path(gdir) / IMGSIZES).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    if sizes:
+        return [f"{len(sizes)} large picture(s) are stored smaller for the PSP's memory; the game still sees their "
+                f"original size."]
+    return []
+
+
 def lua_quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
 
@@ -465,6 +528,8 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itc
     failed = convert_audio(game_dir, lambda f, m: rep(0.05 + 0.6 * f, m), cancel, converted)
     write_audio_names(gdir, converted)
     check(cancel)
+    rep(0.66, "Fitting large pictures to the PSP…")
+    notes += shrink_images(game_dir, gdir, cancel)
     notes += apply_library_fixes(game_dir)
     rep(0.7, "Adding the PSP wrapper…")
     wrapper = bundled_runtime("love", "wrapper")
@@ -621,6 +686,13 @@ def refresh_fixes(gdir: Path) -> bool:
                 shutil.copyfile(src, own)
                 changed = True
         except OSError:
+            pass
+    # games prepared before pictures were fitted at import: once (psp_imgsizes.lua marks it done)
+    if game.is_dir() and not (Path(gdir) / IMGSIZES).is_file():
+        try:
+            shrink_images(game, gdir)
+            changed = True
+        except Exception:   # a picture PIL cannot handle must not stop the refresh
             pass
     mark = Path(gdir) / FIX_MARK
     if shim.is_file() and not (game / "psp_shims.lua").is_file() and not mark.is_file():
