@@ -239,6 +239,7 @@ class Chip(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def set_kind(self, kind: str) -> None:
+        self.kind = kind
         fg, bg = chip_colors(kind)
         self.setObjectName("Badge")   # pixel font (theme.PIXEL_NAMES)
         self.setStyleSheet(f"QLabel {{ color: {fg}; background: {bg}; border: 1px solid {theme._mix(fg, bg, 0.5)}; padding: 3px 7px; }}")
@@ -246,6 +247,9 @@ class Chip(QLabel):
     def set(self, text: str, kind: str) -> None:
         self.setText(text)
         self.set_kind(kind)
+
+    def retheme(self) -> None:   # theme.retheme_all: the Theme setting changed
+        self.set_kind(self.kind)
 
 
 def paint_chip(p: QPainter, x: int, y: int, text: str, kind: str, font: QFont) -> int:
@@ -402,6 +406,7 @@ class SpaceBar(QWidget):
         self.bar = _SpaceStrip()
         self.label = muted_label("")
         self.label.setTextFormat(Qt.TextFormat.RichText)
+        self.label.setObjectName("SpaceText")
         self.label.setFont(theme.pixel_font(8))   # pixel readout, like the PSP menu's storage line
         lay.addWidget(self.bar)
         lay.addWidget(self.label)
@@ -546,12 +551,16 @@ def confirm(parent: QWidget | None, title: str, message: str, yes: str = "Contin
 class ToolIconButton(QToolButton):
     def __init__(self, icon_name: str, tooltip: str, checkable: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setIcon(icons.icon(icon_name, 18))
+        self.icon_name = icon_name
         self.setIconSize(QSize(18, 18))
         self.setToolTip(tooltip)
         self.setCheckable(checkable)
         self.setAutoRaise(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.retheme()
+
+    def retheme(self) -> None:
+        self.setIcon(icons.icon(self.icon_name, 18))
         t = theme.tokens()
         self.setStyleSheet(f"QToolButton {{ border: 1px solid transparent; padding: 4px; }} QToolButton:hover {{ background: {t.surface_alt}; }}"
                            f"QToolButton:checked {{ background: {t.sel}; border-color: {t.edge}; }}")

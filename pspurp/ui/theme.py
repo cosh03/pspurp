@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QObject, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QPainter, QPalette
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
 
@@ -67,32 +67,43 @@ SP = TT.SPACING
 SHADOW = SP.get("shadow_offset", SP.get("shadow", 2))   # hard shadow offset, px
 PIXEL_FAMILY = TT.FONTS["pixel_display"]["family"]
 
-_current: Tokens = LIGHT
-_pixel_loaded = False
+UI_FAMILY = TT.FONTS["pixel_ui"]["family"]   # Pixel Operator: native 16 px grid, so only 16/32 px are crisp
+
+_current: Tokens = DARK
+_mode = "dark"          # "dark" (default) / "light" / "system"; see set_mode()
+_fonts_loaded = False
+FONT_FILES = ("PressStart2P-Regular.ttf", "PixelOperator.ttf", "PixelOperator-Bold.ttf")
 
 
 def load_pixel_font() -> bool:
-    """Register the bundled Press Start 2P (OFL) once; False if it is missing."""
-    global _pixel_loaded
-    if not _pixel_loaded:
+    """Register the bundled pixel fonts (Press Start 2P OFL, Pixel Operator CC0) once; False if missing."""
+    global _fonts_loaded
+    if not _fonts_loaded:
         from pspurp.core import paths
-        f = paths.package_dir() / "assets" / "fonts" / "PressStart2P-Regular.ttf"
-        _pixel_loaded = f.is_file() and QFontDatabase.addApplicationFont(str(f)) >= 0
-    return _pixel_loaded
+        d = paths.package_dir() / "assets" / "fonts"
+        _fonts_loaded = all((d / n).is_file() and QFontDatabase.addApplicationFont(str(d / n)) >= 0 for n in FONT_FILES)
+    return _fonts_loaded
 
 
-def pixel_font(px: int = 8) -> QFont:
-    """The pixel display font at an exact pixel size (use multiples of 8), unhinted and not antialiased."""
+def pixel_font(px: int = 8, family: str = PIXEL_FAMILY, bold: bool = False) -> QFont:
+    """A pixel font at an exact pixel size (never points, so DPI scaling can't put it off its grid), unhinted and
+    not antialiased. Press Start 2P: multiples of 8 px; Pixel Operator: multiples of 16 px."""
     load_pixel_font()
-    f = QFont(PIXEL_FAMILY)
+    f = QFont(family)
     f.setPixelSize(px)
+    f.setBold(bold)
     f.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
     f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     return f
 
 
-# objectName -> pixel size: labels/buttons with these names get the pixel font (see _PixelFonts)
-PIXEL_NAMES = {"AppTitle": 16, "Title": 16, "SectionTitle": 8, "Badge": 8}
+# objectName -> (family, px, bold): labels/buttons with these names get a pixel font (see _PixelFonts)
+PIXEL_NAMES = {
+    "AppTitle": (PIXEL_FAMILY, 16, False),
+    "Title": (PIXEL_FAMILY, 16, False),
+    "SectionTitle": (UI_FAMILY, 32, True),   # long headers read better in Pixel Operator; 2x its 16 px grid
+    "Badge": (PIXEL_FAMILY, 8, False),
+}
 
 
 class _PixelFonts(QObject):
@@ -101,9 +112,9 @@ class _PixelFonts(QObject):
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
         if ev.type() == QEvent.Type.Polish and isinstance(obj, (QLabel, QAbstractButton)):
-            px = PIXEL_NAMES.get(obj.objectName())
-            if px:
-                obj.setFont(pixel_font(px))
+            spec = PIXEL_NAMES.get(obj.objectName())
+            if spec:
+                obj.setFont(pixel_font(spec[1], spec[0], spec[2]))
         return False
 
 
@@ -149,10 +160,32 @@ def tokens() -> Tokens:
     return _current
 
 
-def system_prefers_dark() -> bool:
+MODES = ("dark", "light", "system")
+
+
+def mode() -> str:
+    return _mode
+
+
+def set_mode(m: str | None, app: QApplication | None = None) -> None:
+    """Pick the theme setting (dark is the default); with ``app`` it is applied right away."""
+    global _mode
+    _mode = m if m in MODES else "dark"
+    if app is not None:
+        apply(app)
+
+
+def wants_dark() -> bool:
+    """PSPURP_THEME (tests, screenshots) beats the setting; "system" asks the OS."""
     forced = os.environ.get("PSPURP_THEME", "").lower()
     if forced in ("dark", "light"):
         return forced == "dark"
+    if _mode != "system":
+        return _mode == "dark"
+    return system_prefers_dark()
+
+
+def system_prefers_dark() -> bool:
     hints = QGuiApplication.styleHints()
     scheme = hints.colorScheme() if hasattr(hints, "colorScheme") else None
     if scheme == Qt.ColorScheme.Dark:
@@ -209,7 +242,8 @@ def stylesheet(t: Tokens) -> str:
     QLabel#Title {{ color: {t.text}; padding-bottom: 2px; }}
     QLabel#Subtitle {{ font-size: 10pt; color: {t.text_muted}; }}
     QLabel#Muted {{ color: {t.text_muted}; }}
-    QLabel#SectionTitle {{ color: {t.accent}; margin-top: 6px; }}
+    QLabel#SpaceText {{ color: {t.text}; }}
+    QLabel#SectionTitle, QPushButton#SectionTitle {{ color: {t.accent}; margin-top: 2px; margin-bottom: 6px; }}
     QLabel#DetailTitle {{ font-size: 11.5pt; font-weight: 600; margin-top: 6px; }}
     QPushButton {{ background: {t.surface}; {raised} padding: 5px 13px; min-height: 18px; color: {t.text}; }}
     QPushButton:hover {{ background: {t.surface_alt}; border-top-color: {t.edge}; border-left-color: {t.edge}; }}
@@ -299,7 +333,8 @@ def apply(app: QApplication, dark: bool | None = None) -> Tokens:
     """Apply the light or dark theme to the whole app (Fusion style for a consistent cross-platform look)."""
     global _current
     if dark is None:
-        dark = system_prefers_dark()
+        dark = wants_dark()
+    changed = _current is not (DARK if dark else LIGHT)
     _current = DARK if dark else LIGHT
     app.setStyle("Fusion")
     load_pixel_font()
@@ -309,11 +344,32 @@ def apply(app: QApplication, dark: bool | None = None) -> Tokens:
         app.installEventFilter(_pixel_filter)
     app.setPalette(_palette(_current))
     app.setStyleSheet(stylesheet(_current))
+    if changed:
+        notifier.changed.emit()
     return _current
+
+
+class _Notifier(QObject):
+    changed = Signal()   # the palette switched (dark <-> light): widgets that paint cached colours refresh
+
+
+notifier = _Notifier()
+
+
+def retheme_all() -> None:
+    """After a live switch: widgets that baked colours in at creation (chips, icon buttons, nav) redo them."""
+    for w in QApplication.allWidgets():
+        fn = getattr(w, "retheme", None)
+        if callable(fn):
+            fn()
+        w.update()
+
+
+notifier.changed.connect(retheme_all)
 
 
 def watch_system(app: QApplication) -> None:
     """Re-apply the theme when the OS switches between light and dark."""
     hints = QGuiApplication.styleHints()
-    if hasattr(hints, "colorSchemeChanged") and not os.environ.get("PSPURP_THEME"):
-        hints.colorSchemeChanged.connect(lambda _s: apply(app))
+    if hasattr(hints, "colorSchemeChanged"):
+        hints.colorSchemeChanged.connect(lambda _s: apply(app) if _mode == "system" else None)

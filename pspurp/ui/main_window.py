@@ -39,6 +39,9 @@ class NavButton(QToolButton):
         self.refresh_icon()
         self.toggled.connect(lambda _c: self.refresh_icon())
 
+    def retheme(self) -> None:
+        self.refresh_icon()
+
     def refresh_icon(self) -> None:
         t = theme.tokens()
         self.setIcon(icons.icon(self.icon_name, 20, t.accent if self.isChecked() else t.text))
@@ -94,6 +97,7 @@ class MainWindow(QMainWindow):
         brand.setSpacing(10)
         logo = QLabel()
         logo.setPixmap(icons.pixmap("psp", 26, theme.tokens().accent))
+        logo.retheme = lambda: logo.setPixmap(icons.pixmap("psp", 26, theme.tokens().accent))   # theme.retheme_all
         brand.addWidget(logo)
         name = QLabel(APP_NAME)
         name.setObjectName("AppTitle")   # pixel wordmark (theme.PIXEL_NAMES)

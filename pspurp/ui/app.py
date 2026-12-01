@@ -37,6 +37,11 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     if f.pointSizeF() < 10:
         f.setPointSizeF(10)
     app.setFont(f)
+    try:   # the Theme setting (Settings page): dark by default
+        from pspurp.core import Settings
+        theme.set_mode(Settings.load().extra.get("theme", "dark"))
+    except Exception:  # noqa: BLE001 - a broken settings file must not stop the app; AppContext reports it
+        pass
     theme.apply(app)
     theme.watch_system(app)
     return app

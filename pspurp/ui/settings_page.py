@@ -234,6 +234,22 @@ class SettingsPage(QWidget):
                                         "Hold HOME for the system menu. Needs PRO or ARK custom firmware."))
         lay.addWidget(card)
 
+        # --- theme ---
+        card = Card()
+        card.body.addWidget(section_label("Theme"))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Look:"))
+        self.theme_combo = QComboBox()
+        for key, text in (("dark", "Dark (default)"), ("light", "Light"), ("system", "Follow system")):
+            self.theme_combo.addItem(text, key)
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(s.extra.get("theme", "dark"))))
+        self.theme_combo.currentIndexChanged.connect(self._theme_changed)
+        row.addWidget(self.theme_combo)
+        row.addStretch(1)
+        card.body.addLayout(row)
+        card.body.addWidget(muted_label("The PSPURP pixel look, dark like the PSP menu. Changes right away."))
+        lay.addWidget(card)
+
         # --- updates ---
         card = Card()
         card.body.addWidget(section_label("Updates"))
@@ -451,6 +467,13 @@ class SettingsPage(QWidget):
         self.ctx.save_settings()
 
     # --- updates ----------------------------------------------------------------
+    def _theme_changed(self, *_: object) -> None:
+        from PySide6.QtWidgets import QApplication
+        m = self.theme_combo.currentData()
+        self.ctx.settings.extra["theme"] = m
+        self.ctx.settings.save()
+        theme.set_mode(m, QApplication.instance())
+
     def _updates_toggled(self, on: bool) -> None:
         self.ctx.settings.check_updates = on
         self.ctx.save_settings()
