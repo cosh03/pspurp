@@ -187,7 +187,7 @@ def test_sprites_repacked_for_the_card(tmp_path, lib, card, monkeypatch):
     opaque = [0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0x00FF00FF]        # red, green, blue, magenta key
     # alpha sprite with only a few semi-transparent pixels (antialiased edges): 16-bit, >=128 opaque, <128 cut
     edges = [0x80FFFFFF, 0x7FFFFFFF, 0x00000000, 0xFF102030] + [0xFF102030] * 12
-    soft = [0x80FFFFFF, 0x7FFFFFFF, 0x00000000, 0xFF102030]   # mostly semi-transparent: stays 32-bit ARGB
+    soft = [0x80FFFFFF, 0x7FFFFFFF, 0x00000000, 0xFF102030]   # mostly semi-transparent: 32-bit as ARGB4444 (0x40)
     spr = sprite_file_v11([(32, 32, opaque * 256), None, (32, 32, edges * 64), (32, 32, soft * 256)])
     src = tmp_path / "dl"
     src.mkdir()
@@ -208,15 +208,17 @@ def test_sprites_repacked_for_the_card(tmp_path, lib, card, monkeypatch):
     offs = struct.unpack_from("<4q", idx, 24 + 8 + 8)          # after the header, widths and heights
     assert offs[1] == 0 and offs[0] == 28
 
-    def pixels(off, want_bpp=2):
+    def pixels(off, want_bpp=2, want_fmt=0):
         bpp, fmt, palc, comp, w, h = struct.unpack_from("<BBBBhh", s, off)
         n = struct.unpack_from("<I", s, off + 8)[0]
         data = s[off + 12:off + 12 + n]
-        assert (bpp, fmt, w, h) == (want_bpp, 0, 32, 32) and comp == 3
+        assert (bpp, fmt, w, h) == (want_bpp, want_fmt, 32, 32) and comp == 3
+        if fmt == ags_repack.SPR_FMT_ARGB4444:
+            return struct.unpack("<4H", zlib.decompress(data)[:8])
         return struct.unpack("<4H" if bpp == 2 else "<4I", zlib.decompress(data)[:4 * bpp])
     assert pixels(offs[0]) == (0xF800, 0x07E0, 0x001F, 0xF81F)
     assert pixels(offs[2]) == (0xFFFF, 0xF81F, 0xF81F, 0x1106)
-    assert pixels(offs[3], 4) == tuple(soft)
+    assert pixels(offs[3], 4, ags_repack.SPR_FMT_ARGB4444) == (0x8FFF, 0x7FFF, 0x0000, 0xF123)
     res = sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [rec.id]))
     assert not res.failed
     on_card = [d / "Sprite.ags" for d in (card / "PSP" / "GAME").iterdir() if (d / "Sprite.ags").is_file()]

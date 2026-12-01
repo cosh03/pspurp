@@ -28,7 +28,7 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageChops
 
-REPACK_VERSION = 4                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door
+REPACK_VERSION = 5                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door; 5: ARGB4444
 MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files are not worth a second copy
 SPRITE_FILE = "acsprset.spr"
 INDEX_FILE = "sprindex.dat"
@@ -176,6 +176,27 @@ def soft_alpha(raw: bytes, w: int, h: int) -> bool:
 SOFT_ALPHA_MAX_PIXELS = 1_200_000
 
 
+# soft-alpha sprites below this many pixels are stored as 16-bit ARGB4444 (sprite format 0x40, expanded to 32-bit
+# by the PSP player when loaded): the player draws them as 4444 textures anyway, and half the data loads twice as
+# fast (animated smoke layers on a title screen were reloaded from the card all the time); bigger ones keep 32-bit
+# (the player draws those as 8888 textures)
+ARGB4444_MAX_PIXELS = 200 * 1024
+SPR_FMT_ARGB4444 = 0x40                   # read as a signed byte by AGS: must stay below 0x80
+
+
+def to_argb4444(raw: bytes, w: int, h: int) -> bytes:
+    """32-bit AGS pixels (little-endian ARGB) -> little-endian ARGB4444, each channel's top 4 bits (what the
+    player's 4444 textures keep anyway; a dither showed as a stipple over faint full-screen layers); fully
+    transparent pixels become 0."""
+    im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
+    r, g, b, a = (c.point(lambda v: v >> 4) for c in im.split())
+    keep = a.point(lambda v: 255 if v else 0)
+    r, g, b = (ImageChops.multiply(c, keep) for c in (r, g, b))
+    hi = ImageChops.add(a.point(lambda v: v << 4), r)
+    lo = ImageChops.add(g.point(lambda v: v << 4), b)
+    return Image.merge("LA", (lo, hi)).tobytes()
+
+
 def _alpha_screen_door(a: Image.Image) -> Image.Image:
     """255 where a pixel is cut (alpha below its 4x4 ordered threshold: 17 levels once the player averages
     each 4x4 block of its quarter-size texture)."""
@@ -212,11 +233,11 @@ def _record(bpp: int, fmt: int, palc: int, comp: int, w: int, h: int, pal: bytes
     return struct.pack("<BBBBhh", bpp, fmt, max(palc - 1, 0), comp, w, h) + pal + struct.pack("<I", len(data)) + data
 
 
-def _packed(bpp: int, w: int, h: int, pixels: bytes) -> bytes:
+def _packed(bpp: int, w: int, h: int, pixels: bytes, fmt: int = 0) -> bytes:
     z = zlib.compress(pixels, DEFLATE_LEVEL)
     if len(z) < len(pixels):
-        return _record(bpp, 0, 0, 3, w, h, b"", z)
-    return _record(bpp, 0, 0, 0, w, h, b"", pixels)
+        return _record(bpp, fmt, 0, 3, w, h, b"", z)
+    return _record(bpp, fmt, 0, 0, w, h, b"", pixels)
 
 
 def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
@@ -277,8 +298,10 @@ def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
             if bpp == 4 and game_depth >= 2:
                 alpha = bool(flags[k] & SPF_ALPHACHANNEL) if flags is not None and k < len(flags) else True
                 if alpha and flags is not None and soft_alpha(pixels, w, h):
-                    if w * h <= SOFT_ALPHA_MAX_PIXELS:
-                        rec = _packed(4, w, h, pixels)   # the player draws it blended (GE 4444 / 8888)
+                    if w * h < ARGB4444_MAX_PIXELS:
+                        rec = _packed(4, w, h, to_argb4444(pixels, w, h), fmt=SPR_FMT_ARGB4444)
+                    elif w * h <= SOFT_ALPHA_MAX_PIXELS:
+                        rec = _packed(4, w, h, pixels)   # the player draws it blended (GE 8888)
                     else:
                         rec = _packed(2, w, h, to_rgb565(pixels, w, h, True, screen_door=True))
                 else:
