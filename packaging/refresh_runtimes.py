@@ -3,7 +3,8 @@
 Usage:  python packaging/refresh_runtimes.py [name ...]     (no names = every runtime listed in runtimes.json)
 
 For each runtime: every file in its folder (licences / SOURCE.txt left out) is recorded as [size, sha256], and
-"version" becomes the engine id of its EBOOT.PBP (hash of DATA.PSP + DATA.PSAR, what the app compares). RetroArch
+"version" becomes the engine id of its EBOOT.PBP (hash of DATA.PSP + DATA.PSAR, what the app compares), or for a
+plugin-only runtime (no EBOOT, a .prx: pspurp-menu) the first 12 hex digits of the PRX's SHA-256. RetroArch
 keeps its own version keys; only its file list is refreshed. A runtime folder that is new gets an entry. Run it
 after dropping in new player / launcher binaries, then commit the binaries and runtimes.json together.
 """
@@ -47,7 +48,10 @@ def refresh(runtimes_dir: Path, names: list[str] = ()) -> dict:
         entry = meta.setdefault(name, {})
         entry["files"] = runtime_files(folder)
         eb = folder / "EBOOT.PBP"
-        if name != "retroarch":
+        prx = sorted(folder.glob("*.prx"))
+        if name != "retroarch" and not eb.is_file() and prx:
+            entry["version"] = sha256(prx[0])[:12]      # a plugin-only runtime (pspurp-menu): the PRX's hash
+        elif name != "retroarch":
             try:
                 entry["version"] = pbp.engine_version(eb) if eb.is_file() else ""
             except (OSError, ValueError, KeyError):

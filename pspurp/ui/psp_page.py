@@ -699,7 +699,8 @@ class PspPage(QWidget):
             return
         self.sync_btn.setEnabled(False)
         self.sync_btn.setText("Preparing…")
-        self.plan_job = Job(plan_two_way, self.ctx.library, card.root, self.ctx.layout, remove, with_progress=False)
+        self.plan_job = Job(plan_two_way, self.ctx.library, card.root, self.ctx.layout, remove, with_progress=False,
+                            home_menu=self.ctx.settings.home_menu)
         self.plan_job.finished_ok.connect(self._plan_ready)
         self.plan_job.failed.connect(self._plan_failed)
         self.plan_job.start()

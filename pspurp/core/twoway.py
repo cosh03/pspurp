@@ -225,6 +225,7 @@ class TwoWayPlan:
     runtime_bytes: int = 0         # RetroArch and / or PSPURP launcher install / update, when the games need it
     runtime_label: str = ""        # "" = nothing to do for RetroArch or the PSPURP launcher
     engine: Optional[Path] = None
+    home_menu: Optional[bool] = None   # Settings › PSPURP menu on HOME (None = leave the plugin lists alone)
 
     def get(self, key: str) -> SyncItem:
         for it in self.items:
@@ -317,7 +318,7 @@ def fits(plan: TwoWayPlan, sel: Selection) -> bool:
 
 
 def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list[str] = (),
-                 engine: Optional[Path] = None) -> TwoWayPlan:
+                 engine: Optional[Path] = None, home_menu: Optional[bool] = None) -> TwoWayPlan:
     """Everything that differs between the library and the card, in both directions, with a proposal."""
     engine = Path(engine or paths.engine_eboot())
     card_root = Path(card_root)
@@ -328,7 +329,7 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         free, total = c.free_bytes, c.total_bytes
     except PSPURPError:
         free, total = 0, 0
-    plan = TwoWayPlan(card_root, layout, free_bytes=free, total_bytes=total, engine=engine)
+    plan = TwoWayPlan(card_root, layout, free_bytes=free, total_bytes=total, engine=engine, home_menu=home_menu)
     # PICO-8 games that lost their sprite-sheet icon: their itch cover first, so this sync carries it over
     from .itch import fetch_pending_covers
     fetch_pending_covers(lib)
@@ -355,6 +356,15 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     if shared:
         plan.runtime_bytes = sum(max(0, a.net_bytes) + a.headroom_bytes for a in shared)
         plan.runtime_label = " · ".join(a.title for a in shared)
+    if home_menu is not None:
+        from . import menu_plugin
+        try:
+            mp = menu_plugin.plan(card_root, home_menu)
+        except OSError:
+            mp = None
+        if mp is not None and mp.needed:
+            plan.runtime_bytes += mp.bytes_to_write
+            plan.runtime_label = " · ".join(x for x in (plan.runtime_label, mp.label) if x)
     for rec in lib.games():
         gs = status.games.get(rec.id)
         if gs is None:
@@ -547,6 +557,18 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                 res.done.append(f"PC saves of “{it.title}” put on the PSP")
             except (OSError, PSPURPError) as e:
                 res.failed[it.title] = _msg(e)
+        # 5. the PSPURP menu plugin (SEPLUGINS) follows the setting
+        if plan.home_menu is not None:
+            check(cancel)
+            from . import menu_plugin
+            try:
+                mp = menu_plugin.apply(plan.card_root, plan.home_menu)
+                if mp.needed:
+                    res.done.append("PSPURP menu on HOME installed" if plan.home_menu
+                                    else "PSPURP menu on HOME removed")
+            except OSError:
+                res.failed[menu_plugin.LABEL_ON] = ("The PSPURP menu plugin couldn't be written to the memory "
+                                                   "stick. Is it still connected and not write-protected?")
     except Cancelled:
         res.cancelled = True
     # Linux keeps written data in memory and writes it to the (slow) memory stick later; wait for that here so

@@ -1,0 +1,5 @@
+pspurp_menu.prx: the PSPURP menu, a CFW game plugin (kernel PRX) that replaces the HOME dialog in games
+(brightness, battery, back to PSPURP; hold HOME for the system menu). MIT licence.
+Source: moonfall ~/psp-easyrpg/pspurp-menu. Installed at sync to SEPLUGINS/pspurp_menu.prx and registered in
+SEPLUGINS/game.txt (PRO / ME) or SEPLUGINS/PLUGINS.TXT (ARK-4 / ARK-5) by pspurp/core/menu_plugin.py.
+After dropping in a new build, run: python packaging/refresh_runtimes.py pspurp-menu

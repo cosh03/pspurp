@@ -223,6 +223,17 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.rtp_progress)
         lay.addWidget(card)
 
+        # --- PSPURP menu on HOME (CFW game plugin, core/menu_plugin.py) ---
+        card = Card()
+        card.body.addWidget(section_label("PSP menu"))
+        self.home_menu_cb = QCheckBox("PSPURP menu on HOME")
+        self.home_menu_cb.setChecked(s.home_menu)
+        self.home_menu_cb.toggled.connect(self._home_menu_toggled)
+        card.body.addWidget(self.home_menu_cb)
+        card.body.addWidget(muted_label("In games, HOME opens the PSPURP menu (brightness, battery, back to PSPURP). "
+                                        "Hold HOME for the system menu. Needs PRO or ARK custom firmware."))
+        lay.addWidget(card)
+
         # --- updates ---
         card = Card()
         card.body.addWidget(section_label("Updates"))
@@ -307,6 +318,9 @@ class SettingsPage(QWidget):
         self.auto_rtp_cb.blockSignals(True)
         self.auto_rtp_cb.setChecked(s.auto_rtp)
         self.auto_rtp_cb.blockSignals(False)
+        self.home_menu_cb.blockSignals(True)
+        self.home_menu_cb.setChecked(s.home_menu)
+        self.home_menu_cb.blockSignals(False)
         downloading = self.ctx.rtp_job is not None
         for key, row in self.pack_rows.items():
             row.refresh(rtp_install.installed_pack(key), downloading)
@@ -431,6 +445,10 @@ class SettingsPage(QWidget):
         self.rtp_job.failed.connect(lambda m, d: (finish(), show_error(self, m, d)))
         self.rtp_job.cancelled.connect(finish)
         self.rtp_job.start()
+
+    def _home_menu_toggled(self, on: bool) -> None:
+        self.ctx.settings.home_menu = on      # applied to the card at the next sync
+        self.ctx.save_settings()
 
     # --- updates ----------------------------------------------------------------
     def _updates_toggled(self, on: bool) -> None:
