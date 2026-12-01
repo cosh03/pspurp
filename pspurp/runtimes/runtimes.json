@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "268e8c06c9b0",
+  "version": "28b20a2bb978",
   "files": {
    "EBOOT.PBP": [
-    865066,
-    "063dd3f4bbee4eac3837818412ef458fafa93f691be5e5af000df96b61d89adb"
+    868786,
+    "520d291ec8149ded14e43472919244a257e1a23f3cbf5725daa6b37da859454a"
    ],
    "default.ttf": [
     65932,
@@ -188,11 +188,11 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    619678,
-    "a66492f21f1ca570b10f47c2359322cfee5e88222c058939b3ad5fcba6cfa332"
+    619870,
+    "d1a723276480dbe4ccd0072e71e3157ddc9babf1f1a7ec4cf4342f269f2aa44c"
    ]
   },
-  "version": "974ad19159ba"
+  "version": "e4a9630db3d1"
  },
  "tic80": {
   "files": {
@@ -219,10 +219,10 @@
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    43042,
-    "8c4a4092d110ea290839c7499bed3cdbf8d955e3558a16bc35270fef22e97add"
+    43402,
+    "3e94cd21b365417ad0aa819ba79d284305c86db44e2e99977acc7f3b57d408c4"
    ]
   },
-  "version": "8c4a4092d110"
+  "version": "3e94cd21b365"
  }
 }
