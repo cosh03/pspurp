@@ -385,3 +385,17 @@ def test_pspurp_zeroed_game_files_are_repaired(lib, card, mixed, launcher):
     _sync(lib, card, TU, ids)
     assert (cg.path / rel).stat().st_size == cg.manifest["files"][rel][0]
     assert sync.plan_sync(lib, card, TU, ids).is_empty
+
+
+def test_launcher_usb_session_puts_its_folder_files_in_pending(lib, card, mixed, launcher):
+    """During the launcher's own Connect to PC the running launcher's folder is not rewritten: its EBOOT and
+    pspurp.json go to PSP/PSPURP/pending/ (the launcher moves them in after the export); players still go in place."""
+    marker = Path(card).joinpath(*pspurp.USB_SESSION_REL)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("launcher-connect\n")
+    plan = pspurp.plan_base(card, {r.system for r in mixed.values()}, lib.engine_for(mixed["gb"].id, None), lib)
+    pspurp.install_base(plan)
+    base, pending = _base(card), Path(card).joinpath(*pspurp.PENDING_REL)
+    assert (pending / "EBOOT.PBP").is_file() and (pending / "pspurp.json").is_file()
+    assert not (base / "EBOOT.PBP").exists() and not (base / "pspurp.json").exists()
+    assert any(p.name == "EBOOT.PBP" for p in (base / "players").rglob("*"))

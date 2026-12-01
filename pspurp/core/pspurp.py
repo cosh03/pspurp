@@ -548,22 +548,44 @@ def plan_base(card_root: Path, systems_needed: Iterable[str], engine: Path, lib=
     return plan
 
 
+# The launcher's own "Connect to PC" writes this before it exports the stick. While it exists the running
+# launcher's folder (PSP/GAME/PSPURP/: its open EBOOT and that directory) must not be rewritten by the PC: files
+# lost their cluster chains after such sessions. Files for that folder go to PSP/PSPURP/pending/<name>; the
+# launcher moves them into place after the export (and restarts if its EBOOT changed).
+USB_SESSION_REL = ("PSP", "PSPURP", "usb_session.txt")
+PENDING_REL = ("PSP", "PSPURP", "pending")
+
+
+def launcher_session(card_root: Path) -> bool:
+    return Path(card_root).joinpath(*USB_SESSION_REL).is_file()
+
+
 def install_base(plan: BasePlan, cancel: Optional[CancelToken] = None,
                  on_bytes: Optional[Callable[[int], None]] = None) -> None:
     from .sync import _copy_verified, write_manifest
     base = card_dir(plan.card_root)
     base.mkdir(parents=True, exist_ok=True)
     on_bytes = on_bytes or (lambda n: None)
+    session = launcher_session(plan.card_root)
+    pending = Path(plan.card_root).joinpath(*PENDING_REL)
+    if session:
+        pending.mkdir(parents=True, exist_ok=True)
+
+    def dest(rel: str) -> Path:
+        return pending / rel if session and "/" not in rel else base / rel
+
     for rel, sf in plan.files.items():
         check(cancel)
-        _copy_verified(sf, base / rel, cancel, on_bytes)
+        _copy_verified(sf, dest(rel), cancel, on_bytes)
     for rel in plan.remove:
+        if session and "/" not in rel:
+            continue   # never delete in the running launcher's folder during its USB session
         try:
             (base / rel).unlink(missing_ok=True)
         except OSError:
             pass
     (base / GAMES_DIR).mkdir(exist_ok=True)
-    write_manifest(base, plan.manifest())
+    write_manifest(pending if session else base, plan.manifest())
     _seed_engine_config(plan.card_root)
 
 
