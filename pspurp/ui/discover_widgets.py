@@ -51,7 +51,7 @@ class Thumb(QToolButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect().adjusted(1, 1, -1, -1)
         path = QPainterPath()
-        path.addRoundedRect(r, 6, 6)
+        path.addRect(r)
         p.setClipPath(path)
         p.fillRect(r, QColor(t.surface_alt))
         if self.pm is not None:
@@ -64,7 +64,7 @@ class Thumb(QToolButton):
         if self.underMouse() or self.hasFocus():
             p.setClipping(False)
             p.setPen(QColor(t.accent))
-            p.drawRoundedRect(r, 6, 6)
+            p.drawRect(r)
 
 
 class ScreenshotViewer(QDialog):
@@ -167,11 +167,11 @@ class MiniCard(QPushButton):
         if self.underMouse():
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(t.surface_alt))
-            p.drawRoundedRect(self.rect(), 8, 8)
+            p.drawRect(self.rect())
         cr = self.rect().adjusted(6, 6, -6, 0)
         cr.setHeight(self.COVER.height())
         path = QPainterPath()
-        path.addRoundedRect(cr, 6, 6)
+        path.addRect(cr)
         p.save()
         p.setClipPath(path)
         p.fillRect(cr, QColor(t.surface_alt))

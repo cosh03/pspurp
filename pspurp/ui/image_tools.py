@@ -109,7 +109,7 @@ class CropWidget(QWidget):
         t = theme.tokens()
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(t.surface_alt))
-        p.drawRoundedRect(self.rect(), 10, 10)
+        p.drawRect(self.rect())
         if self.pixmap is None:
             p.setPen(QColor(t.text_muted))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Pick a picture to cut the icon from")
@@ -233,7 +233,7 @@ class PspPreview(QWidget):
         p.scale(self.width() / 480, self.height() / 272)
         r = QRect(0, 0, 480, 272)
         path = QPainterPath()
-        path.addRoundedRect(QRectF(r), 12, 12)
+        path.addRect(QRectF(r))
         p.setClipPath(path)
         if self.background is not None:
             p.drawPixmap(r, self.background)
@@ -252,14 +252,14 @@ class PspPreview(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         for i in range(6):
             p.setBrush(QColor(255, 255, 255, 60 if i != 3 else 170))
-            p.drawRoundedRect(QRectF(110 + i * 46, 22, 22, 22), 5, 5)
+            p.drawRect(QRectF(110 + i * 46, 22, 22, 22))
         # neighbouring faded icons
         for yy in (-70, 108):
             p.setBrush(QColor(255, 255, 255, 25))
-            p.drawRoundedRect(QRectF(44, 100 + yy, 72, 40), 3, 3)
+            p.drawRect(QRectF(44, 100 + yy, 72, 40))
         ir = QRect(40, 96, 144, 80)
         p.setBrush(QColor(0, 0, 0, 160))
-        p.drawRoundedRect(QRectF(ir.adjusted(-2, -2, 2, 2)), 4, 4)
+        p.drawRect(QRectF(ir.adjusted(-2, -2, 2, 2)))
         if self.icon is not None:
             p.drawPixmap(ir, self.icon)
         else:

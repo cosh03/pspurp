@@ -106,7 +106,7 @@ class GameDetailDialog(QDialog):
         act.setSpacing(8)
         self.icon_preview = QLabel()
         self.icon_preview.setFixedSize(72, 40)
-        self.icon_preview.setStyleSheet("background: #000; border-radius: 4px;")
+        self.icon_preview.setStyleSheet("background: #000; border-radius: 0;")
         self.icon_preview.setScaledContents(True)
         act.addWidget(self.icon_preview)
         self.use_icon = primary_button("Use as icon")

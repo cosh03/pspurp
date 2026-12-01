@@ -53,7 +53,7 @@ class SavesPage(QWidget):
         rl = QVBoxLayout(right)
         rl.setContentsMargins(12, 0, 0, 0)
         rl.setSpacing(10)
-        self.game_title = WrapLabel(name="SectionTitle")
+        self.game_title = WrapLabel(name="DetailTitle")
         rl.addWidget(self.game_title)
         self.on_card = muted_label("")
         rl.addWidget(self.on_card)

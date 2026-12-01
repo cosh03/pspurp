@@ -1,4 +1,7 @@
-"""Light / dark theme that follows the system. Tokens are plain colours used by widgets and the stylesheet.
+"""Pixel-art light / dark theme (matches the PSPURP HOME menu) that follows the system.
+
+Colours and spacing come from theme_tokens.py (generated from ~/psp-easyrpg/pspurp-theme/theme.json); every
+other module gets colours from ``tokens()``. Square 1-2 px borders, hard offset shadows, Press Start 2P accents.
 
 Override for screenshots or tests with ``PSPURP_THEME=light|dark``.
 """
@@ -7,9 +10,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QGuiApplication, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QObject, QRect, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QPainter, QPalette
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
+
+from . import theme_tokens as TT
 
 
 @dataclass(frozen=True)
@@ -17,13 +22,13 @@ class Tokens:
     dark: bool
     window: str
     surface: str        # cards, panels
-    surface_alt: str    # hovered cards, sidebar
-    border: str
+    surface_alt: str    # hovered cards, sidebar, bar tracks
+    border: str         # quiet 1 px lines (inputs, idle cards)
     text: str
     text_muted: str
     accent: str
     accent_text: str
-    accent_soft: str
+    accent_soft: str    # = selection colour
     ok: str
     ok_soft: str
     warn: str
@@ -32,22 +37,112 @@ class Tokens:
     danger_soft: str
     info: str
     info_soft: str
+    edge: str           # pixel frame colour (selected items, focused fields, sidebar rule)
+    sel: str            # selection fill
+    shadow: str         # hard pixel shadow
 
 
-LIGHT = Tokens(
-    dark=False, window="#f4f5f7", surface="#ffffff", surface_alt="#eceef2", border="#d9dce3",
-    text="#1c1f26", text_muted="#6b7280", accent="#3b6fe0", accent_text="#ffffff", accent_soft="#e3ebfc",
-    ok="#1f8a4c", ok_soft="#dcf3e4", warn="#b26a00", warn_soft="#fdebcf", danger="#c23b3b", danger_soft="#fbe0e0",
-    info="#2b6cb0", info_soft="#dfeafc",
-)
-DARK = Tokens(
-    dark=True, window="#1b1d22", surface="#24272e", surface_alt="#2d3139", border="#3a3f49",
-    text="#eceef2", text_muted="#9aa1ad", accent="#6b93f0", accent_text="#0f1420", accent_soft="#2a3550",
-    ok="#5dcc8a", ok_soft="#1f3a2b", warn="#f0b45a", warn_soft="#3f3320", danger="#f07575", danger_soft="#44262a",
-    info="#7fb0f5", info_soft="#22324a",
-)
+def _mix(a: str, b: str, f: float) -> str:
+    """``f`` of colour ``a`` over colour ``b`` (derived shades stay tied to theme_tokens)."""
+    ca, cb = QColor(a), QColor(b)
+    return QColor(round(ca.red() * f + cb.red() * (1 - f)), round(ca.green() * f + cb.green() * (1 - f)),
+                  round(ca.blue() * f + cb.blue() * (1 - f))).name()
+
+
+def _from_tokens(src: dict, dark: bool) -> Tokens:
+    s = src
+    return Tokens(
+        dark=dark, window=s["bg"], surface=s["surface"], surface_alt=s["bar_bg"],
+        border=_mix(s["edge"], s["surface"], 0.45), text=s["text"], text_muted=s["dim"],
+        accent=s["accent"], accent_text=s["bg"] if dark else s["surface"], accent_soft=s["sel"],
+        ok=s["ok"], ok_soft=_mix(s["ok"], s["surface"], 0.18), warn=s["warn"], warn_soft=_mix(s["warn"], s["surface"], 0.18),
+        danger=s["error"], danger_soft=_mix(s["error"], s["surface"], 0.18), info=s["accent"], info_soft=s["sel"],
+        edge=s["edge"], sel=s["sel"], shadow=s["shadow"],
+    )
+
+
+LIGHT = _from_tokens(TT.LIGHT, False)
+DARK = _from_tokens(TT.DARK, True)
+SP = TT.SPACING
+SHADOW = SP.get("shadow_offset", SP.get("shadow", 2))   # hard shadow offset, px
+PIXEL_FAMILY = TT.FONTS["pixel_display"]["family"]
 
 _current: Tokens = LIGHT
+_pixel_loaded = False
+
+
+def load_pixel_font() -> bool:
+    """Register the bundled Press Start 2P (OFL) once; False if it is missing."""
+    global _pixel_loaded
+    if not _pixel_loaded:
+        from pspurp.core import paths
+        f = paths.package_dir() / "assets" / "fonts" / "PressStart2P-Regular.ttf"
+        _pixel_loaded = f.is_file() and QFontDatabase.addApplicationFont(str(f)) >= 0
+    return _pixel_loaded
+
+
+def pixel_font(px: int = 8) -> QFont:
+    """The pixel display font at an exact pixel size (use multiples of 8), unhinted and not antialiased."""
+    load_pixel_font()
+    f = QFont(PIXEL_FAMILY)
+    f.setPixelSize(px)
+    f.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
+    f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    return f
+
+
+# objectName -> pixel size: labels/buttons with these names get the pixel font (see _PixelFonts)
+PIXEL_NAMES = {"AppTitle": 16, "Title": 16, "SectionTitle": 8, "Badge": 8}
+
+
+class _PixelFonts(QObject):
+    """Gives named headers (Title, SectionTitle, ...) the pixel font when they are polished, so every page and
+    dialog gets it without each one setting fonts by hand."""
+
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        if ev.type() == QEvent.Type.Polish and isinstance(obj, (QLabel, QAbstractButton)):
+            px = PIXEL_NAMES.get(obj.objectName())
+            if px:
+                obj.setFont(pixel_font(px))
+        return False
+
+
+_pixel_filter: _PixelFonts | None = None
+
+
+def paint_frame(p: QPainter, rect, fill: str, line: str, width: int = 1, shadow: bool = True) -> None:
+    """A square pixel panel: hard shadow offset down-right, ``width`` px border, flat fill. No antialiasing."""
+    r = rect.toRect() if hasattr(rect, "toRect") else QRect(rect)
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    if shadow:
+        s = SHADOW
+        p.fillRect(r.translated(s, s), QColor(_current.shadow))
+    if width > 0:
+        p.fillRect(r, QColor(line))
+    p.fillRect(r.adjusted(width, width, -width, -width), QColor(fill))
+    p.restore()
+
+
+def paint_badge(p: QPainter, x: int, y: int, text: str, fg: str, bg: str, max_w: int = 0, font: QFont | None = None) -> int:
+    """A square pixel badge (pixel font, 1 px border in a faded foreground); returns its width."""
+    f = font or pixel_font(8)
+    p.save()
+    p.setFont(f)
+    fm = QFontMetrics(f)
+    if max_w:
+        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(max_w - 12, 16))
+    w = fm.horizontalAdvance(text) + 12
+    h = fm.height() + 6
+    paint_frame(p, QRect(x, y, w, h), bg, _mix(fg, bg, 0.5), 1, shadow=False)
+    p.setPen(QColor(fg))
+    p.drawText(QRect(x, y + 1, w, h), Qt.AlignmentFlag.AlignCenter, text)
+    p.restore()
+    return w
+
+
+def badge_width(text: str) -> int:
+    return QFontMetrics(pixel_font(8)).horizontalAdvance(text) + 12
 
 
 def tokens() -> Tokens:
@@ -88,98 +183,115 @@ def _palette(t: Tokens) -> QPalette:
     p.setColor(QPalette.ColorRole.Light, c(t.surface_alt))
     p.setColor(QPalette.ColorRole.Midlight, c(t.border))
     p.setColor(QPalette.ColorRole.Mid, c(t.border))
-    p.setColor(QPalette.ColorRole.Dark, c(t.border))
-    p.setColor(QPalette.ColorRole.Shadow, c("#000000"))
+    p.setColor(QPalette.ColorRole.Dark, c(t.shadow))
+    p.setColor(QPalette.ColorRole.Shadow, c(t.shadow))
     for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
         p.setColor(QPalette.ColorGroup.Disabled, role, c(t.text_muted))
     return p
 
 
 def stylesheet(t: Tokens) -> str:
+    b, f, s = SP["border"], SP["frame"], SHADOW
+    raised = f"border: {b}px solid {t.border}; border-right: {s}px solid {t.shadow}; border-bottom: {s}px solid {t.shadow};"
     return f"""
     QMainWindow, QDialog {{ background: {t.window}; }}
-    QWidget#Sidebar {{ background: {t.surface_alt}; border-right: 1px solid {t.border}; }}
+    QWidget#Sidebar {{ background: {t.surface}; border-right: {f}px solid {t.edge}; }}
     QToolButton#NavButton {{
-        background: transparent; border: none; border-radius: 8px; padding: 9px 12px; text-align: left;
+        background: transparent; border: {b}px solid transparent; padding: 8px 11px; text-align: left;
         color: {t.text}; font-size: 10.5pt;
     }}
-    QToolButton#NavButton:hover {{ background: {t.border}; }}
-    QToolButton#NavButton:checked {{ background: {t.accent_soft}; color: {t.accent}; font-weight: 600; }}
-    QFrame#Card {{ background: {t.surface}; border: 1px solid {t.border}; border-radius: 10px; }}
-    QFrame#DropZone {{ background: {t.surface}; border: 2px dashed {t.border}; border-radius: 14px; }}
-    QFrame#DropZone[active="true"] {{ border-color: {t.accent}; background: {t.accent_soft}; }}
-    QLabel#Title {{ font-size: 17pt; font-weight: 600; }}
+    QToolButton#NavButton:hover {{ background: {t.surface_alt}; }}
+    QToolButton#NavButton:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; font-weight: 600; }}
+    QFrame#Card {{ background: {t.surface}; {raised} }}
+    QFrame#DropZone {{ background: {t.surface}; border: {f}px dashed {t.border}; }}
+    QFrame#DropZone[active="true"] {{ border: {f}px solid {t.edge}; background: {t.sel}; }}
+    QLabel#AppTitle {{ color: {t.accent}; }}
+    QLabel#Title {{ color: {t.text}; padding-bottom: 2px; }}
     QLabel#Subtitle {{ font-size: 10pt; color: {t.text_muted}; }}
     QLabel#Muted {{ color: {t.text_muted}; }}
-    QLabel#SectionTitle {{ font-size: 11.5pt; font-weight: 600; margin-top: 6px; }}
-    QPushButton {{
-        background: {t.surface}; border: 1px solid {t.border}; border-radius: 7px; padding: 6px 14px; min-height: 18px;
+    QLabel#SectionTitle {{ color: {t.accent}; margin-top: 6px; }}
+    QLabel#DetailTitle {{ font-size: 11.5pt; font-weight: 600; margin-top: 6px; }}
+    QPushButton {{ background: {t.surface}; {raised} padding: 5px 13px; min-height: 18px; color: {t.text}; }}
+    QPushButton:hover {{ background: {t.surface_alt}; border-top-color: {t.edge}; border-left-color: {t.edge}; }}
+    QPushButton:pressed {{
+        background: {t.sel}; border: {b}px solid {t.edge}; border-top: {s}px solid {t.shadow}; border-left: {s}px solid {t.shadow};
     }}
-    QPushButton:hover {{ background: {t.surface_alt}; }}
-    QPushButton:pressed {{ background: {t.border}; }}
-    QPushButton:disabled {{ color: {t.text_muted}; }}
-    QPushButton#Primary {{ background: {t.accent}; color: {t.accent_text}; border-color: {t.accent}; font-weight: 600; }}
-    QPushButton#Primary:hover {{ background: {QColor(t.accent).lighter(110).name()}; }}
-    QPushButton#Primary:disabled {{ background: {t.border}; color: {t.text_muted}; border-color: {t.border}; }}
+    QPushButton:disabled {{ color: {t.text_muted}; background: {t.window}; border-right-color: {t.border}; border-bottom-color: {t.border}; }}
+    QPushButton#Primary {{ background: {t.accent}; color: {t.accent_text}; border-top-color: {t.edge}; border-left-color: {t.edge}; font-weight: 600; }}
+    QPushButton#Primary:hover {{ background: {_mix(t.accent, t.surface, 0.85)}; }}
+    QPushButton#Primary:pressed {{ background: {t.edge}; }}
+    QPushButton#Primary:disabled {{ background: {t.surface_alt}; color: {t.text_muted}; border-color: {t.border}; }}
     QPushButton#Danger {{ color: {t.danger}; }}
-    QPushButton#Danger:hover {{ background: {t.danger_soft}; }}
+    QPushButton#Danger:hover {{ background: {t.danger_soft}; border-top-color: {t.danger}; border-left-color: {t.danger}; }}
     QPushButton#Segment {{
-        background: transparent; border: 1px solid transparent; border-radius: 16px; padding: 5px 14px;
-        color: {t.text_muted}; font-weight: 600;
+        background: transparent; border: {b}px solid transparent; padding: 5px 14px; color: {t.text_muted}; font-weight: 600;
     }}
     QPushButton#Segment:hover {{ background: {t.surface_alt}; color: {t.text}; }}
-    QPushButton#Segment:checked {{ background: {t.accent_soft}; color: {t.accent}; }}
+    QPushButton#Segment:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; }}
     QPushButton#TagChip {{
-        background: transparent; border: 1px solid {t.border}; border-radius: 12px; padding: 2px 10px;
-        color: {t.text_muted}; font-size: 8.5pt;
+        background: transparent; border: {b}px solid {t.border}; padding: 2px 10px; color: {t.text_muted}; font-size: 8.5pt;
     }}
     QPushButton#TagChip:hover {{ background: {t.surface_alt}; color: {t.text}; }}
-    QPushButton#TagChip:checked {{ background: {t.accent_soft}; color: {t.accent}; border-color: {t.accent_soft}; font-weight: 600; }}
+    QPushButton#TagChip:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; font-weight: 600; }}
     QPushButton#Flat {{ border: none; background: transparent; }}
     QPushButton#Flat:hover {{ background: {t.surface_alt}; }}
+    QPushButton#Flat:pressed {{ background: {t.sel}; border: none; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox {{
-        background: {t.surface}; border: 1px solid {t.border}; border-radius: 7px; padding: 5px 8px;
-        selection-background-color: {t.accent}; selection-color: {t.accent_text};
+        background: {t.surface}; border: {b}px solid {t.border}; padding: 5px 8px; color: {t.text};
+        selection-background-color: {t.sel}; selection-color: {t.text};
     }}
-    QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color: {t.accent}; }}
+    QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {t.edge}; }}
     QComboBox::drop-down {{ border: none; width: 22px; }}
-    QComboBox QAbstractItemView {{ background: {t.surface}; border: 1px solid {t.border}; selection-background-color: {t.accent_soft}; selection-color: {t.text}; }}
+    QComboBox QAbstractItemView {{ background: {t.surface}; border: {b}px solid {t.edge}; selection-background-color: {t.sel}; selection-color: {t.text}; }}
     QListView, QTreeView, QTableView {{
-        background: {t.surface}; border: 1px solid {t.border}; border-radius: 8px; outline: none;
-        selection-background-color: {t.accent_soft}; selection-color: {t.text};
+        background: {t.surface}; border: {b}px solid {t.border}; outline: none;
+        selection-background-color: {t.sel}; selection-color: {t.text};
     }}
     QListView#LibraryView {{ background: transparent; border: none; }}
-    QListWidget::item {{ padding: 5px 6px; border-radius: 6px; }}
-    QListWidget::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
+    QListWidget::item {{ padding: 4px 5px; border: {b}px solid transparent; }}
+    QListWidget::item:hover {{ background: {t.surface_alt}; }}
+    QListWidget::item:selected {{ background: {t.sel}; color: {t.text}; border: {b}px solid {t.edge}; }}
+    QTreeView::item:selected, QTableView::item:selected {{ background: {t.sel}; color: {t.text}; }}
     QSplitter::handle:horizontal {{ width: 1px; margin: 0 6px; }}
-    QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-    QScrollBar::handle:vertical {{ background: {t.border}; border-radius: 4px; min-height: 30px; }}
-    QScrollBar::handle:vertical:hover {{ background: {t.text_muted}; }}
+    QScrollBar:vertical {{ background: {t.window}; width: 10px; margin: 0; border-left: {b}px solid {t.border}; }}
+    QScrollBar::handle:vertical {{ background: {t.border}; min-height: 30px; margin: 2px; }}
+    QScrollBar::handle:vertical:hover {{ background: {t.edge}; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-    QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
-    QScrollBar::handle:horizontal {{ background: {t.border}; border-radius: 4px; min-width: 30px; }}
+    QScrollBar:horizontal {{ background: {t.window}; height: 10px; margin: 0; border-top: {b}px solid {t.border}; }}
+    QScrollBar::handle:horizontal {{ background: {t.border}; min-width: 30px; margin: 2px; }}
+    QScrollBar::handle:horizontal:hover {{ background: {t.edge}; }}
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
     QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
-    QHeaderView::section {{ background: {t.surface_alt}; border: none; border-bottom: 1px solid {t.border}; padding: 6px; }}
-    QProgressBar {{ background: {t.surface_alt}; border: none; border-radius: 6px; height: 12px; text-align: center; color: transparent; }}
-    QProgressBar::chunk {{ background: {t.accent}; border-radius: 6px; }}
+    QHeaderView::section {{ background: {t.surface_alt}; border: none; border-bottom: {b}px solid {t.edge}; padding: 6px; }}
+    QProgressBar {{ background: {t.surface_alt}; border: {b}px solid {t.border}; height: 12px; text-align: center; color: transparent; }}
+    QProgressBar::chunk {{ background: {t.accent}; }}
     QProgressBar#SpaceBar::chunk {{ background: {t.ok}; }}
     QProgressBar#SpaceBar[tight="true"]::chunk {{ background: {t.warn}; }}
     QProgressBar#SpaceBar[full="true"]::chunk {{ background: {t.danger}; }}
     QScrollArea {{ border: none; background: transparent; }}
     QScrollArea > QWidget > QWidget {{ background: transparent; }}
     QCheckBox, QRadioButton {{ spacing: 8px; }}
-    QGroupBox {{ border: 1px solid {t.border}; border-radius: 10px; margin-top: 14px; padding: 12px 10px 8px 10px; background: {t.surface}; }}
-    QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; font-weight: 600; }}
-    QToolTip {{ background: {t.surface}; color: {t.text}; border: 1px solid {t.border}; padding: 4px; }}
+    QCheckBox::indicator, QRadioButton::indicator {{ width: 12px; height: 12px; border: {b}px solid {t.border}; background: {t.surface}; }}
+    QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {t.edge}; }}
+    QCheckBox::indicator:checked {{ background: {t.accent}; border: {f}px solid {t.edge}; width: 10px; height: 10px; }}
+    QRadioButton::indicator:checked {{
+        border-color: {t.edge};
+        background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 {t.accent}, stop:0.62 {t.accent}, stop:0.63 {t.surface}, stop:1 {t.surface});
+    }}
+    QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ background: {t.surface_alt}; border-color: {t.border}; }}
+    QGroupBox {{ {raised} margin-top: 14px; padding: 12px 10px 8px 10px; background: {t.surface}; }}
+    QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; font-weight: 600; color: {t.accent}; }}
+    QToolTip {{ background: {t.surface}; color: {t.text}; border: {b}px solid {t.edge}; padding: 4px; }}
     QSplitter::handle {{ background: {t.border}; }}
-    QMenu {{ background: {t.surface}; border: 1px solid {t.border}; padding: 4px; }}
-    QMenu::item {{ padding: 6px 18px; border-radius: 5px; }}
-    QMenu::item:selected {{ background: {t.accent_soft}; }}
-    QTabWidget::pane {{ border: 1px solid {t.border}; border-radius: 8px; background: {t.surface}; top: -1px; }}
-    QTabBar::tab {{ background: transparent; padding: 7px 14px; border: 1px solid transparent; border-bottom: none; }}
-    QTabBar::tab:selected {{ background: {t.surface}; border-color: {t.border}; border-top-left-radius: 7px; border-top-right-radius: 7px; }}
+    QMenu {{ background: {t.surface}; border: {b}px solid {t.edge}; padding: 3px; }}
+    QMenu::item {{ padding: 5px 17px; border: {b}px solid transparent; }}
+    QMenu::item:selected {{ background: {t.sel}; border-color: {t.edge}; }}
+    QMenu::separator {{ height: 1px; background: {t.border}; margin: 3px 4px; }}
+    QTabWidget::pane {{ border: {b}px solid {t.border}; background: {t.surface}; top: -1px; }}
+    QTabBar::tab {{ background: transparent; padding: 7px 14px; border: {b}px solid transparent; border-bottom: none; color: {t.text_muted}; }}
+    QTabBar::tab:hover {{ color: {t.text}; }}
+    QTabBar::tab:selected {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; border-top: {f}px solid {t.edge}; }}
     """
 
 
@@ -190,6 +302,11 @@ def apply(app: QApplication, dark: bool | None = None) -> Tokens:
         dark = system_prefers_dark()
     _current = DARK if dark else LIGHT
     app.setStyle("Fusion")
+    load_pixel_font()
+    global _pixel_filter
+    if _pixel_filter is None:
+        _pixel_filter = _PixelFonts(app)
+        app.installEventFilter(_pixel_filter)
     app.setPalette(_palette(_current))
     app.setStyleSheet(stylesheet(_current))
     return _current

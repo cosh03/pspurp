@@ -366,9 +366,8 @@ class GameCardDelegate(QStyledItemDelegate):
         r = option.rect.adjusted(6, 6, -6, -6)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        p.setPen(QPen(QColor(t.accent if selected else t.border), 1))
-        p.setBrush(QColor(t.accent_soft if selected else (t.surface_alt if hover else t.surface)))
-        p.drawRoundedRect(r, 10, 10)
+        theme.paint_frame(p, r, t.sel if selected else (t.surface_alt if hover else t.surface),
+                          t.edge if selected else t.border, theme.SP["frame"] if selected else theme.SP["border"])
         verdict = self.model.verdict(g)
         dimmed = self.model.dimmed.get(g.url, "")
         dim = bool(verdict) or not g.downloadable or bool(dimmed)
@@ -427,20 +426,7 @@ class GameCardDelegate(QStyledItemDelegate):
     @staticmethod
     def _chip(p: QPainter, x: int, y: int, text: str, kind: str, font: QFont, max_w: int) -> int:
         fg, bg = chip_colors(kind)
-        f = QFont(font)
-        f.setPointSizeF(max(7.5, font.pointSizeF() - 1.5))
-        f.setBold(True)
-        p.setFont(f)
-        fm = p.fontMetrics()
-        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(max_w - 16, 20))
-        w = fm.horizontalAdvance(text) + 16
-        h = fm.height() + 4
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(bg))
-        p.drawRoundedRect(x, y, w, h, h / 2, h / 2)
-        p.setPen(QColor(fg))
-        p.drawText(x, y, w, h, Qt.AlignmentFlag.AlignCenter, text)
-        return w
+        return theme.paint_badge(p, x, y, text, fg, bg, max_w=max_w)
 
     MAX_ENGINE_CHIPS = 2
 
@@ -452,11 +438,11 @@ class GameCardDelegate(QStyledItemDelegate):
         p.setOpacity(1.0)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(12, 14, 20, 150))
-        p.drawRoundedRect(r, 2.5, 2.5)
+        p.drawRect(r)
         if fraction > 0:
             done = QRect(r.x(), r.y(), max(5, int(r.width() * min(fraction, 1.0))), r.height())
             p.setBrush(QColor(t.accent))
-            p.drawRoundedRect(done, 2.5, 2.5)
+            p.drawRect(done)
         p.restore()
 
     @classmethod
@@ -467,14 +453,13 @@ class GameCardDelegate(QStyledItemDelegate):
             return
         if len(labels) > cls.MAX_ENGINE_CHIPS:
             labels = labels[:cls.MAX_ENGINE_CHIPS - 1] + [f"+{len(labels) - cls.MAX_ENGINE_CHIPS + 1}"]
-        f = QFont(font)
-        f.setPointSizeF(max(7.0, font.pointSizeF() - 2))
-        f.setBold(True)
+        f = theme.pixel_font(8)
         p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         p.setFont(f)
         fm = p.fontMetrics()
         x, y = cover.x() + 6, cover.y() + 6
-        h = fm.height() + 2
+        h = fm.height() + 6
         for text in labels:
             text = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(cover.right() - 6 - x - 12, 16))
             w = fm.horizontalAdvance(text) + 12
@@ -482,7 +467,7 @@ class GameCardDelegate(QStyledItemDelegate):
                 break
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(12, 14, 20, 190))
-            p.drawRoundedRect(x, y, w, h, 4, 4)
+            p.drawRect(x, y, w, h)
             p.setPen(QColor(255, 255, 255))
             p.drawText(x, y, w, h, Qt.AlignmentFlag.AlignCenter, text)
             x += w + 4
@@ -491,7 +476,7 @@ class GameCardDelegate(QStyledItemDelegate):
     @staticmethod
     def _draw_cover(p: QPainter, pm: Optional[QPixmap], rect: QRect, t: theme.Tokens) -> None:
         path = QPainterPath()
-        path.addRoundedRect(rect, 7, 7)
+        path.addRect(rect)
         p.save()
         p.setClipPath(path)
         p.fillRect(rect, QColor(t.surface_alt))
@@ -663,7 +648,7 @@ class UploadRow(QFrame):
         t = theme.tokens()
         on = self.radio.isChecked()
         self.setStyleSheet(f"QFrame#UploadRow {{ background: {t.accent_soft if on else t.surface}; "
-                           f"border: 1px solid {t.accent if on else t.border}; border-radius: 8px; }}")
+                           f"border: 1px solid {t.accent if on else t.border}; border-radius: 0; }}")
 
     def mousePressEvent(self, e) -> None:  # noqa: N802
         self.clicked.emit(self.upload)
@@ -770,7 +755,7 @@ class GameDetails(QWidget):
 
         self.cover = CoverView()
         lay.addWidget(self.cover)
-        self.title = WrapLabel(name="SectionTitle")
+        self.title = WrapLabel(name="DetailTitle")   # a game title: body font, not the pixel header font
         self.title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(self.title)
         self.author = QLabel("")
@@ -809,7 +794,7 @@ class GameDetails(QWidget):
         # shown for LÖVE games before downloading: support is experimental
         self.exp_note = WrapLabel(LOVE_DOWNLOAD_NOTE)
         fg, bg = chip_colors("warn")
-        self.exp_note.setStyleSheet(f"QLabel {{ color: {fg}; background: {bg}; border-radius: 8px; padding: 8px 10px; }}")
+        self.exp_note.setStyleSheet(f"QLabel {{ color: {fg}; background: {bg}; border-radius: 0; padding: 8px 10px; }}")
         self.exp_note.setVisible(False)
         lay.addWidget(self.exp_note)
 

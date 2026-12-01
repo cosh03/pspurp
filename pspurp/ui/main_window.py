@@ -57,20 +57,15 @@ class NavButton(QToolButton):
             return
         t = theme.tokens()
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        f = QFont(self.font())
-        f.setPointSizeF(max(7.5, f.pointSizeF() - 1.5))
-        f.setBold(True)
+        f = theme.pixel_font(8)
         p.setFont(f)
         fm = p.fontMetrics()
-        h = fm.height() + 2
+        h = fm.height() + 6
         w = max(h, fm.horizontalAdvance(self.badge) + 10)
         r = QRect(self.width() - w - 12, (self.height() - h) // 2, w, h)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(t.accent))
-        p.drawRoundedRect(r, h / 2, h / 2)
+        theme.paint_frame(p, r, t.accent, t.edge, theme.SP["border"])
         p.setPen(QColor(t.accent_text))
-        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.badge)
+        p.drawText(r.adjusted(0, 1, 0, 1), Qt.AlignmentFlag.AlignCenter, self.badge)
 
 
 class MainWindow(QMainWindow):
@@ -101,7 +96,7 @@ class MainWindow(QMainWindow):
         logo.setPixmap(icons.pixmap("psp", 26, theme.tokens().accent))
         brand.addWidget(logo)
         name = QLabel(APP_NAME)
-        name.setStyleSheet("font-size: 13pt; font-weight: 700;")
+        name.setObjectName("AppTitle")   # pixel wordmark (theme.PIXEL_NAMES)
         brand.addWidget(name)
         brand.addStretch(1)
         sl.addLayout(brand)

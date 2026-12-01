@@ -60,7 +60,7 @@ class ModelArt(QWidget):
         h = {"1000": 54, "2000": 50, "3000": 50, "street": 54, "go": 46}[key]
         x, y = (self.width() - w) / 2, (self.height() - h) / 2
         path = QPainterPath()
-        path.addRoundedRect(QRectF(x, y, w, h), h / 2.2, h / 2.2)
+        path.addRect(QRectF(x, y, w, h))
         p.fillPath(path, body)
         if key == "1000":   # thick edge line
             p.setPen(QPen(QColor(255, 255, 255, 40), 2))
@@ -123,7 +123,7 @@ class ModelCard(QWidget):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         p.setBrush(QColor(t.accent_soft if self.selected else t.surface))
         p.setPen(QPen(QColor(t.accent if self.selected else t.border), 2 if self.selected else 1))
-        p.drawRoundedRect(r, 10, 10)
+        p.drawRect(r)
         p.end()
 
 
@@ -419,7 +419,7 @@ class ModdingDialog(QDialog):
         t = theme.tokens()
         box = Card(margin=14, spacing=6)
         box.setObjectName("RiskBox")
-        box.setStyleSheet(f"QFrame#RiskBox {{ background: {t.danger_soft}; border: 1px solid {t.danger}; border-radius: 10px; }}")
+        box.setStyleSheet(f"QFrame#RiskBox {{ background: {t.danger_soft}; border: 1px solid {t.danger}; border-radius: 0; }}")
         lab = WrapLabel(
             "<b>Custom firmware is unofficial software. You install it at your own risk.</b><br><br>"
             "• It changes the PSP's system software. If the power is cut while an installer writes, the PSP may "

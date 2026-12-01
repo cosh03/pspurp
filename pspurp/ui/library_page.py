@@ -163,10 +163,8 @@ class GameDelegate(QStyledItemDelegate):
         r = option.rect.adjusted(6, 6, -6, -6)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        bg = QColor(t.accent_soft if selected else (t.surface_alt if hover else t.surface))
-        p.setPen(QPen(QColor(t.accent if selected else t.border), 1))
-        p.setBrush(bg)
-        p.drawRoundedRect(r, 10, 10)
+        theme.paint_frame(p, r, t.sel if selected else (t.surface_alt if hover else t.surface),
+                          t.edge if selected else t.border, theme.SP["frame"] if selected else theme.SP["border"])
         label, kind = status_text(rec, rec.id in self.model.ctx.busy)
         sync = self.model.sync_states.get(rec.id)
         langs = self.model.languages_for(rec)
@@ -177,10 +175,7 @@ class GameDelegate(QStyledItemDelegate):
             ir = QRect(r.x() + 14, r.y() + 12, r.width() - 28, 80)
             self._draw_icon(p, icon, ir)
             if crash:   # over the icon's top-right corner, where the chip row has no room left
-                fc = QFont(option.font)
-                fc.setPointSizeF(max(7.5, option.font.pointSizeF() - 1.5))
-                fc.setBold(True)
-                paint_chip(p, ir.right() - QFontMetrics(fc).horizontalAdvance(crash) - 16 - 4, ir.y() + 4, crash,
+                paint_chip(p, ir.right() - theme.badge_width(crash) - 4, ir.y() + 4, crash,
                            "danger", option.font)
             if not rec.psp_sync:   # "Keep on PC only": over the icon's top-left corner
                 paint_chip(p, ir.x() + 4, ir.y() + 4, PC_ONLY_CHIP, "neutral", option.font)
@@ -199,24 +194,23 @@ class GameDelegate(QStyledItemDelegate):
                        Qt.AlignmentFlag.AlignLeft, human_size(rec.size_bytes))
             cy = r.bottom() - 28
             stext_sys, skind_sys = system_chip(rec)
-            fchip = QFont(option.font)
-            fchip.setPointSizeF(max(7.5, option.font.pointSizeF() - 1.5))
-            fchip.setBold(True)
+            fchip = theme.pixel_font(8)
             cfm = QFontMetrics(fchip)
             room = r.right() - 8 - (r.x() + 14)
             # status + system must share the card's width: shorten one, then the other, before giving up
-            if cfm.horizontalAdvance(label) + cfm.horizontalAdvance(stext_sys) + 38 > room:
+            if cfm.horizontalAdvance(label) + cfm.horizontalAdvance(stext_sys) + 30 > room:
                 stext_sys = stext_sys.split(" (")[0]   # "LÖVE (experimental)" → "LÖVE" (the warn colour says the rest)
-            if cfm.horizontalAdvance(label) + cfm.horizontalAdvance(stext_sys) + 38 > room:
+            if cfm.horizontalAdvance(label) + cfm.horizontalAdvance(stext_sys) + 30 > room:
                 label = {"Needs RTP files": "Needs RTP", "Ready, with notes": "With notes"}.get(label, label)
             x = r.x() + 14 + paint_chip(p, r.x() + 14, cy, label, kind, option.font) + 6
-            if x + cfm.horizontalAdvance(stext_sys) + 16 <= r.right() - 8:
+            if x + theme.badge_width(stext_sys) <= r.right() - 8:
                 x += paint_chip(p, x, cy, stext_sys, skind_sys, option.font) + 6
             if sync is not None:
                 stext, skind = sync_chip(sync)
-                if x + 70 < r.right():
-                    x += paint_chip(p, x, cy, {"ok": "On PSP", "warn": "Update", "neutral": "Not on PSP"}.get(skind, stext), skind, option.font) + 6
-            if langs and x + 40 < r.right():
+                stext = {"ok": "On PSP", "warn": "Update", "neutral": "Not on PSP"}.get(skind, stext)
+                if x + theme.badge_width(stext) <= r.right() - 8:
+                    x += paint_chip(p, x, cy, stext, skind, option.font) + 6
+            if langs and x + theme.badge_width(langs) <= r.right() - 8:
                 paint_chip(p, x, cy, langs, "accent", option.font)
         else:
             ir = QRect(r.x() + 10, r.y() + 8, 72, 40)
@@ -226,7 +220,7 @@ class GameDelegate(QStyledItemDelegate):
             p.setPen(QColor(t.text))
             fm = QFontMetrics(font)
             tx = ir.right() + 14
-            tw = r.width() - (tx - r.x()) - 380
+            tw = r.width() - (tx - r.x()) - 440
             p.drawText(QRect(tx, r.y() + 10, max(tw, 80), fm.height()), Qt.AlignmentFlag.AlignLeft,
                        fm.elidedText(rec.title, Qt.TextElideMode.ElideRight, max(tw, 80)))
             sub = QFont(option.font)
@@ -236,39 +230,37 @@ class GameDelegate(QStyledItemDelegate):
             p.drawText(QRect(tx, r.y() + 12 + fm.height(), 400, 16), Qt.AlignmentFlag.AlignLeft,
                        f"{rec.kind} · {human_size(rec.size_bytes)}")
             cx = r.right() - 14
-            fchip = QFont(option.font)
-            fchip.setPointSizeF(max(7.5, option.font.pointSizeF() - 1.5))
-            fchip.setBold(True)
-            cw = QFontMetrics(fchip).horizontalAdvance(label) + 16
-            cy = r.y() + (r.height() - (QFontMetrics(fchip).height() + 4)) // 2
+            fchip = theme.pixel_font(8)
+            cw = theme.badge_width(label)
+            cy = r.y() + (r.height() - (QFontMetrics(fchip).height() + 6)) // 2
             paint_chip(p, cx - cw, cy, label, kind, option.font)
             cx -= cw + 8
             stext_sys, skind_sys = system_chip(rec)
-            sysw = QFontMetrics(fchip).horizontalAdvance(stext_sys) + 16
+            sysw = theme.badge_width(stext_sys)
             paint_chip(p, cx - sysw, cy, stext_sys, skind_sys, option.font)
             cx -= sysw + 8
             if sync is not None:
                 stext, skind = sync_chip(sync)
-                sw = QFontMetrics(fchip).horizontalAdvance(stext) + 16
+                sw = theme.badge_width(stext)
                 paint_chip(p, cx - sw, cy, stext, skind, option.font)
                 cx -= sw + 8
             if not rec.psp_sync:
-                pw = QFontMetrics(fchip).horizontalAdvance(PC_ONLY_CHIP) + 16
+                pw = theme.badge_width(PC_ONLY_CHIP)
                 paint_chip(p, cx - pw, cy, PC_ONLY_CHIP, "neutral", option.font)
                 cx -= pw + 8
             if crash:
-                kw = QFontMetrics(fchip).horizontalAdvance(crash) + 16
+                kw = theme.badge_width(crash)
                 paint_chip(p, cx - kw, cy, crash, "danger", option.font)
                 cx -= kw + 8
             if langs:
-                lw = QFontMetrics(fchip).horizontalAdvance(langs) + 16
+                lw = theme.badge_width(langs)
                 paint_chip(p, cx - lw, cy, langs, "accent", option.font)
         p.restore()
 
     @staticmethod
     def _draw_icon(p: QPainter, icon: QPixmap, rect: QRect) -> None:
         path = QPainterPath()
-        path.addRoundedRect(rect, 6, 6)
+        path.addRect(rect)
         p.save()
         p.setClipPath(path)
         p.fillRect(rect, QColor("#000000"))

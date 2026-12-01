@@ -41,38 +41,38 @@ def onboarding_needed(settings: Settings) -> bool:
 # ---------------------------------------------------------------- tiny illustrations
 def layout_illustration(layout: Layout, w: int = 168, h: int = 94) -> QPixmap:
     """A PSP menu in miniature: one tile per game, or one tile that opens a list."""
-    t = theme.tokens()
     pm = QPixmap(w, h)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#2a2f3a" if not t.dark else "#15171c"))
-    p.drawRoundedRect(QRectF(0, 0, w, h), 8, 8)
-    tile = QColor(t.accent)
-    soft = QColor(t.accent_soft if not t.dark else "#3a4a70")
-    text = QColor("#cfd4de")
+    psp = theme.DARK   # the illustration is a PSP screen: always the dark pixel palette
+    p.setBrush(QColor(psp.window))
+    p.drawRect(QRectF(0, 0, w, h))
+    tile = QColor(psp.accent)
+    soft = QColor(psp.sel)
+    text = QColor(psp.text_muted)
     if layout == Layout.PER_GAME:
         tw, th, gap = 38, 22, 10
         x0 = (w - 3 * tw - 2 * gap) / 2
         for i in range(3):
             x = x0 + i * (tw + gap)
             p.setBrush(tile if i == 1 else soft)
-            p.drawRoundedRect(QRectF(x, 26, tw, th), 3, 3)
+            p.drawRect(QRectF(x, 26, tw, th))
             p.setBrush(text)
-            p.drawRoundedRect(QRectF(x + 4, 54, tw - 8 - (6 if i != 1 else 0), 3), 1.5, 1.5)
+            p.drawRect(QRectF(x + 4, 54, tw - 8 - (6 if i != 1 else 0), 3))
     else:
         p.setBrush(tile)
-        p.drawRoundedRect(QRectF(18, 24, 38, 22), 3, 3)
+        p.drawRect(QRectF(18, 24, 38, 22))
         p.setBrush(text)
-        p.drawRoundedRect(QRectF(22, 52, 30, 3), 1.5, 1.5)
-        p.setBrush(QColor("#3b4252" if not t.dark else "#262a33"))
-        p.drawRoundedRect(QRectF(70, 18, w - 86, h - 36), 4, 4)
+        p.drawRect(QRectF(22, 52, 30, 3))
+        p.setBrush(QColor(psp.surface_alt))
+        p.drawRect(QRectF(70, 18, w - 86, h - 36))
         for i in range(4):
             p.setBrush(soft if i else tile)
-            p.drawRoundedRect(QRectF(78, 25 + i * 14, 8, 8), 2, 2)
+            p.drawRect(QRectF(78, 25 + i * 14, 8, 8))
             p.setBrush(text)
-            p.drawRoundedRect(QRectF(92, 27 + i * 14, (w - 112) * (0.75 if i % 2 else 1.0), 3), 1.5, 1.5)
+            p.drawRect(QRectF(92, 27 + i * 14, (w - 112) * (0.75 if i % 2 else 1.0), 3))
     p.end()
     return pm
 
@@ -96,7 +96,7 @@ def _icon_row(name: str, head: str, text: str) -> QWidget:
     i.setPixmap(icons.pixmap(name, 22, theme.tokens().accent))
     i.setFixedSize(40, 40)
     i.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    i.setStyleSheet(f"background: {theme.tokens().accent_soft}; border-radius: 20px;")
+    i.setStyleSheet(f"background: {theme.tokens().accent_soft}; border-radius: 0;")
     row.addWidget(i, 0, Qt.AlignmentFlag.AlignTop)
     col = QVBoxLayout()
     col.setSpacing(2)
@@ -355,7 +355,7 @@ class OnboardingDialog(QDialog):
         self.step_label.setText(f"Step {index + 1} of {len(STEPS)} · {STEPS[index]}")
         t = theme.tokens()
         for i, d in enumerate(self.dots):
-            d.setStyleSheet(f"background: {t.accent if i <= index else t.border}; border-radius: 4px;")
+            d.setStyleSheet(f"background: {t.accent if i <= index else t.border}; border-radius: 0;")
         last = index == len(STEPS) - 1
         self.back_btn.setVisible(index > 0)
         self.skip_btn.setVisible(not last)

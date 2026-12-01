@@ -51,7 +51,7 @@ class GameRow(QWidget):
         if icon_png:
             pm.loadFromData(icon_png)
         ic.setPixmap(pm if not pm.isNull() else pixmap_from_file(icon_path))
-        ic.setStyleSheet("background: #000; border-radius: 4px;")
+        ic.setStyleSheet("background: #000; border-radius: 0;")
         lay.addWidget(ic)
         col = QVBoxLayout()
         col.setSpacing(1)

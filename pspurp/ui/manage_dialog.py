@@ -278,7 +278,7 @@ class ManageDialog(QDialog):
             from .widgets import pixmap_from_file
             pm = pixmap_from_file(self.ctx.library.icon0_path(e.game_id))
         ic.setPixmap(pm)
-        ic.setStyleSheet("background: #000; border-radius: 3px;")
+        ic.setStyleSheet("background: #000; border-radius: 0;")
         hl.addWidget(ic, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(1)

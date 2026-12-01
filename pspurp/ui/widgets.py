@@ -140,7 +140,7 @@ class CoverView(QWidget):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         r = self.rect()
         path = QPainterPath()
-        path.addRoundedRect(r, self.radius, self.radius)
+        path.addRect(r)
         p.setClipPath(path)
         p.fillRect(r, QColor(theme.tokens().surface_alt))
         pm = self.pixmap
@@ -240,8 +240,8 @@ class Chip(QLabel):
 
     def set_kind(self, kind: str) -> None:
         fg, bg = chip_colors(kind)
-        self.setStyleSheet(f"QLabel {{ color: {fg}; background: {bg}; border-radius: 9px; padding: 2px 9px; "
-                           f"font-size: 8.5pt; font-weight: 600; }}")
+        self.setObjectName("Badge")   # pixel font (theme.PIXEL_NAMES)
+        self.setStyleSheet(f"QLabel {{ color: {fg}; background: {bg}; border: 1px solid {theme._mix(fg, bg, 0.5)}; padding: 3px 7px; }}")
 
     def set(self, text: str, kind: str) -> None:
         self.setText(text)
@@ -251,19 +251,7 @@ class Chip(QLabel):
 def paint_chip(p: QPainter, x: int, y: int, text: str, kind: str, font: QFont) -> int:
     """Paint a chip inside an item delegate; returns its width."""
     fg, bg = chip_colors(kind)
-    f = QFont(font)
-    f.setPointSizeF(max(7.5, font.pointSizeF() - 1.5))
-    f.setBold(True)
-    p.setFont(f)
-    fm = p.fontMetrics()
-    w = fm.horizontalAdvance(text) + 16
-    h = fm.height() + 4
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(bg))
-    p.drawRoundedRect(x, y, w, h, h / 2, h / 2)
-    p.setPen(QColor(fg))
-    p.drawText(x, y, w, h, Qt.AlignmentFlag.AlignCenter, text)
-    return w
+    return theme.paint_badge(p, x, y, text, fg, bg)
 
 
 # ---------------------------------------------------------------- containers
@@ -381,12 +369,10 @@ class _SpaceStrip(QWidget):
         from . import theme
         t = theme.tokens()
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(self.rect())
-        clip = QPainterPath()
-        clip.addRoundedRect(r, 5, 5)
-        p.setClipPath(clip)
-        p.fillRect(r, QColor(t.surface_alt))
+        theme.paint_frame(p, self.rect(), t.surface_alt, t.border, theme.SP["border"], shadow=False)
+        r = QRectF(self.rect().adjusted(1, 1, -1, -1))   # pixel bar: 1 px frame, square fills inside it
+        p.translate(r.topLeft())
+        p.setClipRect(QRectF(0, 0, r.width(), r.height()))
         if self.total > 0:
             w = r.width()
             def x(n: int) -> float:
@@ -416,6 +402,7 @@ class SpaceBar(QWidget):
         self.bar = _SpaceStrip()
         self.label = muted_label("")
         self.label.setTextFormat(Qt.TextFormat.RichText)
+        self.label.setFont(theme.pixel_font(8))   # pixel readout, like the PSP menu's storage line
         lay.addWidget(self.bar)
         lay.addWidget(self.label)
 
@@ -504,7 +491,7 @@ class ResultBanner(QWidget):
         lay.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(4)
-        self.headline = WrapLabel(name="SectionTitle")
+        self.headline = WrapLabel(name="DetailTitle")
         self.text = WrapLabel()
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         col.addWidget(self.headline)
@@ -515,7 +502,7 @@ class ResultBanner(QWidget):
         fg, bg = chip_colors(kind)
         name = {"ok": "check", "warn": "warning", "danger": "cross"}.get(kind, "info")
         self.icon.setPixmap(icons.pixmap(name, 26, fg))
-        self.icon.setStyleSheet(f"background: {bg}; border-radius: 22px;")
+        self.icon.setStyleSheet(f"background: {bg}; border: 2px solid {fg};")
         self.headline.setText(headline)
         self.text.setText(text)
         self.text.setVisible(bool(text))
@@ -566,8 +553,8 @@ class ToolIconButton(QToolButton):
         self.setAutoRaise(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         t = theme.tokens()
-        self.setStyleSheet(f"QToolButton {{ border-radius: 6px; padding: 5px; }} QToolButton:hover {{ background: {t.surface_alt}; }}"
-                           f"QToolButton:checked {{ background: {t.accent_soft}; }}")
+        self.setStyleSheet(f"QToolButton {{ border: 1px solid transparent; padding: 4px; }} QToolButton:hover {{ background: {t.surface_alt}; }}"
+                           f"QToolButton:checked {{ background: {t.sel}; border-color: {t.edge}; }}")
 
 
 def pixmap_from_file(path: Path, size: QSize | None = None) -> QPixmap:

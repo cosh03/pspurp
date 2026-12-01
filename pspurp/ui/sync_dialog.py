@@ -75,7 +75,7 @@ def _icon_label(path: Optional[Path], png: bytes) -> QLabel:
     if pm.isNull() and path is not None:
         pm = pixmap_from_file(path)
     ic.setPixmap(pm)
-    ic.setStyleSheet("background: #000; border-radius: 3px;")
+    ic.setStyleSheet("background: #000; border-radius: 0;")
     return ic
 
 
