@@ -206,14 +206,14 @@
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6645304,
-    "a38cd443cf2edcd4986c4e2a278c486f26c117d8c72f62cad9d274b85bd4c3ea"
+    6645320,
+    "bf0aa61e2c18cab6870a75edaa08c5ad4e28cf174af03efd957aa995a4ae4161"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "649ab74f419f"
+  "version": "afee6fd5bb45"
  }
 }
