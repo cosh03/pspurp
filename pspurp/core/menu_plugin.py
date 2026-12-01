@@ -5,9 +5,13 @@
 At sync (Settings › "PSPURP menu on HOME", on by default) the PRX is copied to ``SEPLUGINS/pspurp_menu.prx`` and
 registered in the custom firmware's plugin list:
 
-- PRO / ME:      ``SEPLUGINS/game.txt``     line ``<dev>:/SEPLUGINS/pspurp_menu.prx 1``
-- ARK-4 / ARK-5: ``SEPLUGINS/PLUGINS.TXT``  line ``game, <dev>:/SEPLUGINS/pspurp_menu.prx, on``
-- other / unknown / no report: whichever of the two lists already exists (both if both), else game.txt.
+- PRO / ME:      ``SEPLUGINS/game.txt`` and ``SEPLUGINS/vsh.txt``, each with ``<dev>:/SEPLUGINS/pspurp_menu.prx 1``
+- ARK-4 / ARK-5: ``SEPLUGINS/PLUGINS.TXT`` lines ``game, <dev>:/SEPLUGINS/pspurp_menu.prx, on`` and
+                 ``vsh, <dev>:/SEPLUGINS/pspurp_menu.prx, on``
+- other / unknown / no report: whichever of the two styles already exists (both if both), else PRO's.
+
+The vsh entry is the same PRX in the XMB: it only re-applies the saved brightness (and answers the idle dim);
+no menu there. It goes on and off together with the game entry.
 - "none" (the launcher saw no custom firmware): nothing is installed, plugins can't load there.
 
 ``<dev>`` is ``ms0`` unless the stick is a PSP Go's internal storage, then ``ef0``. Rule: the device report
@@ -34,6 +38,7 @@ from .systems.base import bundled_runtime, file_sha256
 RUNTIME = "pspurp-menu"
 PRX = "pspurp_menu.prx"
 GAME_TXT = "game.txt"
+VSH_TXT = "vsh.txt"
 PLUGINS_TXT = "PLUGINS.TXT"
 LABEL_ON = "PSPURP menu on HOME"
 LABEL_OFF = "PSPURP menu on HOME turned off"
@@ -50,8 +55,14 @@ def game_txt_line(dev: str) -> str:
     return f"{dev}:/SEPLUGINS/{PRX} 1"
 
 
-def plugins_txt_line(dev: str) -> str:
-    return f"game, {dev}:/SEPLUGINS/{PRX}, on"
+def plugins_txt_line(dev: str, runlevel: str = "game") -> str:
+    return f"{runlevel}, {dev}:/SEPLUGINS/{PRX}, on"
+
+
+def _runlevel(line: str) -> str:
+    """ARK PLUGINS.TXT: the first comma field ("game" / "vsh" / "pops" / "always"); "" for PRO lines."""
+    s = line.strip()
+    return s.split(",", 1)[0].strip().lower() if "," in s else ""
 
 
 def is_our_line(line: str) -> bool:
@@ -61,15 +72,17 @@ def is_our_line(line: str) -> bool:
     return any(_OURS.search(tok.strip()) for tok in re.split(r"[,\s]+", s) if tok.strip())
 
 
-def merge_list(text: str, want: Optional[str]) -> str:
+def merge_list(text: str, want: Optional[str], kind: Optional[str] = None) -> str:
     """Our line set to ``want`` (None = removed); every other line kept as it is, in order. The first line of
-    ours is updated in place, extra copies of it go. New lines use the file's line ending; ends with a newline."""
+    ours is updated in place, extra copies of it go. New lines use the file's line ending; ends with a newline.
+    ``kind`` (ARK runlevel, e.g. "vsh") limits "ours" to lines of that runlevel, so the game and vsh lines in one
+    PLUGINS.TXT are handled separately; None = every line of ours."""
     nl = "\r\n" if "\r\n" in text else "\n"
     out: list[str] = []
     placed = False
     for ln in text.splitlines(keepends=True):
         body = ln.rstrip("\r\n")
-        if is_our_line(body):
+        if is_our_line(body) and (kind is None or _runlevel(body) == kind):
             if want is not None and not placed:
                 out.append(want + (ln[len(body):] or nl))
                 placed = True
@@ -108,6 +121,24 @@ def list_files(card_root: Path, family: str) -> list[Path]:
         return []
     found = [p for p in (gt, pt) if p.is_file()]
     return found or [gt]
+
+
+def targets(card_root: Path, family: str) -> list[tuple[Path, str, Optional[str]]]:
+    """(list file, line style "pro"/"ark", runlevel for ARK) for both the game and the vsh entry."""
+    d = seplugins_dir(card_root)
+    gt = _ci(d, GAME_TXT) or d / GAME_TXT
+    vt = _ci(d, VSH_TXT) or d / VSH_TXT
+    pt = _ci(d, PLUGINS_TXT) or d / PLUGINS_TXT
+    pro = [(gt, "pro", None), (vt, "pro", None)]
+    ark = [(pt, "ark", "game"), (pt, "ark", "vsh")]
+    if family in ("pro", "me"):
+        return pro
+    if family == "ark":
+        return ark
+    if family == "none":
+        return []
+    out = (pro if gt.is_file() or vt.is_file() else []) + (ark if pt.is_file() else [])
+    return out or pro
 
 
 def device_prefix(card_root: Path, report=None, connection=None) -> str:
@@ -173,7 +204,7 @@ def plan(card_root: Path, enabled: bool, report=None, connection=None, prx: Opti
     sep = seplugins_dir(card_root)
     on_card = _ci(sep, PRX)
     if not enabled:
-        for p in (sep / GAME_TXT, sep / PLUGINS_TXT):
+        for p in (sep / GAME_TXT, sep / VSH_TXT, sep / PLUGINS_TXT):
             p = _ci(sep, p.name) or p
             if p.is_file():
                 old = _read(p)
@@ -193,12 +224,17 @@ def plan(card_root: Path, enabled: bool, report=None, connection=None, prx: Opti
         mp.prx = src
         mp.bytes_to_write = src.stat().st_size
     dev = device_prefix(card_root, report, connection)
-    for p in list_files(card_root, _family(report)):
-        want = plugins_txt_line(dev) if p.name.lower() == PLUGINS_TXT.lower() else game_txt_line(dev)
-        old = _read(p) if p.is_file() else ""
-        new = merge_list(old, want)
-        if new != old:
+    texts: dict = {}
+    for p, style, kind in targets(card_root, _family(report)):
+        want = plugins_txt_line(dev, kind) if style == "ark" else game_txt_line(dev)
+        old = texts[p] if p in texts else (_read(p) if p.is_file() else "")
+        new = merge_list(old, want, kind)
+        texts[p] = new
+        orig = _read(p) if p.is_file() else ""
+        if new != orig:
             mp.lists[p] = new
+        else:
+            mp.lists.pop(p, None)
     return mp
 
 

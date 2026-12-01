@@ -67,7 +67,8 @@ def test_install_pro_case_insensitive_files(card, prx):
     (sep / "GAME.TXT").write_bytes(b"ms0:/seplugins/cwcheat.prx 1\r\n")
     plan = mp.apply(card, True, report=_report("pro"), prx=prx)
     assert plan.needed and plan.label == mp.LABEL_ON
-    assert sorted(p.name for p in sep.iterdir()) == ["GAME.TXT", "pspurp_menu.prx"]
+    assert sorted(p.name for p in sep.iterdir()) == ["GAME.TXT", "pspurp_menu.prx", "vsh.txt"]
+    assert (sep / "vsh.txt").read_bytes() == b"ms0:/SEPLUGINS/pspurp_menu.prx 1\n"
     assert (sep / "GAME.TXT").read_bytes() == b"ms0:/seplugins/cwcheat.prx 1\r\nms0:/SEPLUGINS/pspurp_menu.prx 1\r\n"
     assert (sep / "pspurp_menu.prx").read_bytes() == prx.read_bytes()
     assert not mp.plan(card, True, report=_report("pro"), prx=prx).needed
@@ -76,8 +77,10 @@ def test_install_pro_case_insensitive_files(card, prx):
 def test_install_ark_and_toggle_off(card, prx):
     mp.apply(card, True, report=_report("ark"), prx=prx)
     sep = card / "SEPLUGINS"
-    assert (sep / "PLUGINS.TXT").read_text() == "game, ms0:/SEPLUGINS/pspurp_menu.prx, on\n"
-    assert not (sep / "game.txt").exists()
+    assert (sep / "PLUGINS.TXT").read_text() == ("game, ms0:/SEPLUGINS/pspurp_menu.prx, on\n"
+                                                 "vsh, ms0:/SEPLUGINS/pspurp_menu.prx, on\n")
+    assert not (sep / "game.txt").exists() and not (sep / "vsh.txt").exists()
+    assert not mp.plan(card, True, report=_report("ark"), prx=prx).needed
     (sep / "PLUGINS.TXT").write_text("vsh, ms0:/x.prx, on\n" + (sep / "PLUGINS.TXT").read_text() + "pops, y.prx, on")
     off = mp.apply(card, False, report=_report("ark"), prx=prx)
     assert off.label == mp.LABEL_OFF
@@ -132,3 +135,24 @@ def test_two_way_sync_applies_setting(tmp_path, card, prx, monkeypatch):
     plan = twoway.plan_two_way(lib, card, Layout.PER_GAME, home_menu=False)
     twoway.run_two_way(plan, twoway.Selection.proposed(plan), lib=lib)
     assert (card / "SEPLUGINS" / "game.txt").read_text() == ""
+
+
+def test_ark_vsh_line_handled_apart_from_game_line(card, prx):
+    sep = card / "SEPLUGINS"
+    sep.mkdir()
+    (sep / "PLUGINS.TXT").write_text("vsh, ms0:/x.prx, on\ngame, ms0:/SEPLUGINS/pspurp_menu.prx, off\npops, y.prx, on\n")
+    mp.apply(card, True, report=_report("ark"), prx=prx)
+    assert (sep / "PLUGINS.TXT").read_text() == (
+        "vsh, ms0:/x.prx, on\ngame, ms0:/SEPLUGINS/pspurp_menu.prx, on\npops, y.prx, on\n"
+        "vsh, ms0:/SEPLUGINS/pspurp_menu.prx, on\n")
+
+
+def test_pro_vsh_txt_keeps_owner_lines_and_toggle_off(card, prx):
+    sep = card / "seplugins"
+    sep.mkdir()
+    (sep / "VSH.TXT").write_bytes(b"ms0:/seplugins/cxmb.prx 1\r\n")
+    mp.apply(card, True, report=_report("pro"), prx=prx)
+    assert (sep / "VSH.TXT").read_bytes() == b"ms0:/seplugins/cxmb.prx 1\r\nms0:/SEPLUGINS/pspurp_menu.prx 1\r\n"
+    mp.apply(card, False, report=_report("pro"), prx=prx)
+    assert (sep / "VSH.TXT").read_bytes() == b"ms0:/seplugins/cxmb.prx 1\r\n"
+    assert (sep / "game.txt").read_text() == ""
