@@ -1,3 +1,4 @@
 EBOOT.PBP: our native Bitsy player for the PSP (MIT, LICENSE). Source: cosh03/bitsy-psp (to be published).
 fonts/ascii_small.txt: Bitsy's built-in default font (Bitsy by Adam Le Doux, MIT, https://github.com/le-doux/bitsy),
 used when a game relies on the default font.
+Built from ~/psp-easyrpg/bitsy-psp commit 4d4786f (themed error screen), laptop pspdev, 2026-12-01.
