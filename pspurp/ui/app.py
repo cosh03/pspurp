@@ -80,4 +80,5 @@ def main(argv: list[str] | None = None) -> int:
         win.after_onboarding(dlg.action)
     if ctx.settings.check_updates:
         QTimer.singleShot(1500, win.check_updates)
+    QTimer.singleShot(3000, win.refresh_card_copies)
     return app.exec()

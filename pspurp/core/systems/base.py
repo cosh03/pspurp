@@ -260,6 +260,13 @@ class GameSystem:
         """Files whose memory-stick copy differs from the library copy: {rel: (path, size, sha256)}."""
         return {}
 
+    def prepare_card_copies(self, gdir: Path, progress=None, cancel=None) -> None:
+        """Make missing / outdated card copies (see card_sources) before a sync plans this game."""
+
+    def card_copy_problem(self, gdir: Path) -> Optional[str]:
+        """Why this game cannot go to the card now (a card copy it needs could not be made), else None."""
+        return None
+
     def effective_layout(self, layout: Layout) -> Layout:
         """The PSPURP launcher starts every system's shared player, so every game follows the stick's layout."""
         return layout

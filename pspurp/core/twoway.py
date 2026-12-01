@@ -226,6 +226,7 @@ class TwoWayPlan:
     runtime_label: str = ""        # "" = nothing to do for RetroArch or the PSPURP launcher
     engine: Optional[Path] = None
     home_menu: Optional[bool] = None   # Settings › PSPURP menu on HOME (None = leave the plugin lists alone)
+    warnings: list = field(default_factory=list)   # games that cannot go to the PSP now, with the reason
 
     def get(self, key: str) -> SyncItem:
         for it in self.items:
@@ -333,12 +334,16 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     # PICO-8 games that lost their sprite-sheet icon: their itch cover first, so this sync carries it over
     from .itch import fetch_pending_covers
     fetch_pending_covers(lib)
+    # card copies first (AGS libraries packed for the PSP): the status and sizes below then count them
+    sync.prepare_card_copies(lib)
     status = sync.card_status(lib, card_root, layout, engine)
     from . import runlog
     runlog.collect_quietly(lib, status, card_root)
     todo = [gid for gid, gs in status.games.items() if gs.state != SyncState.SYNCED]
     byte_plan = sync.plan_sync(lib, card_root, layout, todo, engine=engine) if todo else None
     per_game = {a.game_id: a for a in byte_plan.actions} if byte_plan else {}
+    if byte_plan:
+        plan.warnings.extend(byte_plan.warnings)
     acts = byte_plan.actions if byte_plan else []
     shared: list = []
     if status.runtime_needed or any(a.kind == ActionKind.RUNTIME for a in acts):

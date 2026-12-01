@@ -257,6 +257,10 @@ class SyncDialog(QDialog):
         kept = self.kept_items()
         if kept:
             self.il.addWidget(self._kept_section(kept))
+        for w in getattr(self.plan, "warnings", []):
+            lbl = muted_label("⚠ " + w)
+            lbl.setWordWrap(True)
+            self.il.addWidget(lbl)
         if not self.plan.items and not self.plan.remove and not self.plan.runtime_label:
             self.il.addWidget(muted_label("Your library and the memory stick already match."))
         self.il.addStretch(1)

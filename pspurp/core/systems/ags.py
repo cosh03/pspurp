@@ -547,6 +547,28 @@ class AgsSystem(GameSystem):
     def card_sources(self, gdir: Path) -> dict[str, tuple[Path, int, str]]:
         return ags_repack.card_files(Path(gdir))
 
+    def prepare_card_copies(self, gdir: Path, progress=None, cancel=None) -> None:
+        ags_repack.ensure_card_copies(Path(gdir), progress, cancel)
+
+    def card_copy_problem(self, gdir: Path) -> Optional[str]:
+        """A library that needs a card copy but has none: never sent as the full original instead (IOAWN4T's
+        845 MB file would not fit, or would fill the stick)."""
+        gdir = Path(gdir)
+        bad = dict(ags_repack.failed_card_copies(gdir))
+        for rel in ags_repack.stale_card_copies(gdir):
+            bad.setdefault(rel, "not packed yet")
+        if not bad:
+            return None
+        parts = []
+        for rel, why in sorted(bad.items()):
+            try:
+                size = human_size((gdir / rel).stat().st_size)
+            except OSError:
+                size = "?"
+            parts.append(f"{rel} ({size}): {why}")
+        return ("Its game file could not be packed for the PSP, and the full file is not copied instead: "
+                + "; ".join(parts))
+
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)
         card_bytes = rep.total_bytes

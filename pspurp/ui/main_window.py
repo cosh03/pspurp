@@ -213,6 +213,15 @@ class MainWindow(QMainWindow):
             return
         ExportDialog(self.ctx, self).exec()
 
+    def refresh_card_copies(self) -> None:
+        """Start-up, in the background: card copies games need and lack (an AGS library after a repack format
+        change) are made now, so the next sync does not wait for them (it would make them itself)."""
+        from pspurp.core.sync import prepare_card_copies
+        job = Job(prepare_card_copies, self.ctx.library, with_progress=False)
+        job.failed.connect(lambda *_: None)
+        job.start()
+        self._card_copy_job = job
+
     def check_updates(self, manual: bool = False) -> None:
         if self.update_job is not None:
             return

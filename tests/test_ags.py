@@ -237,3 +237,49 @@ def test_sync_never_removes_the_saves_folder(tmp_path):
     assert not (g / "data").exists()
     assert (g / "saves").is_dir() and (g / "agssave.023").is_file()
     assert ags.AGS.is_user_file("lastrun.1.log") and ags.AGS.is_user_file("playersettings.dat")
+
+
+def _packed_game(tmp_path, lib, monkeypatch):
+    from pspurp.core.systems import ags_repack
+    monkeypatch.setattr(ags_repack, "MIN_SPRITE_FILE", 0)
+    opaque = [0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0x00FF00FF]
+    spr = sprite_file_v11([(32, 32, opaque * 256)] * 4)
+    src = tmp_path / "dl"
+    src.mkdir()
+    (src / "Game.ags").write_bytes(clib_v30({"game28.dta": game_dta_with_flags(bytes(4)), "acsprset.spr": spr}))
+    rec = import_game(src, lib)
+    return rec, lib.game_dir(rec.id)
+
+
+def test_stale_card_copy_is_rebuilt_never_the_original(tmp_path, lib, card, monkeypatch):
+    """A card copy from an older REPACK_VERSION is made again when a sync is planned; the plan copies the
+    packed file, not the library's original."""
+    from pspurp.core.systems import ags_repack
+    rec, gdir = _packed_game(tmp_path, lib, monkeypatch)
+    cd = ags_repack.card_dir(gdir)
+    assert "Game.ags" in ags_repack.card_files(gdir)
+    meta = json.loads((cd / ags_repack.CARD_META).read_text())
+    meta["Game.ags"]["version"] = ags_repack.REPACK_VERSION - 1          # made by an older app
+    (cd / ags_repack.CARD_META).write_text(json.dumps(meta))
+    assert ags_repack.card_files(gdir) == {} and ags_repack.stale_card_copies(gdir) == ["Game.ags"]
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [rec.id])
+    assert not plan.warnings
+    packed = ags_repack.card_files(gdir)["Game.ags"]
+    act = next(a for a in plan.actions if a.game_id == rec.id)
+    assert act.copy["Game.ags"].src == packed[0] and act.copy["Game.ags"].size == packed[1]
+
+
+def test_failed_card_copy_leaves_the_game_out_with_a_warning(tmp_path, lib, card, monkeypatch):
+    from pspurp.core.systems import ags_repack
+    rec, gdir = _packed_game(tmp_path, lib, monkeypatch)
+    for p in ags_repack.card_dir(gdir).iterdir():
+        p.unlink()
+
+    def broken(*_a, **_k):
+        raise ags_repack.RepackError("sprite file version 13 not supported")
+    monkeypatch.setattr(ags_repack, "repack_library", broken)
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [rec.id])
+    assert not any(a.game_id == rec.id for a in plan.actions)
+    assert len(plan.warnings) == 1 and "Game.ags" in plan.warnings[0] and "not supported" in plan.warnings[0]
+    # decided for this file and version: not tried again on every plan
+    assert ags_repack.stale_card_copies(gdir) == []

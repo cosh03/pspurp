@@ -22,6 +22,7 @@ import io
 import json
 import os
 import struct
+import threading
 import zlib
 from pathlib import Path
 from typing import Callable, Optional
@@ -418,38 +419,121 @@ def _stamp(p: Path) -> list:
     return [st.st_size, st.st_mtime_ns]
 
 
-def make_card_copy(gdir: Path, rel: str, progress: Optional[Callable[[float], None]] = None,
-                   cancel=None) -> Optional[dict]:
-    """Repack ``gdir/rel`` into the card folder (when it pays off). Returns the size information or None."""
-    from .base import file_sha256
-    src = gdir / rel
+def _wants_card_copy(src: Path) -> bool:
+    """A library whose sprite file is big enough to be worth a card copy (reads only the table of contents)."""
     try:
-        parts, assets = read_library(src)
+        _parts, assets = read_library(src)
     except (RepackError, OSError, ValueError, struct.error, IndexError):
-        return None
+        return False
     spr = next((a for a in assets if a[0].lower() == SPRITE_FILE), None)
-    if spr is None or spr[2] < MIN_SPRITE_FILE:
-        return None
-    cd = card_dir(gdir)
-    cd.mkdir(exist_ok=True)
-    dst = cd / rel
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        info = repack_library(src, dst, progress, cancel)
-    except BaseException as e:
-        dst.unlink(missing_ok=True)
-        dst.with_name(dst.name + ".part").unlink(missing_ok=True)
-        if isinstance(e, (RepackError, OSError, ValueError, IndexError, struct.error, zlib.error)):
-            return None
-        raise                                   # cancelled
-    if info["card_size"] >= info["source_size"]:
-        dst.unlink()
-        return None
-    info.update(rel=rel, version=REPACK_VERSION, source=_stamp(src), sha=file_sha256(dst))
+    return spr is not None and spr[2] >= MIN_SPRITE_FILE
+
+
+def _write_meta(cd: Path, rel: str, info: dict) -> None:
     meta = _read_meta(cd)
     meta[rel] = info
     (cd / CARD_META).write_text(json.dumps(meta, indent=1), encoding="utf-8")
-    return info
+
+
+_card_lock = threading.Lock()    # the start-up refresh and a sync plan may both ask for the same card copy
+
+
+def make_card_copy(gdir: Path, rel: str, progress: Optional[Callable[[float], None]] = None,
+                   cancel=None) -> Optional[dict]:
+    """Repack ``gdir/rel`` into the card folder (when it pays off). Returns the size information or None.
+    The outcome is recorded either way (``skipped``: small sprite file, no gain; ``failed``: an error), so
+    :func:`stale_card_copies` does not ask again until the library file or REPACK_VERSION changes."""
+    from .base import file_sha256
+    src = gdir / rel
+    with _card_lock:
+        cd = card_dir(gdir)
+        if rel in card_files(gdir):
+            return _read_meta(cd).get(rel)       # made meanwhile by the other caller
+        try:
+            stamp = _stamp(src)
+        except OSError:
+            return None
+        if not _wants_card_copy(src):
+            cd.mkdir(exist_ok=True)
+            _write_meta(cd, rel, {"rel": rel, "version": REPACK_VERSION, "source": stamp, "skipped": "small"})
+            return None
+        cd.mkdir(exist_ok=True)
+        dst = cd / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            info = repack_library(src, dst, progress, cancel)
+        except BaseException as e:
+            dst.unlink(missing_ok=True)
+            dst.with_name(dst.name + ".part").unlink(missing_ok=True)
+            if isinstance(e, (RepackError, OSError, ValueError, IndexError, struct.error, zlib.error)):
+                _write_meta(cd, rel, {"rel": rel, "version": REPACK_VERSION, "source": stamp,
+                                      "failed": str(e) or type(e).__name__})
+                return None
+            raise                                   # cancelled
+        if info["card_size"] >= info["source_size"]:
+            dst.unlink()
+            _write_meta(cd, rel, {"rel": rel, "version": REPACK_VERSION, "source": stamp, "skipped": "no gain"})
+            return None
+        info.update(rel=rel, version=REPACK_VERSION, source=stamp, sha=file_sha256(dst))
+        _write_meta(cd, rel, info)
+        return info
+
+
+def _data_files(gdir: Path) -> list[str]:
+    """The game's AGS libraries in the library folder (the main .ags and split parts that hold sprites)."""
+    try:
+        return sorted(p.name for p in Path(gdir).iterdir() if p.is_file() and p.suffix.lower() == ".ags")
+    except OSError:
+        return []
+
+
+def stale_card_copies(gdir: Path) -> list[str]:
+    """Libraries of the game that should have a current card copy but have none (never made, made by an older
+    REPACK_VERSION, or the library file changed). Cheap: card meta, file stamps and a table-of-contents read."""
+    gdir = Path(gdir)
+    meta = _read_meta(card_dir(gdir))
+    current = card_files(gdir)
+    out = []
+    for rel in sorted(set(_data_files(gdir)) | set(meta)):
+        if rel in current or not (gdir / rel).is_file():
+            continue
+        info = meta.get(rel) or {}
+        try:
+            same_source = info.get("source") == _stamp(gdir / rel)
+        except OSError:
+            continue
+        if info.get("version") == REPACK_VERSION and same_source and ("skipped" in info or "failed" in info):
+            continue                                # decided for this version and file: no card copy
+        if not info and not _wants_card_copy(gdir / rel):
+            continue                                # small sprite file: the original goes to the card
+        out.append(rel)
+    return out
+
+
+def failed_card_copies(gdir: Path) -> dict[str, str]:
+    """{rel: error} for libraries whose card copy could not be made (this REPACK_VERSION, this library file)."""
+    gdir = Path(gdir)
+    out = {}
+    for rel, info in _read_meta(card_dir(gdir)).items():
+        try:
+            if "failed" in info and info.get("version") == REPACK_VERSION and info.get("source") == _stamp(gdir / rel):
+                out[rel] = info["failed"]
+        except (OSError, AttributeError):
+            continue
+    return out
+
+
+def ensure_card_copies(gdir: Path, progress: Optional[Callable[[float, str], None]] = None,
+                       cancel=None) -> list[str]:
+    """Make the missing / outdated card copies of one game. Returns the libraries that are now packed."""
+    done = []
+    for rel in stale_card_copies(gdir):
+        if progress is not None:
+            progress(0.0, f"Packing {rel} for the PSP…")
+        cb = (lambda x, r=rel: progress(x, f"Packing {r} for the PSP…")) if progress is not None else None
+        if make_card_copy(Path(gdir), rel, cb, cancel):
+            done.append(rel)
+    return done
 
 
 def _read_meta(cd: Path) -> dict:
@@ -466,7 +550,7 @@ def card_files(gdir: Path) -> dict[str, tuple[Path, int, str]]:
     for rel, info in _read_meta(cd).items():
         try:
             p = cd / rel
-            if info.get("version") == REPACK_VERSION and _stamp(gdir / rel) == info["source"] \
+            if "card_size" in info and info.get("version") == REPACK_VERSION and _stamp(gdir / rel) == info["source"] \
                     and p.stat().st_size == info["card_size"]:
                 out[rel] = (p, info["card_size"], info["sha"])
         except (OSError, KeyError, TypeError):

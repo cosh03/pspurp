@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from . import card as cardmod
 from . import detect, images, names, pbp, paths, runtimes, systems, pspurp
@@ -62,6 +62,24 @@ def game_layout(rec: GameRecord, layout: Layout) -> Layout:
     """The layout a game really uses: PICO-8 / Bitsy / LÖVE games are their own player, so they always get
     their own XMB icon (``PSP/GAME/<Folder>``), whatever the stick's layout."""
     return rec.sys.effective_layout(layout)
+
+
+def prepare_card_copies(lib: Library, game_ids: Optional[Iterable[str]] = None, progress=None, cancel=None) -> None:
+    """Make the card copies games need and do not have yet (an AGS library packed for the PSP after a repack
+    format change, a game imported before card copies existed). Run before planning a sync, and at start-up
+    in the background."""
+    recs = [lib.get(g) for g in game_ids] if game_ids is not None else list(lib.games())
+    for i, rec in enumerate(recs):
+        if cancel is not None:
+            check(cancel)
+        gdir = lib.game_dir(rec.id)
+        sub = None
+        if progress is not None:
+            sub = (lambda f, msg, i=i: progress((i + f) / max(1, len(recs)), msg))
+        try:
+            rec.sys.prepare_card_copies(gdir, sub, cancel)
+        except OSError:
+            continue
 
 
 def staged_files(lib: Library, game_id: str, layout: Layout, engine: Optional[Path] = None) -> dict[str, StagedFile]:
@@ -591,6 +609,7 @@ class SyncPlan:
     actions: list[SyncAction] = field(default_factory=list)
     free_bytes: int = 0
     lib: Optional[Library] = None     # for the PSPURP game list (index.json + covers), written after the games
+    warnings: list = field(default_factory=list)   # games left out, with the reason (card copy failed)
 
     @property
     def bytes_to_write(self) -> int:
@@ -723,6 +742,12 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         retro_wanted = retro_wanted or rec.system in systems.RETRO_IDS
         gs = status.games.get(gid)
         if gs and gs.state == SyncState.SYNCED:
+            continue
+        # a card copy the game needs (AGS: its library packed for the PSP) must exist: never the original
+        prepare_card_copies(lib, [gid])
+        problem = rec.sys.card_copy_problem(lib.game_dir(gid))
+        if problem:
+            plan.warnings.append(f"{rec.title}: {problem}")
             continue
         glayout = game_layout(rec, layout)
         files = staged_files(lib, gid, layout, engine)
