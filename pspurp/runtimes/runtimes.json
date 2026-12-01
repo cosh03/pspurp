@@ -217,7 +217,12 @@
   "version": "9b347c38eb27"
  },
  "pspurp-menu": {
-  "files": {},
-  "version": ""
+  "files": {
+   "pspurp_menu.prx": [
+    19490,
+    "29fc5c519be034b5faf45c03f2f4e7756bab1b53b1478dc5cee04bdbe30a6b63"
+   ]
+  },
+  "version": "29fc5c519be0"
  }
 }
