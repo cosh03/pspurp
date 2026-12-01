@@ -44,6 +44,8 @@ def create_app(argv: list[str] | None = None) -> QApplication:
         pass
     theme.apply(app)
     theme.watch_system(app)
+    from pspurp.ui import wheel
+    wheel.install(app)   # one wheel step everywhere (~1/3 tile row), smooth trackpads
     return app
 
 
