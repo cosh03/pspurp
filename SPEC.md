@@ -82,3 +82,6 @@ PSP binaries are bundled under `pspurp/runtimes/` with licences (~15 MB). RetroA
 first sync of a ROM (official files: pinned buildbot download, bundled fallback) with the hardware-tested settings
 merged into `PSP/RETROARCH/retroarch.cfg` (+ gpSP remap, no gpSP.opt). PICO-8 / Bitsy / LÖVE games always get their own
 XMB icon (the game picker can't start them yet); ROMs follow the stick's layout.
+
+## Later ideas
+- Sync over PC-control (developer mode): the PSP writes files itself, live progress on the PSP.

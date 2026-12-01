@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import importer, paths, saves as savesmod, sync
+from . import importer, paths, saves as savesmod, sync, sync_report
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import Library, file_sha256
@@ -488,6 +488,8 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
     w_pull, w_push = len(pulls) * 65536, len(pushes) * 65536
     total = max(w_add + w_psp + w_pull + w_push + ((len(plan.remove) + len(drops)) * 65536), 1)
     pos = [0.0]
+    tally = sync_report.Tally()
+    free_before = sync_report.free_mb(plan.card_root)
 
     def phase(weight: int) -> Reporter:
         r = rep.sub(pos[0] / total, (pos[0] + weight) / total)
@@ -504,6 +506,7 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                 b = savesmod.backup_saves(lib, it.game_id, plan.card_root)
                 if b is not None:
                     res.done.append(f"Saves of “{it.title}” backed up from the PSP")
+                    tally.saves_backed_up.add(it.key)
             except (OSError, PSPURPError) as e:
                 res.failed[it.title] = _msg(e)
         # 2. games PSP -> PC
@@ -513,6 +516,7 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
             try:
                 rec = importer.import_from_card(it.card_game, lib, r, cancel)
                 res.added_ids.append(rec.id)
+                tally.imported.append(rec.title)
                 res.done.append(f"“{rec.title}” added to the library")
             except (OSError, PSPURPError) as e:
                 res.failed[it.title] = _msg(e)
@@ -525,6 +529,7 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                 try:
                     savesmod.backup_saves(lib, it.game_id, plan.card_root)
                     res.done.append(f"Saves of “{it.title}” backed up from the PSP")
+                    tally.saves_backed_up.add(it.key)
                 except (OSError, PSPURPError) as e:
                     res.failed[it.title] = _msg(e)
                     continue        # no backup, no removal
@@ -543,6 +548,11 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                                      ActionKind.REMOVE: f"“{a.title}” removed from the PSP (saves kept)",
                                      ActionKind.RUNTIME: "RetroArch installed for Game Boy / GBA / NES games",
                                      ActionKind.PSPURP: "PSPURP launcher and game list updated"}[a.kind])
+                    if a.kind in (ActionKind.RUNTIME, ActionKind.PSPURP):
+                        tally.notes.append(sync_report.action_note(a.title))
+                    else:
+                        {ActionKind.COPY: tally.added, ActionKind.UPDATE: tally.updated,
+                         ActionKind.REMOVE: tally.removed}[a.kind].append(a.title)
                 if sr.cancelled:
                     raise Cancelled()
         # 4. saves PC -> PSP: back up whatever is on the PSP first, then put the PC backup there
@@ -558,8 +568,10 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                 if on_psp is not None and (it.pc_saves is None or on_psp.fingerprint != it.pc_saves.fingerprint):
                     savesmod.backup_saves(lib, it.game_id, plan.card_root)
                     res.done.append(f"Saves of “{it.title}” on the PSP backed up before replacing them")
+                    tally.saves_backed_up.add(it.key)
                 savesmod.restore_backup(lib, it.game_id, it.pc_backup_id, plan.card_root, overwrite=True)
                 res.done.append(f"PC saves of “{it.title}” put on the PSP")
+                tally.saves_pushed.add(it.key)
             except (OSError, PSPURPError) as e:
                 res.failed[it.title] = _msg(e)
         # 5. the PSPURP menu plugin (SEPLUGINS) follows the setting
@@ -571,11 +583,16 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                 if mp.needed:
                     res.done.append("PSPURP menu on HOME installed" if plan.home_menu
                                     else "PSPURP menu on HOME removed")
+                    tally.notes.append(res.done[-1])
             except OSError:
                 res.failed[menu_plugin.LABEL_ON] = ("The PSPURP menu plugin couldn't be written to the memory "
                                                    "stick. Is it still connected and not write-protected?")
     except Cancelled:
         res.cancelled = True
+    # last step before the flush: PSP/PSPURP/last_sync.json for the launcher's "last sync" panel (not when the
+    # sync was cancelled before anything happened; never fails the sync)
+    if not (res.cancelled and not res.done and not res.failed):
+        sync_report.write_safely(plan.card_root, tally, res.failed, free_before)
     # Linux keeps written data in memory and writes it to the (slow) memory stick later; wait for that here so
     # "finished" means it is really on the card and Eject is quick afterwards (it took 20+ s after a big sync).
     rep(-1, "Finishing writing to the memory stick…")

@@ -326,3 +326,45 @@ def test_save_note_equal_times_describes_file_set(tmp_path):
     assert it.save_clash
     note = it.save_note(Direction.TO_PC)
     assert "newer" not in note and "2 old save files removed on the PSP" in note
+
+
+# ---- last_sync.json ----------------------------------------------------------------
+def test_run_two_way_writes_last_sync_report(lib, card, world):
+    import json
+    plan = twoway.plan_two_way(lib, card, PG)
+    res = twoway.run_two_way(plan, Selection.proposed(plan), lib=lib)
+    r = json.loads((card / "PSP" / "PSPURP" / "last_sync.json").read_text("utf-8"))
+    assert r["version"] == 1 and r["stamp"] and isinstance(r["time"], int)
+    assert world["b"].title in r["added"] and r["imported"] == ["Stranger"]
+    assert r["saves_pushed"] == 1 and r["saves_backed_up"] >= 2
+    assert r["problems"] == [] and not res.failed
+    assert isinstance(r["free_before_mb"], int) and isinstance(r["free_after_mb"], int)
+
+
+def test_run_two_way_report_lists_problems(lib, card, world):
+    import json
+    b = world["b"]
+    plan = twoway.plan_two_way(lib, card, PG)
+    twoway.run_two_way(plan, Selection({}, {b.id: Direction.TO_PSP}), lib=lib)
+    r = json.loads((card / "PSP" / "PSPURP" / "last_sync.json").read_text("utf-8"))
+    assert r["problems"] and r["problems"][0].startswith(f"{b.title}: ")
+
+
+def test_run_two_way_cancelled_before_anything_writes_no_report(lib, card, world):
+    from pspurp.core.jobs import CancelToken
+    plan = twoway.plan_two_way(lib, card, PG)
+    tok = CancelToken()
+    tok.cancel()
+    res = twoway.run_two_way(plan, Selection.proposed(plan), cancel=tok, lib=lib)
+    assert res.cancelled and not (card / "PSP" / "PSPURP" / "last_sync.json").exists()
+
+
+def test_report_write_failure_does_not_fail_the_sync(lib, card, world, monkeypatch):
+    from pspurp.core import sync_report
+
+    def boom(*a, **k):
+        raise OSError("read-only")
+    monkeypatch.setattr(sync_report, "write_report", boom)
+    plan = twoway.plan_two_way(lib, card, PG)
+    res = twoway.run_two_way(plan, Selection.proposed(plan), lib=lib)
+    assert not res.failed and not res.cancelled
