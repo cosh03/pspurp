@@ -474,7 +474,10 @@ local ok, err = xpcall(function()
         local r = loop()
         frames = frames + 1
         if frames == 1 and native.milestone then native.milestone("first_frame") end
-        if frames == 1 and PSP_LOAD_HOOK and debug and debug.sethook then debug.sethook(); PSP_LOAD_HOOK = nil end
+        if frames == 1 and PSP_LOAD_HOOK and debug and debug.sethook then
+            if not PSP_FLAGS.sample then debug.sethook() end   -- the sampler (engine flag sample) replaced it already
+            PSP_LOAD_HOOK = nil
+        end
         if frames <= 3 then STEP("frame " .. frames .. " done") end
         -- lastrun.log stats every ~30 s: frames per second, worst frame, Lua heap, free memory
         local now = getTime()
