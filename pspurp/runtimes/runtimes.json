@@ -59,20 +59,20 @@
   }
  },
  "pico8": {
-  "version": "520a023afcf2",
+  "version": "d80077835b37",
   "files": {
    "EBOOT.PBP": [
-    2065820,
-    "6a4161c0c10a14a03f6a2f175d1c30619fa57ed8ba22cc9dcc6277a2d8cd0a25"
+    2071052,
+    "a631a655ade206200b05f2a4386fac49cc8aaf6f34d1755aceb339b85dbe2833"
    ]
   }
  },
  "bitsy": {
-  "version": "7eccbc4721a9",
+  "version": "b1644bc8a269",
   "files": {
    "EBOOT.PBP": [
-    266632,
-    "9f1c5622a912f95b4dbb6afe8625661894acbb893a5cfaedcc03854806ebfc93"
+    267576,
+    "6b619949519f7f9bc4ed6734f1d5088a3e063548860869c467d8ef7b4d726fe4"
    ],
    "fonts/ascii_small.txt": [
     16556,
@@ -188,33 +188,33 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    619870,
-    "d1a723276480dbe4ccd0072e71e3157ddc9babf1f1a7ec4cf4342f269f2aa44c"
+    621678,
+    "ef4b951fe58416b511c2b7fd3189ccc7819cf4fd5c7a0d4a503bfaaee52c3db8"
    ]
   },
-  "version": "e4a9630db3d1"
+  "version": "937a15d395b6"
  },
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    936848,
-    "61c425e809f80efc0af005a44cf8d34f88391dcec9c3e99c554a4b248dd8c9b1"
+    937616,
+    "707e8a2dd8037f0d591725e5d718ef1a52aeeec33514ff6a6862d7082e77c5d5"
    ]
   },
-  "version": "49c048f18aa5"
+  "version": "753e9d9807d0"
  },
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6653880,
-    "c8c619bcb83dee9359f73d80c7fb60cc6de8b0eccc4d0f5b17951cfdad514cf5"
+    6655080,
+    "b438e5f7a8175282992b57eae1e42fa14e4e98b810af1e8bfcb58e2bf40558a8"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "e27f042995cc"
+  "version": "1196c9535a2e"
  },
  "pspurp-menu": {
   "files": {
