@@ -1027,6 +1027,19 @@ def pick_uploads(uploads: list[Upload], system: str = "") -> list[Upload]:
     return picked
 
 
+def plan_uploads(uploads: list[Upload], tags=(), system: str = "") -> tuple[str, list[Upload]]:
+    """(the game's system, its usable uploads best first): the one choice both the download and the size shown
+    while browsing use. ``system`` = what the caller already knows (the list a game came from)."""
+    sysid = guess_system(uploads, tags, system)
+    return sysid, pick_uploads(uploads, sysid)
+
+
+def preferred_upload(uploads: list[Upload], tags=(), system: str = "") -> Optional[Upload]:
+    """The upload a download fetches when the user doesn't pick another one (the recommended, first one)."""
+    picked = plan_uploads(uploads, tags, system)[1]
+    return picked[0] if picked else None
+
+
 def _ags_rank(u: Upload) -> tuple:
     """Windows builds carry the game data in the .exe, Linux builds as a .ags: both are complete. A build with no
     platform flag may be either; the browser version (AGS web export, holds the .ags) comes last."""
@@ -1559,12 +1572,13 @@ def prepare_download(client: ItchClient, game: ItchGame, progress: Optional[Prog
     if not game.owned and not game.is_free:
         raise ItchError("This game isn't free and you don't own it yet. Buy it on itch.io first, then come back.")
     ups = client.uploads(game.game_id, game.download_key_id)
-    sysid = guess_system(ups, game.tags, system)
-    if sysid == "tic80" and not pick_uploads(ups, sysid):
+    sysid, picked = plan_uploads(ups, game.tags, system)
+    if sysid == "tic80" and not picked:
         emb = embedded_cart_upload(game.url, client.http)
         if emb is not None:
             ups = ups + [emb]
-    return DownloadPlan(game=game, uploads=pick_uploads(ups, sysid), all_uploads=ups, system=sysid)
+            picked = pick_uploads(ups, sysid)
+    return DownloadPlan(game=game, uploads=picked, all_uploads=ups, system=sysid)
 
 
 _UNSET = object()

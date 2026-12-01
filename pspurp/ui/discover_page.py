@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 from pspurp.core import GameRecord, ItchAuthError, ItchGame, human_size, itch
 from pspurp.core import detect
 from pspurp.core import game_info
+from pspurp.core import upload_sizes
 from pspurp.core.discover_merge import MergedFeed
 from pspurp.core.library_match import TITLE as TITLE_MATCH, link_to_itch, match_game
 from pspurp.core.version import APP_NAME
@@ -77,6 +78,31 @@ def _engine_systems(g: ItchGame) -> set:
     return {itch.SOURCES_BY_KEY[k].system for k in (g.engines or []) if k in itch.SOURCES_BY_KEY}
 
 
+def is_love(g: ItchGame) -> bool:
+    """A LÖVE game: it came from the LÖVE list, or it is tagged so."""
+    if "love" in _engine_systems(g):
+        return True
+    tags = {str(t).lower().replace(" ", "") for t in (g.tags or [])}
+    return bool(tags & {"love2d", "love", "löve"})
+
+
+def web_export_system(g: ItchGame) -> str:
+    """"LÖVE" / "PICO-8" / "TIC-80" when the browser version is a web export PSPURP converts (by list or tag), else ""."""
+    if is_love(g):
+        return "LÖVE"
+    tags = {str(t).lower().replace(" ", "").replace("-", "") for t in (g.tags or [])}
+    if "pico8" in _engine_systems(g) or tags & {"pico8"}:
+        return "PICO-8"
+    if "tic80" in _engine_systems(g) or tags & {"tic80"}:
+        return "TIC-80"
+    return ""
+
+
+def download_system_hint(g: ItchGame) -> str:
+    """The ``system`` a download of ``g`` starts from (``itch.prepare_download``); sizes use the same one."""
+    return {"PICO-8": "pico8", "LÖVE": "love", "TIC-80": "tic80"}.get(web_export_system(g), "")
+
+
 def scale_cropped(pm: QPixmap, size: QSize, dpr: float) -> QPixmap:
     """``pm`` filling ``size`` (logical px, cropped to shape) at ``dpr`` device pixels per logical pixel."""
     target = QSize(max(1, round(size.width() * dpr)), max(1, round(size.height() * dpr)))
@@ -123,12 +149,96 @@ class CoverLoader(QObject):
             self.pool.start(_CoverTask(self, url))
 
 
+# ---------------------------------------------------------------- download sizes
+class _SizeTask(QRunnable):
+    def __init__(self, loader: "SizeLoader", key: str, game: ItchGame, system: str, client) -> None:
+        super().__init__()
+        self.loader, self.key, self.game, self.system, self.client = loader, key, game, system, client
+        self.setAutoDelete(True)
+
+    def run(self) -> None:
+        try:
+            size = upload_sizes.lookup_size(self.client, self.game, self.system, self.loader.limiter)
+        except Exception:  # noqa: BLE001 - a nicety: a failed lookup only means no size on the card
+            size = None
+        self.loader.cache.store(self.key, size)
+        self.loader.loaded.emit(self.key, size or 0)
+
+
+class SizeLoader(QObject):
+    """Download sizes for the cards on screen: asked for when a card paints, looked up a couple at a time with
+    a pause between requests (``upload_sizes``), cached on disk. Cards scrolled away before their turn are
+    skipped (``still_wanted``). ``loaded(key, size)`` arrives on the UI thread (size 0 = none)."""
+
+    loaded = Signal(str, object)
+    QUEUE_MAX = 60
+
+    def __init__(self, ctx: AppContext, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.cache = upload_sizes.SizeCache()
+        self.limiter = upload_sizes.RateLimiter()
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(upload_sizes.WORKERS)
+        self.known: dict[str, Optional[int]] = {}
+        self.queue: dict[str, tuple] = {}       # key → (game, system), newest last
+        self.running: set[str] = set()
+        self.still_wanted = lambda key: True
+        self.loaded.connect(self._done)
+        self._kick = QTimer(self)               # start queued work once painting settles (not mid-paint)
+        self._kick.setSingleShot(True)
+        self._kick.setInterval(120)
+        self._kick.timeout.connect(self._dispatch)
+
+    @staticmethod
+    def key_for(g: ItchGame) -> str:
+        return upload_sizes.cache_key(g.url, download_system_hint(g))
+
+    def size_for(self, g: ItchGame) -> Optional[int]:
+        """The size when known; otherwise None, and the lookup is queued (signed in only)."""
+        key = self.key_for(g)
+        if key in self.known:
+            return self.known[key]
+        found, size = self.cache.lookup(key)
+        if found:
+            self.known[key] = size
+            return size
+        if self.ctx.itch_signed_in and key not in self.running:
+            self.queue.pop(key, None)
+            self.queue[key] = (g, download_system_hint(g))
+            while len(self.queue) > self.QUEUE_MAX:
+                self.queue.pop(next(iter(self.queue)))
+            if not self._kick.isActive():
+                self._kick.start()
+        return None
+
+    def _dispatch(self) -> None:
+        client = self.ctx.itch_client()
+        if client is None:
+            self.queue.clear()
+            return
+        while self.queue and len(self.running) < upload_sizes.WORKERS:
+            key = next(reversed(self.queue))           # the card painted last first
+            g, system = self.queue.pop(key)
+            if key in self.known or not self.still_wanted(key):
+                continue
+            self.running.add(key)
+            self.pool.start(_SizeTask(self, key, g, system, client))
+
+    def _done(self, key: str, size) -> None:
+        self.running.discard(key)
+        self.known[key] = int(size) if size else None
+        if self.queue:
+            self._dispatch()
+
+
 # ---------------------------------------------------------------- model + delegate
 class GamesModel(QAbstractListModel):
-    def __init__(self, ctx: AppContext, covers: CoverLoader) -> None:
+    def __init__(self, ctx: AppContext, covers: CoverLoader, sizes: Optional[SizeLoader] = None) -> None:
         super().__init__()
         self.ctx = ctx
         self.covers = covers
+        self.sizes = sizes
         self.games: list[ItchGame] = []
         self.pixmaps: dict[str, QPixmap] = {}
         self.files: dict[str, str] = {}            # cover URL → cached file (GIF covers animate on hover)
@@ -138,6 +248,8 @@ class GamesModel(QAbstractListModel):
         self.verdicts: dict = itch.load_verdicts()   # games known not to run on the PSP (engine per game)
         self.dimmed: dict[str, str] = {}   # url -> short reason, shown greyed (itch search results we can't run)
         covers.loaded.connect(self._cover_loaded)
+        if sizes is not None:
+            sizes.loaded.connect(self._size_loaded)
         ctx.library_changed.connect(self.refresh_library_marks)
         ctx.downloads.changed.connect(self._repaint_all)
         ctx.downloads.progress.connect(self._download_progress)
@@ -215,6 +327,20 @@ class GamesModel(QAbstractListModel):
         for i, g in enumerate(self.games):
             if g.cover_url == url:
                 self.dataChanged.emit(self.index(i), self.index(i))
+
+    def _size_loaded(self, key: str, size) -> None:
+        if not size:
+            return
+        for i, g in enumerate(self.games):
+            if SizeLoader.key_for(g) == key:
+                self.dataChanged.emit(self.index(i), self.index(i))
+
+    def size_for(self, game: ItchGame) -> Optional[int]:
+        """Download size of the file PSPURP would fetch, when known (looked up lazily for downloadable games)."""
+        if self.sizes is None or not game.downloadable or (not game.is_free and not game.owned) \
+                or self.verdict(game) or game.url in self.dimmed:
+            return None
+        return self.sizes.size_for(game)
 
     def cover_for(self, game: ItchGame) -> Optional[QPixmap]:
         return self.pixmaps.get(game.cover_url)
@@ -394,8 +520,9 @@ class GameCardDelegate(QStyledItemDelegate):
         p.setFont(sub)
         p.setPen(QColor(t.text_muted))
         sfm = QFontMetrics(sub)
+        size = self.model.size_for(g)
         p.drawText(QRect(r.x() + 12, cr.bottom() + 9 + fm.height() + 1, r.width() - 24, sfm.height()),
-                   Qt.AlignmentFlag.AlignLeft, sfm.elidedText(f"by {g.author}" if g.author else "", Qt.TextElideMode.ElideRight, r.width() - 24))
+                   Qt.AlignmentFlag.AlignLeft, self.subtitle(g, size, sfm, r.width() - 24))
         p.setOpacity(1.0)
         cy = r.bottom() - 27
         x = r.x() + 12
@@ -422,6 +549,18 @@ class GameCardDelegate(QStyledItemDelegate):
         for text, kind in chips:
             x += self._chip(p, x, cy, text, kind, option.font, r.right() - x) + 6
         p.restore()
+
+    @staticmethod
+    def subtitle(g: ItchGame, size: Optional[int], fm: QFontMetrics, width: int) -> str:
+        """"by author · 1.2 MB": the author is shortened first so the size always shows."""
+        by = f"by {g.author}" if g.author else ""
+        if not size:
+            return fm.elidedText(by, Qt.TextElideMode.ElideRight, width)
+        tail = human_size(size)
+        if not by:
+            return tail
+        tail = " · " + tail
+        return fm.elidedText(by, Qt.TextElideMode.ElideRight, max(width - fm.horizontalAdvance(tail), 0)) + tail
 
     @staticmethod
     def _chip(p: QPainter, x: int, y: int, text: str, kind: str, font: QFont, max_w: int) -> int:
@@ -1142,21 +1281,11 @@ class GameDetails(QWidget):
 
     def web_export_system(self, g: ItchGame) -> str:
         """"LÖVE" / "PICO-8" / "TIC-80" when the browser version is a web export PSPURP converts (by list or tag), else ""."""
-        if self.is_love(g):
-            return "LÖVE"
-        tags = {str(t).lower().replace(" ", "").replace("-", "") for t in (g.tags or [])}
-        if "pico8" in _engine_systems(g) or tags & {"pico8"}:
-            return "PICO-8"
-        if "tic80" in _engine_systems(g) or tags & {"tic80"}:
-            return "TIC-80"
-        return ""
+        return web_export_system(g)
 
     def is_love(self, g: ItchGame) -> bool:
         """A LÖVE game: it came from the LÖVE list, or it is tagged so."""
-        if "love" in _engine_systems(g):
-            return True
-        tags = {str(t).lower().replace(" ", "") for t in (g.tags or [])}
-        return bool(tags & {"love2d", "love", "löve"})
+        return is_love(g)
 
     # --- actions ------------------------------------------------------------
     def _primary_clicked(self) -> None:
@@ -1181,7 +1310,7 @@ class GameDetails(QWidget):
         have = self.ctx.downloads.item_for(g.url)
         if have is not None and have.active:
             return
-        system = {"PICO-8": "pico8", "LÖVE": "love", "TIC-80": "tic80"}.get(self.web_export_system(g), "")
+        system = download_system_hint(g)
         self.job = Job(itch.prepare_download, client, g, system=system, with_progress=False)
         self.job.game = g
         self.job.finished_ok.connect(self._prepared)
@@ -1444,7 +1573,9 @@ class DiscoverPage(QWidget):
         self.ctx = ctx
         self.http = ctx.itch_http
         self.covers = CoverLoader(self.http, self)
-        self.model = GamesModel(ctx, self.covers)
+        self.sizes = SizeLoader(ctx, self)
+        self.sizes.still_wanted = self._size_wanted
+        self.model = GamesModel(ctx, self.covers, self.sizes)
         self.proxy = GamesFilter()
         self.proxy.setSourceModel(self.model)
         self.states: dict[tuple, ListState] = {}
@@ -1730,7 +1861,7 @@ class DiscoverPage(QWidget):
         self.api_show_hidden.toggled.connect(lambda *_: self._refresh_api_group(force=True))
         head.addWidget(self.api_show_hidden)
         bl.addLayout(head)
-        self.api_model = GamesModel(self.ctx, self.covers)
+        self.api_model = GamesModel(self.ctx, self.covers, self.sizes)
         self.api_view = QListView()
         self.api_view.setObjectName("LibraryView")
         self.api_view.setModel(self.api_model)
@@ -2251,6 +2382,23 @@ class DiscoverPage(QWidget):
             set_empty_text(self.error, message)
             self.stack.setCurrentWidget(self.error)
         self._update_footer()
+
+    # --- download sizes on the cards ----------------------------------------------
+    def _size_wanted(self, key: str) -> bool:
+        """Is a card with this size key on screen now? (Cards scrolled away skip their lookup.)"""
+        if not self.isVisible():
+            return False
+        for view in (self.view, getattr(self, "api_view", None)):
+            if view is None or not view.isVisible():
+                continue
+            vp = view.viewport().rect()
+            model = view.model()
+            for row in range(model.rowCount()):
+                idx = model.index(row, 0)
+                g = idx.data(ROLE_GAME)
+                if g is not None and SizeLoader.key_for(g) == key and view.visualRect(idx).intersects(vp):
+                    return True
+        return False
 
     # --- infinite scroll + background prefetch ---------------------------------
     def _scrolled(self, *_: object) -> None:
