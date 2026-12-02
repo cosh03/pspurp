@@ -641,6 +641,15 @@ class ShareDialog(QDialog):
             bits += f"; {skipped} game" + (" isn't" if skipped == 1 else "s aren't") + " on itch.io and stay private"
         self.games_line = muted_label(bits + ".")
         lay.addWidget(self.games_line)
+        from .list_sync import attach
+        self.sync = attach(ctx)
+        share = self.sync.sharing.get(gl.id)
+        self.auto = QCheckBox("Update automatically")
+        self.auto.setToolTip("Your changes to this list go to the community copy about 30 seconds after you stop "
+                             "editing")
+        self.auto.setChecked(share.auto if share else True)
+        self.auto.toggled.connect(lambda on: self.sync.sharing.is_shared(gl.id) and self.sync.set_auto(gl.id, on))
+        lay.addWidget(self.auto)
         row = QHBoxLayout()
         self.publish_btn = primary_button("Publish", "users")
         self.publish_btn.clicked.connect(self.publish)
@@ -680,8 +689,13 @@ class ShareDialog(QDialog):
         shared = mine.get(self.gl.id)
         self.server_id = str(shared.get("id")) if shared else ""
         if shared:
+            self.sync.sharing.adopt(self.gl.id, self.server_id, self.gl)
+        elif self.sync.sharing.is_shared(self.gl.id):   # removed on the server (or by an admin)
+            self.sync.unshared_by_hand(self.gl.id)
+        if shared:
             likes = int(shared.get("like_count") or 0)
-            self.text.setText(f"This list is shared as {me.username} (♥ {likes}). Publish again to send your changes.")
+            self.text.setText(f"This list is shared as {me.username} (♥ {likes}). With “Update automatically” your "
+                              "changes go up by themselves; Update sends them now.")
             self.publish_btn.setText("Update")
             self.unpublish_btn.show()
         else:
@@ -697,20 +711,23 @@ class ShareDialog(QDialog):
         self.ctx.link_lists()
         self.publish_btn.setEnabled(False)
         self.text.setText("Sharing…")
+        snap = GameList.from_dict(self.gl.to_dict())
 
         def done(sid: str) -> None:
             self.server_id = sid
+            self.sync.shared_by_hand(self.gl.id, sid, snap, self.auto.isChecked())
             self.text.setText("Shared! Other players can find it on the Community page.")
             self.publish_btn.setText("Update")
             self.publish_btn.setEnabled(True)
             self.unpublish_btn.show()
-        _bg(self, lambda: _api(self.ctx).publish(self.gl), done, self._fail)
+        _bg(self, lambda: _api(self.ctx).publish(snap), done, self._fail)
 
     def unpublish(self) -> None:
         sid = self.server_id
 
         def done(_r) -> None:
             self.server_id = ""
+            self.sync.unshared_by_hand(self.gl.id)
             self.text.setText("Unpublished. The list is only on this PC now.")
             self.publish_btn.setText("Publish")
             self.unpublish_btn.hide()

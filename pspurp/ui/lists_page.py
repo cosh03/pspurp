@@ -8,9 +8,9 @@ from typing import Optional
 
 from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
-                               QMenu, QPlainTextEdit, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate,
-                               QStyleOptionViewItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+                               QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSplitter, QStackedWidget, QStyle,
+                               QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size
 from pspurp.core.liked_lists import PREFIX as SHARED
@@ -299,6 +299,21 @@ class GamesView(QListWidget):
         QTimer.singleShot(0, lambda: self.reordered.emit([self.item(i).data(ROLE_KEY) for i in range(self.count())]))
 
 
+def ask_remove_from_community(parent: QWidget, name: str) -> bool:
+    """A shared list is being deleted here: remove the community copy too? (default yes)"""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle("Also remove it from Community?")
+    box.setText("Also remove it from Community?")
+    box.setInformativeText(f"“{name}” is shared. Remove it from the PSPURP community as well? If you keep it, "
+                           "it stays up as it is now and no longer changes.")
+    yes = box.addButton("Remove from Community", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton("Keep it shared", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(yes)
+    box.exec()
+    return box.clickedButton() is yes
+
+
 # ---------------------------------------------------------------- the page
 class GameListsPage(QWidget):
     open_game = Signal(str)          # library game id
@@ -383,6 +398,23 @@ class GameListsPage(QWidget):
         self.unlike_btn.clicked.connect(lambda: self.unlike_shared(self.current_id))
         btns.addWidget(self.unlike_btn)
         btns.addStretch(1)
+        share_row = QHBoxLayout()   # a shared list: is the community copy up to date?
+        share_row.setSpacing(8)
+        self.share_state = muted_label("")
+        share_row.addWidget(self.share_state)
+        self.share_retry = button("Retry", "sync")
+        self.share_retry.clicked.connect(lambda: self.list_sync.retry(self.current_id))
+        share_row.addWidget(self.share_retry)
+        self.share_auto = QCheckBox("Update automatically")
+        self.share_auto.setToolTip("Send your changes to the community copy of this list about 30 seconds after "
+                                   "you stop editing")
+        self.share_auto.toggled.connect(lambda on: self.list_sync.set_auto(self.current_id, on))
+        share_row.addWidget(self.share_auto)
+        share_row.addStretch(1)
+        self.share_box = QWidget()
+        self.share_box.setLayout(share_row)
+        share_row.setContentsMargins(0, 0, 0, 0)
+        info.addWidget(self.share_box)
         info.addStretch(1)
         info.addLayout(btns)
         top.addLayout(info, 1)
@@ -428,6 +460,9 @@ class GameListsPage(QWidget):
         split.setSizes([260, 700])
         lay.addWidget(split, 1)
 
+        from .list_sync import attach
+        self.list_sync = attach(ctx)
+        self.list_sync.changed.connect(self._share_changed)
         ctx.lists_changed.connect(self.refresh)
         ctx.library_changed.connect(self.refresh)
         self.refresh()
@@ -559,6 +594,7 @@ class GameListsPage(QWidget):
         self.rename_btn.setVisible(not gl.is_liked and not ro)
         self.delete_btn.setVisible(not gl.is_liked and not ro)
         self.share_btn.setVisible(not ro)
+        self._show_share_state()
         for b in (self.copy_btn, self.community_btn, self.unlike_btn):
             b.setVisible(ro)
         self.notes.setReadOnly(ro)
@@ -586,6 +622,29 @@ class GameListsPage(QWidget):
         self.footer.setText("Get a game to see it in Discover, or copy the list to change it." if ro else
                             "Drag games to change their order. Drop games from the Library or Discover to add them.")
         self.footer.setVisible(bool(gl.games))
+
+    def _share_changed(self, list_id: str) -> None:
+        if list_id == self.current_id:
+            self._show_share_state()
+
+    def _show_share_state(self) -> None:
+        from pspurp.core import list_sharing as ls
+        sh = self.list_sync.sharing
+        s = None if self.readonly else sh.get(self.current_id)
+        self.share_box.setVisible(s is not None)
+        if s is None:
+            return
+        st = sh.status(self.current_id)
+        text = ls.STATUS_TEXT[st]
+        if st == ls.FAILED and s.error:
+            text += f": {s.error}"
+        self.share_state.setText(text)
+        self.share_state.setToolTip(s.error if s.error else "")
+        self.share_retry.setText("Update now" if st == ls.MANUAL else "Retry")
+        self.share_retry.setVisible(st in (ls.FAILED, ls.MANUAL, ls.OFFLINE))
+        self.share_auto.blockSignals(True)
+        self.share_auto.setChecked(s.auto)
+        self.share_auto.blockSignals(False)
 
     # --- list actions --------------------------------------------------------------
     def _list_picked(self, item: Optional[QListWidgetItem], _prev=None) -> None:
@@ -639,6 +698,9 @@ class GameListsPage(QWidget):
                                f"“{gl.name}” and its notes are deleted. The games themselves stay where they are.",
                                yes="Delete list", destructive=True):
             return
+        if self.list_sync.sharing.is_shared(list_id):
+            remove = not ask or ask_remove_from_community(self, gl.name)
+            self.list_sync.deleted(list_id, remove)
         self.ctx.lists.delete(list_id)
         self.ctx.lists_changed.emit()
 

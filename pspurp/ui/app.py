@@ -77,4 +77,6 @@ def main(argv: list[str] | None = None) -> int:
     QTimer.singleShot(3000, win.refresh_card_copies)
     win.automatch.schedule()                                  # itch.io pages for games added by hand
     QTimer.singleShot(5000, lambda: ctx.refresh_liked_lists(force=True))   # Liked lists (Game lists page)
+    from .list_sync import attach
+    attach(ctx)                                               # shared lists: pending changes go up (retries too)
     return app.exec()
