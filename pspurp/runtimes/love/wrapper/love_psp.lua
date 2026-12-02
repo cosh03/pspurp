@@ -494,6 +494,8 @@ local ImageData = {}; ImageData.__index = ImageData
 -- per-Image state, the filter, is applied at draw time for shared textures (_sf).
 local image_cache = setmetatable({}, { __mode = "v" })
 local present_n, draws_n   -- frames presented (set below, with the frame log)
+local atlas_for, new_atlas_image, AtlasImage   -- sprite atlases cut into frame pages (defined below)
+local quad_seq, quad_by_seq   -- quads in the order made (g.newQuad, below)
 local warm_frame, warm_count, warm_done, warm_dirs = -1, 0, {}, {}
 local WARM_FILE_MAX, WARM_PIXELS = 64 * 1024, 256 * 1024   -- per folder
 -- at the end of a loading frame: the other small pictures of the folders it loaded from, into the image cache
@@ -561,6 +563,8 @@ function g.newImage(path)
             error(("Could not open file %s (stat errno %s, %d files open)"):format(path, tostring(e), N.files and N.files() or -1), 2)
         end
     end
+    local ae = atlas_for(p)
+    if ae then return new_atlas_image(p, ae, ae.ow and { ae.ow, ae.oh } or orig_size(p)) end
     local hit = PSP_FLAGS and PSP_FLAGS.image_cache and image_cache[p]
     if hit and hit._tex then   -- Images are immutable: a path loaded again shares the texture (no decode)
         hit._sf = true
@@ -748,7 +752,207 @@ function Image:type() return "Image" end
 function Image:typeOf(t) return t == "Image" or t == "Texture" or t == "Drawable" end
 function Image:release() end
 
-function g.newQuad(x, y, w, h, sw, sh) return setmetatable({ x = x, y = y, w = w, h = h }, Quad) end
+-- Sprite atlases cut into frame pages by the app's card copy (psp_atlases.lua: atlas path -> scale k, pages and
+-- islands {x, y, w, h (atlas pixels), page, px, py, pw, ph (page pixels)}). The game loads the big atlas and makes
+-- Quads into it as usual; the AtlasImage reports the atlas's own size, and a draw through a Quad draws the islands
+-- it covers from their pages, scaled back to atlas units. Pages are loaded when first drawn and kept in an LRU within
+-- ATLAS_BUDGET bytes; a page leaves after the frame's GE work (present). FNF Rewritten: 8192 px character sheets drawn
+-- from frames at screen size instead of a 1024 px squeeze of the whole sheet.
+-- Anything else falls back, per Image and for good, to the whole picture (the card copy's usual smaller copy, `full`
+-- in the manifest): a draw without a Quad, a Quad that cuts through a frame instead of holding whole frames or lying
+-- inside one, a repeat wrap, and every path that reads the texture itself (SpriteBatch, Mesh, ImageFont, getData:
+-- they all ask for img._tex, which loads the whole picture). Shaders are stubs on the PSP, so none samples it.
+AtlasImage = setmetatable({}, { __index = Image })
+local atlas_fallback
+AtlasImage.__index = function(t, k)
+    if k == "_tex" then return atlas_fallback(t, "texture") end
+    return AtlasImage[k]
+end
+g._AtlasImage = AtlasImage
+g._Image = Image
+function AtlasImage:setWrap(h, v)
+    if (h and h ~= "clamp") or (v and v ~= "clamp") then atlas_fallback(self, "wrap") end
+end
+function AtlasImage:type() return "Image" end
+function AtlasImage:setFilter(min, mag)
+    self.linear = (min == "linear" or mag == "linear")
+    for _, pg in ipairs(self._pages) do if pg.tex then N.tex_filter(pg.tex, self.linear) end end
+    local t = rawget(self, "_tex")
+    if t then N.tex_filter(t, self.linear) end
+end
+local atlases
+function atlas_for(p)
+    if atlases == nil then
+        local f = raw_loadfile("psp_atlases.lua")
+        local ok, t = pcall(function() return f and f() end)
+        atlases = ok and type(t) == "table" and t or false
+    end
+    return atlases and atlases[p] or nil
+end
+function g._atlasManifest(t) atlases = t end   -- tests
+-- Pages stay while the heap has room: they leave (least recently drawn first) only when atlas pages hold more than
+-- ATLAS_BUDGET and the free heap is under ATLAS_RESERVE, so a scene whose frames need more than the budget (FNF week
+-- 5: four characters and a crowd) keeps them instead of reloading pages every frame.
+local ATLAS_BUDGET, ATLAS_RESERVE = 6 * 1024 * 1024, 5 * 1024 * 1024
+local ATLAS_AHEAD, ATLAS_AHEAD_ROOM = 6, 2 * 1024 * 1024   -- quads (frames) read ahead, heap kept for them
+local atlas_lru, atlas_bytes, atlas_free = {}, 0, {}
+local atlas_loads, atlas_evicted, atlas_ahead_hits, atlas_ahead_asked = 0, 0, 0, 0   -- loaded pages (oldest first), their bytes, pages to free
+local function page_tex(img, pg)
+    if pg.tex then pg.used = present_n; return pg.tex end
+    -- .t8z: pages read straight into textures (native.page_load: 256 colours, or 32-bit where 256 would band)
+    local load = pg.path:sub(-4) == ".t8z" and N.page_load or N.image_load
+    local before = N.tex_mem and N.tex_mem() or 0
+    local t0 = N.time()
+    local tex, w, h, ahead = load(pg.path)
+    if not tex then collectgarbage("collect"); tex, w, h, ahead = load(pg.path) end
+    if ahead then atlas_ahead_hits = atlas_ahead_hits + 1 end
+    if not tex then return nil end
+    N.tex_filter(tex, img.linear)
+    local after = N.tex_mem and N.tex_mem()
+    local bytes = after and after - before or w * h
+    pg.tex, pg.used, pg.bytes = tex, present_n, bytes > 0 and bytes or w * h
+    atlas_loads = atlas_loads + 1
+    -- profile=1: a page read on the frame that drew it (not ready from the loader thread) is named in lastrun.log
+    local ms = math.floor((N.time() - t0) * 1000 + 0.5)
+    if PSP_FLAGS and PSP_FLAGS.profile and N.event and ms >= 10 then
+        N.event(string.format("atlas_page path=%s ms=%d n=%d held_kb=%d evicted=%d ahead=%d/%d room_kb=%d", pg.path, ms, atlas_loads, atlas_bytes / 1024, atlas_evicted, atlas_ahead_hits, atlas_ahead_asked, (N.heap_free and N.heap_free() or 0) / 1024))
+    end
+
+    atlas_lru[#atlas_lru + 1] = pg
+    atlas_bytes = atlas_bytes + pg.bytes
+    -- over budget: the least recently drawn pages not drawn this frame leave after present
+    local i = 1
+    local room = N.heap_free and N.heap_free() or 0
+    -- (ATLAS_AHEAD_ROOM more kept free for the pages being read ahead)
+    while atlas_bytes > ATLAS_BUDGET and room < ATLAS_RESERVE + ATLAS_AHEAD_ROOM and i <= #atlas_lru do
+        local old = atlas_lru[i]
+        if old.used ~= present_n then
+            table.remove(atlas_lru, i)
+            atlas_bytes = atlas_bytes - old.bytes
+            atlas_free[#atlas_free + 1] = old.tex
+            room = room + old.bytes
+            atlas_evicted = atlas_evicted + 1
+            old.tex = nil
+        else i = i + 1 end
+    end
+    return tex
+end
+function atlas_fallback(img, why)
+    if rawget(img, "_fb") then return rawget(img, "_tex") end
+    rawset(img, "_fb", true)
+    -- its pages leave after this frame's GE work
+    for _, pg in ipairs(img._pages) do
+        if pg.tex then
+            for i = #atlas_lru, 1, -1 do if atlas_lru[i] == pg then table.remove(atlas_lru, i) end end
+            atlas_bytes = atlas_bytes - (pg.bytes or 0)
+            atlas_free[#atlas_free + 1] = pg.tex
+            pg.tex = nil
+        end
+    end
+    local tex = img._full and N.image_load(img._full, img.w, img.h)
+    if tex then N.tex_filter(tex, img.linear); rawset(img, "_tex", tex) else rawset(img, "_null", true) end
+    if N.event then N.event(string.format("atlas_fallback path=%s why=%s full=%s", tostring(img._path), why, tex and "yes" or "no")) end
+    return tex
+end
+g._atlasFallback = function(img, why) return atlas_fallback(img, why) end
+function g._atlasFree()   -- present: after end_frame (the GE no longer reads them)
+    for i = 1, #atlas_free do N.tex_free(atlas_free[i]) end
+    atlas_free = {}
+end
+function new_atlas_image(p, e, o)
+    local pages = {}
+    -- full paths: the loader thread that reads pages ahead has no current folder
+    local cwd = N.cwd and N.cwd() or ""
+    if cwd ~= "" and cwd:sub(-1) ~= "/" then cwd = cwd .. "/" end
+    for i, path in ipairs(e.pages) do pages[i] = { path = path:find(":", 1, true) and path or cwd .. path, i = i } end
+    return setmetatable({ w = o and o[1] or 0, h = o and o[2] or 0, linear = default_linear, _pages = pages, _isl = e.isl,
+                          _k = e.k, _qcache = setmetatable({}, { __mode = "k" }), _path = p,
+                          _full = e.full and (e.full:find(":", 1, true) and e.full or cwd .. e.full) }, AtlasImage)
+end
+-- the islands a quad covers (cached per quad and viewport)
+local function quad_islands(img, q)
+    local key = q.x .. "," .. q.y .. "," .. q.w .. "," .. q.h
+    local c = img._qcache[q]
+    if c and c.key == key then return c end
+    c = { key = key, ok = true }
+    local x0, y0, x1, y1 = q.x, q.y, q.x + q.w, q.y + q.h
+    -- the quad of a frame in the metadata (s[10..13], the frame's rectangle): that frame's pixels only, even where
+    -- frames overlap in the atlas
+    if not img._byframe then
+        local by = {}
+        for _, s in ipairs(img._isl) do if s[10] then by[s[10] .. "," .. s[11] .. "," .. s[12] .. "," .. s[13]] = s end end
+        img._byframe = by
+    end
+    local exact = img._byframe[key]
+    if exact then c[1] = exact; img._qcache[q] = c; return c end
+    for _, s in ipairs(img._isl) do
+        local sx0, sy0, sx1, sy1 = s[1], s[2], s[1] + s[3], s[2] + s[4]
+        if sx0 < x1 and sx1 > x0 and sy0 < y1 and sy1 > y0 then
+            c[#c + 1] = s
+            -- a frame: the quad holds the island whole, or lies inside it; anything else is not a frame of this atlas
+            local holds = sx0 >= x0 and sy0 >= y0 and sx1 <= x1 and sy1 <= y1
+            local inside = x0 >= sx0 and y0 >= sy0 and x1 <= sx1 and y1 <= sy1
+            if not holds and not inside then c.ok = false end
+        end
+    end
+    img._qcache[q] = c
+    return c
+end
+local nativedraw_ = N.draw
+function g._drawAtlas(img, q, x, y, r, sx, sy, ox, oy)
+    if not q then return end   -- the whole atlas at once: not drawn (a game draws frames through Quads)
+    x, y, r, sx = x or 0, y or 0, r or 0, sx or 1
+    sy, ox, oy = sy or sx, ox or 0, oy or 0
+    local k = img._k
+    local qx, qy, qx1, qy1 = q.x, q.y, q.x + q.w, q.y + q.h
+    for _, s in ipairs(quad_islands(img, q)) do
+        local tex = page_tex(img, img._pages[s[5]])
+        if not tex then   -- a page that cannot be read: the whole picture from the next draw on
+            atlas_fallback(img, "page")
+            return
+        end
+        do
+            -- the part of the island inside the quad, in atlas pixels, then in page pixels
+            local ix0, iy0 = math.max(qx, s[1]), math.max(qy, s[2])
+            local ix1, iy1 = math.min(qx1, s[1] + s[3]), math.min(qy1, s[2] + s[4])
+            if ix1 > ix0 and iy1 > iy0 then
+                local px, py = s[6] + (ix0 - s[1]) * k, s[7] + (iy0 - s[2]) * k
+                local pw, ph = (ix1 - ix0) * k, (iy1 - iy0) * k
+                -- page pixel u is quad-local (ix0 - qx) + u / k: scale sx / k, origin (ox - (ix0 - qx)) * k
+                nativedraw_(tex, px, py, pw, ph, x, y, r, sx / k, sy / k, (ox - (ix0 - qx)) * k, (oy - (iy0 - qy)) * k)
+            end
+        end
+    end
+    -- read ahead: the pages of the next quads made after this one (the animation's coming frames) go to the loader
+    -- thread, which reads them while this thread waits for the GE, so the frame that needs one finds it ready
+    if q._seq and q._ahead ~= present_n and N.page_prefetch then
+        q._ahead = present_n
+        local room
+        for n = q._seq + 1, q._seq + ATLAS_AHEAD do
+            local nq = quad_by_seq[n]
+            if not nq or nq._sw ~= q._sw then break end
+            for _, s in ipairs(quad_islands(img, nq)) do
+                local pg = img._pages[s[5]]
+                if not pg.tex and pg.ahead ~= present_n and pg.path:sub(-4) == ".t8z" then
+                    room = room or (N.heap_free and N.heap_free() or 0)
+                    if room < ATLAS_RESERVE + 300 * 1024 then return end
+                    pg.ahead = present_n
+                    if N.page_prefetch(pg.path) then room = room - 270 * 1024; atlas_ahead_asked = atlas_ahead_asked + 1 end
+                end
+            end
+        end
+    end
+end
+
+-- Quads are numbered as made: a game makes an animation's quads in frame order, so the quads after the one drawn are
+-- the frames coming next (atlas pages read ahead in that order, see g._drawAtlas)
+quad_seq, quad_by_seq = 0, setmetatable({}, { __mode = "v" })
+function g.newQuad(x, y, w, h, sw, sh)
+    quad_seq = quad_seq + 1
+    local q = setmetatable({ x = x, y = y, w = w, h = h, _seq = quad_seq, _sw = sw }, Quad)
+    quad_by_seq[quad_seq] = q
+    return q
+end
 function Quad:getViewport() return self.x, self.y, self.w, self.h end
 function Quad:setViewport(x, y, w, h) self.x, self.y, self.w, self.h = x, y, w, h end
 function Quad:type() return "Quad" end
@@ -845,6 +1049,13 @@ function g.draw(obj, a, b, c, d, e, f, h, i)
         N.pop(); return
     end
     local mt = getmetatable(obj)
+    if mt == AtlasImage then
+        if not rawget(obj, "_fb") then
+            if getmetatable(a) == Quad and quad_islands(obj, a).ok then g._drawAtlas(obj, a, b, c, d, e, f, h, i); return end
+            atlas_fallback(obj, getmetatable(a) == Quad and "quad" or "whole")
+        end
+        mt = Image
+    end
     if mt == Image or mt == Canvas then
         if obj._null then return end
         if obj._sf then N.tex_filter(obj._tex, obj.linear) end   -- a texture shared by Images (image cache)
@@ -1042,7 +1253,7 @@ end
 function g.newImageFont(src, glyphs, extra)
     local img
     if type(src) == "string" or getmetatable(src) == ImageData then img = g.newImage(src)
-    elseif getmetatable(src) == Image then img = src
+    elseif getmetatable(src) == Image or getmetatable(src) == AtlasImage then img = src
     else error("newImageFont: expected a filename, an Image or an ImageData", 2) end
     local tex, w, h = img._tex, img.w, img.h
     local sr, sg, sb, sa = N.tex_pixel(tex, 0, 0)
@@ -1305,6 +1516,7 @@ function g.present()
     local trace = present_n <= 3 and PSP_STEP
     if trace then trace("present " .. present_n .. ": end_frame") end
     N.end_frame(true)
+    if g._atlasFree then g._atlasFree() end
     if trace then trace("present " .. present_n .. ": end_frame done") end
     if screenshots[1] then flushScreenshots() end
     N.begin_frame()
@@ -1769,7 +1981,8 @@ do
             local p = type(a) == "string" and (love.filesystem.getInfo(a) and resolve(a)) or nil
             if not p then error("Could not open file " .. tostring(a), 2) end
             local o = orig_size(p)
-            local tex, w, ht = N.image_load(p, o and o[1], o and o[2])
+            local ae = atlas_for(p)   -- an atlas cut into pages: its whole picture
+            local tex, w, ht = N.image_load(ae and ae.full or p, o and o[1], o and o[2])
             if not tex then error("Could not decode image " .. p .. ": " .. tostring(w), 2) end
             return setmetatable({ _tex = tex, w = w, h = ht }, love.graphics._ImageData)
         end

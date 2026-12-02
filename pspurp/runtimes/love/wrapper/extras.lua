@@ -631,6 +631,7 @@ do
         if not imageDone and type(img) == "table" then
             imageDone = true
             local I = getmetatable(img)
+            if I and I == g._AtlasImage then I = g._Image end   -- the class Images and atlas Images share
             if I then
                 rawset(I, "getData", function(self)
                     if not self._data then self._data = setmetatable({ _tex = self._tex, w = self.w, h = self.h }, g._ImageData) end

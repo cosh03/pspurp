@@ -33,7 +33,7 @@ end
 --                frames or use a fixed dt (Disk Mayhem: dt = 1/60 per update) are not in slow motion; only while
 --                two updates take under 40% of the frame. Each update gets at most 0.1 s of dt.
 PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true, sound_prefetch = true, catchup = true }
-local FLAG_NAMES = { "image_cache", "sound_cache", "sound_prefetch", "push_all", "gc_texture", "files_count", "profile", "catchup", "sample" }
+local FLAG_NAMES = { "image_cache", "sound_cache", "sound_prefetch", "push_all", "gc_texture", "files_count", "profile", "catchup", "sample", "stats_5s" }
 for _, dir in ipairs({ P, "" }) do
     local f = io.open(dir .. "engine_flags.txt", "r")
     if f then
@@ -492,7 +492,7 @@ local ok, err = xpcall(function()
         if now - tprev > worst then worst = now - tprev end
         tprev = now; stn = stn + 1
         if now - st0 >= stats_every and native.stats then
-            stats_every = 30   -- the first window at 10 s (a short session still gets one), then every 30 s
+            stats_every = PSP_FLAGS.stats_5s and 5 or 30   -- the first window at 10 s (a short session still gets one), then every 30 s (stats_5s: 5 s, to measure one scene)
             -- profile=1: where the frame time went (native.prof_stats, averages per frame in ms; see engine.c)
             local prof = PSP_FLAGS.profile and native.prof_stats and (" " .. native.prof_stats()) or ""
             if sample_dump then sample_dump() end
