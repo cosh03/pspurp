@@ -123,19 +123,19 @@ class SettingsPage(QWidget):
         card.body.addWidget(section_label("How games appear on the PSP"))
         card.body.addWidget(muted_label("This is the default for a new memory stick. A memory stick that already has games keeps "
                                         "the way they are set up on it; you can switch it on the PSP page."))
-        self.per_game = QRadioButton("One icon per game (recommended)")
-        self.pspurp = QRadioButton("PSPURP launcher (covers)")
+        self.per_game = QRadioButton("One icon per game")
+        self.pspurp = QRadioButton("One “PSPURP” icon with game covers (recommended)")
         grp = QButtonGroup(self)
         grp.addButton(self.per_game)
         grp.addButton(self.pspurp)
         {Layout.PER_GAME: self.per_game, Layout.PSPURP: self.pspurp}.get(
-            s.layout, self.per_game).setChecked(True)
-        card.body.addWidget(self.per_game)
-        card.body.addWidget(muted_label("Every game shows up in the PSP menu with its own picture and title. Each one carries "
-                                        f"its own copy of the game engine (about {engine_mb()} per game)."))
+            s.layout, self.pspurp).setChecked(True)
         card.body.addWidget(self.pspurp)
         card.body.addWidget(muted_label("One “PSPURP” entry that opens a home screen of game covers for every system, "
                                         "and comes back to it when a game quits."))
+        card.body.addWidget(self.per_game)
+        card.body.addWidget(muted_label("Every game shows up in the PSP menu with its own picture and title. Each one carries "
+                                        f"its own copy of the game engine (about {engine_mb()} per game)."))
         for rb in (self.per_game, self.pspurp):
             rb.toggled.connect(lambda on: on and self._layout_changed())
         lay.addWidget(card)

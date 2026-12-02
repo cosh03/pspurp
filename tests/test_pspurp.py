@@ -86,8 +86,8 @@ def _on_card(card, ms0: str) -> Path:
     return card / ms0[len("ms0:/"):]
 
 
-def test_default_layout_is_still_per_game():
-    assert DEFAULT_LAYOUT == PG and Settings().layout == PG
+def test_default_layout_is_the_pspurp_launcher():
+    assert DEFAULT_LAYOUT == TU and Settings().layout == TU
     assert Layout("pspurp") == TU
 
 

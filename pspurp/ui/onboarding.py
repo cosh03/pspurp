@@ -229,14 +229,14 @@ class OnboardingDialog(QDialog):
                              "set up; you can change this later in Settings or on the PSP page.")
         row = QHBoxLayout()
         row.setSpacing(14)
-        self.choice_per_game = LayoutChoice(Layout.PER_GAME, "One icon per game (recommended)",
+        self.choice_per_game = LayoutChoice(Layout.PER_GAME, "One icon per game",
                                             "Every game shows up in the PSP menu with its own picture and title. "
                                             "Each one carries its own copy of the engine (about 9 MB per game).")
-        self.choice_launcher = LayoutChoice(Layout.PSPURP, "One “PSPURP” icon with game covers",
+        self.choice_launcher = LayoutChoice(Layout.PSPURP, "One “PSPURP” icon with game covers (recommended)",
                                             "A single entry on the PSP that opens a home screen of game covers for "
                                             "every system, and comes back to it when a game quits.")
         grp = QButtonGroup(self)
-        for c in (self.choice_per_game, self.choice_launcher):
+        for c in (self.choice_launcher, self.choice_per_game):
             grp.addButton(c.radio)
             row.addWidget(c, 1)
         (self.choice_per_game if self.ctx.settings.layout == Layout.PER_GAME else self.choice_launcher).radio.setChecked(True)

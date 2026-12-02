@@ -18,7 +18,7 @@ class Layout(str, Enum):
 
 # The layout a new memory stick gets until the owner picks one. PSPURP is meant to become the default:
 # flipping it is this one line (Settings, onboarding and sync all read DEFAULT_LAYOUT).
-DEFAULT_LAYOUT = Layout.PER_GAME
+DEFAULT_LAYOUT = Layout.PSPURP
 
 
 @dataclass

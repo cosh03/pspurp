@@ -29,12 +29,12 @@ def test_folder_names():
 
 def test_settings_roundtrip(app_home, tmp_path):
     s = Settings.load()
-    assert s.layout == Layout.PER_GAME and s.check_updates
-    s.layout = Layout.PSPURP
+    assert s.layout == Layout.PSPURP and s.check_updates
+    s.layout = Layout.PER_GAME
     s.rtp_dir = str(tmp_path)
     s.save()
     s2 = Settings.load()
-    assert s2.layout == Layout.PSPURP and s2.rtp_path == tmp_path
+    assert s2.layout == Layout.PER_GAME and s2.rtp_path == tmp_path
     assert (app_home / "settings.json").exists()
 
 
