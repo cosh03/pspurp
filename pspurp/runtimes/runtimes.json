@@ -206,15 +206,15 @@
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6655080,
-    "b438e5f7a8175282992b57eae1e42fa14e4e98b810af1e8bfcb58e2bf40558a8"
+    6657096,
+    "1c2c37a7622ea03858bdabe37832e61d3140c48b3a835cd35b4a0ae1d6d21fe6"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "1196c9535a2e"
+  "version": "0a137c648850"
  },
  "pspurp-menu": {
   "files": {
