@@ -497,6 +497,17 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
         return r
 
     try:
+        # 0. controls changed on the PSP (per-game controls.cfg newer than the library's, user presets the app
+        #    doesn't have) come into the library first, so the sync below doesn't write the old ones back
+        try:
+            from . import controls
+            ci = controls.import_from_card(lib, plan.card_root)
+            res.done += [f"Controls of “{t}” taken from the PSP" for t in ci.imported
+                         if not t.startswith(controls.USER_PREFIX)]
+            res.done += [f"Controls preset “{t}” taken from the PSP" for t in ci.imported
+                         if t.startswith(controls.USER_PREFIX)]
+        except (OSError, PSPURPError) as e:
+            res.failed["Controls"] = _msg(e)
         # 1. saves PSP -> PC (a copy into the library's save backups: always safe)
         for it in pulls:
             check(cancel)
@@ -574,7 +585,14 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                 tally.saves_pushed.add(it.key)
             except (OSError, PSPURPError) as e:
                 res.failed[it.title] = _msg(e)
-        # 5. the PSPURP menu plugin (SEPLUGINS) follows the setting
+        # 5. controls: per-game controls.cfg / RetroArch remaps and presets.cfg follow the library
+        check(cancel)
+        try:
+            from . import controls
+            controls.write_to_card(lib, plan.card_root)
+        except (OSError, PSPURPError) as e:
+            res.failed.setdefault("Controls", _msg(e))
+        # 6. the PSPURP menu plugin (SEPLUGINS) follows the setting
         if plan.home_menu is not None:
             check(cancel)
             from . import menu_plugin

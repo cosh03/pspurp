@@ -164,11 +164,14 @@ class GameDetailDialog(QDialog):
         self.compat_card = Card(margin=14, spacing=8)
         rl.addWidget(self.compat_card)
         hints = [h for h in (self.rec.sys.controls_hint, self.rec.sys.saves_hint, self.rec.sys.settings_hint) if h]
+        ctl = self._controls_line()
+        if ctl:
+            hints = hints[:2] + [ctl] + hints[2:]
         self.psp_card: Optional[Card] = None
         if hints:
             rl.addWidget(section_label("On the PSP"))
             self.psp_card = Card(margin=14, spacing=6)
-            for h in hints[:3]:
+            for h in hints[:4]:
                 lb = muted_label(h)
                 lb.setWordWrap(True)
                 self.psp_card.body.addWidget(lb)
@@ -231,6 +234,19 @@ class GameDetailDialog(QDialog):
         self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
         self._fill_compat()
         self._fill_languages()
+
+    def _controls_line(self) -> str:
+        """Read-only controls summary: the game's preset (+ mapping), or the player's default."""
+        from ..core import controls
+        try:
+            lines = controls.summary(self.lib, self.rec)
+            if lines:
+                return "Controls — " + lines[0] + ". " + " · ".join(lines[1:])
+            eng = controls.engine_for_system(self.rec.system)
+            p = controls.find_preset(controls.DEFAULT_PRESET.get(eng, ""), self.lib, eng) if eng else None
+            return f"Controls — the player's default ({p.name})." if p else ""
+        except (OSError, ValueError):
+            return ""
 
     def _fill_last_run(self) -> None:
         try:

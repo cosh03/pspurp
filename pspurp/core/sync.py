@@ -961,6 +961,9 @@ def _remove_game_folder(folder: Path, files: dict, removed_manifest: dict) -> No
         except OSError:
             pass
     left = [p for p in folder.iterdir() if p.name != MANIFEST and not p.name.endswith(PART_SUFFIX)]
+    if len(left) == 1 and left[0].name.lower() == "controls.cfg" and left[0].is_file():
+        left[0].unlink()      # the game's controls stay in the library; alone they don't keep the folder
+        left = []
     if left:
         # saves (or the user's own files) remain: keep the folder, mark it as removed
         write_manifest(folder, removed_manifest)
@@ -1085,6 +1088,7 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 "Writing to the memory stick failed. Is it still connected and not write-protected?")
             res.failed[a.title] = msg
     _after_sync_pspurp(plan, res)
+    _after_sync_controls(plan, res)
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
 
@@ -1101,6 +1105,18 @@ def _after_sync_pspurp(plan: SyncPlan, res: SyncResult) -> None:
     except OSError:
         res.failed.setdefault("PSPURP", "The PSPURP game list couldn't be written to the memory stick. "
                                        "Is it still connected and not write-protected?")
+
+
+def _after_sync_controls(plan: SyncPlan, res: SyncResult) -> None:
+    """Per-game controls.cfg (+ RetroArch remaps) and PSP/PSPURP/controls/presets.cfg follow the library."""
+    if plan.lib is None or res.cancelled:
+        return
+    from . import controls
+    try:
+        controls.write_to_card(plan.lib, plan.card_root)
+    except OSError:
+        res.failed.setdefault("Controls", "The game controls couldn't be written to the memory stick. "
+                                          "Is it still connected and not write-protected?")
 
 
 def refresh_pspurp_index(lib: Optional[Library], card_root: Path) -> None:

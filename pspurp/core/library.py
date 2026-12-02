@@ -73,6 +73,8 @@ class GameRecord:
     cover_pending: bool = False  # the itch.io cover is still to be fetched (itch.fetch_pending_covers, at the next sync)
     player: str = ""            # the player it needs when not the system's usual one ("love-physics": LÖVE with physics)
     psp_sync: bool = True       # False = "Keep on PC only": unticked in every sync (a one-off tick there doesn't change it)
+    controls: dict = field(default_factory=dict)       # controls assignment (core/controls.py): preset + overrides
+    controls_card: dict = field(default_factory=dict)  # what the app last wrote to / read from the card (sha)
 
     @property
     def sys(self):
