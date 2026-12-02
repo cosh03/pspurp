@@ -1,0 +1,4 @@
+EBOOT.PBP: the LÖVE player of runtimes/love (same source: cosh03/lovewrap-psp ee4f915, see runtimes/love/SOURCE.txt)
+built with PHYSICS=1, i.e. with love.physics = LÖVE 11.5's module (zlib licence, (c) 2006-2023 LOVE Development Team)
+over Box2D 2.3.2 (zlib licence, (c) 2006-2011 Erin Catto). On the card it is players/love-physics/ with the same
+wrapper files as players/love/; games whose code uses love.physics start with it.

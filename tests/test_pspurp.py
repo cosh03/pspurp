@@ -399,3 +399,96 @@ def test_launcher_usb_session_puts_its_folder_files_in_pending(lib, card, mixed,
     assert (pending / "EBOOT.PBP").is_file() and (pending / "pspurp.json").is_file()
     assert not (base / "EBOOT.PBP").exists() and not (base / "pspurp.json").exists()
     assert any(p.name == "EBOOT.PBP" for p in (base / "players").rglob("*"))
+
+
+# ---- LÖVE physics player ----------------------------------------------------------------------------------
+def _love_game(root: Path, name: str, main: str) -> Path:
+    g = root / name
+    g.mkdir(parents=True)
+    (g / "main.lua").write_text(main)
+    (g / "conf.lua").write_text(f'function love.conf(t) t.window.title = "{name}" t.identity = "{name}" end\n')
+    return g
+
+
+def test_physics_game_gets_the_physics_player(tmp_path, lib, card, launcher):
+    """A LÖVE game whose code uses love.physics is recorded with the physics player, starts from
+    players/love-physics (only installed when such a game is on the card), and the usual players/love stays small."""
+    plain = import_game(_love_game(tmp_path / "src", "plain", "function love.draw() end\n"), lib)
+    phys = import_game(_love_game(tmp_path / "src", "phys",
+                                  "local lp = love.physics\nfunction love.load() w = lp.newWorld(0, 9.81) end\n"), lib)
+    assert plain.player == "" and phys.player == "love-physics"
+    assert lib.get(phys.id).player == "love-physics"            # saved on the record
+    _sync(lib, card, TU, [plain.id])
+    base = _base(card)
+    assert (base / "players/love/EBOOT.PBP").is_file() and not (base / "players/love-physics").exists()
+    _sync(lib, card, TU, [phys.id])
+    for rel in ("players/love-physics/EBOOT.PBP", "players/love-physics/love_psp.lua",
+                "players/love-physics/LOVE-WrapLua/core/loader.lua", "players/love-physics/default.ttf"):
+        assert (base / rel).is_file(), rel
+    assert ((base / "players/love-physics/EBOOT.PBP").read_bytes()
+            == pspurp.bundled_runtime("love-physics", "EBOOT.PBP").read_bytes())
+    assert (base / "players/love/EBOOT.PBP").read_bytes() == pspurp.bundled_runtime("love", "EBOOT.PBP").read_bytes()
+    launch = {e["id"]: e["launch"] for e in _index(card)["games"]}
+    assert launch[pspurp.card_id(phys.id)]["eboot"] == "ms0:/PSP/GAME/PSPURP/players/love-physics/EBOOT.PBP"
+    assert launch[pspurp.card_id(plain.id)]["eboot"] == "ms0:/PSP/GAME/PSPURP/players/love/EBOOT.PBP"
+    gm = json.loads((base / "games" / phys.id / "pspurp.json").read_text())
+    assert gm["player"] == "love-physics" and "player" not in json.loads(
+        (base / "games" / plain.id / "pspurp.json").read_text())
+    assert not sync.plan_sync(lib, card, TU).actions or all(
+        a.kind != sync.ActionKind.PSPURP for a in sync.plan_sync(lib, card, TU).actions)
+
+
+def test_only_physics_games_install_only_the_physics_player(tmp_path, lib, card, launcher):
+    phys = import_game(_love_game(tmp_path / "src", "phys", "world = love.physics.newWorld(0, 300)\n"), lib)
+    _sync(lib, card, TU, [phys.id])
+    base = _base(card)
+    assert (base / "players/love-physics/EBOOT.PBP").is_file() and not (base / "players/love").exists()
+
+
+def test_physics_player_after_the_library_learns_it(tmp_path, lib, card, launcher):
+    """A game already on the card that turns out to need physics (an older library, re-checked): the next sync
+    brings the physics player and points its index entry at it."""
+    rec = import_game(_love_game(tmp_path / "src", "arr", "world = love.physics.newWorld(0, 300)\n"), lib)
+    rec.player = ""
+    lib.save()
+    _sync(lib, card, TU, [rec.id])
+    assert not (_base(card) / "players/love-physics").exists()
+    rec.player = "love-physics"
+    lib.save()
+    plan = sync.plan_sync(lib, card, TU)
+    assert any(a.kind == sync.ActionKind.PSPURP for a in plan.actions)
+    res = sync.run_sync(plan)
+    assert not res.failed, res.failed
+    assert (_base(card) / "players/love-physics/EBOOT.PBP").is_file()
+    assert _index(card)["games"][0]["launch"]["eboot"].endswith("/players/love-physics/EBOOT.PBP")
+
+
+def test_launch_entry_and_need_key_for_variant_players():
+    assert pspurp.launch_entry("love", "g", player="love-physics")["eboot"].endswith("/players/love-physics/EBOOT.PBP")
+    assert pspurp.launch_entry("love", "g")["eboot"].endswith("/players/love/EBOOT.PBP")
+    assert pspurp.launch_entry("pico8", "g", "a.p8", player="love-physics")["eboot"].endswith("/players/pico8/EBOOT.PBP")
+    assert pspurp.need_key("love", "love-physics") == "love-physics"
+    assert pspurp.need_key("love", "") == "love" and pspurp.need_key("ags", "love-physics") == "ags"
+
+
+def test_bundled_love_players_are_the_small_and_the_physics_build():
+    """runtimes/love is built without Box2D (~892 KB: every LÖVE game keeps ~0.55 MB more heap);
+    runtimes/love-physics is the PHYSICS=1 build; both are listed in runtimes.json."""
+    small = pspurp.bundled_runtime("love", "EBOOT.PBP").read_bytes()
+    big = pspurp.bundled_runtime("love-physics", "EBOOT.PBP").read_bytes()
+    assert len(small) < 1000 * 1024 < len(big)
+    assert b"b2World" not in small and b"physics player" in pspurp.bundled_runtime(
+        "love", "wrapper", "love_psp.lua").read_bytes()
+    meta = json.loads((ROOT / "pspurp" / "runtimes" / "runtimes.json").read_text())
+    assert meta["love-physics"]["files"]["EBOOT.PBP"][0] == len(big)
+    assert meta["love"]["files"]["EBOOT.PBP"][0] == len(small)
+
+
+def test_older_library_records_learn_the_physics_player(tmp_path, lib):
+    from pspurp.core.library import Library
+    from pspurp.core.systems import love as lovemod
+    rec = import_game(_love_game(tmp_path / "src", "arr", "world = love.physics.newWorld(0, 300)\n"), lib)
+    rec.player, rec.love_checked = "", 2
+    lib.save()
+    again = Library(lib.root).get(rec.id)
+    assert again.player == "love-physics" and again.love_checked == lovemod.LOVE_CHECK

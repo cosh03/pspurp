@@ -51,9 +51,9 @@ COMPAT_RULES = (
     ("imagedata", re.compile(r"(love\.image\.newImageData\s*\(|:mapPixel\s*\(|:getPixel\s*\(|:setPixel\s*\()"),
      Severity.WARNING,
      "The game edits pictures pixel by pixel (ImageData). The PSP engine can't do that; such pictures may stay blank."),
-    ("physics", re.compile(r"love\.physics\."), Severity.INFO,
-     "The game uses love.physics (Box2D). The PSP engine has LÖVE 11's physics; scenes with very many bodies may "
-     "run slower."),
+    ("physics", re.compile(r"love\.physics\b"), Severity.INFO,
+     "The game uses love.physics (Box2D): it starts with PSPURP's physics player (LÖVE 11's physics), which leaves "
+     "the game about 0.5 MB less memory; scenes with very many bodies may run slower."),
     ("thread", re.compile(r"love\.thread\.(newThread|getChannel)\s*\("), Severity.WARNING,
      "The game uses threads. On the PSP they run one after the other; a thread that loops forever hangs the game."),
     ("canvas", re.compile(r"love\.graphics\.newCanvas\s*\("), Severity.INFO,
@@ -74,7 +74,7 @@ COMPAT_RULES = (
 # 0.10 compatibility mode (extras.lua PSP_COMPAT) for games made for 0.10 / 0.9; it is switched on by conf.lua's
 # t.version, or by psp_config.lua's love_version, which the app writes when the code shows an older game.
 _CONF_VERSION_RE = re.compile(r"""\bt\.version\s*=\s*["']([0-9][0-9.]*)["']""")
-LOVE_CHECK = 2             # bump to re-run the 0.10 check on games already in the library (Library._upgrade_love_games)
+LOVE_CHECK = 3             # bump to re-run the 0.10 check on games already in the library (Library._upgrade_love_games)
 _LITERAL_COLOUR_RE = re.compile(r"(?:love\.graphics|\b[A-Za-z_]\w*)\.(?:setColor|setBackgroundColor)\s*\(\s*\{?\s*"   # also LG.setColor (local LG = love.graphics)
                                 r"([0-9.]+(?:\s*,\s*[0-9.]+){2,3})\s*[,)}]")
 _REMOVED_IN_11_RE = re.compile(r"love\.graphics\.(?:newScreenshot|getCompressedImageFormats|isSupported|point)\s*\("
@@ -149,6 +149,25 @@ def keyboard_only(game_dir: Path) -> bool:
 
 _MOUSE_RE = re.compile(r"love\.mouse\.(?:getPosition|getX|getY|isDown)\s*\(|love\.(?:mouse(?:pressed|released|moved)|wheelmoved)\s*=|"
                        r"function\s+love\.(?:mouse(?:pressed|released|moved)|wheelmoved)")
+
+
+# love.physics: the usual LÖVE player is built without it (Box2D costs every game ~0.55 MB of heap); games that use
+# it start with the physics player (runtimes/love-physics → players/love-physics on the card)
+PHYSICS_PLAYER = "love-physics"
+_PHYSICS_RE = re.compile(r"love\.physics\b|require\s*\(?\s*[\"']love\.physics[\"']")
+
+
+def uses_physics(game_dir: Path) -> bool:
+    """The game's own code uses love.physics (so it needs the physics player)."""
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
+            continue
+        try:
+            if _PHYSICS_RE.search(p.read_text(encoding="utf-8", errors="replace")):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def uses_mouse(game_dir: Path) -> bool:
@@ -1302,6 +1321,10 @@ class LoveSystem(GameSystem):
         prep.notes = list(det.notes) + prep.notes
         prep.title_auto = det.title_auto
         return prep
+
+    def player_for(self, gdir: Path) -> str:
+        game_dir = Path(gdir) / "game"
+        return PHYSICS_PLAYER if game_dir.is_dir() and uses_physics(game_dir) else ""
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)

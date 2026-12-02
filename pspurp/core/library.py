@@ -71,6 +71,7 @@ class GameRecord:
     title_auto: bool = False    # the title is only a guess from a file name; a better one is adopted when found
     love_checked: int = 0       # LÖVE: version of the app's 0.10 check / wrapper refresh last run on this game
     cover_pending: bool = False  # the itch.io cover is still to be fetched (itch.fetch_pending_covers, at the next sync)
+    player: str = ""            # the player it needs when not the system's usual one ("love-physics": LÖVE with physics)
     psp_sync: bool = True       # False = "Keep on PC only": unticked in every sync (a one-off tick there doesn't change it)
 
     @property
@@ -270,8 +271,9 @@ class Library:
                             lovemod.write_audio_names(gdir, guessed)
                             lovemod.write_manifest_lua(gdir / "game", gdir / "manifest.lua", guessed)
                             changed = True
-                    if version:
+                    if version or rec.love_checked < 3:   # 3: love.physics games get the physics player
                         rec.report = lovemod.LOVE.report(gdir, rec.rom).to_dict()
+                    rec.player = lovemod.LOVE.player_for(gdir)
                     rec.love_checked = lovemod.LOVE_CHECK
                     touched = True
                 if changed:
@@ -457,6 +459,7 @@ class Library:
         rec.content_hash = hash_index(idx)
         rec.size_bytes = sum(v[0] for v in idx.values())
         rec.report = rec.sys.report(self.game_dir(game_id), rec.rom).to_dict()
+        rec.player = rec.sys.player_for(self.game_dir(game_id))
         if rtp_configured:
             rec.needs_rtp = False
         self.save()

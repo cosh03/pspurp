@@ -60,7 +60,7 @@ def _pspurp_entries(lib: Library, ids: list[str], engine: Path) -> tuple[list, d
     base = f"PSP/GAME/{pspurp.PSPURP_DIR}/"
     recs = [lib.get(g) for g in ids]
     entries, all_files = [], {}
-    for rel, src in pspurp.base_sources({r.system for r in recs}, engine).items():
+    for rel, src in pspurp.base_sources({pspurp.need_key(r.system, r.player) for r in recs}, engine).items():
         sf = sync.StagedFile(src, src.stat().st_size, sync._cached_sha(src))
         entries.append((base + rel, sf))
         all_files[rel] = [sf.size, sf.sha]

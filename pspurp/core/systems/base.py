@@ -222,6 +222,10 @@ class GameSystem:
     def prepare(self, det: Detected, gdir: Path, rep: Reporter, cancel: Optional[CancelToken]) -> Prepared:
         raise NotImplementedError
 
+    def player_for(self, gdir: Path) -> str:
+        """The player this game needs when it isn't the system's usual one (GameRecord.player); "" = the usual one."""
+        return ""
+
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = CompatReport()
         for p in Path(gdir).rglob("*"):

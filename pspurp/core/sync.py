@@ -515,7 +515,7 @@ def _pspurp_base_plan(lib: Library, card_root: Path, adding: set[str], engine: P
     """The PSPURP shared files for the games that will be there (``adding`` = systems of games coming in);
     None when nothing is (or will be) in the PSPURP layout or the launcher isn't bundled."""
     live = [cg for cg in pspurp.live_games(card_root) if cg.game_id not in removing]
-    want = set(adding) | {cg.system for cg in live}
+    want = set(adding) | {pspurp.card_need(cg, lib) for cg in live}
     if not want and not pspurp.read_base_manifest(card_root):
         return None
     try:
@@ -705,7 +705,7 @@ def _manifest(lib: Library, rec: GameRecord, files: dict[str, StagedFile], layou
     m.setdefault("kind", rec.sys.manifest_kind)
     m.setdefault("title", rec.title)
     m.update({
-        "game_id": rec.id, "system": rec.system,
+        "game_id": rec.id, "system": rec.system, **({"player": rec.player} if rec.player else {}),
         "content_hash": rec.content_hash, "build_hash": game_build_hash(lib, rec, files, gl),
         "engine_version": pbp.engine_version(lib.engine_for(rec.id, engine)), "app_version": APP_VERSION,
         "layout": gl.value, "updated": now_iso(), "files": {r: [f.size, f.sha] for r, f in sorted(files.items())},
@@ -847,7 +847,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
     # games that free space go first, so the peak is never above the net growth (+ one step's headroom)
     plan.actions.sort(key=lambda a: a.net_bytes >= 0)
     if layout == Layout.PSPURP:
-        adding = {lib.get(a.game_id).system for a in plan.actions
+        adding = {pspurp.need_key(lib.get(a.game_id).system, lib.get(a.game_id).player) for a in plan.actions
                   if a.game_id and a.kind in (ActionKind.COPY, ActionKind.UPDATE)}
         ta = _pspurp_action(lib, card_root, adding, engine, set(remove_ids))
         if ta:
@@ -869,7 +869,7 @@ def _pspurp_action(lib: Library, card_root: Path, adding: set[str], engine: Path
                   removing: set[str] = frozenset()) -> Optional[SyncAction]:
     if adding:
         try:
-            tp = pspurp.plan_base(card_root, adding | {cg.system for cg in pspurp.live_games(card_root)
+            tp = pspurp.plan_base(card_root, adding | {pspurp.card_need(cg, lib) for cg in pspurp.live_games(card_root)
                                                       if cg.game_id not in removing}, engine, lib)
         except pspurp.LauncherMissing as e:
             raise SyncError(str(e)) from e

@@ -1844,6 +1844,13 @@ if N.physics_open and love.physics == nil then
         rawset(t, k, v)
         return v
     end })
+elseif love.physics == nil then
+    -- the small player (built without PHYSICS=1): any use of love.physics stops with a clear message; the PC app
+    -- starts games that use it with the physics player (players/love-physics)
+    love.physics = setmetatable({ _psp_missing = true }, { __index = function(_, k)
+        error("This game needs the physics player (love.physics." .. tostring(k) .. "): sync it again with PSPURP, "
+              .. "which puts it on the memory stick.", 2)
+    end })
 end
 for _, name in ipairs({ "image", "joystick", "keyboard", "mouse", "touch", "video", "font", "physics" }) do
     package.preload["love." .. name] = function() love[name] = love[name] or {}; return love[name] end

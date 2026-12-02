@@ -478,7 +478,7 @@ if not love._modules then
     love._modules = {}
     for _, k in ipairs({ "audio", "data", "event", "filesystem", "font", "graphics", "image", "joystick", "keyboard",
                          "math", "mouse", "physics", "sound", "system", "thread", "timer", "touch", "video", "window" }) do
-        if type(love[k]) == "table" then love._modules[k] = true end
+        if type(love[k]) == "table" and not rawget(love[k], "_psp_missing") then love._modules[k] = true end
     end
 end
 love.system.hasBackgroundMusic = love.system.hasBackgroundMusic or function() return false end

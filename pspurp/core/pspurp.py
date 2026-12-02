@@ -58,6 +58,9 @@ WIDE_ENOUGH = 1.3          # a picture at least this wide (w/h) makes a cover wi
 
 # system id (library) → shared player folder under players/. RetroArch systems have none (their core is the EBOOT).
 PLAYERS = {"rpgmaker": "easyrpg", "pico8": "pico8", "tic80": "tic80", "bitsy": "bitsy", "love": "love", "ags": "ags"}
+# players a game may need instead of its system's usual one (GameRecord.player) → that system. LÖVE games that use
+# love.physics start with players/love-physics (the engine built with Box2D); the usual players/love has none.
+VARIANT_PLAYERS = {"love-physics": "love"}
 INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "tic80", "bitsy", "love", "ags")
 _ID_BAD = re.compile(r"[^a-z0-9-]+")
 
@@ -86,16 +89,17 @@ def kernel_prx() -> Path:
 
 
 # ---- the LÖVE shared layout: kept in one place (the LÖVE player's final layout may still move files) --------
-def love_layout() -> tuple[dict[str, Path], Callable[[str], bool]]:
+def love_layout(runtime: str = "love") -> tuple[dict[str, Path], Callable[[str], bool]]:
     """(files of ``players/love/`` → source, test for a library file that is shared and so stays out of
     ``games/<id>/``).
 
     players/love/: EBOOT.PBP, the wrapper (boot.lua, love_psp.lua, psp_ffi.lua, shared.lua, extras.lua,
     LOVE-WrapLua/), utf8.lua, default.ttf and the general shim psp_shims_pspurp.lua.
     games/<id>/: game/ (the game with its fixes, untouched, so its manifest.lua listing stays true),
-    psp_config.lua, manifest.lua, save/, psp.ini — i.e. the library folder minus the wrapper files."""
+    psp_config.lua, manifest.lua, save/, psp.ini — i.e. the library folder minus the wrapper files.
+    ``runtime="love-physics"``: the same files with the physics engine's EBOOT (players/love-physics/)."""
     from .systems import love as lovemod
-    files: dict[str, Path] = {"EBOOT.PBP": bundled_runtime("love", "EBOOT.PBP")}
+    files: dict[str, Path] = {"EBOOT.PBP": bundled_runtime(runtime, "EBOOT.PBP")}
     wrapper = bundled_runtime("love", "wrapper")
     for name in lovemod.WRAPPER_FILES:
         files[name] = wrapper / name
@@ -138,9 +142,23 @@ def player_sources(player: str, engine: Path) -> dict[str, Path]:
                 if p.is_file():
                     out["fonts/" + p.name] = p
         return out
-    if player == "love":
-        return love_layout()[0]
+    if player in ("love", "love-physics"):
+        return love_layout(player)[0]
     raise ValueError(player)
+
+
+def need_key(system: str, player: str = "") -> str:
+    """What a game needs in PSP/GAME/PSPURP (for :func:`base_sources`): its own player when it has one
+    (``love-physics``), else its system id."""
+    return player if VARIANT_PLAYERS.get(player) == system else system
+
+
+def card_need(cg, lib=None) -> str:
+    """:func:`need_key` of a game on the card: the library record's player when the library has the game (it may
+    have changed since the sync), else the one its pspurp.json names."""
+    rec = lib.get(cg.game_id) if (lib is not None and cg.game_id and cg.game_id in lib) else None
+    player = rec.player if rec is not None else str((cg.manifest or {}).get("player", ""))
+    return need_key(cg.system, player)
 
 
 def game_files(system: str, files: dict) -> dict:
@@ -158,7 +176,9 @@ def base_sources(systems_needed: Iterable[str], engine: Path) -> dict[str, Path]
         raise LauncherMissing("This build of PSPURP doesn't include the PSPURP launcher yet, so games can't be "
                               "put on the PSP that way. Pick another way to show games on this memory stick.")
     out = {"EBOOT.PBP": eb, "kernel_functions.prx": kernel_prx()}
-    for player in sorted({PLAYERS[s] for s in systems_needed if s in PLAYERS}):
+    needed = set(systems_needed)
+    players = {PLAYERS[s] for s in needed if s in PLAYERS} | {s for s in needed if s in VARIANT_PLAYERS}
+    for player in sorted(players):
         for rel, src in player_sources(player, engine).items():
             out[f"{PLAYERS_DIR}/{player}/{rel}"] = src
     return out
@@ -202,13 +222,14 @@ def read_base_manifest(card_root: Path) -> Optional[dict]:
 
 
 # ---- launch entries -------------------------------------------------------------------------------------
-def launch_entry(system: str, gid: str, rom: str = "") -> dict:
-    """``launch`` of an index entry (the launcher appends its own EBOOT as the last argument)."""
+def launch_entry(system: str, gid: str, rom: str = "", player: str = "") -> dict:
+    """``launch`` of an index entry (the launcher appends its own EBOOT as the last argument). ``player``: the
+    game's own player (GameRecord.player, e.g. love-physics) instead of the system's usual one."""
     from .systems.retro import CORES
     if system in CORES:
         return {"eboot": f"{MS0_RETROARCH}/cores/{CORES[system]}_libretro.PBP",
                 "argv0": f"{MS0_RETROARCH}/EBOOT.PBP", "args": [ms0_game(gid, rom)]}
-    player = PLAYERS.get(system, system)
+    player = player if VARIANT_PLAYERS.get(player) == system else PLAYERS.get(system, system)
     eb = f"{MS0_BASE}/{PLAYERS_DIR}/{player}/EBOOT.PBP"
     arg = ms0_game(gid, rom) if system in ("pico8", "tic80") else ms0_game(gid)
     return {"eboot": eb, "argv0": eb, "args": [arg]}
@@ -247,10 +268,12 @@ def _unix(iso: str) -> Optional[int]:
 
 
 def index_entry(gid: str, system: str, title: str, rom: str = "", rec=None, folder: Optional[Path] = None,
-                added: Optional[int] = None) -> dict:
+                added: Optional[int] = None, player: Optional[str] = None) -> dict:
     from . import systems
+    if player is None:
+        player = rec.player if rec is not None else ""
     e: dict = {"id": gid, "title": title, "system": system, "cover": f"covers/{gid}.png",
-               "launch": launch_entry(system, gid, rom)}
+               "launch": launch_entry(system, gid, rom, player)}
     hint = saves_hint(system, gid, rom, folder)
     if hint:
         e["saves_hint"] = hint
@@ -379,7 +402,8 @@ def build_index(lib, card_root: Path) -> tuple[dict, dict[str, Path]]:
         rec = lib.get(cg.game_id) if (lib is not None and cg.game_id in lib) else None
         title = rec.title if rec is not None else (cg.title or gid)
         added = None if rec is not None else _unix(cg.manifest.get("added", "") or cg.manifest.get("updated", ""))
-        entries.append(index_entry(gid, cg.system, title, cg.rom, rec, cg.path, added))
+        player = None if rec is not None else str(cg.manifest.get("player", ""))
+        entries.append(index_entry(gid, cg.system, title, cg.rom, rec, cg.path, added, player))
         if rec is not None:
             try:
                 covers[gid] = cover_path(lib, rec)
