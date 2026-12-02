@@ -188,11 +188,11 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    632078,
-    "61cf3dadd6caaa763ca0ca0116e8db40fb3fb2a57e24744c5591543e75222997"
+    631726,
+    "3f54085687348822498402da1c7e6a0dd852d0b3c5820ab33540749106cb0def"
    ]
   },
-  "version": "3feac3dcb762"
+  "version": "5d4e92df705e"
  },
  "tic80": {
   "files": {
@@ -219,10 +219,10 @@
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    48682,
-    "4f7e745bfc4c864d1b3b027c0ec07d7d27e88e587c4aaf66d9995a7b5e329076"
+    49114,
+    "5e42deefb9fe0988e67c698e0170cccd6e164373f57403f287de269ca93cf90d"
    ]
   },
-  "version": "4f7e745bfc4c"
+  "version": "5e42deefb9fe"
  }
 }
