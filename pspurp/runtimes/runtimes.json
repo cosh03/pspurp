@@ -59,11 +59,11 @@
   }
  },
  "pico8": {
-  "version": "d80077835b37",
+  "version": "5c261c8a1608",
   "files": {
    "EBOOT.PBP": [
-    2071052,
-    "a631a655ade206200b05f2a4386fac49cc8aaf6f34d1755aceb339b85dbe2833"
+    2073516,
+    "8eb23b2fccb257fa6fc72104925d8e51a998b221a7524c869aa3e3177977561b"
    ]
   }
  },
@@ -188,11 +188,11 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    623934,
-    "9a8bed547ed4689d555aaf82e60ba5c6728f68d7d3af0fdc56536b6ab4b3b395"
+    626046,
+    "0d76a022f62badeae694297ea351131394e9331496e6ba93b0fc6efb121de1d4"
    ]
   },
-  "version": "ec28af8c4a44"
+  "version": "d0bfa7719c16"
  },
  "tic80": {
   "files": {
@@ -219,10 +219,10 @@
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    44618,
-    "848e182845fe4664c71658b5667e4fc1e7b74671b61e597cf95cbf953ed4c429"
+    47210,
+    "a7cc575064316cb3e1de88801264253761ff01896c658e4f75fa644cc6fb311a"
    ]
   },
-  "version": "848e182845fe"
+  "version": "a7cc57506431"
  }
 }
