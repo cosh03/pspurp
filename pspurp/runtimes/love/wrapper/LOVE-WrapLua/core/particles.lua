@@ -50,7 +50,7 @@ function love.graphics.newParticleSystem(image, buffer)
     function ps:getSpeed() return self._minspeed, self._maxspeed end
     local function keep(name) return function(self, ...) self["_" .. name] = { ... } end end
     for _, n in ipairs({ "AreaSpread", "EmissionArea", "RadialAcceleration", "TangentialAcceleration", "LinearDamping",
-                         "RelativeRotation", "InsertMode", "Offset", "Quads", "Texture", "Image" }) do
+                         "RelativeRotation", "InsertMode", "Offset", "Quads", "Texture", "Image", "SpinVariation" }) do
         if not ps["set" .. n] then ps["set" .. n] = keep(n) end
         if not ps["get" .. n] then ps["get" .. n] = function(self) return unpack(self["_" .. n] or {}) end end
     end

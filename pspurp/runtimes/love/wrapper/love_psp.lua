@@ -1831,6 +1831,20 @@ function thread._step() for i = 1, #running do running[i]:_step() end end
 for _, name in ipairs({ "system", "timer", "thread", "filesystem", "audio", "sound", "data", "window", "graphics", "event", "math" }) do
     package.loaded["love." .. name] = love[name] or true
 end
+-- love.physics: LÖVE 11.5's own module over Box2D 2.3.2, in C++ (native/src/physics). Opened on first use, so a game
+-- without physics keeps the Lua memory its ~25 types would take; until then love.physics forwards to it.
+if N.physics_open and love.physics == nil then
+    local real
+    love.physics = setmetatable({}, { __index = function(t, k)
+        if not real then
+            real = N.physics_open()   -- sets love.physics to the real module table
+            if PSP_LOG then PSP_LOG("love.physics opened") end
+        end
+        local v = real[k]
+        rawset(t, k, v)
+        return v
+    end })
+end
 for _, name in ipairs({ "image", "joystick", "keyboard", "mouse", "touch", "video", "font", "physics" }) do
     package.preload["love." .. name] = function() love[name] = love[name] or {}; return love[name] end
 end

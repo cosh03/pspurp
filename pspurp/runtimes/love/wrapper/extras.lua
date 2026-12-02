@@ -661,8 +661,48 @@ do
     if not love.sound.newDecoder then
         function love.sound.newDecoder(path) return setmetatable({ _path = type(path) == "table" and path.getFilename and path:getFilename() or path }, Decoder) end
     end
+    -- SoundData: a userdata like LÖVE's (sound libraries test type(x) == "userdata": TEsound in ARR World asserted
+    -- "#sound > 0" on our old table stand-in). It keeps the file it was made from; newSource(soundData) plays that
+    -- file as a static source. Samples are not decoded: getSample answers 0, a SoundData made from a sample count
+    -- plays silence.
+    local SoundData = {}
+    local sd_path = setmetatable({}, { __mode = "k" })
+    local SD_PROTO = newproxy and newproxy(true)
+    if SD_PROTO then
+        local M = getmetatable(SD_PROTO)
+        M.__index = SoundData
+        M.__tostring = function(u) return "SoundData: " .. tostring(sd_path[u] or "silence") end
+        M.__metatable = { __index = function(_, k) return SoundData[k] end }   -- a deepcopy leaf (PSP_LEAF_CLASS)
+        function SoundData:type() return "SoundData" end
+        function SoundData:typeOf(t) return t == "SoundData" or t == "Data" or t == "Object" end
+        function SoundData:getChannelCount() return 2 end
+        SoundData.getChannels = SoundData.getChannelCount
+        function SoundData:getBitDepth() return 16 end
+        function SoundData:getSampleRate() return 22050 end
+        function SoundData:getSampleCount() return 0 end
+        function SoundData:getDuration() return 0 end
+        function SoundData:getSample() return 0 end
+        function SoundData:setSample() end
+        function SoundData:getSize() return 0 end
+        function SoundData:getString() return "" end
+        function SoundData:getPointer() return nil end
+        function SoundData:clone() local u = newproxy(SD_PROTO); sd_path[u] = sd_path[self]; return u end
+        function SoundData:release() return true end
+        function love.sound.newSoundData(src)
+            local path
+            if type(src) == "string" then path = src
+            elseif type(src) == "table" and getmetatable(src) == Decoder then path = src._path
+            elseif type(src) == "table" and src.getFilename then path = src:getFilename() end
+            local u = newproxy(SD_PROTO)
+            sd_path[u] = path
+            return u
+        end
+    end
     function au.newSource(path, kind, ...)
         if type(path) == "table" and getmetatable(path) == Decoder then path = path._path; kind = kind or "stream" end
+        if type(path) == "userdata" and SD_PROTO and getmetatable(path) == getmetatable(SD_PROTO) then
+            path, kind = sd_path[path] or "", "static"
+        end
         if kind == nil and COMPAT then kind = "stream" end                -- 0.10: a source without a type streams
         local s = newSource(path, kind, ...)
         if not sourceDone and type(s) == "table" and not s._stub then
