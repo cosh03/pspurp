@@ -50,7 +50,9 @@ def _draw(name: str, p: QPainter, c: QColor, s: float) -> None:
         path.lineTo(7, 8)
         path.closeSubpath()
         p.drawPath(path)
-        p.drawLine(QPointF(10, 17), QPointF(14, 17))
+        # Memory Stick contacts along the bottom edge (a single line read as a phone's home button)
+        for x in (9.5, 12, 14.5):
+            p.drawLine(QPointF(x, 17), QPointF(x, 21))
     elif name == "save":
         p.drawRoundedRect(QRectF(4, 4, 16, 16), 2, 2)
         p.drawRect(QRectF(8, 4, 8, 5))

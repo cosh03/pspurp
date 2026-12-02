@@ -288,4 +288,4 @@ class LinkMachine:
                 EJECTING: "Ejecting…"}[self.state]
 
     def icon(self) -> str:
-        return "card" if self.state in (STORAGE, EJECTING) else "psp"
+        return "psp"   # the PSP in every state; the label says whether its storage is open

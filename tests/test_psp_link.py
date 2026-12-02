@@ -96,7 +96,7 @@ def test_states_follow_the_bus() -> None:
     assert m.label() == "Connected"
     # non-dev user: the launcher's auto-connect mounted the stick
     m.update(snap(pl.USB_STORAGE, None, mounted=True))
-    assert m.state == pl.STORAGE and m.label() == "Storage open" and m.icon() == "card"
+    assert m.state == pl.STORAGE and m.label() == "Storage open" and m.icon() == "psp"
     # card reader
     m.update(snap(pl.USB_NONE, None, mounted=True))
     assert m.state == pl.STORAGE
