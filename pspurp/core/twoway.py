@@ -12,6 +12,7 @@ replaced it is backed up into the library first, so nothing is ever lost; saves 
 """
 from __future__ import annotations
 
+import stat as stat_mod
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -19,10 +20,10 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import importer, paths, saves as savesmod, sync, sync_report
+from . import importer, paths, plancache, saves as savesmod, sync, sync_report
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken, ProgressFn, Reporter, check
-from .library import Library, file_sha256
+from .library import Library
 from .settings import Layout
 from .sync import ActionKind, CardGame, SyncState
 
@@ -47,14 +48,16 @@ class SaveSide:
 
 
 def _side(files: list[Path]) -> Optional[SaveSide]:
-    files = [f for f in files if f.is_file()]
-    if not files:
+    stats = [(f, plancache.stat(f)) for f in files]
+    stats = [(f, st) for f, st in stats if st is not None and stat_mod.S_ISREG(st.st_mode)]
+    if not stats:
         return None
+    files = [f for f, _ in stats]
     fp = set()
     newest = None
-    for f in files:
-        st = f.stat()
-        fp.add((f.name.lower(), st.st_size, file_sha256(f)))
+    for f, st in stats:
+        # hashed once per size + time (a save on the card is read again only when it changed)
+        fp.add((f.name.lower(), st.st_size, sync._cached_sha(f)))
         t = datetime.fromtimestamp(st.st_mtime)
         newest = t if newest is None or t > newest else newest
     return SaveSide(sorted(files), newest, frozenset(fp))
@@ -318,6 +321,7 @@ def fits(plan: TwoWayPlan, sel: Selection) -> bool:
     return need == 0 or need + sync.SPACE_MARGIN <= plan.free_bytes
 
 
+@plancache.in_pass
 def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list[str] = (),
                  engine: Optional[Path] = None, home_menu: Optional[bool] = None) -> TwoWayPlan:
     """Everything that differs between the library and the card, in both directions, with a proposal."""
@@ -337,8 +341,6 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     # card copies first (AGS libraries packed for the PSP): the status and sizes below then count them
     sync.prepare_card_copies(lib)
     status = sync.card_status(lib, card_root, layout, engine)
-    from . import runlog
-    runlog.collect_quietly(lib, status, card_root)
     # a game whose files were removed from this PC can't go to the card: only its saves sync
     todo = [gid for gid, gs in status.games.items() if gs.state != SyncState.SYNCED and lib.get(gid).files_state != "none"]
     byte_plan = sync.plan_sync(lib, card_root, layout, todo, engine=engine) if todo else None
@@ -421,6 +423,9 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         plan.items.append(_psp_only_item(cg))
     for cg in status.unmanaged:
         plan.items.append(_psp_only_item(cg))
+    # the games' last-run logs: the plan doesn't use them, so they are copied while the owner looks at it
+    from . import runlog
+    runlog.collect_in_background(lib, status, card_root)
     return plan
 
 

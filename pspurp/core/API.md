@@ -196,11 +196,12 @@ part of a PSPURP game's build hash. PICO-8 saves there: shared `players/pico8/cd
 
 ## Last-run logs from the PSP — `runlog.py` (`from pspurp.core import runlog`)
 - Every player writes `lastrun.log` (format v1) into the game's folder on the card. Reading a card
-  (`card_status_with_layout`, `list_card_games`, `plan_two_way`) copies it, plus the players' own logs
+  (`card_status_with_layout`, `list_card_games`; `plan_two_way` on a background thread after planning) copies it, plus the players' own logs
   (`native_log.txt`, `psp_log.txt`, `bitsy.log`, `EasyRPG-Player.log`, shared `players/pico8/pico.log` /
   `players/easyrpg/EasyRPG-Player.log` → the game that ran last on that player; size-capped) into
   `<library>/games/<id>/runlogs/<stamp>-<sha12>/`. Same content is stored once; the newest 5 runs stay.
-  The card is only read, never changed.
+  The card is only read, never changed. A game whose card logs have the same names, sizes and times as at the last
+  read (`runlogs/card_seen.json`) is not read again.
 - `parse(text|bytes) -> RunLog` (`header, title, mem, milestones, stats, errors, ooms, notes, has_exit, exit_reason,
   exit_t, leave`); `summarise(log) -> RunSummary` (`state` none/ok/crashed/error/oom, `message`, `fps_avg`,
   `mem_total_kb`, `.text` "error — …", `.chip`, `.failed`, `.details`). Garbage / truncated files never raise.

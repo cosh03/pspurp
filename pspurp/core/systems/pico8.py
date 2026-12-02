@@ -6,6 +6,7 @@ The player writes its save data (cartdata) to ``cdata/`` next to the EBOOT, its 
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
@@ -135,15 +136,25 @@ def cartdata_keys(folder: Path) -> list[str]:
     """``cartdata("key")`` ids the game's carts use. FAKE-08 keeps each one as ``cdata/<key>.p8d.txt``."""
     keys: list[str] = []
     try:
-        carts = sorted(p for p in Path(folder).iterdir() if p.is_file() and is_cart(p.name))
+        with os.scandir(folder) as it:
+            entries = sorted((e for e in it if is_cart(e.name) and e.is_file()), key=lambda e: e.name)
+        sig = tuple((e.name, e.stat().st_size, e.stat().st_mtime_ns) for e in entries)
     except OSError:
         return keys
+    ck = (str(folder), sig)   # a cart is decoded again only when it changed (decoding a .p8.png is slow)
+    if ck in _CARTDATA_CACHE:
+        return list(_CARTDATA_CACHE[ck])
+    carts = [Path(folder) / e.name for e in entries]
     for p in carts:
         for m in _CARTDATA_RE.finditer(cart_code(p) or ""):
             k = next(g for g in m.groups() if g).strip()
             if k and k not in keys:
                 keys.append(k)
+    _CARTDATA_CACHE[ck] = list(keys)
     return keys
+
+
+_CARTDATA_CACHE: dict[tuple, list[str]] = {}
 
 
 def cart_title(path: Path) -> tuple[str, bool]:

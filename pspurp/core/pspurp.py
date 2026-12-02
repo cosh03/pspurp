@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import card as cardmod
-from . import images
+from . import images, plancache
 from .errors import PSPURPError
 from .jobs import CancelToken, check
 from .systems.base import bundled_runtime, file_sha256
@@ -186,13 +186,7 @@ def base_sources(systems_needed: Iterable[str], engine: Path) -> dict[str, Path]
 
 # ---- places on the card ---------------------------------------------------------------------------------
 def _ci(parent: Path, name: str) -> Path:
-    try:
-        for c in parent.iterdir():
-            if c.name.lower() == name.lower():
-                return c
-    except OSError:
-        pass
-    return parent / name
+    return plancache.child_ci(parent, name) or parent / name
 
 
 def card_dir(card_root: Path) -> Path:
@@ -353,6 +347,12 @@ def _cover_key(lib, rec) -> str:
 
 def cover_path(lib, rec) -> Path:
     """The cover PNG for this game, cached in the library entry (rebuilt when title / icon / pictures change)."""
+    # once per planning pass: the title screen search behind the key reads the game's pictures
+    return plancache.memo(("cover", id(lib), rec.id, rec.title, rec.icon_source, str(rec.icon_box), rec.title_name),
+                          lambda: _cover_path(lib, rec))
+
+
+def _cover_path(lib, rec) -> Path:
     out = lib.entry_dir(rec.id) / COVER_CACHE
     stamp = out.with_suffix(".stamp")
     key = _cover_key(lib, rec)

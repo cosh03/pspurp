@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import card as cardmod
-from . import detect, images, names, pbp, paths, runtimes, systems, pspurp
+from . import detect, images, names, pbp, paths, plancache, runtimes, systems, pspurp
 from .errors import Cancelled, PSPURPError, SyncError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, hash_index, now_iso
@@ -120,9 +120,17 @@ def is_our_manifest(d) -> bool:
 
 def read_manifest(folder: Path) -> Optional[dict]:
     """Our manifest of a folder (``pspurp.json``), else None."""
+    def _read():
+        try:
+            return (Path(folder) / MANIFEST).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return None
+    text = plancache.memo(("manifest", str(folder)), _read)
+    if text is None:
+        return None
     try:
-        d = json.loads((Path(folder) / MANIFEST).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        d = json.loads(text)
+    except ValueError:
         return None
     return d if is_our_manifest(d) else None
 
@@ -192,6 +200,10 @@ class CardGame:
 
 def _game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
     """(folder, in_pspurp) for PSP/GAME/* and PSP/GAME/PSPURP/games/*."""
+    return list(plancache.memo(("game_dirs", str(card_root)), lambda: _list_game_dirs(card_root)))
+
+
+def _list_game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
     groot = cardmod.game_root(card_root)
     if not groot.is_dir():
         return []
@@ -215,14 +227,19 @@ def _managed(m: dict, d: Path, card_root: Path, in_pspurp: bool = False) -> Opti
         return None
     rom = m.get("rom", "")
     cg = CardGame(m["game_id"], m.get("title", d.name), d, m, in_pspurp=in_pspurp,
-                  has_eboot=(d / "EBOOT.PBP").is_file(), system=m.get("system", sysm.id), rom=rom,
-                  rom_path=(d / rom) if rom else None, card_root=Path(card_root))
+                  has_eboot=plancache.file_size(d / "EBOOT.PBP") is not None, system=m.get("system", sysm.id),
+                  rom=rom, rom_path=(d / rom) if rom else None, card_root=Path(card_root))
     if in_pspurp:   # no EBOOT of its own: the launcher's cover stands in for its icon
-        try:
-            cg.icon0_png = (pspurp.card_dir(card_root) / pspurp.COVERS_REL / f"{d.name.lower()}.png").read_bytes()
-        except OSError:
-            pass
+        cover = pspurp.card_dir(card_root) / pspurp.COVERS_REL / f"{d.name.lower()}.png"
+        cg.icon0_png = plancache.memo(("bytes", str(cover)), lambda: _read_or_empty(cover))
     return cg
+
+
+def _read_or_empty(p: Path) -> bytes:
+    try:
+        return p.read_bytes()
+    except OSError:
+        return b""
 
 
 def scan_card(card_root: Path) -> list[CardGame]:
@@ -440,16 +457,22 @@ def damaged_files(cg: CardGame) -> list[str]:
         if is_save(rel):
             continue
         try:
-            st = (cg.path / rel).stat()
-            if st.st_size != v[0]:
+            st = plancache.stat(cg.path / rel)
+            if st is None or st.st_size != v[0]:
                 out.append(rel)
-        except (OSError, TypeError, IndexError):
+        except (TypeError, IndexError):
             out.append(rel)
     return out
 
 
 def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[Path] = None) -> CardStatus:
     engine = Path(engine or paths.engine_eboot())
+    with plancache.planning_pass():   # once per pass: a sync plan asks again for the same card
+        return plancache.memo(("card_status", id(lib), str(card_root), layout, str(engine)),
+                              lambda: _card_status(lib, Path(card_root), layout, engine))
+
+
+def _card_status(lib: Library, card_root: Path, layout: Layout, engine: Path) -> CardStatus:
     ever = pbp.engine_version(engine)
     on_card: dict[str, CardGame] = {}
     live_count: dict[str, int] = {}
@@ -654,13 +677,7 @@ def space_needed(actions) -> int:
 
 
 def _child_ci(parent: Path, name: str) -> Optional[Path]:
-    try:
-        for c in parent.iterdir():
-            if c.name.lower() == name.lower():
-                return c
-    except OSError:
-        pass
-    return None
+    return plancache.child_ci(parent, name)
 
 
 def target_parent(card_root: Path, layout: Layout) -> Path:
@@ -720,6 +737,7 @@ def _manifest(lib: Library, rec: GameRecord, files: dict[str, StagedFile], layou
     return m
 
 
+@plancache.in_pass
 def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str] = (),
               remove_ids: list[str] = (), engine: Optional[Path] = None) -> SyncPlan:
     """Plan copying/updating ``game_ids`` onto the card and removing ``remove_ids`` (library or Only-on-PSP ids)."""
@@ -810,11 +828,12 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         for rel, sf in files.items():
             on = existing / rel
             prev = old.get(rel)
-            if prev and prev[0] == sf.size and prev[1] == sf.sha and on.is_file() and on.stat().st_size == sf.size:
+            on_size = plancache.file_size(on)
+            if prev and prev[0] == sf.size and prev[1] == sf.sha and on_size == sf.size:
                 continue
             if prev and prev[0] == sf.size and prev[1] == sf.sha:
                 a.repair += 1              # we copied this exact file before; the card's copy is damaged
-            if (adopting or orphan_dest) and prev is None and on.is_file() and on.stat().st_size == sf.size:
+            if (adopting or orphan_dest) and prev is None and on_size == sf.size:
                 try:                       # hand-copied file that is already identical: keep it
                     if _cached_sha(on) == sf.sha:
                         continue
@@ -822,8 +841,8 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
                     pass
             a.copy[rel] = sf
             a.bytes_to_write += sf.size
-            if on.is_file():
-                a.bytes_freed += on.stat().st_size
+            if on_size is not None:
+                a.bytes_freed += on_size
                 if not _freed_first(a, rel):    # saves/user files are replaced by copy-then-rename
                     a.headroom_bytes = max(a.headroom_bytes, sf.size)
         for rel in old:
@@ -1319,6 +1338,7 @@ def resolve_card_layout(card_root: Path, default: Layout) -> tuple[Layout, Layou
     return default, LayoutSource.DEFAULT
 
 
+@plancache.in_pass
 def card_status_with_layout(library: Library, card_root: Path, default: Layout, collect_logs: bool = True):
     """(layout, source, CardStatus) in one worker call. Runs whenever a card is found (and after every sync), so it
     also copies the games' last-run logs into the library (read only; skipped with ``collect_logs=False``)."""

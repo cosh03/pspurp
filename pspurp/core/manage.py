@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import detect, importer, runlog, saves as savesmod, sync
+from . import detect, importer, plancache, runlog, saves as savesmod, sync
 from .errors import PSPURPError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library
@@ -63,6 +63,7 @@ def folder_size(folder: Path) -> int:
     return n
 
 
+@plancache.in_pass
 def list_card_games(lib: Library, card_root: Path, layout: Layout) -> list[CardEntry]:
     """Every game PSPURP can see on the card, library games first (by title)."""
     card_root = Path(card_root)

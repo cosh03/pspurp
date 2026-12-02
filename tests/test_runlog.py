@@ -208,6 +208,46 @@ def test_collect_shared_player_log_goes_to_the_last_game(lib, card, tmp_path):
     assert runlog.collect_quietly(lib, object()) == 0
 
 
+def test_collect_skips_unchanged_card_logs(lib, card, tmp_path, monkeypatch):
+    """Logs whose name, size and time match the last read are not read again; a changed one is."""
+    import shutil
+    a = import_game(make_game(tmp_path / "s1" / "Alpha", title="Alpha"), lib).id
+    g = card / "PSP" / "GAME" / "PSPURP" / "games" / a
+    g.mkdir(parents=True)
+    (g / "LastRun.log").write_text(_log(""))
+    (g / "native_log.txt").write_text("native\n")
+    status = SimpleNamespace(games={a: SimpleNamespace(card_game=SimpleNamespace(path=g, rom_path=None,
+                                                                                  card_root=card))})
+    assert runlog.collect_from_status(lib, status) == 1
+    reads = []
+    real_head, real_tail = runlog._read_head, runlog._read_tail
+    monkeypatch.setattr(runlog, "_read_head", lambda p, n: reads.append(p) or real_head(p, n))
+    monkeypatch.setattr(runlog, "_read_tail", lambda p, n: reads.append(p) or real_tail(p, n))
+    assert runlog.collect_from_status(lib, status) == 0 and reads == []
+    (g / "LastRun.log").write_text(_log("", end=""))       # a new run (another size)
+    assert runlog.collect_from_status(lib, status) == 1 and reads
+    assert runlog.latest_run(lib, a).summary.state == "crashed"
+    for r in runlog.runs_for(lib, a):                      # a stored run deleted: read again
+        shutil.rmtree(r.path)
+    reads.clear()
+    assert runlog.collect_from_status(lib, status) == 1 and reads
+    assert runlog.latest_run(lib, a).files["lastrun.log"] == (g / "LastRun.log").read_text()
+
+
+def test_plan_two_way_collects_logs_in_the_background(lib, card, tmp_path):
+    import threading
+    from pspurp.core import twoway
+    a = import_game(make_game(tmp_path / "s1" / "Alpha", title="Alpha", full_package=True), lib)
+    sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [a.id]))
+    fa = sync.card_status(lib, card, Layout.PER_GAME).games[a.id].card_game.path
+    (fa / "lastrun.log").write_text(EXAMPLE)
+    twoway.plan_two_way(lib, card, Layout.PER_GAME)
+    for t in threading.enumerate():
+        if t.name == "pspurp-runlogs":
+            t.join(10)
+    assert runlog.latest_run(lib, a.id) is not None
+
+
 # ---- runs made with an older player ------------------------------------------
 def _ags(build: str, crashed: bool) -> bytes:
     return (f"lastrun=1\nplayer=ags\nversion=x\nbuild={build}\ngame=g\nstart=1970-01-01 10:00:00\n"

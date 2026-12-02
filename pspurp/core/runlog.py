@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import threading
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -263,58 +265,102 @@ def runs_dir(lib, game_id: str) -> Path:
     return Path(lib.entry_dir(game_id)) / RUNLOGS_DIR
 
 
+def _read_at(fh, offset: int, limit: int) -> bytes:
+    """Up to ``limit`` bytes from ``offset`` of an unbuffered file: one read call (more only if the OS returns less)."""
+    fh.seek(offset)
+    out = b""
+    while len(out) < limit:
+        chunk = fh.read(limit - len(out))
+        if not chunk:
+            break
+        out += chunk
+    return out
+
+
 def _read_head(p: Path, limit: int) -> bytes:
-    with open(p, "rb") as fh:
-        return fh.read(limit)
+    # unbuffered: one large read instead of buffer-sized ones (every read over the PSP's USB is slow)
+    with open(p, "rb", buffering=0) as fh:
+        return _read_at(fh, 0, limit)
 
 
 def _read_tail(p: Path, limit: int) -> bytes:
-    with open(p, "rb") as fh:
+    with open(p, "rb", buffering=0) as fh:
         try:
-            fh.seek(0, 2)
-            size = fh.tell()
-            fh.seek(max(0, size - limit))
+            size = fh.seek(0, 2)
+            start = max(0, size - limit)
         except OSError:
-            fh.seek(0)
-        return fh.read(limit)
+            start = 0
+        return _read_at(fh, start, limit)
+
+
+_WANTED = {n.lower() for n in (LASTRUN,) + GAME_FOLDER_LOGS}
+
+
+def _listing(folder: Path) -> dict[str, list[os.DirEntry]]:
+    """One listing of a game folder: lower-case log name → its entries (readdir order); only the log names."""
+    out: dict[str, list[os.DirEntry]] = {}
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                low = e.name.lower()
+                if low in _WANTED:
+                    out.setdefault(low, []).append(e)
+    except OSError:
+        pass
+    return out
+
+
+def _is_file(e: os.DirEntry) -> bool:
+    try:
+        return e.is_file()
+    except OSError:
+        return False
+
+
+def _pick(listing: dict[str, list[os.DirEntry]], name: str) -> Optional[os.DirEntry]:
+    """``name`` case-insensitively (FAT keeps the players' spelling, Linux mounts may not fold case): the exact
+    spelling first, else the first file in any case."""
+    cands = [e for e in listing.get(name.lower(), []) if _is_file(e)]
+    return next((e for e in cands if e.name == name), cands[0] if cands else None)
 
 
 def _ci_file(folder: Path, name: str) -> Optional[Path]:
-    """``folder/name`` case-insensitively (FAT keeps the players' spelling, Linux mounts may not fold case)."""
-    p = folder / name
-    if p.is_file():
-        return p
-    low = name.lower()
-    try:
-        for c in folder.iterdir():
-            if c.name.lower() == low and c.is_file():
-                return c
-    except OSError:
-        pass
-    return None
+    """``folder/name`` case-insensitively."""
+    e = _pick(_listing(Path(folder)), name)
+    return Path(e.path) if e is not None else None
+
+
+def _card_logs(folder: Path) -> dict[str, os.DirEntry]:
+    """The log files of a game folder (one listing): log name → entry."""
+    listing = _listing(Path(folder))
+    out = {}
+    for name in (LASTRUN,) + GAME_FOLDER_LOGS:
+        e = _pick(listing, name)
+        if e is not None:
+            out[name] = e
+    return out
+
+
+def _read_logs(found: dict[str, os.DirEntry], out: dict[str, bytes]) -> None:
+    for name, e in found.items():
+        if name in out:
+            continue
+        try:
+            if name == LASTRUN:
+                out[name] = _read_head(Path(e.path), MAX_LASTRUN_BYTES)
+                continue
+            data = _read_tail(Path(e.path), MAX_PLAYER_LOG_BYTES)
+        except OSError:
+            continue
+        if data.strip(b"\x00 \r\n\t"):
+            out[name] = data
 
 
 def read_card_logs(folder: Path, extra: Optional[dict[str, Path]] = None) -> dict[str, bytes]:
     """The logs of one game folder on the card (read only): lastrun.log + the players' logs, size-capped.
     ``extra`` adds shared logs (file name → path). Missing / unreadable files are skipped."""
     out: dict[str, bytes] = {}
-    folder = Path(folder)
-    p = _ci_file(folder, LASTRUN)
-    if p is not None:
-        try:
-            out[LASTRUN] = _read_head(p, MAX_LASTRUN_BYTES)
-        except OSError:
-            pass
-    for name in GAME_FOLDER_LOGS:
-        p = _ci_file(folder, name)
-        if p is None:
-            continue
-        try:
-            data = _read_tail(p, MAX_PLAYER_LOG_BYTES)
-        except OSError:
-            continue
-        if data.strip(b"\x00 \r\n\t"):
-            out[name] = data
+    _read_logs(_card_logs(Path(folder)), out)
     for name, p in (extra or {}).items():
         if name in out:
             continue
@@ -540,59 +586,138 @@ def _game_folders(cg) -> list[Path]:
     return out
 
 
+CARD_SEEN = "card_seen.json"   # in a game's runlogs/: the card logs last read (name, size, time) and their run
+
+
+def _card_sig(found: list[tuple[int, str, os.DirEntry]]) -> Optional[list]:
+    """What the game's logs on the card look like now (no reads): [[folder #, name, size, mtime], …]."""
+    out = []
+    for i, name, e in found:
+        try:
+            st = e.stat()
+        except OSError:
+            return None
+        out.append([i, name, e.name, st.st_size, st.st_mtime_ns])
+    return out
+
+
+def _seen_path(lib, game_id: str) -> Path:
+    return runs_dir(lib, game_id) / CARD_SEEN
+
+
+def _read_seen(lib, game_id: str) -> dict:
+    try:
+        d = json.loads(_seen_path(lib, game_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _write_seen(lib, game_id: str, data: dict) -> None:
+    if game_id not in lib:
+        return
+    path = _seen_path(lib, game_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _seen_unchanged(lib, game_id: str, seen: dict, sig: Optional[list]) -> bool:
+    """The card logs are the ones read last time, and what they gave is still stored (or there was nothing)."""
+    if sig is None or not seen or seen.get("sig") != sig:
+        return False
+    fp = seen.get("fp", "")
+    return not fp or any(c.name.endswith("-" + fp) for c in _run_dirs(lib, game_id))
+
+
+_collect_lock = threading.Lock()
+
+
 def collect_from_status(lib, status, card_root: Optional[Path] = None) -> int:
     """Copy the last-run logs of every library game on the card (a :class:`sync.CardStatus`) into the library.
     The shared players' logs (``players/pico8/pico.log``, ``players/easyrpg/EasyRPG-Player.log``) go with the game
-    that ran last on that player. Returns how many new runs were stored. Never raises for card trouble."""
+    that ran last on that player. Returns how many new runs were stored. Never raises for card trouble.
+
+    A game whose logs on the card have the same names, sizes and times as when they were last read is not read
+    again (one folder listing per game; the reads over the PSP's USB are the slow part)."""
     from . import pspurp
-    found: dict[str, dict[str, bytes]] = {}
-    for gid, gs in getattr(status, "games", {}).items():
-        cg = gs.card_game
-        if cg is None:
-            continue
-        logs: dict[str, bytes] = {}
-        for folder in _game_folders(cg):
+    with _collect_lock:
+        found: dict[str, dict[str, bytes]] = {}
+        # games read last time and unchanged: (player, start) of their lastrun.log, for the shared logs below
+        unchanged: dict[str, tuple[str, str]] = {}
+        sigs: dict[str, Optional[list]] = {}
+        order: list[str] = []   # status order (ties on the start time: the later game wins, as always)
+        for gid, gs in getattr(status, "games", {}).items():
+            cg = gs.card_game
+            if cg is None:
+                continue
+            if card_root is None and getattr(cg, "card_root", None) is not None:
+                card_root = cg.card_root
+            entries = [(i, name, e) for i, folder in enumerate(_game_folders(cg))
+                       for name, e in _card_logs(folder).items()]
+            sig = _card_sig(entries)
+            seen = _read_seen(lib, gid) if gid in lib else {}
+            if _seen_unchanged(lib, gid, seen, sig):
+                if seen.get("player"):
+                    unchanged[gid] = (seen.get("player", ""), seen.get("start", ""))
+                    order.append(gid)
+                continue
+            logs: dict[str, bytes] = {}
+            for i in range(len(_game_folders(cg))):
+                _read_logs({name: e for j, name, e in entries if j == i}, logs)
+            sigs[gid] = sig
+            if logs:
+                found[gid] = logs
+                order.append(gid)
+            else:
+                _write_seen(lib, gid, {"sig": sig, "fp": ""} if sig is not None else {})
+        if card_root is not None:
+            players = pspurp.card_dir(Path(card_root)) / pspurp.PLAYERS_DIR
+            for player, rel in SHARED_PLAYER_LOGS.items():
+                p = players / rel
+                if not p.is_file():
+                    continue
+                # the game whose lastrun.log names this player and started last
+                best, best_start = None, ""
+                for gid in order:
+                    if gid in found:
+                        if LASTRUN not in found[gid]:
+                            continue
+                        lg = parse(found[gid][LASTRUN])
+                        pl, start = lg.player, lg.start
+                    else:
+                        pl, start = unchanged[gid]
+                    if pl == player and start >= best_start:
+                        best, best_start = gid, start
+                if best is None or best not in found:
+                    continue   # an unchanged game: its run (same lastrun.log) is stored already
+                name = Path(rel).name
+                if name not in found[best]:
+                    try:
+                        data = _read_tail(p, MAX_PLAYER_LOG_BYTES)
+                    except OSError:
+                        continue
+                    if data.strip(b"\x00 \r\n\t"):
+                        found[best][name] = data
+        n = 0
+        for gid, logs in found.items():
             try:
-                for k, v in read_card_logs(folder).items():
-                    logs.setdefault(k, v)
+                if store_run(lib, gid, logs) is not None:
+                    n += 1
             except OSError:
                 continue
-        if logs:
-            found[gid] = logs
-        if card_root is None and getattr(cg, "card_root", None) is not None:
-            card_root = cg.card_root
-    if card_root is not None:
-        players = pspurp.card_dir(Path(card_root)) / pspurp.PLAYERS_DIR
-        for player, rel in SHARED_PLAYER_LOGS.items():
-            p = players / rel
-            if not p.is_file():
-                continue
-            # the game whose lastrun.log names this player and started last
-            best, best_start = None, ""
-            for gid, logs in found.items():
-                if LASTRUN not in logs:
-                    continue
-                lg = parse(logs[LASTRUN])
-                if lg.player == player and lg.start >= best_start:
-                    best, best_start = gid, lg.start
-            if best is None:
-                continue
-            name = Path(rel).name
-            if name not in found[best]:
-                try:
-                    data = _read_tail(p, MAX_PLAYER_LOG_BYTES)
-                except OSError:
-                    continue
-                if data.strip(b"\x00 \r\n\t"):
-                    found[best][name] = data
-    n = 0
-    for gid, logs in found.items():
-        try:
-            if store_run(lib, gid, logs) is not None:
-                n += 1
-        except OSError:
-            pass
-    return n
+            kept = {k: v for k, v in logs.items() if v and v.strip(b"\x00 \r\n\t")}
+            if sigs.get(gid) is not None and gid in lib:
+                lg = parse(logs[LASTRUN]) if LASTRUN in logs else None
+                fp = _fingerprint(kept) if kept else ""
+                if not fp or any(c.name.endswith("-" + fp) for c in _run_dirs(lib, gid)):
+                    _write_seen(lib, gid, {"sig": sigs[gid], "fp": fp, "player": lg.player if lg else "",
+                                           "start": lg.start if lg else ""})
+        return n
 
 
 def collect_quietly(lib, status, card_root: Optional[Path] = None) -> int:
@@ -601,3 +726,10 @@ def collect_quietly(lib, status, card_root: Optional[Path] = None) -> int:
         return collect_from_status(lib, status, card_root)
     except Exception:  # noqa: BLE001 - logs are a bonus; the card read must go on
         return 0
+
+
+def collect_in_background(lib, status, card_root: Optional[Path] = None) -> threading.Thread:
+    """:func:`collect_quietly` on a background thread (a sync plan doesn't need the logs: it doesn't wait)."""
+    t = threading.Thread(target=collect_quietly, args=(lib, status, card_root), name="pspurp-runlogs", daemon=True)
+    t.start()
+    return t
