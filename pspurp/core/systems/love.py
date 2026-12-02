@@ -480,7 +480,7 @@ def window_size(game_dir: Path) -> tuple[int, int]:
 
 
 CARD_META = "love_card.json"
-CARD_VERSION = 3
+CARD_VERSION = 4
 TEXTURE_BUDGET = 14 * 1024 * 1024   # bytes of textures the pictures may take on the PSP (see make_card_copy)
 PCM_FILE_MAX = 96 * 1024        # MP3s up to this size (sound effects, ~5 s) go to the card decoded as well
 PCM_BUDGET = 8 * 1024 * 1024    # card bytes of decoded sound per game
@@ -537,7 +537,9 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
     # Virus: 32 Mpx of 2000-3200 px art ran out of memory on a PSP even at 0.45)
     total = sum(ow * k * oh * k * (1 if few else 4) for _p, ow, oh, few, k in plan)
     if total > TEXTURE_BUDGET:
-        f = (TEXTURE_BUDGET / total) ** 0.5
+        # never below 0.7 of the on-screen size: a global squeeze made FNF Rewritten's characters blocky (the game
+        # keeps only the sheets of the current song loaded, so the total over every picture overstates its need)
+        f = max((TEXTURE_BUDGET / total) ** 0.5, 0.7)
         plan = [(p, ow, oh, few, k * f if not few and max(ow, oh) * k > 128 else k) for p, ow, oh, few, k in plan]
     for p, ow, oh, few, k in plan:
         if k > 0.85 or max(ow, oh) * k < 32:
@@ -947,6 +949,8 @@ class LoveSystem(GameSystem):
     long_label = "LÖVE"
     experimental = True
     standalone_only = True
+    # its in-game pictures are only guesses by file name: the itch cover, when there is one, wins
+    prefers_store_cover = True
     manifest_kind = "love"
     extensions = (".love",)
     sfo_memsize = True     # MEMSIZE=1: the 52 MB of a PSP-2000/3000/Street (a PSP-1000 ignores it)
@@ -1067,7 +1071,7 @@ class LoveSystem(GameSystem):
 
         def rank(p: Path) -> tuple:
             n = p.name.lower()
-            first = 0 if any(k in n for k in ("title", "logo", "cover", "splash", "icon", "menu")) else 1
+            first = 0 if any(k in n for k in ("title", "logo", "cover", "banner", "splash", "icon", "menu")) else 1
             try:
                 size = -p.stat().st_size
             except OSError:
@@ -1076,11 +1080,9 @@ class LoveSystem(GameSystem):
         return sorted(imgs, key=rank)[:60]
 
     def title_screen(self, gdir: Path, title_name: str = "") -> Optional[Path]:
-        imgs = self.pickable_images(gdir)
-        for p in imgs:
-            if any(k in p.name.lower() for k in ("title", "logo", "cover", "splash")):
-                return p
-        return None
+        """The best single picture named like a title / logo / cover / banner (sprite sheets and atlases skipped)."""
+        from ..covers import best_in_game_image
+        return best_in_game_image(Path(gdir) / "game", self.pickable_images(gdir))
 
     # ---- PSP side ----------------------------------------------------------------------------
     def engine_eboot(self) -> Path:

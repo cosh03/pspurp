@@ -461,7 +461,14 @@ class LibraryPage(QWidget):
         keep.setCheckable(True)
         keep.setChecked(not rec.psp_sync)
         keep.toggled.connect(lambda on: self.set_pc_only(gid, on))
+        menu.addAction("Change cover…").triggered.connect(lambda: self.change_cover(gid))
         menu.exec(self.view.viewport().mapToGlobal(pos))
+
+    def change_cover(self, game_id: str) -> None:
+        """The itch cover, an itch screenshot or a picture file as the game's cover (icon, background, launcher)."""
+        from .cover_dialog import CoverDialog
+        CoverDialog(self.ctx, game_id, self).exec()
+        self.view.viewport().update()
 
     def set_pc_only(self, game_id: str, on: bool) -> None:
         """Mark a game “Keep on PC only” (or undo it): saved with the library, every sync leaves it unticked."""

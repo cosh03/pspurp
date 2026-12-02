@@ -1728,8 +1728,9 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
         if game.game_id:
             rec.itch_game_id = int(game.game_id)
         rec.source = f"itch.io: {upload.filename}"
-        if game.cover_url and (not rec.icon_source or getattr(rec.sys, "prefers_store_cover", False)):
-            _apply_cover(client, game, rec, library)
+        if not rec.icon_source or getattr(rec.sys, "prefers_store_cover", False):
+            if not _apply_cover(client, game, rec, library):
+                rec.cover_pending = True     # offline / no cover in the feed: tried again at the next sync
         # Owner decision: the itch.io page title is the game's name (the internal title is often a
         # short folder-like name). Still editable in the game's details.
         if game.title and game.title.strip():
@@ -1746,20 +1747,19 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
             rmtree_force(work)
 
 
-def _apply_cover(client: ItchClient, game: ItchGame, rec: GameRecord, library: Library) -> None:
-    """A game without a title screen of its own (ROMs, Bitsy…) gets the itch cover as icon and background.
-    Best effort: any problem leaves the generated title card."""
+def _apply_cover(client: ItchClient, game: ItchGame, rec: GameRecord, library: Library) -> bool:
+    """A game without a title screen of its own (ROMs, Bitsy…), or whose system prefers the store cover (PICO-8,
+    TIC-80, AGS, LÖVE), gets the itch cover as icon and background. The search API often leaves ``cover_url``
+    empty: the page's data.json is asked then. Best effort: False leaves the in-game picture / title card."""
+    from .covers import apply_itch_cover
     try:
-        r = client.http.get(game.cover_url, headers={"Accept": "image/*"})
-        if r.status != 200 or not r.body:
-            return
-        ext = ".png" if r.body[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
-        dest = library.entry_dir(rec.id) / ("cover" + ext)
-        dest.write_bytes(r.body)
-        library.set_icon(rec.id, dest)
-        library.set_background(rec.id, dest)
+        url = game.cover_url or str(game_page_data(game.url, client.http).get("cover_image") or "")
+        if not url:
+            return False
+        apply_itch_cover(library, rec, client.http, url)
+        return True
     except Exception:  # noqa: BLE001 - cosmetic
-        return
+        return False
 
 
 def fetch_pending_covers(library: Library, http: Optional[Http] = None) -> list[str]:
@@ -1774,17 +1774,13 @@ def fetch_pending_covers(library: Library, http: Optional[Http] = None) -> list[
     for rec in pending:
         rec.cover_pending = False
         try:
+            if rec.icon_box:
+                continue      # cropped by hand since: kept
             url = (game_page_data(rec.itch_url, http).get("cover_image") or "") if rec.itch_url else ""
             if not url:
                 continue
-            r = http.get(url, headers={"Accept": "image/*"})
-            if r.status != 200 or not r.body:
-                continue
-            ext = ".png" if r.body[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
-            dest = library.entry_dir(rec.id) / ("cover" + ext)
-            dest.write_bytes(r.body)
-            library.set_icon(rec.id, dest)
-            library.set_background(rec.id, dest)
+            from .covers import apply_itch_cover
+            apply_itch_cover(library, rec, http, url)
             changed.append(rec.id)
         except Exception:  # noqa: BLE001 - cosmetic: the title card stays
             continue

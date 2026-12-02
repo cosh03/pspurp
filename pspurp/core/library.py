@@ -207,6 +207,7 @@ class Library:
         self._upgrade_folder_names()
         self._upgrade_extensions()
         self._upgrade_pico8_images()
+        self._upgrade_store_covers()
         self._upgrade_love_games()
 
     def _upgrade_extensions(self) -> None:
@@ -275,6 +276,36 @@ class Library:
                     touched = True
                 if changed:
                     self.file_index(rec.id, refresh=True)
+            except (OSError, ValueError):
+                continue
+        if touched:
+            try:
+                self.save()
+            except OSError:
+                pass
+
+    def _upgrade_store_covers(self) -> None:
+        """Games downloaded from itch whose system prefers the store cover (LÖVE since its in-game pick could be a
+        sprite sheet) but that still show an in-game picture: the itch cover already saved is used, else it is fetched
+        at the next sync. A crop
+        made by hand, a picture chosen from a file and a PSP's own icon are kept."""
+        touched = False
+        for rec in self._games.values():
+            if (rec.cover_pending or not rec.itch_url or rec.icon_box or rec.icon_source == "EBOOT.PBP"
+                    or not getattr(rec.sys, "prefers_store_cover", False)):
+                continue
+            if rec.icon_source and Path(rec.icon_source).is_absolute():
+                continue
+            entry = self.entry_dir(rec.id)
+            cover = next((p for p in (entry / "cover.png", entry / "cover.jpg") if p.is_file()), None)
+            touched = True
+            if cover is None:
+                rec.cover_pending = True
+                continue
+            try:      # the itch cover is already here: used now
+                images.make_icon0(rec.sys.load_cover(cover)).save(self.icon0_path(rec.id))
+                images.make_pic1(rec.sys.load_cover(cover)).save(self.pic1_path(rec.id))
+                rec.icon_source = rec.background_source = str(cover)
             except (OSError, ValueError):
                 continue
         if touched:
