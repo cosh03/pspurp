@@ -3,16 +3,18 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QRect, QSize, QSortFilterProxyModel, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, human_size, runlog, systems,
                              translate)
+from pspurp.core.lists import GameRef
 
 from . import icons, theme
 from .context import AppContext
+from .lists_ui import HEART, add_list_actions, paint_heart, refs_mime
 from .widgets import (EmptyState, ToolIconButton, button, paint_chip, pixmap_from_file, primary_button,
                       status_chip_kind, subtitle_label, sync_chip, title_label)
 
@@ -33,6 +35,7 @@ class LibraryModel(QAbstractListModel):
         self.last_runs: dict[str, str] = {}   # game id → failed last run on the PSP ("Crashed", "Error", …) or ""
         ctx.library_changed.connect(self.reload)
         ctx.busy_changed.connect(lambda *_: self._refresh_all())
+        ctx.lists_changed.connect(self._refresh_all)
         self.reload()
 
     def reload(self) -> None:
@@ -57,6 +60,24 @@ class LibraryModel(QAbstractListModel):
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self.records)
+
+    def liked(self, rec: GameRecord) -> bool:
+        return self.ctx.lists.is_liked(GameRef.from_record(rec))
+
+    # drag a game onto a list (Game lists page, or the sidebar's Game lists entry)
+    def flags(self, index: QModelIndex):
+        f = super().flags(index)
+        return f | Qt.ItemFlag.ItemIsDragEnabled if index.isValid() else f
+
+    def mimeTypes(self) -> list[str]:  # noqa: N802
+        from .lists_ui import MIME
+        return [MIME]
+
+    def mimeData(self, indexes):  # noqa: N802
+        return refs_mime([GameRef.from_record(self.records[i.row()]) for i in indexes if i.isValid()])
+
+    def supportedDragActions(self):  # noqa: N802
+        return Qt.DropAction.CopyAction
 
     def icon_for(self, rec: GameRecord) -> QPixmap:
         pm = self.icons.get(rec.id)
@@ -184,8 +205,10 @@ class GameDelegate(QStyledItemDelegate):
             p.setFont(font)
             p.setPen(QColor(t.text))
             fm = QFontMetrics(font)
-            title = fm.elidedText(rec.title, Qt.TextElideMode.ElideRight, r.width() - 28)
-            p.drawText(QRect(r.x() + 14, ir.bottom() + 8, r.width() - 28, fm.height()), Qt.AlignmentFlag.AlignLeft, title)
+            tw = r.width() - 28 - HEART - 4
+            title = fm.elidedText(rec.title, Qt.TextElideMode.ElideRight, tw)
+            p.drawText(QRect(r.x() + 14, ir.bottom() + 8, tw, fm.height()), Qt.AlignmentFlag.AlignLeft, title)
+            paint_heart(p, self.heart_rect(option.rect), self.model.liked(rec), hover)
             sub = QFont(option.font)
             sub.setPointSizeF(option.font.pointSizeF() - 1)
             p.setFont(sub)
@@ -219,7 +242,8 @@ class GameDelegate(QStyledItemDelegate):
             p.setFont(font)
             p.setPen(QColor(t.text))
             fm = QFontMetrics(font)
-            tx = ir.right() + 14
+            paint_heart(p, self.heart_rect(option.rect), self.model.liked(rec), hover)
+            tx = ir.right() + 14 + HEART + 10
             tw = r.width() - (tx - r.x()) - 440
             p.drawText(QRect(tx, r.y() + 10, max(tw, 80), fm.height()), Qt.AlignmentFlag.AlignLeft,
                        fm.elidedText(rec.title, Qt.TextElideMode.ElideRight, max(tw, 80)))
@@ -256,6 +280,30 @@ class GameDelegate(QStyledItemDelegate):
                 lw = theme.badge_width(langs)
                 paint_chip(p, cx - lw, cy, langs, "accent", option.font)
         p.restore()
+
+    on_heart = False   # the last press was on a ♥ (the click likes, it doesn't open the game)
+
+    def heart_rect(self, item: QRect) -> QRect:
+        """Where the ♥ sits in a card: right of the title (grid) / between the icon and the title (list)."""
+        r = item.adjusted(6, 6, -6, -6)
+        if self.grid:
+            return QRect(r.right() - 14 - HEART + 4, r.y() + 12 + 80 + 7, HEART, HEART)
+        return QRect(r.x() + 10 + 72 + 12, r.y() + (r.height() - HEART) // 2, HEART, HEART)
+
+    def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
+        """A click on the ♥ likes / unlikes the game (and doesn't open it: ``on_heart`` tells the page)."""
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self.on_heart = False
+        if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                            QEvent.Type.MouseButtonDblClick) and event.button() == Qt.MouseButton.LeftButton \
+                and self.heart_rect(option.rect).adjusted(-3, -3, 3, 3).contains(event.position().toPoint()):
+            self.on_heart = True
+            if event.type() == QEvent.Type.MouseButtonRelease:
+                rec = index.data(ROLE_RECORD)
+                if rec is not None:
+                    self.model.ctx.toggle_like(GameRef.from_record(rec))
+            return True
+        return super().editorEvent(event, model, option, index)
 
     @staticmethod
     def _draw_icon(p: QPainter, icon: QPixmap, rect: QRect) -> None:
@@ -344,6 +392,8 @@ class LibraryPage(QWidget):
         self.view.setSelectionMode(QListView.SelectionMode.SingleSelection)
         self.view.setUniformItemSizes(True)
         self.view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.view.setDragEnabled(True)
+        self.view.setDragDropMode(QListView.DragDropMode.DragOnly)
         self.view.activated.connect(self._open)
         self.view.clicked.connect(self._open)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -391,6 +441,8 @@ class LibraryPage(QWidget):
             self.view.setGridSize(QSize())
             self.view.setSpacing(0)
         self.view.setMovement(QListView.Movement.Static)
+        self.view.setDragEnabled(True)   # setMovement(Static) turns dragging off: games drag onto game lists
+        self.view.setDragDropMode(QListView.DragDropMode.DragOnly)
         self.view.reset()
 
     def _fill_systems(self, *_: object) -> None:
@@ -445,6 +497,9 @@ class LibraryPage(QWidget):
             self.stack.setCurrentWidget(self.view)
 
     def _open(self, index: QModelIndex) -> None:
+        if self.delegate.on_heart:   # that click was a like
+            self.delegate.on_heart = False
+            return
         gid = index.data(ROLE_ID)
         if gid:
             self.open_game.emit(gid)
@@ -462,6 +517,8 @@ class LibraryPage(QWidget):
         keep.setChecked(not rec.psp_sync)
         keep.toggled.connect(lambda on: self.set_pc_only(gid, on))
         menu.addAction("Change cover…").triggered.connect(lambda: self.change_cover(gid))
+        menu.addSeparator()
+        add_list_actions(menu, self.ctx, [GameRef.from_record(rec)], self)
         menu.exec(self.view.viewport().mapToGlobal(pos))
 
     def change_cover(self, game_id: str) -> None:

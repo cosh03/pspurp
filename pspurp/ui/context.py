@@ -20,6 +20,7 @@ class AppContext(QObject):
     itch_changed = Signal()               # signed in / out of itch.io
     rtp_changed = Signal()                # RTP packs installed / removed, or the download job started/ended
     rtp_progress = Signal(float, str)     # progress of the shared RTP download job
+    lists_changed = Signal()              # a like, or a game list made / renamed / reordered / filled
 
     def __init__(self, settings: Optional[Settings] = None, library: Optional[Library] = None) -> None:
         super().__init__()
@@ -37,6 +38,37 @@ class AppContext(QObject):
         self.rtp_error: str = ""                         # plain message of the last failed RTP download
         from .download_queue import DownloadQueue
         self.downloads = DownloadQueue(self)             # itch.io downloads in the background, one at a time
+        from pspurp.core.lists import GameLists
+        self.lists = GameLists()                         # Liked + the player's game lists (lists.json, app data)
+        self.library_changed.connect(self._link_lists)
+        self._link_lists()
+
+    # --- game lists -----------------------------------------------------------
+    def _link_lists(self) -> None:
+        """List games that were downloaded / removed / linked to itch.io since: their library link follows."""
+        try:
+            recs = self.library.games()
+        except RuntimeError:
+            return
+        try:
+            if self.lists.link_records(recs):
+                self.lists_changed.emit()
+        except OSError:
+            pass
+
+    def toggle_like(self, ref) -> bool:
+        on = self.lists.toggle_like(ref)
+        self.lists_changed.emit()
+        return on
+
+    def add_to_list(self, list_id: str, refs, index=None) -> int:
+        """Add games to a list (in order, at ``index``); returns how many were new."""
+        n = 0
+        for i, r in enumerate(refs):
+            if self.lists.add_game(list_id, r, None if index is None else index + n):
+                n += 1
+        self.lists_changed.emit()
+        return n
 
     # --- RTP packs ----------------------------------------------------------
     def download_rtp(self, keys: Optional[list[str]] = None, force: bool = False) -> None:

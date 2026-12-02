@@ -234,6 +234,7 @@ def stylesheet(t: Tokens) -> str:
         color: {t.text}; font-size: 10.5pt;
     }}
     QToolButton#NavButton:hover {{ background: {t.surface_alt}; }}
+    QWidget#NavRule {{ background: {t.border}; }}
     QToolButton#NavButton:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; font-weight: 600; }}
     QFrame#Card {{ background: {t.surface}; {raised} }}
     QFrame#DropZone {{ background: {t.surface}; border: {f}px dashed {t.border}; }}

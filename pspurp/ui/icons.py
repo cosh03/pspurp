@@ -175,7 +175,9 @@ def _draw(name: str, p: QPainter, c: QColor, s: float) -> None:
         p.drawLine(QPointF(14, 4), QPointF(20, 4))
         p.drawLine(QPointF(20, 4), QPointF(20, 10))
         p.drawLine(QPointF(20, 4), QPointF(11, 13))
-    elif name == "heart":
+    elif name in ("heart", "heart-fill"):
+        if name == "heart-fill":
+            p.setBrush(c)
         path = QPainterPath()
         path.moveTo(12, 20)
         path.cubicTo(4, 14, 3, 9, 6.5, 6)
@@ -183,6 +185,36 @@ def _draw(name: str, p: QPainter, c: QColor, s: float) -> None:
         path.cubicTo(13, 5.2, 15.2, 4.2, 17.5, 6)
         path.cubicTo(21, 9, 20, 14, 12, 20)
         p.drawPath(path)
+    elif name == "lists":   # stacked cards: game lists
+        p.drawRect(QRectF(4, 9, 13, 11))
+        p.drawLine(QPointF(7, 6), QPointF(20, 6))
+        p.drawLine(QPointF(20, 6), QPointF(20, 16))
+        p.drawLine(QPointF(7.5, 13), QPointF(13.5, 13))
+        p.drawLine(QPointF(7.5, 16.5), QPointF(11.5, 16.5))
+    elif name == "users":   # two people: community
+        p.drawEllipse(QPointF(9, 8.5), 3.2, 3.2)
+        path = QPainterPath()
+        path.moveTo(3, 19.5)
+        path.cubicTo(3.5, 15, 6, 14, 9, 14)
+        path.cubicTo(12, 14, 14.5, 15, 15, 19.5)
+        p.drawPath(path)
+        p.drawEllipse(QPointF(16, 7.5), 2.6, 2.6)
+        p.drawLine(QPointF(17, 12.5), QPointF(17.5, 12.5))
+        path = QPainterPath()
+        path.moveTo(17.5, 12.5)
+        path.cubicTo(19.5, 12.8, 21, 14, 21.2, 17)
+        p.drawPath(path)
+    elif name == "help":   # lifebuoy-ish circle with a question mark: support
+        p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
+        path = QPainterPath()
+        path.moveTo(9.3, 9.6)
+        path.cubicTo(9.5, 7.4, 11, 6.8, 12.2, 6.8)
+        path.cubicTo(14, 6.8, 15, 8, 15, 9.4)
+        path.cubicTo(15, 11.4, 12.2, 11.6, 12.2, 13.8)
+        p.drawPath(path)
+        p.setBrush(c)
+        p.drawEllipse(QPointF(12.2, 17), 0.9, 0.9)
+        p.setBrush(Qt.BrushStyle.NoBrush)
     elif name == "user":
         p.drawEllipse(QPointF(12, 8.5), 4, 4)
         path = QPainterPath()

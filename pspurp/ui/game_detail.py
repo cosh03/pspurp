@@ -16,6 +16,7 @@ from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, huma
 from .context import AppContext
 from .image_tools import CropWidget, PspPreview, pil_to_pixmap
 from .jobs import Job
+from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, button, confirm, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, title_label)
@@ -31,6 +32,23 @@ def systems_experimental_note(rec: GameRecord) -> str:
 class GameDetailDialog(QDialog):
     sync_requested = Signal()
     settings_requested = Signal()
+
+    def _ref(self):
+        from pspurp.core.lists import GameRef
+        return GameRef.from_record(self.lib.get(self.gid) if self.gid in self.lib else self.rec)
+
+    def _refresh_like(self) -> None:
+        self.like_btn.set_liked(self.ctx.lists.is_liked(self._ref()))
+
+    def _toggle_like(self) -> None:
+        self.ctx.toggle_like(self._ref())
+        self._refresh_like()
+
+    def _add_to_list_menu(self) -> None:
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        fill_add_menu(menu, self.ctx, [self._ref()], self)
+        menu.exec(self.add_list_btn.mapToGlobal(self.add_list_btn.rect().bottomLeft()))
 
     def __init__(self, ctx: AppContext, game_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -64,6 +82,15 @@ class GameDetailDialog(QDialog):
         self.system_chip = Chip(self.rec.sys.label, "warn" if self.rec.experimental else "neutral")
         self.system_chip.setToolTip(self.rec.sys.long_label or self.rec.kind)
         head.addWidget(self.system_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.like_btn = LikeButton()
+        self.like_btn.clicked.connect(self._toggle_like)
+        head.addWidget(self.like_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.add_list_btn = button("Add to list", "lists")
+        self.add_list_btn.setToolTip("Put this game in one of your game lists")
+        self.add_list_btn.clicked.connect(self._add_to_list_menu)
+        head.addWidget(self.add_list_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        ctx.lists_changed.connect(self._refresh_like)
+        self._refresh_like()
         root.addLayout(head)
         self.meta = subtitle_label("")
         root.addWidget(self.meta)

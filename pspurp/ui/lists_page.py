@@ -1,0 +1,705 @@
+"""Game lists page: the built-in Liked list + the player's own lists (make, rename, delete, reorder, notes),
+the games in each (reorder, remove, open / get), a cover mosaic per list. Games come in by right-click
+"Add to list…" or by dragging them here from the Library or Discover. Also: Community / Support placeholders."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Optional
+
+from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
+                               QMenu, QPlainTextEdit, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate,
+                               QStyleOptionViewItem, QVBoxLayout, QWidget)
+
+from pspurp.core import human_size
+from pspurp.core.lists import LIKED_ID, GameList, GameRef, ListError
+
+from . import icons, theme
+from .context import AppContext
+from .lists_ui import MIME, ask_new_list, mosaic, ref_picture, refs_from_mime
+from .widgets import (button, confirm, muted_label, primary_button, section_label, show_error, subtitle_label,
+                      title_label)
+
+ROLE_LIST = Qt.ItemDataRole.UserRole + 1
+ROLE_KEY = Qt.ItemDataRole.UserRole + 2
+MOSAIC_SMALL = QSize(64, 40)
+MOSAIC_BIG = QSize(192, 108)
+DROP_HINT = ("Drag games here from your Library or Discover, or right-click a game and pick “Add to list…”. "
+             "Games you haven't downloaded yet can be in a list too.")
+LIKED_HINT = "Click the ♥ on any game in your Library or in Discover and it shows up here."
+
+
+def _when(iso: str) -> str:
+    try:
+        d = datetime.fromisoformat(iso).astimezone()
+    except (TypeError, ValueError):
+        return ""
+    return f"{d.day} {d.strftime('%b %Y')}"
+
+
+def _games_text(n: int) -> str:
+    return f"{n} game" + ("" if n == 1 else "s")
+
+
+# ---------------------------------------------------------------- left column: the lists
+class ListDelegate(QStyledItemDelegate):
+    ROW_H = 62
+
+    def __init__(self, page: "GameListsPage") -> None:
+        super().__init__(page)
+        self.page = page
+
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:  # noqa: N802
+        return QSize(option.rect.width() or 240, self.ROW_H)
+
+    def paint(self, p: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        lid = index.data(ROLE_LIST)
+        try:
+            gl = self.page.ctx.lists.get(lid)
+        except ListError:
+            return
+        t = theme.tokens()
+        p.save()
+        r = option.rect.adjusted(2, 3, -6, -3)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selected or hover or index.data(Qt.ItemDataRole.UserRole + 9):
+            theme.paint_frame(p, r, t.sel if selected else t.surface_alt, t.edge if selected else t.border,
+                              theme.SP["frame"] if selected else theme.SP["border"], shadow=selected)
+        mr = QRect(r.x() + 8, r.y() + (r.height() - MOSAIC_SMALL.height()) // 2, MOSAIC_SMALL.width(), MOSAIC_SMALL.height())
+        dpr = option.widget.devicePixelRatioF() if option.widget is not None else 1.0
+        p.drawPixmap(mr, self.page.mosaic_for(gl, MOSAIC_SMALL, dpr))
+        p.setPen(QColor(t.border))
+        p.drawRect(mr.adjusted(0, 0, -1, -1))
+        tx = mr.right() + 12
+        tw = r.right() - tx - 8
+        font = QFont(option.font)
+        font.setBold(True)
+        p.setFont(font)
+        fm = QFontMetrics(font)
+        name = gl.name
+        if gl.is_liked:
+            p.drawPixmap(tx, r.y() + 12 + (fm.height() - 14) // 2, icons.pixmap("heart-fill", 14, t.accent))
+            tx += 20
+            tw -= 20
+        p.setPen(QColor(t.text))
+        p.drawText(QRect(tx, r.y() + 11, tw, fm.height()), Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(name, Qt.TextElideMode.ElideRight, tw))
+        sub = QFont(option.font)
+        sub.setPointSizeF(option.font.pointSizeF() - 1)
+        p.setFont(sub)
+        p.setPen(QColor(t.text_muted))
+        tx = mr.right() + 12
+        p.drawText(QRect(tx, r.y() + 13 + fm.height(), r.right() - tx - 8, 18), Qt.AlignmentFlag.AlignLeft,
+                   _games_text(len(gl.games)))
+        p.restore()
+
+
+class ListsView(QListWidget):
+    """The lists, in the player's order: drag to reorder (Liked stays on top), drop games on a list to add them."""
+
+    reordered = Signal(list)            # list ids in the new order
+    games_dropped = Signal(str, list)   # list id, [GameRef]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("ListsView")
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setMouseTracking(True)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setAcceptDrops(True)
+        self._hot: Optional[QListWidgetItem] = None
+
+    def _set_hot(self, item: Optional[QListWidgetItem]) -> None:
+        if item is self._hot:
+            return
+        for it in (self._hot, item):
+            if it is not None:
+                it.setData(Qt.ItemDataRole.UserRole + 9, it is item)
+        self._hot = item
+
+    def dragEnterEvent(self, e) -> None:  # noqa: N802
+        if e.source() is not self and e.mimeData().hasFormat(MIME):
+            e.acceptProposedAction()
+            return
+        super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e) -> None:  # noqa: N802
+        if e.source() is not self and e.mimeData().hasFormat(MIME):
+            item = self.itemAt(e.position().toPoint())
+            self._set_hot(item)
+            if item is not None:
+                e.setDropAction(Qt.DropAction.CopyAction)
+                e.accept()
+            else:
+                e.ignore()
+            return
+        super().dragMoveEvent(e)
+
+    def dragLeaveEvent(self, e) -> None:  # noqa: N802
+        self._set_hot(None)
+        super().dragLeaveEvent(e)
+
+    def dropEvent(self, e) -> None:  # noqa: N802
+        self._set_hot(None)
+        if e.source() is not self and e.mimeData().hasFormat(MIME):
+            item = self.itemAt(e.position().toPoint())
+            refs = refs_from_mime(e.mimeData())
+            if item is not None and refs:
+                e.setDropAction(Qt.DropAction.CopyAction)
+                e.accept()
+                self.games_dropped.emit(item.data(ROLE_LIST), refs)
+            else:
+                e.ignore()
+            return
+        super().dropEvent(e)
+        QTimer.singleShot(0, lambda: self.reordered.emit([self.item(i).data(ROLE_LIST) for i in range(self.count())]))
+
+
+# ---------------------------------------------------------------- right: games in the chosen list
+class GameRow(QWidget):
+    """One game in a list: picture, title, where it is, and Open (in the library) or Get (itch.io)."""
+
+    def __init__(self, page: "GameListsPage", ref: GameRef, pos: int) -> None:
+        super().__init__()
+        self.ref = ref
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(12)
+        t = theme.tokens()
+        num = QLabel(f"{pos}")
+        num.setObjectName("Badge")
+        num.setFixedWidth(22)
+        num.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        num.setStyleSheet(f"color: {t.text_muted};")
+        lay.addWidget(num)
+        pic = QLabel()
+        pic.setFixedSize(72, 40)
+        pic.setStyleSheet(f"background: #000; border: 1px solid {t.border};")
+        path = ref_picture(page.ctx, ref)
+        if path is not None:
+            pm = QPixmap(str(path))
+            if not pm.isNull():
+                pic.setPixmap(pm.scaled(QSize(70, 38), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                        Qt.TransformationMode.SmoothTransformation).copy(0, 0, 70, 38))
+        elif ref.cover_url:
+            page.request_cover(ref.cover_url)
+        lay.addWidget(pic)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        rec = page.ctx.library.get(ref.library_id) if ref.library_id and ref.library_id in page.ctx.library else None
+        title = QLabel(rec.title if rec is not None else (ref.title or ref.itch_url or "Unknown game"))
+        title.setStyleSheet("font-weight: 600;")
+        col.addWidget(title)
+        author = ""
+        if ref.itch_url:
+            host = ref.itch_url.split("//", 1)[-1].split("/", 1)[0]
+            author = host.split(".")[0] if host.endswith("itch.io") and host.count(".") >= 2 else ""
+        if rec is not None:
+            where = f"In your library · {rec.sys.label} · {human_size(rec.size_bytes)}"
+        elif ref.itch_url:
+            where = "On itch.io" + (f" · by {author}" if author else "") + " · not in your library yet"
+        else:
+            where = "No longer in your library"
+        sub = QLabel(where)
+        sub.setObjectName("Muted")
+        col.addWidget(sub)
+        lay.addLayout(col, 1)
+        self.action = None
+        if rec is not None:
+            self.action = button("Open")
+            self.action.setToolTip("Open this game's details")
+            self.action.clicked.connect(lambda: page.open_game.emit(rec.id))
+        elif ref.itch_url:
+            self.action = primary_button("Get", "download")
+            self.action.setToolTip("Show this game in Discover, where you can download it")
+            self.action.clicked.connect(lambda: page.get_requested.emit(ref))
+        if self.action is not None:
+            lay.addWidget(self.action)
+        rm = button("", "cross", kind="Flat")
+        rm.setToolTip("Remove from this list")
+        rm.setFixedWidth(34)
+        rm.clicked.connect(lambda: page.remove_games([ref.key]))
+        lay.addWidget(rm)
+
+
+class GamesView(QListWidget):
+    """Games of one list: drag to reorder, drop games from the Library / Discover to add them where dropped."""
+
+    reordered = Signal(list)            # keys in the new order
+    games_dropped = Signal(list, int)   # [GameRef], row
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("ListGames")
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+
+    def _external(self, e) -> bool:
+        return e.source() is not self and e.mimeData().hasFormat(MIME)
+
+    def dragEnterEvent(self, e) -> None:  # noqa: N802
+        if self._external(e):
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
+            return
+        super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e) -> None:  # noqa: N802
+        if self._external(e):
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
+            return
+        super().dragMoveEvent(e)
+
+    def drop_row(self, pos) -> int:
+        it = self.itemAt(pos)
+        if it is None:
+            return self.count()
+        row = self.row(it)
+        rect = self.visualItemRect(it)
+        return row + (1 if pos.y() > rect.center().y() else 0)
+
+    def dropEvent(self, e) -> None:  # noqa: N802
+        if self._external(e):
+            refs = refs_from_mime(e.mimeData())
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
+            if refs:
+                self.games_dropped.emit(refs, self.drop_row(e.position().toPoint()))
+            return
+        super().dropEvent(e)
+        QTimer.singleShot(0, lambda: self.reordered.emit([self.item(i).data(ROLE_KEY) for i in range(self.count())]))
+
+
+# ---------------------------------------------------------------- the page
+class GameListsPage(QWidget):
+    open_game = Signal(str)          # library game id
+    get_requested = Signal(object)   # GameRef of a game not in the library: show it in Discover
+
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.current_id = LIKED_ID
+        self._mosaics: dict[tuple, QPixmap] = {}
+        self._covers = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 20)
+        lay.setSpacing(14)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(title_label("Game lists"))
+        self.count_label = subtitle_label("")
+        col.addWidget(self.count_label)
+        head.addLayout(col, 1)
+        self.new_btn = primary_button("New list", "plus")
+        self.new_btn.clicked.connect(self.new_list)
+        head.addWidget(self.new_btn, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(head)
+        if ctx.lists.notice:
+            lay.addWidget(muted_label(ctx.lists.notice))
+
+        split = QSplitter()
+        split.setChildrenCollapsible(False)
+        self.lists_view = ListsView()
+        self.lists_view.setItemDelegate(ListDelegate(self))
+        self.lists_view.setMinimumWidth(230)
+        self.lists_view.setMaximumWidth(330)
+        self.lists_view.currentItemChanged.connect(self._list_picked)
+        self.lists_view.reordered.connect(self._lists_reordered)
+        self.lists_view.games_dropped.connect(self._dropped_on_list)
+        self.lists_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.lists_view.customContextMenuRequested.connect(self._list_menu)
+        split.addWidget(self.lists_view)
+
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(16, 0, 0, 0)
+        rl.setSpacing(10)
+        top = QHBoxLayout()
+        top.setSpacing(16)
+        self.cover = QLabel()
+        self.cover.setFixedSize(MOSAIC_BIG + QSize(2, 2))
+        top.addWidget(self.cover, 0, Qt.AlignmentFlag.AlignTop)
+        info = QVBoxLayout()
+        info.setSpacing(4)
+        self.name = section_label("")
+        self.name.setWordWrap(True)
+        info.addWidget(self.name)
+        self.meta = muted_label("")
+        info.addWidget(self.meta)
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        self.rename_btn = button("Rename", "file")
+        self.rename_btn.clicked.connect(lambda: self.rename_list(self.current_id))
+        btns.addWidget(self.rename_btn)
+        self.delete_btn = button("Delete list", "trash", kind="Danger")
+        self.delete_btn.clicked.connect(lambda: self.delete_list(self.current_id))
+        btns.addWidget(self.delete_btn)
+        btns.addStretch(1)
+        info.addStretch(1)
+        info.addLayout(btns)
+        top.addLayout(info, 1)
+        rl.addLayout(top)
+        self.notes = QPlainTextEdit()
+        self.notes.setPlaceholderText("Notes about this list: what ties these games together, who it's for…")
+        self.notes.setFixedHeight(64)
+        self.notes.setTabChangesFocus(True)
+        self._notes_timer = QTimer(self)
+        self._notes_timer.setSingleShot(True)
+        self._notes_timer.setInterval(700)
+        self._notes_timer.timeout.connect(self._save_notes)
+        self.notes.textChanged.connect(self._notes_timer.start)
+        rl.addWidget(self.notes)
+        self.games_stack = QStackedWidget()
+        self.games_view = GamesView()
+        self.games_view.reordered.connect(self._games_reordered)
+        self.games_view.games_dropped.connect(self._dropped_in_list)
+        self.games_view.itemDoubleClicked.connect(self._row_activated)
+        self.games_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.games_view.customContextMenuRequested.connect(self._game_menu)
+        QShortcut(QKeySequence.StandardKey.Delete, self.games_view, activated=self._remove_selected,
+                  context=Qt.ShortcutContext.WidgetShortcut)
+        self.games_stack.addWidget(self.games_view)
+        self.empty = GamesView()   # an empty list still takes drops
+        self.empty.games_dropped.connect(self._dropped_in_list)
+        el = QVBoxLayout(self.empty.viewport())
+        el.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_icon = QLabel()
+        self.empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        el.addWidget(self.empty_icon)
+        self.empty_text = muted_label(DROP_HINT)
+        self.empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_text.setFixedWidth(380)
+        el.addWidget(self.empty_text, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.games_stack.addWidget(self.empty)
+        rl.addWidget(self.games_stack, 1)
+        self.footer = muted_label("Drag games to change their order. Drop games from the Library or Discover to add them.")
+        rl.addWidget(self.footer)
+        split.addWidget(right)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([260, 700])
+        lay.addWidget(split, 1)
+
+        ctx.lists_changed.connect(self.refresh)
+        ctx.library_changed.connect(self.refresh)
+        self.refresh()
+
+    # --- pictures -------------------------------------------------------------
+    def mosaic_for(self, gl: GameList, size: QSize, dpr: float = 1.0) -> QPixmap:
+        key = (gl.id, gl.updated, len(gl.games), tuple(g.key for g in gl.games[:4]), size.width(), size.height(), dpr,
+               theme.tokens().dark, self._covers_seen)
+        pm = self._mosaics.get(key)
+        if pm is None:
+            pm = mosaic(self.ctx, gl, size, dpr)
+            if len(self._mosaics) > 100:
+                self._mosaics.clear()
+            self._mosaics[key] = pm
+        return pm
+
+    _covers_seen = 0
+
+    def request_cover(self, url: str) -> None:
+        """A list game's itch.io cover isn't cached yet: fetch it in the background, then repaint."""
+        if self._covers is None:
+            from .discover_page import CoverLoader
+            self._covers = CoverLoader(self.ctx.itch_http, self)
+            self._covers.loaded.connect(self._cover_loaded)
+        self._covers.request(url)
+
+    def _cover_loaded(self, _url: str, path: str) -> None:
+        if path:
+            self._covers_seen += 1
+            QTimer.singleShot(150, self.refresh)
+
+    # --- filling ----------------------------------------------------------------
+    def refresh(self) -> None:
+        lists = self.ctx.lists
+        if self.current_id not in lists:
+            self.current_id = LIKED_ID
+        self.lists_view.blockSignals(True)
+        self.lists_view.clear()
+        for gl in lists.lists:
+            it = QListWidgetItem(gl.name)
+            it.setData(ROLE_LIST, gl.id)
+            it.setToolTip(gl.description or gl.name)
+            flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDropEnabled
+            if not gl.is_liked:
+                flags |= Qt.ItemFlag.ItemIsDragEnabled
+            it.setFlags(flags)
+            self.lists_view.addItem(it)
+            if gl.id == self.current_id:
+                self.lists_view.setCurrentItem(it)
+        self.lists_view.blockSignals(False)
+        own = len(lists.lists) - 1
+        liked = len(lists.liked.games)
+        self.count_label.setText(("No lists of your own yet" if not own else f"{own} list" + ("" if own == 1 else "s"))
+                                 + f" · {liked} liked game" + ("" if liked == 1 else "s"))
+        self._show_list()
+
+    def current(self) -> GameList:
+        return self.ctx.lists.get(self.current_id)
+
+    def _show_list(self) -> None:
+        gl = self.current()
+        dpr = self.devicePixelRatioF()
+        t = theme.tokens()
+        big = QPixmap(round((MOSAIC_BIG.width() + 2) * dpr), round((MOSAIC_BIG.height() + 2) * dpr))
+        big.setDevicePixelRatio(dpr)
+        big.fill(QColor(t.border))
+        p = QPainter(big)
+        p.drawPixmap(1, 1, self.mosaic_for(gl, MOSAIC_BIG, dpr))
+        p.end()
+        self.cover.setPixmap(big)
+        self.name.setText(gl.name)
+        bits = [_games_text(len(gl.games))]
+        if gl.is_liked:
+            bits.append("Built in: every game you ♥ goes here")
+        elif _when(gl.updated):
+            bits.append("changed " + _when(gl.updated))
+        self.meta.setText(" · ".join(bits))
+        self.rename_btn.setVisible(not gl.is_liked)
+        self.delete_btn.setVisible(not gl.is_liked)
+        if not self.notes.hasFocus() and self.notes.toPlainText() != gl.description:
+            self.notes.blockSignals(True)
+            self.notes.setPlainText(gl.description)
+            self.notes.blockSignals(False)
+        self.notes.setVisible(not gl.is_liked)
+        sel = {self.games_view.item(i).data(ROLE_KEY) for i in range(self.games_view.count())
+               if self.games_view.item(i).isSelected()}
+        self.games_view.clear()
+        for i, ref in enumerate(gl.games):
+            it = QListWidgetItem()
+            it.setData(ROLE_KEY, ref.key)
+            it.setSizeHint(QSize(100, 58))
+            self.games_view.addItem(it)
+            self.games_view.setItemWidget(it, GameRow(self, ref, i + 1))
+            it.setSelected(ref.key in sel)
+        self.empty_icon.setPixmap(icons.pixmap("heart" if gl.is_liked else "lists", 48, t.text_muted))
+        self.empty_text.setText(LIKED_HINT if gl.is_liked else DROP_HINT)
+        self.empty_text.setMinimumHeight(max(self.empty_text.heightForWidth(380), 0))
+        self.games_stack.setCurrentWidget(self.games_view if gl.games else self.empty)
+        self.footer.setVisible(bool(gl.games))
+
+    # --- list actions --------------------------------------------------------------
+    def _list_picked(self, item: Optional[QListWidgetItem], _prev=None) -> None:
+        if item is None:
+            return
+        self._save_notes()
+        self.current_id = item.data(ROLE_LIST)
+        self._show_list()
+
+    def select_list(self, list_id: str) -> None:
+        self._save_notes()
+        self.current_id = list_id
+        self.refresh()
+
+    def new_list(self) -> None:
+        gl = ask_new_list(self, self.ctx)
+        if gl is not None:
+            self.select_list(gl.id)
+            self.notes.setFocus()
+
+    def rename_list(self, list_id: str) -> None:
+        try:
+            gl = self.ctx.lists.get(list_id)
+        except ListError:
+            return
+        if gl.is_liked:
+            return
+        name, ok = QInputDialog.getText(self, "Rename list", "New name:", text=gl.name)
+        if not ok:
+            return
+        try:
+            self.ctx.lists.rename(list_id, name)
+        except ListError as e:
+            show_error(self, str(e))
+            return
+        self.ctx.lists_changed.emit()
+
+    def delete_list(self, list_id: str, ask: bool = True) -> None:
+        try:
+            gl = self.ctx.lists.get(list_id)
+        except ListError:
+            return
+        if gl.is_liked:
+            return
+        if ask and not confirm(self, "Delete this list?",
+                               f"“{gl.name}” and its notes are deleted. The games themselves stay where they are.",
+                               yes="Delete list", destructive=True):
+            return
+        self.ctx.lists.delete(list_id)
+        self.ctx.lists_changed.emit()
+
+    def move_list(self, list_id: str, delta: int) -> None:
+        ids = [gl.id for gl in self.ctx.lists.lists]
+        self.ctx.lists.move_list(list_id, ids.index(list_id) + delta)
+        self.ctx.lists_changed.emit()
+
+    def _lists_reordered(self, ids: list) -> None:
+        self.ctx.lists.reorder_lists(ids)
+        self.ctx.lists_changed.emit()
+
+    def _list_menu(self, pos) -> None:
+        item = self.lists_view.itemAt(pos)
+        if item is None:
+            return
+        lid = item.data(ROLE_LIST)
+        gl = self.ctx.lists.get(lid)
+        menu = QMenu(self)
+        if gl.is_liked:
+            menu.addAction("The Liked list is built in").setEnabled(False)
+        else:
+            idx = self.ctx.lists.lists.index(gl)
+            menu.addAction("Rename…").triggered.connect(lambda: self.rename_list(lid))
+            up = menu.addAction("Move up")
+            up.setEnabled(idx > 1)
+            up.triggered.connect(lambda: self.move_list(lid, -1))
+            down = menu.addAction("Move down")
+            down.setEnabled(idx < len(self.ctx.lists.lists) - 1)
+            down.triggered.connect(lambda: self.move_list(lid, 1))
+            menu.addSeparator()
+            menu.addAction(icons.icon("trash", 16, theme.tokens().danger), "Delete list…").triggered.connect(
+                lambda: self.delete_list(lid))
+        menu.exec(self.lists_view.viewport().mapToGlobal(pos))
+
+    def _save_notes(self) -> None:
+        self._notes_timer.stop()
+        try:
+            gl = self.current()
+        except ListError:
+            return
+        if gl.is_liked or self.notes.toPlainText().rstrip() == gl.description:
+            return
+        self.ctx.lists.set_description(gl.id, self.notes.toPlainText())
+        self.lists_view.viewport().update()
+
+    # --- games -------------------------------------------------------------------
+    def _dropped_on_list(self, list_id: str, refs: list) -> None:
+        if list_id == LIKED_ID:
+            for r in refs:
+                self.ctx.lists.set_liked(r, True)
+            self.ctx.lists_changed.emit()
+        else:
+            self.ctx.add_to_list(list_id, refs)
+
+    def _dropped_in_list(self, refs: list, row: int) -> None:
+        gl = self.current()
+        if gl.is_liked:
+            for r in refs:
+                self.ctx.lists.set_liked(r, True)
+            self.ctx.lists_changed.emit()
+            return
+        self.ctx.add_to_list(gl.id, refs, row)
+
+    def _games_reordered(self, keys: list) -> None:
+        self.ctx.lists.reorder_games(self.current_id, keys)
+        self.ctx.lists_changed.emit()
+
+    def remove_games(self, keys: list) -> None:
+        for k in keys:
+            self.ctx.lists.remove_game(self.current_id, k)
+        self.ctx.lists_changed.emit()
+
+    def _remove_selected(self) -> None:
+        keys = [it.data(ROLE_KEY) for it in self.games_view.selectedItems()]
+        if keys:
+            self.remove_games(keys)
+
+    def move_game(self, key: str, index: int) -> None:
+        self.ctx.lists.move_game(self.current_id, key, index)
+        self.ctx.lists_changed.emit()
+
+    def _ref(self, key: str) -> Optional[GameRef]:
+        gl = self.current()
+        i = gl.index_of_key(key)
+        return gl.games[i] if i >= 0 else None
+
+    def _row_activated(self, item: QListWidgetItem) -> None:
+        w = self.games_view.itemWidget(item)
+        if w is not None and w.action is not None:
+            w.action.click()
+
+    def _game_menu(self, pos) -> None:
+        item = self.games_view.itemAt(pos)
+        if item is None:
+            return
+        key = item.data(ROLE_KEY)
+        ref = self._ref(key)
+        if ref is None:
+            return
+        gl = self.current()
+        idx = gl.index_of_key(key)
+        menu = QMenu(self)
+        w = self.games_view.itemWidget(item)
+        if w is not None and w.action is not None:
+            menu.addAction("Open" if w.action.text() == "Open" else "Get on itch.io…").triggered.connect(w.action.click)
+        if ref.itch_url:
+            from .discover_page import open_url
+            menu.addAction(icons.icon("external", 16), "Open on itch.io").triggered.connect(lambda: open_url(ref.itch_url))
+        menu.addSeparator()
+        for text, to, ok in (("Move to top", 0, idx > 0), ("Move up", idx - 1, idx > 0),
+                             ("Move down", idx + 1, idx < len(gl.games) - 1),
+                             ("Move to bottom", len(gl.games) - 1, idx < len(gl.games) - 1)):
+            a = menu.addAction(text)
+            a.setEnabled(ok)
+            a.triggered.connect(lambda _c=False, to=to: self.move_game(key, to))
+        menu.addSeparator()
+        if not gl.is_liked:
+            liked = self.ctx.lists.is_liked(ref)
+            menu.addAction(icons.icon("heart" if liked else "heart-fill", 16, theme.tokens().accent),
+                           "Unlike" if liked else "Like").triggered.connect(lambda: self.ctx.toggle_like(ref))
+        menu.addAction(icons.icon("cross", 16), "Unlike (remove from Liked)" if gl.is_liked else "Remove from this list"
+                       ).triggered.connect(lambda: self.remove_games([key]))
+        menu.exec(self.games_view.viewport().mapToGlobal(pos))
+
+
+# ---------------------------------------------------------------- placeholders
+class ComingSoonPage(QWidget):
+    """A sidebar section that isn't built yet: its name, one line about it, "Coming soon"."""
+
+    def __init__(self, title: str, icon_name: str, line: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 20)
+        lay.setSpacing(14)
+        lay.addWidget(title_label(title))
+        lay.addStretch(1)
+        mid = QVBoxLayout()
+        mid.setSpacing(12)
+        mid.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon = QLabel()
+        self.icon_name = icon_name
+        self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.retheme()
+        mid.addWidget(self.icon)
+        soon = QLabel("COMING SOON")
+        soon.setObjectName("Badge")
+        soon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.soon = soon
+        mid.addWidget(soon, 0, Qt.AlignmentFlag.AlignHCenter)
+        text = subtitle_label(line)
+        text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        text.setFixedWidth(400)
+        text.setMinimumHeight(max(text.heightForWidth(400), 0))
+        mid.addWidget(text, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addLayout(mid)
+        lay.addStretch(2)
+        self.retheme()
+
+    def retheme(self) -> None:
+        t = theme.tokens()
+        self.icon.setPixmap(icons.pixmap(self.icon_name, 56, t.text_muted))
+        if hasattr(self, "soon"):
+            self.soon.setStyleSheet(f"color: {t.accent}; border: 1px solid {t.edge}; background: {t.sel}; padding: 5px 10px;")

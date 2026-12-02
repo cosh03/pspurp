@@ -18,6 +18,8 @@ from .export_dialog import ExportDialog
 from .game_detail import GameDetailDialog
 from .jobs import Job
 from .library_page import LibraryPage
+from .lists_page import ComingSoonPage, GameListsPage
+from .lists_ui import MIME as LIST_MIME
 from .psp_page import PspPage
 from .saves_page import SavesPage
 from .settings_page import SettingsPage
@@ -47,6 +49,28 @@ class NavButton(QToolButton):
         self.setIcon(icons.icon(self.icon_name, 20, t.accent if self.isChecked() else t.text))
 
     badge = ""
+    spring = None   # callable: a game dragged here and held opens this page (the Game lists entry)
+
+    def dragEnterEvent(self, e) -> None:  # noqa: N802
+        if self.spring is not None and e.mimeData().hasFormat(LIST_MIME):
+            e.acceptProposedAction()
+            QTimer.singleShot(450, lambda: self.spring() if self.underMouse() or self.rect().contains(
+                self.mapFromGlobal(self.cursor().pos())) else None)
+            return
+        super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e) -> None:  # noqa: N802
+        if self.spring is not None and e.mimeData().hasFormat(LIST_MIME):
+            e.acceptProposedAction()
+            return
+        super().dragMoveEvent(e)
+
+    def dropEvent(self, e) -> None:  # noqa: N802
+        if self.spring is not None and e.mimeData().hasFormat(LIST_MIME):
+            e.acceptProposedAction()
+            self.spring()
+            return
+        super().dropEvent(e)
 
     def set_badge(self, text: str, tip: str = "") -> None:
         """A small count bubble at the right end (e.g. downloads running or waiting)."""
@@ -72,6 +96,7 @@ class NavButton(QToolButton):
 
 
 class MainWindow(QMainWindow):
+    PAGE_LISTS = 5
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
@@ -112,14 +137,35 @@ class MainWindow(QMainWindow):
         self.psp = PspPage(ctx)
         self.saves = SavesPage(ctx)
         self.settings = SettingsPage(ctx)
-        for text, icon_name, page in (("Library", "library", self.library), ("Discover", "compass", self.discover),
-                                      ("Memory Stick", "card", self.psp), ("Saves", "save", self.saves),
-                                      ("Settings", "gear", self.settings)):
+        self.lists = GameListsPage(ctx)
+        self.community = ComingSoonPage("Community", "users",
+                                        "Share your game lists with other players and find theirs.")
+        self.support = ComingSoonPage("Support", "help",
+                                      "Help with PSPURP, answers to common questions, and a way to reach us.")
+        # stack order = page index (show_page): the first five keep their old numbers
+        pages = (("Library", "library", self.library), ("Discover", "compass", self.discover),
+                 ("Memory Stick", "card", self.psp), ("Saves", "save", self.saves),
+                 ("Settings", "gear", self.settings), ("Game lists", "lists", self.lists),
+                 ("Community", "users", self.community), ("Support", "help", self.support))
+        for text, icon_name, page in pages:
             b = NavButton(text, icon_name)
             idx = self.stack.addWidget(page)
             b.clicked.connect(lambda _c=False, i=idx: self.show_page(i))
-            sl.addWidget(b)
             self.nav.append(b)
+        # sidebar: the PSP tools, then the player sections (Game lists now; Community and Support later)
+        for i in (0, 1, 2, 3, 4):
+            sl.addWidget(self.nav[i])
+        sl.addSpacing(10)
+        sep = QWidget()
+        sep.setObjectName("NavRule")
+        sep.setFixedHeight(1)
+        sl.addWidget(sep)
+        sl.addSpacing(10)
+        for i in (5, 6, 7):
+            sl.addWidget(self.nav[i])
+        self.nav[5].setAcceptDrops(True)
+        self.nav[5].spring = lambda: self.show_page(self.PAGE_LISTS)
+        self.nav[5].setToolTip("Your game lists. Drag a game here to put it in a list.")
         sl.addStretch(1)
         self.card_hint = muted_label("")
         self.card_hint.setStyleSheet("font-size: 8.5pt;")
@@ -132,6 +178,8 @@ class MainWindow(QMainWindow):
         self.library.export_requested.connect(self.export)
         self.library.open_game.connect(self.open_game)
         self.library.search_itch_requested.connect(self.search_itch)
+        self.lists.open_game.connect(self.open_game)
+        self.lists.get_requested.connect(self.get_from_list)
         self.psp.states_changed.connect(self.library.set_sync_states)
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
@@ -182,6 +230,11 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         for i, b in enumerate(self.nav):
             b.setChecked(i == index)
+
+    def get_from_list(self, ref) -> None:
+        """A list game that isn't in the library: show it in Discover, where it can be downloaded."""
+        self.show_page(1)
+        self.discover.show_itch_game(ref.itch_url, ref.title, ref.cover_url, ref.itch_game_id)
 
     def search_itch(self, query: str) -> None:
         self.show_page(1)

@@ -24,6 +24,7 @@ from pspurp.core import detect
 from pspurp.core import game_info
 from pspurp.core import upload_sizes
 from pspurp.core.discover_merge import MergedFeed
+from pspurp.core.lists import GameRef
 from pspurp.core.library_match import TITLE as TITLE_MATCH, link_to_itch, match_game
 from pspurp.core.version import APP_NAME
 
@@ -33,6 +34,7 @@ from .context import AppContext
 from .discover_widgets import MiniCard, ScreenshotViewer, Thumb
 from .download_queue import DONE, FAILED, QUEUED
 from .jobs import Job
+from .lists_ui import MIME as LIST_MIME, LikeButton, add_list_actions, fill_add_menu, paint_heart, refs_mime
 from .widgets import (Card, Chip, CoverView, EmptyState, ProgressPanel, ResultBanner, VScrollArea, WrapLabel, button,
                       chip_colors, muted_label, primary_button, show_error, show_info, subtitle_label, title_label)
 
@@ -253,6 +255,7 @@ class GamesModel(QAbstractListModel):
         ctx.library_changed.connect(self.refresh_library_marks)
         ctx.downloads.changed.connect(self._repaint_all)
         ctx.downloads.progress.connect(self._download_progress)
+        ctx.lists_changed.connect(self._repaint_all)
 
     def _repaint_all(self) -> None:
         if self.games:
@@ -308,6 +311,28 @@ class GamesModel(QAbstractListModel):
 
     def library_record(self, game: ItchGame) -> Optional[GameRecord]:
         return self.in_library.get(game.url)
+
+    def ref_for(self, game: ItchGame) -> GameRef:
+        """The game as a list entry (by its itch.io page; linked to its library record when it has one)."""
+        rec = self.library_record(game)
+        return GameRef.from_itch(game, library_id=rec.id if rec is not None else "")
+
+    def liked(self, game: ItchGame) -> bool:
+        return self.ctx.lists.is_liked(self.ref_for(game))
+
+    # drag a game onto a game list
+    def flags(self, index: QModelIndex):
+        f = super().flags(index)
+        return f | Qt.ItemFlag.ItemIsDragEnabled if index.isValid() else f
+
+    def mimeTypes(self) -> list[str]:  # noqa: N802
+        return [LIST_MIME]
+
+    def mimeData(self, indexes):  # noqa: N802
+        return refs_mime([self.ref_for(self.games[i.row()]) for i in indexes if i.isValid()])
+
+    def supportedDragActions(self):  # noqa: N802
+        return Qt.DropAction.CopyAction
 
     def matched_by_title(self, game: ItchGame) -> bool:
         """In the library only by its title (added by hand / from a memory stick, no itch page yet)."""
@@ -506,6 +531,10 @@ class GameCardDelegate(QStyledItemDelegate):
             self.model.scaled_cover(g.cover_url, cr.size(), dpr)
         self._draw_cover(p, pm, cr, t)
         self._draw_engines(p, g, cr, option.font)
+        p.setOpacity(1.0)
+        paint_heart(p, self.heart_rect(option.rect), self.model.liked(g), hover, backdrop=True)
+        if dim:
+            p.setOpacity(0.55)
         p.setOpacity(1.0 if not dim else 0.7)
         font = QFont(option.font)
         font.setPointSizeF(option.font.pointSizeF() + 0.5)
@@ -549,6 +578,25 @@ class GameCardDelegate(QStyledItemDelegate):
         for text, kind in chips:
             x += self._chip(p, x, cy, text, kind, option.font, r.right() - x) + 6
         p.restore()
+
+    HEART = 24
+
+    def heart_rect(self, item: QRect) -> QRect:
+        """The ♥ in the cover's top-right corner."""
+        r = item.adjusted(6, 6, -6, -6)
+        return QRect(r.x() + 12 + self.COVER.width() - 6 - self.HEART, r.y() + 12 + 6, self.HEART, self.HEART)
+
+    def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
+        """A click on the ♥ likes / unlikes the game (without picking it)."""
+        if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                            QEvent.Type.MouseButtonDblClick) and event.button() == Qt.MouseButton.LeftButton \
+                and self.heart_rect(option.rect).adjusted(-2, -2, 2, 2).contains(event.position().toPoint()):
+            if event.type() == QEvent.Type.MouseButtonRelease:
+                g = index.data(ROLE_GAME)
+                if g is not None:
+                    self.model.ctx.toggle_like(self.model.ref_for(g))
+            return True
+        return super().editorEvent(event, model, option, index)
 
     @staticmethod
     def subtitle(g: ItchGame, size: Optional[int], fm: QFontMetrics, width: int) -> str:
@@ -602,7 +650,7 @@ class GameCardDelegate(QStyledItemDelegate):
         for text in labels:
             text = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(cover.right() - 6 - x - 12, 16))
             w = fm.horizontalAdvance(text) + 12
-            if x + w > cover.right() - 4:
+            if x + w > cover.right() - 34:   # the ♥ has the top-right corner
                 break
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(12, 14, 20, 190))
@@ -903,6 +951,17 @@ class GameDetails(QWidget):
         self.author.setTextFormat(Qt.TextFormat.RichText)
         self.author.setOpenExternalLinks(True)
         lay.addWidget(self.author)
+        like_row = QHBoxLayout()
+        like_row.setSpacing(8)
+        self.like_btn = LikeButton()
+        self.like_btn.clicked.connect(self._like_clicked)
+        like_row.addWidget(self.like_btn)
+        self.add_list_btn = button("Add to list", "lists")
+        self.add_list_btn.setToolTip("Put this game in one of your game lists (it doesn't need to be downloaded)")
+        self.add_list_btn.clicked.connect(self._add_to_list_menu)
+        like_row.addWidget(self.add_list_btn)
+        like_row.addStretch(1)
+        lay.addLayout(like_row)
         self.chips = FlowLayout(h_spacing=6, v_spacing=6)
         self.price_chip = Chip()
         self.state_chip = Chip()
@@ -989,6 +1048,24 @@ class GameDetails(QWidget):
         ctx.library_changed.connect(self._refresh_actions)
         ctx.downloads.changed.connect(self._queue_changed)
         ctx.downloads.progress.connect(self._queue_progress)
+        ctx.lists_changed.connect(self._refresh_like)
+
+    # --- like / lists ---------------------------------------------------------
+    def _refresh_like(self) -> None:
+        if self.game is not None:
+            self.like_btn.set_liked(self.model.liked(self.game))
+
+    def _like_clicked(self) -> None:
+        if self.game is not None:
+            self.ctx.toggle_like(self.model.ref_for(self.game))
+            self._refresh_like()
+
+    def _add_to_list_menu(self) -> None:
+        if self.game is None:
+            return
+        menu = QMenu(self)
+        fill_add_menu(menu, self.ctx, [self.model.ref_for(self.game)], self)
+        menu.exec(self.add_list_btn.mapToGlobal(self.add_list_btn.rect().bottomLeft()))
 
     # --- showing a game -----------------------------------------------------
     def show_game(self, game: Optional[ItchGame]) -> None:
@@ -996,6 +1073,7 @@ class GameDetails(QWidget):
         self.setVisible(game is not None)
         if game is None:
             return
+        self._refresh_like()
         self.scroll.verticalScrollBar().setValue(0)
         self.title.setText(game.title)
         self._set_authors(game, None)
@@ -1740,6 +1818,7 @@ class DiscoverPage(QWidget):
         self.view.setSelectionMode(QListView.SelectionMode.SingleSelection)
         self.view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.view.selectionModel().currentChanged.connect(self._current_changed)
+        self._lists_hooks(self.view, self.model)
         sb = self.view.verticalScrollBar()
         sb.valueChanged.connect(self._scrolled)
         sb.rangeChanged.connect(lambda *_: self._scrolled())
@@ -1879,6 +1958,7 @@ class DiscoverPage(QWidget):
         self.api_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.api_view.setFixedHeight(GameCardDelegate.GRID.height() + 22)
         self.api_view.selectionModel().currentChanged.connect(self._api_current_changed)
+        self._lists_hooks(self.api_view, self.api_model)
         bl.addWidget(self.api_view)
         self.api_view.setVisible(False)
         # not signed in: itch's search needs an account
@@ -2541,6 +2621,44 @@ class DiscoverPage(QWidget):
         self._scrolled()
         self._maybe_load_more()
         self._schedule_api_search()
+
+    def _lists_hooks(self, view: QListView, model: "GamesModel") -> None:
+        """Right-click: Like + Add to list; drag a card onto a game list."""
+        view.setDragEnabled(True)   # after setMovement(Static), which turns dragging off
+        view.setDragDropMode(QListView.DragDropMode.DragOnly)
+        view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+        def menu_at(pos) -> None:
+            index = view.indexAt(pos)
+            g = index.data(ROLE_GAME) if index.isValid() else None
+            if g is None:
+                return
+            menu = QMenu(view)
+            menu.addAction(icons.icon("external", 16), "Open on itch.io").triggered.connect(lambda: open_url(g.url))
+            menu.addSeparator()
+            add_list_actions(menu, self.ctx, [model.ref_for(g)], self)
+            menu.exec(view.viewport().mapToGlobal(pos))
+        view.customContextMenuRequested.connect(menu_at)
+
+    def show_itch_game(self, url: str, title: str = "", cover_url: str = "", game_id: int = 0) -> None:
+        """Show one itch.io game in the details panel (a game list's "Get"): the card in the grid when it's
+        there, else the game by its page."""
+        key = (url or "").rstrip("/").lower()
+        for i, g in enumerate(self.model.games):
+            if (g.url or "").rstrip("/").lower() == key:
+                idx = self.proxy.mapFromSource(self.model.index(i))
+                if idx.isValid():
+                    self.view.setCurrentIndex(idx)
+                    self.view.scrollTo(idx)
+                    return
+                self._show_details(g, self.model)
+                return
+        self._unpick(self.view)
+        self._unpick(self.api_view)
+        self._show_details(ItchGame(url=url, title=title or url, cover_url=cover_url, game_id=game_id or None),
+                           self.model)
+        if cover_url:
+            self.model._ensure_cover(cover_url)
 
     def search_itch(self, query: str) -> None:
         """Search this page for ``query`` (used by the Library's “Search on itch.io” button)."""
