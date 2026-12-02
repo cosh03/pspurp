@@ -678,6 +678,7 @@ class SyncDialog(QDialog):
     def _start(self) -> None:
         self.stack.setCurrentIndex(1)
         self.progress.reset()
+        self.ctx.sync_active = True
         self.job = Job(run_two_way, self.plan, self.sel, lib=self.ctx.library)
         self.job.progress.connect(self.progress.update_progress)
         self.job.finished_ok.connect(self._done)
@@ -686,6 +687,7 @@ class SyncDialog(QDialog):
 
     def _done(self, result: TwoWayResult) -> None:
         self.job = None
+        self.ctx.sync_active = False
         self.result = result
         n = len(result.done)
         if result.cancelled:
@@ -709,6 +711,7 @@ class SyncDialog(QDialog):
 
     def _failed(self, msg: str, details: str) -> None:
         self.job = None
+        self.ctx.sync_active = False
         self.done_title.setText("The sync couldn't run")
         self.banner.show_result("danger", msg, details)
         self.steps.setText("")

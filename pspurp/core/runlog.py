@@ -15,6 +15,7 @@ average fps); both accept truncated or garbage files.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -174,6 +175,7 @@ class RunSummary:
     title: str = ""                      # title= record, else game=
     mem_total_kb: Optional[int] = None   # user memory the player could use (mem= total_kb)
     mem_free_kb: Optional[int] = None    # free at start
+    build: str = ""                      # the player's build time (build= header, e.g. "Dec  1 2026 12:34:17")
 
     @property
     def details(self) -> str:
@@ -225,7 +227,7 @@ def summarise(log: Optional[RunLog | str | bytes]) -> RunSummary:
     oom_err = next((e.split("\n", 1)[0].strip() for e in log.errors
                     if any(w in e.lower() for w in _OOM_WORDS)), "")
     base = dict(fps_avg=avg, player=log.player, start=log.start, title=log.title, mem_total_kb=log.mem_kb("total_kb"),
-                mem_free_kb=log.mem_kb("free_kb"))
+                mem_free_kb=log.mem_kb("free_kb"), build=log.header.get("build", ""))
     if not log.has_exit:
         return RunSummary(STATE_CRASHED, first_err or (log.ooms[0] if log.ooms else ""), **base)
     if log.ooms or oom_err or log.exit_reason == "oom":
@@ -430,6 +432,102 @@ def latest_runs(lib) -> dict[str, StoredRun]:
         if r is not None:
             out[rec.id] = r
     return out
+
+
+# ---- which player made a run ---------------------------------------------
+PLAYER_UPDATES = "player_updates.json"   # in the library folder: {player: ISO time its files last went to a card}
+
+
+def build_time(s: str) -> Optional[datetime]:
+    """The players' ``build=`` header (C ``__DATE__ __TIME__``: "Dec  1 2026 12:34:17") → datetime, else None."""
+    try:
+        return datetime.strptime(" ".join(str(s).split()), "%b %d %Y %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def player_updates(lib) -> dict[str, str]:
+    try:
+        d = json.loads((Path(lib.root) / PLAYER_UPDATES).read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+    return {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+
+
+def record_player_updates(lib, players, when: Optional[datetime] = None) -> None:
+    """Remember that these players' files were just written to a card (runs read before then are older)."""
+    players = sorted(set(players))
+    if not players or lib is None:
+        return
+    d = player_updates(lib)
+    stamp = (when or datetime.now()).isoformat(timespec="seconds")
+    d.update({p: stamp for p in players})
+    path = Path(lib.root) / PLAYER_UPDATES
+    try:
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_text(json.dumps(d, indent=1, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _header_of(p: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    try:
+        with open(p, "rb") as fh:
+            head = decode(fh.read(1024))
+    except OSError:
+        return out
+    for line in head.split("\n")[:12]:
+        k, sep, v = line.partition("=")
+        if sep and k in ("player", "build"):
+            out.setdefault(k, v.strip())
+    return out
+
+
+class PlayerAges:
+    """Tells whether a stored run was made with an older player than the newest one: its ``build=`` time is older
+    than the newest build seen in any stored run of that player, or it was read from the card before that player
+    was last written to a card (:data:`PLAYER_UPDATES`)."""
+
+    def __init__(self, lib) -> None:
+        self.newest: dict[str, datetime] = {}
+        try:
+            games = [g.id for g in lib.games()]
+        except Exception:  # noqa: BLE001 - a library being changed: no ages, chips stay as they are
+            games = []
+        for gid in games:
+            for d in _run_dirs(lib, gid):
+                h = _header_of(d / LASTRUN)
+                b = build_time(h.get("build", ""))
+                pl = h.get("player", "")
+                if pl and b is not None and (pl not in self.newest or b > self.newest[pl]):
+                    self.newest[pl] = b
+        self.updated: dict[str, datetime] = {}
+        for pl, iso in player_updates(lib).items():
+            try:
+                self.updated[pl] = datetime.fromisoformat(iso)
+            except ValueError:
+                pass
+
+    def older(self, run: "StoredRun") -> bool:
+        sm = run.summary
+        b, newest = build_time(sm.build), self.newest.get(sm.player)
+        if b is not None and newest is not None and b < newest:
+            return True
+        up = self.updated.get(sm.player)
+        if up is not None and run.collected:
+            try:
+                return datetime.fromisoformat(run.collected) < up
+            except ValueError:
+                return False
+        return False
+
+    def chip(self, run: Optional["StoredRun"]) -> str:
+        """Library chip of a game's newest run: none for a failure made with an older player."""
+        if run is None or (run.summary.failed and self.older(run)):
+            return ""
+        return run.summary.chip
 
 
 # ---- reading a card ------------------------------------------------------

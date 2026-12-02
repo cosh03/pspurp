@@ -294,8 +294,9 @@ class GameDetailDialog(QDialog):
         holder = QWidget()
         holder.setLayout(row)
         lay.addWidget(holder)
-        more = [b for b in (sm.details, f"read from the card {run.collected.replace('T', ' ')}" if run.collected else "")
-                if b]
+        older = sm.failed and runlog.PlayerAges(self.lib).older(run)
+        more = [b for b in (sm.details, f"read from the card {run.collected.replace('T', ' ')}" if run.collected else "",
+                            "older player (updated since)" if older else "") if b]
         if more:
             lay.addWidget(muted_label(" · ".join(more)))
         self.run_log = QPlainTextEdit(run.full_text())

@@ -1017,6 +1017,10 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 current[0] = "Installing the PSPURP launcher…"
                 rep(done_bytes[0] / total, current[0])
                 pspurp.install_base(a.pspurp_plan, cancel, on_bytes)
+                from . import runlog
+                runlog.record_player_updates(plan.lib, {rel.split("/")[1] for rel in a.pspurp_plan.files
+                                                        if rel.startswith(pspurp.PLAYERS_DIR + "/")
+                                                        and rel.endswith("/EBOOT.PBP")})
             else:
                 current[0] = f"Copying “{a.title}”…"
                 rep(done_bytes[0] / total, current[0])
@@ -1303,10 +1307,12 @@ def resolve_card_layout(card_root: Path, default: Layout) -> tuple[Layout, Layou
     return default, LayoutSource.DEFAULT
 
 
-def card_status_with_layout(library: Library, card_root: Path, default: Layout):
-    """(layout, source, CardStatus) in one worker call. Also copies the games' last-run logs into the library."""
+def card_status_with_layout(library: Library, card_root: Path, default: Layout, collect_logs: bool = True):
+    """(layout, source, CardStatus) in one worker call. Runs whenever a card is found (and after every sync), so it
+    also copies the games' last-run logs into the library (read only; skipped with ``collect_logs=False``)."""
     layout, source = resolve_card_layout(card_root, default)
     status = card_status(library, card_root, layout)
-    from . import runlog
-    runlog.collect_quietly(library, status, card_root)
+    if collect_logs:
+        from . import runlog
+        runlog.collect_quietly(library, status, card_root)
     return layout, source, status

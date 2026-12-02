@@ -69,3 +69,17 @@ def test_library_card_chip_for_failed_run(ctx, qtbot, tmp_path):
         opt.rect = img.rect().adjusted(0, 0, 0, -10)
         dl.paint(p, opt, model.index(0))
         p.end()
+
+
+def test_library_chip_hidden_for_older_player_crash(ctx, qtbot, tmp_path):
+    lib = ctx.library
+    old = import_game(make_game(tmp_path / "s1", "Old Crash"), lib)
+    new = import_game(make_game(tmp_path / "s2", "New Run"), lib)
+    head = "lastrun=1\nplayer=ags\nversion=x\nbuild={}\ngame=g\n"
+    runlog.store_run(lib, old.id, {"lastrun.log": head.format("Dec  1 2026 12:34:17").encode()})
+    runlog.store_run(lib, new.id, {"lastrun.log": (head.format("Dec  2 2026 12:07:15") + "exit=quit t=1\n").encode()})
+    model = LibraryModel(ctx)
+    assert model.last_run_for(old) == ""
+    d = GameDetailDialog(ctx, old.id, None)
+    qtbot.addWidget(d)
+    assert any("older player" in w.text() for w in d.run_card.findChildren(QLabel))

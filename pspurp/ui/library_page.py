@@ -33,6 +33,7 @@ class LibraryModel(QAbstractListModel):
         self.sync_states: dict[str, SyncState] = {}
         self.languages: dict[str, str] = {}   # game id → chip text ("ES", "2 languages") or ""
         self.last_runs: dict[str, str] = {}   # game id → failed last run on the PSP ("Crashed", "Error", …) or ""
+        self._ages: Optional[runlog.PlayerAges] = None   # newest player builds, built once per cache reset
         ctx.library_changed.connect(self.reload)
         ctx.busy_changed.connect(lambda *_: self._refresh_all())
         ctx.lists_changed.connect(self._refresh_all)
@@ -47,11 +48,13 @@ class LibraryModel(QAbstractListModel):
         self.icons.clear()
         self.languages.clear()
         self.last_runs.clear()
+        self._ages = None
         self.endResetModel()
 
     def set_sync_states(self, states: dict[str, SyncState]) -> None:
         self.sync_states = dict(states)
         self.last_runs.clear()   # a card read just copied the newest run logs
+        self._ages = None
         self._refresh_all()
 
     def _refresh_all(self) -> None:
@@ -104,7 +107,10 @@ class LibraryModel(QAbstractListModel):
                 run = runlog.latest_run(self.ctx.library, rec.id)
             except OSError:
                 run = None
-            text = run.summary.chip if run is not None else ""
+            if run is not None and run.summary.failed and self._ages is None:
+                self._ages = runlog.PlayerAges(self.ctx.library)
+            # a failure made with a player that has been updated since doesn't say anything about the game now
+            text = self._ages.chip(run) if self._ages is not None else (run.summary.chip if run is not None else "")
             self.last_runs[rec.id] = text
         return text
 

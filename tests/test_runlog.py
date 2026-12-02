@@ -206,3 +206,58 @@ def test_collect_shared_player_log_goes_to_the_last_game(lib, card, tmp_path):
     assert rb.files["pico.log"] == "pico says crash\n" and rb.summary.state == "crashed"
     assert runlog.collect_from_status(lib, status) == 0
     assert runlog.collect_quietly(lib, object()) == 0
+
+
+# ---- runs made with an older player ------------------------------------------
+def _ags(build: str, crashed: bool) -> bytes:
+    return (f"lastrun=1\nplayer=ags\nversion=x\nbuild={build}\ngame=g\nstart=1970-01-01 10:00:00\n"
+            + ("" if crashed else "exit=quit t=5.0\n")).encode()
+
+
+def test_build_time():
+    assert runlog.build_time("Dec  1 2026 12:34:17") == datetime(2026, 12, 1, 12, 34, 17)
+    assert runlog.build_time("x") is None and runlog.build_time("") is None
+
+
+def test_failure_from_older_player_build_gets_no_chip(lib, tmp_path):
+    a = import_game(make_game(tmp_path / "s1" / "Cabin", title="Cabin"), lib).id
+    b = import_game(make_game(tmp_path / "s2" / "River", title="River"), lib).id
+    runlog.store_run(lib, a, {runlog.LASTRUN: _ags("Dec  1 2026 12:34:17", crashed=True)})
+    ages = runlog.PlayerAges(lib)
+    ra = runlog.latest_run(lib, a)
+    assert not ages.older(ra) and ages.chip(ra) == "Crashed"      # the newest player known: still a crash
+    runlog.store_run(lib, b, {runlog.LASTRUN: _ags("Dec  2 2026 12:07:15", crashed=False)})   # newer player ran
+    ages = runlog.PlayerAges(lib)
+    assert ages.older(ra) and ages.chip(ra) == ""
+    assert ages.chip(None) == ""
+    runlog.store_run(lib, a, {runlog.LASTRUN: _ags("Dec  2 2026 12:07:15", crashed=True)})
+    assert runlog.PlayerAges(lib).chip(runlog.latest_run(lib, a)) == "Crashed"   # crashes with the new one too
+
+
+def test_failure_read_before_player_update_gets_no_chip(lib, tmp_path):
+    a = import_game(make_game(tmp_path / "s1" / "Lucy", title="Lucy"), lib).id
+    runlog.store_run(lib, a, {runlog.LASTRUN: _ags("garbled", crashed=True)}, now=datetime(2026, 12, 1, 12, 0))
+    ra = runlog.latest_run(lib, a)
+    assert runlog.PlayerAges(lib).chip(ra) == "Crashed"
+    runlog.record_player_updates(lib, {"ags"}, when=datetime(2026, 12, 2, 9, 0))
+    assert runlog.player_updates(lib) == {"ags": "2026-12-02T09:00:00"}
+    assert runlog.PlayerAges(lib).chip(ra) == ""
+    runlog.store_run(lib, a, {runlog.LASTRUN: _ags("garbled2", crashed=True)}, now=datetime(2026, 12, 2, 10, 0))
+    assert runlog.PlayerAges(lib).chip(runlog.latest_run(lib, a)) == "Crashed"
+
+
+def test_sync_records_player_updates(lib, card, tmp_path):
+    a = import_game(make_game(tmp_path / "s1" / "Alpha", title="Alpha"), lib)
+    sync.run_sync(sync.plan_sync(lib, card, Layout.PSPURP, [a.id]))
+    assert "easyrpg" in runlog.player_updates(lib)
+
+
+def test_card_read_can_skip_logs(lib, card, tmp_path):
+    a = import_game(make_game(tmp_path / "s1" / "Alpha", title="Alpha", full_package=True), lib)
+    sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [a.id]))
+    fa = sync.card_status(lib, card, Layout.PER_GAME).games[a.id].card_game.path
+    (fa / "lastrun.log").write_bytes(_ags("Dec  2 2026 12:07:15", crashed=True))
+    sync.card_status_with_layout(lib, card, Layout.PER_GAME, False)     # a sync is running: logs stay
+    assert runlog.latest_run(lib, a.id) is None
+    sync.card_status_with_layout(lib, card, Layout.PER_GAME)            # card plugged in: logs read
+    assert runlog.latest_run(lib, a.id).summary.state == "crashed"

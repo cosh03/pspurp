@@ -463,8 +463,9 @@ class PspPage(QWidget):
         if self.status_job is not None:
             return
         self._status_root, self._status_at = card.root, now
+        # a card was found / re-read: copy its new run logs too (read only), unless a sync is writing to it
         self.status_job = Job(card_status_with_layout, self.ctx.library, card.root, self.ctx.settings.layout,
-                              with_progress=False)
+                              not getattr(self.ctx, "sync_active", False), with_progress=False)
         self.status_job.finished_ok.connect(self._status_ready)
         self.status_job.failed.connect(self._status_failed)
         self.status_job.start()
