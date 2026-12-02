@@ -1755,6 +1755,9 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
         if game.game_id:
             rec.itch_game_id = int(game.game_id)
         rec.source = f"itch.io: {upload.filename}"
+        # enough to download the same files again after "Free up space on PC" (core/storage.py)
+        rec.origin.update(itch_url=game.url, upload_id=upload.id, filename=upload.filename,
+                          version=upload.updated_at or upload.created_at, upload_size=upload.size)
         if not rec.icon_source or getattr(rec.sys, "prefers_store_cover", False):
             if not _apply_cover(client, game, rec, library):
                 rec.cover_pending = True     # offline / no cover in the feed: tried again at the next sync

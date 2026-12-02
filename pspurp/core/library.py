@@ -77,6 +77,8 @@ class GameRecord:
     controls_card: dict = field(default_factory=dict)  # what the app last wrote to / read from the card (sha)
     controls_auto: dict = field(default_factory=dict)  # controls detection (core/controls_detect.py): used, labels, Auto
     itch_auto: dict = field(default_factory=dict)      # itch auto-match (core/itch_automatch.py): tried / off / undo
+    files_state: str = "full"   # game files on this PC (core/storage.py): full / psp_only (only the card copy) / none
+    origin: dict = field(default_factory=dict)  # where the files came from + checksums to get them back (core/storage.py)
 
     @property
     def sys(self):
@@ -207,7 +209,8 @@ class Library:
             raise PSPURPError("The game library file is damaged and can't be read.") from e
         for g in data.get("games", []):
             rec = GameRecord.from_dict(g)
-            if (self.game_dir(rec.id)).is_dir():
+            # a game whose files were removed to free space keeps its record (cover, saves, notes…)
+            if self.game_dir(rec.id).is_dir() or (rec.files_state == "none" and self.entry_dir(rec.id).is_dir()):
                 self._games[rec.id] = rec
         self._upgrade_folder_names()
         self._upgrade_extensions()
@@ -221,7 +224,7 @@ class Library:
         from . import extensions
         changed, touched = [], False
         for rec in self._games.values():
-            if rec.ext_checked:
+            if rec.ext_checked or rec.files_state != "full":
                 continue
             touched = True
             if rec.system != "rpgmaker":
@@ -255,7 +258,7 @@ class Library:
         from .systems import love as lovemod
         touched = False
         for rec in list(self._games.values()):
-            if rec.system != "love":
+            if rec.system != "love" or rec.files_state != "full":   # no original files: nothing to refresh from
                 continue
             gdir = self.game_dir(rec.id)
             if not (gdir / "boot.lua").is_file():
@@ -327,7 +330,7 @@ class Library:
         the game shows as needing an update on the PSP and the next sync carries them over."""
         touched = False
         for rec in list(self._games.values()):
-            if rec.system != "pico8":
+            if rec.system != "pico8" or rec.files_state == "none":
                 continue
             gdir = self.game_dir(rec.id)
             try:

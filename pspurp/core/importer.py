@@ -14,7 +14,7 @@ from typing import Optional
 from . import extensions, archives, audio, detect, names, pbp, rtp, rtp_install, systems
 from .errors import ArchiveError, Cancelled, NoGameFoundError, PSPURPError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
-from .library import GameRecord, Library, now_iso, rmtree_force
+from .library import GameRecord, Library, file_sha256, now_iso, rmtree_force
 
 # Windows-only extras left behind (from tools/stage.sh)
 EXCLUDE_PATTERNS = ("*.exe.old", "playgame_*.exe", "*.r3proj", "*.lzh", "setup.*", "unlha32.*")
@@ -142,6 +142,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
     if not source.exists():
         raise PSPURPError("That file or folder doesn't exist any more.")
     rep = Reporter(progress)
+    origin = _origin_of(source)
     work = library.tmp_dir / ("import-" + uuid.uuid4().hex[:8])
     gid = library.new_id()
     entry = library.entry_dir(gid)
@@ -156,6 +157,8 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         gdir.mkdir()
         if det.system != "rpgmaker":
             rec = _import_other(det, gid, gdir, library, source, work, rep, cancel)
+            rec.origin = dict(origin)
+            library.save()
             _detect_controls(library, rec)
             rep(1.0, f"“{rec.title}” is ready.")
             return rec
@@ -208,6 +211,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         library.refresh(gid)
         check(cancel)
         rec.needs_rtp = needs_rtp
+        rec.origin = dict(origin)
         library.save()
         _detect_controls(library, rec)
         rep(1.0, f"“{rec.title}” is ready.")
@@ -223,6 +227,19 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         raise
     finally:
         rmtree_force(work)
+
+
+def _origin_of(source: Path) -> dict:
+    """What the game was imported from, with a checksum of the file (to check it if the files are ever brought back
+    after "Free up space on PC": core/storage.py)."""
+    out: dict = {"filename": source.name, "imported": now_iso()}
+    if source.is_file():
+        try:
+            out["size"] = source.stat().st_size
+            out["sha256"] = file_sha256(source)
+        except OSError:
+            pass
+    return out
 
 
 def _detect_controls(library: Library, rec: GameRecord) -> None:

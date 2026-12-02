@@ -339,7 +339,8 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     status = sync.card_status(lib, card_root, layout, engine)
     from . import runlog
     runlog.collect_quietly(lib, status, card_root)
-    todo = [gid for gid, gs in status.games.items() if gs.state != SyncState.SYNCED]
+    # a game whose files were removed from this PC can't go to the card: only its saves sync
+    todo = [gid for gid, gs in status.games.items() if gs.state != SyncState.SYNCED and lib.get(gid).files_state != "none"]
     byte_plan = sync.plan_sync(lib, card_root, layout, todo, engine=engine) if todo else None
     per_game = {a.game_id: a for a in byte_plan.actions} if byte_plan else {}
     if byte_plan:
@@ -379,7 +380,7 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         it.subtitle = _subtitle(_rec_system_label(rec), rec.size_bytes)
         it.pc_only = not getattr(rec, "psp_sync", True)
         cg0 = gs.card_game
-        if it.pc_only and cg0 is not None and cg0.managed and not getattr(cg0, "removed", False):
+        if it.pc_only and rec.files_state != "none" and cg0 is not None and cg0.managed and not getattr(cg0, "removed", False):
             it.remove_bytes = sum(int(v[0]) for r, v in (cg0.manifest.get("files") or {}).items()
                                   if not sync.is_save(r)) or rec.size_bytes or 1
         a = per_game.get(rec.id)
@@ -405,6 +406,9 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         it.psp_saves = _side(gs.card_game.saves()) if gs.card_game is not None else None
         it.pc_saves, it.pc_backup_id = _pc_side(lib, rec.id)
         _propose_saves(it)
+        if rec.files_state == "none" and (gs.card_game is None or gs.card_game.removed) and \
+                it.save_action == Direction.TO_PSP:
+            it.save_action = None     # not on the card and can't be copied there: its saves wait in the library
         plan.items.append(it)
     removing = set(remove_ids)
     for cg in status.only_on_psp:

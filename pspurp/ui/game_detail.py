@@ -10,7 +10,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, human_size, rtp_install,
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, human_size, rtp_install, storage,
                              runlog, translate)
 
 from .context import AppContext
@@ -239,7 +239,9 @@ class GameDetailDialog(QDialog):
         added = self.rec.added[:10] if self.rec.added else ""
         self.meta.setText(f"{self.rec.kind} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
                           + (f" · from “{self.rec.source}”" if self.rec.source else "")
-                          + (f' · <a href="{self.rec.itch_url}">Open on itch.io</a>' if self.rec.itch_url else ""))
+                          + (f' · <a href="{self.rec.itch_url}">Open on itch.io</a>' if self.rec.itch_url else "")
+                          + (f" · <b>{storage.STATE_CHIP[storage.state_of(self.rec)]}</b>"
+                             if storage.state_of(self.rec) in storage.STATE_CHIP else ""))
         self.meta.setOpenExternalLinks(True)
         self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
         self._fill_compat()
@@ -332,7 +334,10 @@ class GameDetailDialog(QDialog):
             it = lay.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
-        self.translations = translate.list_translations(self.rec, lib=self.lib)
+        try:
+            self.translations = translate.list_translations(self.rec, lib=self.lib)
+        except OSError:            # the game's files aren't on this PC
+            self.translations = []
         names = ["Original"] + [t.name for t in self.translations]
         lay.addWidget(QLabel(" · ".join(names)))
         if self.translations:
@@ -354,6 +359,9 @@ class GameDetailDialog(QDialog):
                                       "is added next to the original; you pick one when the game starts on the PSP."))
         self.translate_btn = button("Translate…")
         self.translate_btn.clicked.connect(self._translate)
+        if storage.needs_files_tip(self.rec):   # translating reads the game's own files
+            self.translate_btn.setEnabled(False)
+            self.translate_btn.setToolTip(storage.needs_files_tip(self.rec))
         lay.addWidget(self.translate_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
     def _translate(self) -> None:
@@ -472,13 +480,20 @@ class GameDetailDialog(QDialog):
             if not have and not self.ctx.settings.auto_rtp:
                 self.rtp_btn.setToolTip("Download the standard files in Settings first, or choose your RTP folder there.")
             self.rtp_btn.clicked.connect(self._fill_rtp)
+            if storage.needs_files_tip(rec):
+                self.rtp_btn.setEnabled(False)
+                self.rtp_btn.setToolTip(storage.needs_files_tip(rec))
             lay.addWidget(self.rtp_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
     def _fill_sources(self) -> None:
         self.source_combo.blockSignals(True)
         self.source_combo.clear()
         gdir = self.lib.game_dir(self.gid)
-        for p in self.lib.pickable_images(self.gid):
+        try:
+            pickable = self.lib.pickable_images(self.gid) if self.lib.game_dir(self.gid).is_dir() else []
+        except OSError:
+            pickable = []
+        for p in pickable:
             rel = p.relative_to(gdir).as_posix() if p.is_relative_to(gdir) else str(p)
             self.source_combo.addItem(rel.replace("/", " › "), rel)
         current = self.rec.icon_source

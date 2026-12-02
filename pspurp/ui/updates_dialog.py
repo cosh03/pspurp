@@ -48,7 +48,7 @@ class UpdatesDialog(QDialog):
             dl = check.app_download
             b = primary_button("Download the new version", "download")
             url = dl.url if dl else check.app.page_url
-            b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(url)))
+            b.clicked.connect(lambda: (self._backup_first(), QDesktopServices.openUrl(QUrl(url))))
             row.addWidget(b)
             row.addWidget(muted_label("Opens in your browser. Install it like the first time; your library stays."), 1)
             card.body.addLayout(row)
@@ -83,7 +83,13 @@ class UpdatesDialog(QDialog):
         if check.app or check.engine:
             self.resize(640, 600)
 
+    def _backup_first(self) -> None:
+        """Always one settings & progress backup before an update is applied (Settings → Backups)."""
+        from pspurp.core import backup
+        backup.backup_before_update(self.ctx.settings, backup.Places.current(self.ctx.library.root))
+
     def _download_engine(self) -> None:
+        self._backup_first()
         self.engine_btn.setEnabled(False)
         self.engine_progress.setVisible(True)
         self.engine_progress.reset()

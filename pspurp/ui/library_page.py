@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, human_size, runlog, systems,
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, human_size, runlog, storage, systems,
                              translate)
 from pspurp.core.lists import GameRef
 
@@ -125,7 +125,10 @@ class LibraryModel(QAbstractListModel):
         if role == ROLE_RECORD:
             return rec
         if role == Qt.ItemDataRole.ToolTipRole:
-            return f"{rec.title}\n{rec.kind} · {human_size(rec.size_bytes)}"
+            freed = (rec.origin or {}).get("freed_bytes")
+            files = storage.STATE_CHIP.get(storage.state_of(rec))
+            return f"{rec.title}\n{rec.kind} · {human_size(rec.size_bytes)}" + \
+                (f"\n{files}" + (f" · {human_size(freed)} freed" if freed else "") if files else "")
         return None
 
 
@@ -200,7 +203,12 @@ class GameDelegate(QStyledItemDelegate):
         font = QFont(option.font)
         if self.grid:
             ir = QRect(r.x() + 14, r.y() + 12, r.width() - 28, 80)
-            self._draw_icon(p, icon, ir)
+            files = storage.state_of(rec)
+            self._draw_icon(p, icon, ir, files)
+            if files in storage.STATE_CHIP:   # files freed: over the icon's bottom-left corner
+                ftext = storage.STATE_CHIP[files]
+                paint_chip(p, ir.x() + 4, ir.bottom() - QFontMetrics(theme.pixel_font(8)).height() - 10, ftext,
+                           "neutral", option.font)
             if crash:   # over the icon's top-right corner, where the chip row has no room left
                 paint_chip(p, ir.right() - theme.badge_width(crash) - 4, ir.y() + 4, crash,
                            "danger", option.font)
@@ -243,7 +251,8 @@ class GameDelegate(QStyledItemDelegate):
                 paint_chip(p, x, cy, langs, "accent", option.font)
         else:
             ir = QRect(r.x() + 10, r.y() + 8, 72, 40)
-            self._draw_icon(p, icon, ir)
+            files = storage.state_of(rec)
+            self._draw_icon(p, icon, ir, files)
             font.setBold(True)
             p.setFont(font)
             p.setPen(QColor(t.text))
@@ -274,6 +283,10 @@ class GameDelegate(QStyledItemDelegate):
                 sw = theme.badge_width(stext)
                 paint_chip(p, cx - sw, cy, stext, skind, option.font)
                 cx -= sw + 8
+            if files in storage.STATE_CHIP:
+                fw = theme.badge_width(storage.STATE_CHIP[files])
+                paint_chip(p, cx - fw, cy, storage.STATE_CHIP[files], "neutral", option.font)
+                cx -= fw + 8
             if not rec.psp_sync:
                 pw = theme.badge_width(PC_ONLY_CHIP)
                 paint_chip(p, cx - pw, cy, PC_ONLY_CHIP, "neutral", option.font)
@@ -312,12 +325,14 @@ class GameDelegate(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
     @staticmethod
-    def _draw_icon(p: QPainter, icon: QPixmap, rect: QRect) -> None:
+    def _draw_icon(p: QPainter, icon: QPixmap, rect: QRect, files: str = "full") -> None:
         path = QPainterPath()
         path.addRect(rect)
         p.save()
         p.setClipPath(path)
         p.fillRect(rect, QColor("#000000"))
+        # files freed from this PC: a slightly dimmed cover
+        p.setOpacity({storage.PSP_ONLY: 0.75, storage.NONE: 0.5}.get(files, 1.0))
         scaled = icon.scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         p.drawPixmap(rect.x() + (rect.width() - scaled.width()) // 2, rect.y() + (rect.height() - scaled.height()) // 2, scaled)
         p.restore()
@@ -523,9 +538,27 @@ class LibraryPage(QWidget):
         keep.setChecked(not rec.psp_sync)
         keep.toggled.connect(lambda on: self.set_pc_only(gid, on))
         menu.addAction("Change cover…").triggered.connect(lambda: self.change_cover(gid))
+        st = storage.state_of(rec)
+        if st != storage.FULL:
+            menu.addAction("Get the game files back…").triggered.connect(lambda: self.files_back(gid))
+        if st != storage.NONE:
+            free = menu.addAction("Free up space on PC…")
+            free.triggered.connect(lambda: self.free_space(gid))
+            free.setEnabled(gid not in self.ctx.busy)
         menu.addSeparator()
         add_list_actions(menu, self.ctx, [GameRef.from_record(rec)], self)
         menu.exec(self.view.viewport().mapToGlobal(pos))
+
+    def free_space(self, game_id: str) -> None:
+        """Keep only the PSP version / remove all files / remove the game (core/storage.py)."""
+        from .storage_ui import FreeSpaceDialog
+        FreeSpaceDialog(self.ctx, game_id, self).exec()
+        self.view.viewport().update()
+
+    def files_back(self, game_id: str) -> None:
+        from .storage_ui import FilesBackDialog
+        FilesBackDialog(self.ctx, game_id, self).exec()
+        self.view.viewport().update()
 
     def change_cover(self, game_id: str) -> None:
         """The itch cover, an itch screenshot or a picture file as the game's cover (icon, background, launcher)."""

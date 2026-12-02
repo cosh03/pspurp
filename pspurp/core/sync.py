@@ -72,6 +72,8 @@ def prepare_card_copies(lib: Library, game_ids: Optional[Iterable[str]] = None, 
     for i, rec in enumerate(recs):
         if cancel is not None:
             check(cancel)
+        if rec.files_state != "full":   # only the card copy (or nothing) is left: no original to pack from
+            continue
         gdir = lib.game_dir(rec.id)
         sub = None
         if progress is not None:
@@ -479,6 +481,11 @@ def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[
             matched[gid] = _orphan_game(lib.get(gid), dirs[0], card_root)   # ours, manifest lost: taken over
     for rec in lib.games():
         cg = on_card.pop(rec.id, None)
+        if rec.files_state == "none":
+            # files removed from this PC: on the card it stays as it is (never updated, never removed)
+            live = cg if (cg is not None and not cg.removed) else matched.get(rec.id)
+            st.games[rec.id] = GameSync(SyncState.SYNCED if live is not None else SyncState.NOT_ON_PSP, live or cg)
+            continue
         if cg is None or cg.removed:
             hc = matched.get(rec.id)
             if hc is not None:
@@ -737,15 +744,20 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
     retro_wanted = False
     orphans = pspurp_orphans(lib, card_root)
     played = _index_ids(card_root)
+    keep = {g for g in remove_ids if g in lib and lib.get(g).files_state == "none"}
+    remove_ids = [g for g in remove_ids if g not in keep]   # its files are only on the card: never deleted there
     for gid in game_ids:
         rec = lib.get(gid)
+        if rec.files_state == "none":
+            plan.warnings.append(f"{rec.title}: its files aren't on this PC, so it can't be copied to the PSP.")
+            continue
         retro_wanted = retro_wanted or rec.system in systems.RETRO_IDS
         gs = status.games.get(gid)
         if gs and gs.state == SyncState.SYNCED:
             continue
         # a card copy the game needs (AGS: its library packed for the PSP) must exist: never the original
         prepare_card_copies(lib, [gid])
-        problem = rec.sys.card_copy_problem(lib.game_dir(gid))
+        problem = rec.sys.card_copy_problem(lib.game_dir(gid)) if rec.files_state == "full" else None
         if problem:
             plan.warnings.append(f"{rec.title}: {problem}")
             continue

@@ -167,6 +167,13 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.move_progress)
         lay.addWidget(card)
 
+        # --- Storage (free up space on PC) and Backups ---
+        from .storage_ui import BackupsCard, StorageCard
+        self.storage_card = StorageCard(ctx)
+        lay.addWidget(self.storage_card)
+        self.backups_card = BackupsCard(ctx)
+        lay.addWidget(self.backups_card)
+
         # --- RTP ---
         card = Card()
         card.body.addWidget(section_label("RPG Maker standard files (RTP)"))
