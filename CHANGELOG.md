@@ -1,0 +1,82 @@
+# Changelog
+
+All notable changes to the PSPURP desktop app. The format follows [Keep a Changelog](https://keepachangelog.com/);
+versions follow [Semantic Versioning](https://semver.org/). PSP player changes are listed here when a new build is
+bundled; their own histories live in their repositories. Engine-only updates are published as `engine-N` releases.
+
+## [Unreleased] — 0.3.0-dev
+
+### Added
+- **New engines:** PICO-8 (FAKE-08 port), Bitsy (native player), GBA/GB/GBC/NES through RetroArch 1.21.0 with cores
+  that return to PSPURP, TIC-80 (Lua carts), LÖVE (experimental, 2D; a second player with love.physics over
+  Box2D 2.3.2) and Adventure Game Studio (experimental, AGS 3.6.3 port with a GE renderer).
+- **PSPURP cover launcher** layout: one XMB icon, covers, filters, sorting, grid view, interface sounds; every game
+  returns to it on quit; post-sync summary; *Connect to PC* from the launcher.
+- **PSPURP menu** on HOME: a CFW game plugin (PRO / ME / ARK) with brightness, volume, battery, screen mode and
+  *Back to PSPURP*; also registered for the XMB.
+- **Your PSP** panel and **modding wizard**: model/firmware detection, ARK-5 (FasterARK) + CustomIPL or Infinity 2
+  steps, installers fetched from the projects' own releases (pinned, checksum-verified).
+- **Translator:** automatic EasyRPG language packs for RPG Maker games (Anthropic API, Claude Code, or a custom
+  endpoint), with a game glossary, control codes kept, line-length checks and live cost projection.
+- RPG Maker engine: quick save (Select + R), single autosave slot, analog stick movement, out-of-memory handling.
+- Imports: browser (HTML5) builds of PICO-8, love.js, TIC-80 and Bitsy games; `.tar.*` archives; AGS data taken out
+  of Windows executables and its sprite file repacked for the PSP; LÖVE pictures and sounds prepared for the card.
+- Discover: one merged list over selectable engines, itch tag feeds per engine, background download queue, download
+  sizes, "More by this developer", engine pre-check before downloading.
+- Sync: size check and repair of damaged card files, card health check with fsck / chkdsk, *Keep on PC only*,
+  *Manage games on the memory stick*, hand-installed copies taken over, faster eject.
+- `lastrun.log` from each game is copied back at sync and its summary shown on the game page.
+- Pixel-art theme (dark default, light option) shared with the launcher and the HOME menu.
+- RTP packs download themselves when a game needs them; first-run guide.
+- Community: shared game lists with likes, chat and forum, and a Support page, on pspurp.quire-studio.com.
+
+### Changed
+- Renamed from *RPG Pocket* to **PSPURP** (PSP Ultimate Revival Project): Python package `pspurp`, data folder,
+  memory stick folders. Old data and card folders are migrated on first start.
+- The old text-list launcher layout was removed; the choice is now one icon per game or the cover launcher.
+- All PSP players use 64 MB of RAM on 64 MB models (MEMSIZE=1) and quit through one exit path:
+  L + R + Start returns to the launcher, HOME → Yes goes to the XMB.
+
+### Fixed
+- Many hardware-only PSP crashes found with real-console testing (unaligned reads in TIC-80 and AGS, import-table
+  errors, heap fragmentation, sleep/resume), and the AGS managed-object slot leak that ran games out of memory.
+
+## [0.2.0] — 2026-11-28
+
+### Added
+- **Discover** page for itch.io: RPG Maker 2000/2003 and EasyRPG feeds, infinite scroll, filters (order, price,
+  genre, tags), engine pre-check, EasyRPG browser builds.
+- itch.io sign-in (OAuth with PKCE, loopback redirect): *Download & add* for free and owned games, *Your itch games*.
+- Two-way sync and PSP library auto-detection; per-memory-stick layout stored on the stick.
+
+## [0.1.3] — 2026-11-28
+
+### Added
+- Memory Stick page opens plugged-in sticks that aren't mounted, and ejects them (Linux).
+
+## [0.1.2] — 2026-11-28
+
+### Added
+- Crash log.
+
+### Fixed
+- Safer job release; leftovers of a crashed import are cleared.
+
+## [0.1.1] — 2026-11-28
+
+### Fixed
+- Safer sync, saves follow layout switches, odd game names, memory stick warnings.
+
+## [0.1.0] — 2026-11-28
+
+### Added
+- First release: import RPG Maker 2000/2003 games (folders, archives, installers), convert music and check images
+  for the PSP, RTP filling, per-game EBOOTs with icons, memory stick sync, save backups, export for PSP, update
+  check, Windows exe and Linux AppImage built by CI.
+
+[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/cosh03/pspurp/compare/v0.1.3...v0.2.0
+[0.1.3]: https://github.com/cosh03/pspurp/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/cosh03/pspurp/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/cosh03/pspurp/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/cosh03/pspurp/releases/tag/v0.1.0

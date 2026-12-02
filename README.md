@@ -1,153 +1,154 @@
 <p align="center"><img src="pspurp/assets/icon-256.png" width="128" alt="PSPURP icon"></p>
 
-# PSPURP
+# PSPURP – PSP Ultimate Revival Project
 
-*PSP Ultimate Revival Project*
+**Play RPG Maker 2000/2003 (EasyRPG), PICO-8, TIC-80, LÖVE (love2d), Bitsy, Adventure Game Studio (AGS) and
+GBA/GB/NES games on a custom-firmware PSP. A free Windows/Linux app that converts the games, syncs your memory
+stick and backs up your saves.**
 
-**Play RPG Maker 2000 and 2003 games on your PSP.**
+Website: **https://pspurp.quire-studio.com** · Download: **[latest release](https://github.com/cosh03/pspurp/releases/latest)**
 
-PSPURP is a free app for Windows and Linux. You give it a game (a folder or a downloaded
-archive), it makes the game ready for the PSP, and copies it to your memory stick. Each game shows up in the
-PSP menu with its own picture and title. Your saves stay safe.
+PSPURP is a desktop app for Windows and Linux plus a set of PSP homebrew players. You give the app a game (a
+folder, an archive, a browser build, or a free game from itch.io), it makes the game ready for the PSP and copies
+it to the memory stick. On the PSP, a cover launcher shows all your games in one place, starts each one with the
+right engine, and comes back to the launcher when you quit. A HOME-menu plugin gives you brightness, battery,
+volume and "back to PSPURP" inside every game. Your saves stay safe and can be backed up to the PC.
 
-It works with games made in **RPG Maker 2000 and 2003** — that's thousands of free indie classics like
-*Yume Nikki*, *Ib* (original), *Space Funeral* and many more. Games made with RPG Maker XP, VX, VX Ace, MV or MZ
-are **not** supported (the PSP can't run them).
+## Supported engines
+
+| Games made with | PSP player | Based on | Status |
+|---|---|---|---|
+| RPG Maker 2000 / 2003 | [cosh03/Player (psp-pspurp)](https://github.com/cosh03/Player/tree/psp-pspurp) | [EasyRPG Player](https://easyrpg.org/) | Stable, tested on hardware |
+| PICO-8 carts (`.p8`, `.p8.png`, browser builds) | [cosh03/fake-08 (psp)](https://github.com/cosh03/fake-08/tree/psp) | [FAKE-08](https://github.com/jtothebell/fake-08) by jtothebell | Works on hardware, most carts full speed |
+| TIC-80 carts (`.tic`, Lua only) | [cosh03/pspurp-tic80](https://github.com/cosh03/pspurp-tic80) | [TIC-80](https://github.com/nesbox/TIC-80) by nesbox | Experimental, 69 of 99 popular carts work in the emulator |
+| LÖVE (love2d) 11.x / 0.10 | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love) | [LOVE-WrapLua](https://github.com/LukeeGD/LOVE-WrapLua) + [LÖVE](https://love2d.org/)'s love.physics and [Box2D](https://box2d.org/) | Experimental, 2D games only |
+| Bitsy 6.x – 8.x | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) | [Bitsy](https://github.com/le-doux/bitsy) by Adam Le Doux (own native player) | Works on hardware |
+| Adventure Game Studio 2.5 – 3.6 | [cosh03/pspurp-ags (psp)](https://github.com/cosh03/pspurp-ags/tree/psp) | [AGS](https://github.com/adventuregamestudio/ags) 3.6.3 | Experimental, tested on hardware with a few games |
+| GBA, Game Boy / Color, NES | [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) | [RetroArch](https://www.retroarch.com/) 1.21.0 + gpSP, Gambatte, QuickNES | Works on hardware (GBA sound can stutter) |
+
+Games made with RPG Maker XP, VX, VX Ace, MV or MZ, Unity, Godot, GameMaker or Ren'Py can't run on the PSP. Details
+per engine, known limits and compatibility numbers: **[docs/ENGINES.md](docs/ENGINES.md)**.
+
+## Features
+
+- **Import anything:** game folders, `.zip`, `.7z`, `.rar`, `.lzh`, `.tar.*`, self-extracting `.exe` installers
+  (looked inside, never run), PICO-8/TIC-80 carts and browser (HTML5) builds of EasyRPG, PICO-8, love.js, Bitsy
+  and TIC-80 games. Music is converted to formats the PSP can play, oversized pictures are shrunk for the card
+  copy, and the original stays in your library.
+- **Discover (itch.io):** browse free and paid games per engine (made-with lists and tags), with filters, covers
+  and sizes. Sign in with your itch.io account (official OAuth, nothing typed into the app) to download free and
+  owned games in one click.
+- **Memory stick sync:** two-way sync, free-space preview, repair of damaged files, card health check, safe eject.
+- **Saves:** never deleted by a sync; back up, restore and export them per game.
+- **Two PSP layouts:** one XMB icon per game (default), or the PSPURP cover launcher: one XMB icon with covers,
+  filters and sorting, and every game returns to it on quit.
+- **HOME menu plugin** for PRO and ARK custom firmware.
+- **Your PSP / modding wizard:** detects the model and firmware and walks you through making custom firmware
+  permanent with the projects' own tools ([docs/MODDING.md](docs/MODDING.md)).
+- **RTP helper** for RPG Maker games that need the free Run Time Package.
+- **Translator (0.3.0-dev):** automatic EasyRPG language packs for RPG Maker games (Anthropic API key, an
+  installed Claude Code, or a custom endpoint); control codes are kept and lines are checked to fit.
+- **Community:** shared game lists, chat and forum on [pspurp.quire-studio.com](https://pspurp.quire-studio.com).
 
 ## What you need
 
-- A **PSP with custom firmware** (any model: PSP-1000, 2000, 3000, Go, Street). Custom firmware is what
-  lets a PSP run homebrew. If your PSP can already run homebrew games, you're set.
-- A way to connect the memory stick to your computer: the PSP's USB cable (*Settings → USB Connection*
-  on the PSP) or a card reader.
-- A computer with **Windows 10/11** or **Linux** (64-bit).
+- A **PSP with custom firmware** (PSP-1000, 2000, 3000, Go or Street E1000). If your PSP already runs homebrew,
+  you're set; if not, the app's *Your PSP* panel explains how ([docs/MODDING.md](docs/MODDING.md)).
+- The PSP's USB cable (*Settings → USB Connection*) or a card reader.
+- A 64-bit **Windows 10/11** or **Linux** computer.
 
 ## Download
 
 Get the latest version from the [Releases page](https://github.com/cosh03/pspurp/releases/latest):
 
-- **Windows:** `PSPURP-…-windows.exe` — just double-click it, nothing to install.
-  Windows may show "Windows protected your PC" the first time because the app isn't signed:
-  click *More info → Run anyway*.
-- **Linux:** `PSPURP-…-linux-x86_64.AppImage` — make it executable
-  (right-click → Properties → "Allow executing", or `chmod +x PSPURP-*.AppImage`) and double-click it.
+- **Windows:** `PSPURP-…-windows.exe` — double-click it, nothing to install. Windows may show "Windows protected
+  your PC" the first time because the app isn't signed: click *More info → Run anyway*.
+- **Linux:** `PSPURP-…-linux-x86_64.AppImage` — make it executable (`chmod +x PSPURP-*.AppImage`) and run it.
 
 ## Quick start
 
-1. **Add a game.** Click **Add game** and pick the game's folder or the file you downloaded (or drag it onto
-   the window). PSPURP unpacks and converts it — this takes a minute for big games.
-2. **Connect your PSP.** Plug it in (USB mode) or put the memory stick in a card reader. It appears on the
-   **Memory Stick** page.
-3. **Sync.** Tick the games you want and press **Sync**. When it's done, eject the memory stick safely, then
-   find the games on your PSP under **Game → Memory Stick**.
+1. **Add a game.** Click **Add game** and pick the game's folder or download (or drag it onto the window), or
+   find one on the **Discover** page.
+2. **Connect your PSP** (USB mode) or put the memory stick in a card reader. It appears on the **Memory Stick** page.
+3. **Sync.** Tick the games you want and press **Sync**, then eject safely. On the PSP, open **Game → Memory Stick**:
+   each game has its own icon, or all of them sit behind one PSPURP cover launcher if you pick that layout
+   in Settings.
 
-No PSP at hand? Use **Export for PSP…** to save a folder or a .zip. Copy the `PSP` folder from it to the
-root of the memory stick later.
+The full guide (RTP, layouts, backups, troubleshooting, FAQ) is in **[docs/USER-GUIDE.md](docs/USER-GUIDE.md)**.
 
-## Discover: games from itch.io
+## Part of PSPURP
 
-The **Discover** page lists RPG Maker 2000/2003 games published on [itch.io](https://itch.io): three lists
-(*Made with EasyRPG*, *RPG Maker 2003*, *RPG Maker 2000*), with covers, prices and a search box. The list
-keeps loading as you scroll; filter it by order (popular, newest, top rated, top sellers), price, genre and
-itch.io tags. Click a game to read about it and open its itch.io page. Browser versions made with EasyRPG
-can be downloaded like any other game; tick **Windows downloads only** to hide games itch.io only has for
-other systems (those are greyed out: they can't go on a PSP). Before a big download PSPURP peeks at the
-zip's table of contents and says so when a game was made with another engine (Unreal, Unity, RPG Maker MV…).
+| Component | Repo |
+|---|---|
+| Desktop app (Windows/Linux) | [cosh03/pspurp](https://github.com/cosh03/pspurp) |
+| PSP cover launcher | [cosh03/pspurp-launcher](https://github.com/cosh03/pspurp-launcher) |
+| HOME-menu plugin (PRO/ARK) | [cosh03/pspurp-menu](https://github.com/cosh03/pspurp-menu) |
+| RPG Maker 2000/2003 (EasyRPG Player fork) | [cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree/psp-pspurp) |
+| PICO-8 (FAKE-08 fork) | [cosh03/fake-08, branch psp](https://github.com/cosh03/fake-08/tree/psp) |
+| TIC-80 | [cosh03/pspurp-tic80](https://github.com/cosh03/pspurp-tic80) |
+| LÖVE (love2d) | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love) |
+| Bitsy | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) |
+| Adventure Game Studio (AGS fork) | [cosh03/pspurp-ags, branch psp](https://github.com/cosh03/pspurp-ags/tree/psp) |
+| GBA/GB/GBC/NES via RetroArch | [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) |
+| PSPLink fork (USB debugging) | [cosh03/psplinkusb, branch pspurp](https://github.com/cosh03/psplinkusb/tree/pspurp) |
+| Community backend | [cosh03/pspurp-community](https://github.com/cosh03/pspurp-community) |
 
-Sign in with your itch.io account (**Sign in to itch.io** on the Discover page or in Settings — it opens
-your browser, nothing is typed into PSPURP) and you also get:
+The shared pixel theme used by the app, the launcher and the HOME menu is documented in [docs/THEME.md](docs/THEME.md).
 
-- **Download & add** on free games and on games you own: the game is downloaded from itch.io and prepared
-  for the PSP in one go, landing in your library.
-- **Your itch games**: everything you bought or claimed on itch.io, with the ones already in your library marked.
-- Paid games you don't own yet show **Buy on itch.io**; free games have a **Support the developer** link.
+## Based on / credits
 
-PSPURP only asks itch.io for permission to see your profile and your games, and uses itch.io's official
-app interface and public game lists — it never reads the website itself. Your sign-in is stored only on this
-computer; **Sign out** removes it and tells itch.io to forget it.
+PSPURP stands on the work of many open-source projects. Thank you!
 
-## Supported game formats
+- **[EasyRPG Player](https://github.com/EasyRPG/Player)** by the EasyRPG team — the RPG Maker 2000/2003 engine
+  (GPLv3). PSP port by **[xeonliu](https://github.com/xeonliu/Player)**; our hardware fixes are in
+  [cosh03/Player](https://github.com/cosh03/Player/tree/psp-pspurp).
+- **[FAKE-08](https://github.com/jtothebell/fake-08)** by jtothebell and contributors — PICO-8 cart player (MIT),
+  with z8lua by Sam Hocevar. Not affiliated with Lexaloffle; PICO-8 is a trademark of Lexaloffle Games.
+- **[TIC-80](https://github.com/nesbox/TIC-80)** by Vadim Grigoruk (nesbox) and contributors (MIT).
+- **[LOVE-WrapLua](https://github.com/LukeeGD/LOVE-WrapLua)** by LukeeGD, with the
+  [fork by legendaryredfox](https://github.com/legendaryredfox/LOVE-WrapLua) (MIT).
+- **[LÖVE](https://love2d.org/)** by the LÖVE Development Team — love.physics module (zlib) — and
+  **[Box2D](https://box2d.org/)** 2.3.2 by Erin Catto (zlib). [Lua](https://www.lua.org/) 5.1 (MIT).
+- **[Bitsy](https://github.com/le-doux/bitsy)** by Adam Le Doux (MIT) — our player is a native reimplementation;
+  Bitsy's default font is bundled.
+- **[Adventure Game Studio](https://github.com/adventuregamestudio/ags)** by Chris Jones and the AGS team
+  (Artistic License 2.0).
+- **[RetroArch](https://github.com/libretro/RetroArch)** and **[libretro](https://www.libretro.com/)** cores
+  [gpSP](https://github.com/libretro/gpsp), [Gambatte](https://github.com/libretro/gambatte-libretro) and
+  [QuickNES](https://github.com/libretro/libretro-quicknes) (GPL).
+- **[pspdev / PSPSDK](https://github.com/pspdev)** toolchain and **[PSPLink](https://github.com/pspdev/psplinkusb)**
+  (BSD) for building and debugging on the PSP; **[PPSSPP](https://www.ppsspp.org/)** for emulator testing.
+- **[Qt / PySide6](https://www.qt.io/qt-for-python)** (LGPL) for the desktop UI.
+- **[FFmpeg](https://ffmpeg.org/)** (GPL; Linux build by John Van Sickle, Windows build by gyan.dev) and
+  **[7-Zip](https://www.7-zip.org/)** by Igor Pavlov (LGPL).
+- Fonts: **[Press Start 2P](https://fonts.google.com/specimen/Press+Start+2P)** by CodeMan38 (OFL 1.1) and
+  **[Pixel Operator](https://www.dafont.com/pixel-operator.font)** by Jayvee Enaguas (CC0); Bitstream Vera (LÖVE's
+  default font).
+- Custom firmware projects the modding wizard points to (never bundled): [ARK-4](https://github.com/PSP-Archive/ARK-4) /
+  [ARK-5](https://github.com/PSP-Arkfive/ARK-5), [FasterARK](https://github.com/PSP-Arkfive/FasterARK),
+  [CustomIPL](https://github.com/PSP-Arkfive/CustomIPL), [Infinity](https://github.com/DaveeFTW/Infinity) by DaveeFTW, PRO CFW.
 
-You can add a game as:
+Each bundled PSP binary in `pspurp/runtimes/` has its licence and a `SOURCE.txt` next to it.
 
-- a **folder** (the one containing `RPG_RT.ldb`, or any folder above it)
-- a **.zip**, **.7z**, **.rar** or **.lzh** archive
-- a **self-extracting .exe** game installer — PSPURP looks inside it and takes the files out;
-  it **never runs** the .exe
-
-Japanese games work too.
-
-## What is the RTP?
-
-Many RPG Maker 2000/2003 games don't include all their pictures and music. They rely on the **RTP**
-("Run Time Package"), a free pack of shared graphics and sounds that players were expected to install once.
-
-If a game needs it, PSPURP marks it **Needs RTP**. Then:
-
-1. Download and install the free official RTP for RPG Maker 2000 and/or 2003 from
-   [rpgmakerweb.com](https://www.rpgmakerweb.com/run-time-package).
-2. In PSPURP open **Settings → RTP folder** and choose the folder where the RTP was installed.
-3. Press **Add RTP files to games that need them**. Only the files each game actually uses are copied, so
-   games stay small.
-
-## FAQ and troubleshooting
-
-**A game has no music or sound on the PSP.**
-The PSP engine can only play WAV and MIDI, so PSPURP converts all other music when you add a game.
-If music is missing, remove the game from the library and add it again (the converter may have been
-interrupted). If the game's detail page lists files that couldn't be converted, those files are damaged or
-in an unusual format.
-
-**Some pictures show up as a checkerboard.**
-The PSP has very little memory, and images wider or taller than 2048 pixels can't be shown. PSPURP warns
-you about such images when you add a game. Most games are fine; a few with huge panoramas will show a
-checkerboard in those spots.
-
-**I want all games under one icon instead of one icon per game.**
-Go to **Settings → How games appear on the PSP** and choose the single "PSPURP" icon. You then pick the
-game from a list on the PSP. The change is applied at the next sync; saves move along.
-
-**The game doesn't appear on the PSP.**
-Make sure your PSP runs custom firmware and that the sync finished. Games are copied to `PSP/GAME/` on the
-memory stick. If the memory stick was full, PSPURP tells you before copying.
-
-**Where are my saves? Will syncing delete them?**
-Saves (`Save01.lsd`, …) live inside each game's folder on the memory stick. PSPURP never deletes them, not
-even when it updates or removes a game. On the **Saves** page you can back them up to your computer, restore
-them, or export a backup as a .zip.
-
-**The game says it's for RPG Maker XP / VX / VX Ace / MV / MZ.**
-Those engines are different and can't run on the PSP. Sorry!
-
-**A game runs slowly or crashes on my PSP.**
-The PSP has very little memory (especially the PSP-1000). Very large games may not fit. Please open an
-[issue](https://github.com/cosh03/pspurp/issues) with the game's name.
-
-## Credits
-
-- **[EasyRPG Player](https://easyrpg.org/)** by the EasyRPG team — the open-source RPG Maker 2000/2003 engine
-  that runs the games on the PSP (GPLv3).
-- **xeonliu** for the PSP port of EasyRPG Player.
-- The PSP engine shipped with PSPURP includes extra fixes for real PSP hardware. Its complete source code
-  is at **[cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree/psp-pspurp)**.
-- Bundled helpers: [FFmpeg](https://ffmpeg.org/) (GPL; Linux build by John Van Sickle, Windows build by
-  gyan.dev) and [7-Zip](https://www.7-zip.org/) by Igor Pavlov (LGPL).
-
-RPG Maker is a trademark of its owners. PSPURP is not affiliated with them or with Sony.
+RPG Maker is a trademark of its owners; PSP and PlayStation are trademarks of Sony Interactive Entertainment.
+PSPURP is not affiliated with any of them. **PSPURP contains no games**: bring your own or download free ones.
 
 ## License
 
-PSPURP is free software under the [GNU General Public License v3](LICENSE).
+PSPURP is free software under the [GNU General Public License v3](LICENSE). Bundled engines keep their own
+licences (see above and `pspurp/runtimes/*/LICENSE*`).
 
 ## For developers
 
 ```sh
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pspurp          # run from source (uses ffmpeg/7z from PATH)
-.venv/bin/python -m pytest              # tests
-python packaging/fetch-tools.py         # bundled ffmpeg + 7-Zip into pspurp/bin (pinned, sha256-checked)
-packaging/build-appimage.sh             # Linux AppImage; Windows: pyinstaller packaging/pspurp.spec
+.venv/bin/python -m pytest          # tests
+python packaging/fetch-tools.py     # bundled ffmpeg + 7-Zip into pspurp/bin (pinned, sha256-checked)
+packaging/build-appimage.sh         # Linux AppImage; Windows: pyinstaller packaging/pspurp.spec
 ```
 
-Releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed. Engine updates are published as
-`engine-N` releases with an `EBOOT.PBP` asset; the app offers them to users.
+Releases are built by GitHub Actions when a `vX.Y.Z` tag is pushed. Engine updates are published as `engine-N`
+releases with an `EBOOT.PBP` asset; the app offers them to users. After a new PSP player build, refresh the
+bundled copy with `python packaging/refresh_runtimes.py <name>`. See [CONTRIBUTING.md](CONTRIBUTING.md) and
+[CHANGELOG.md](CHANGELOG.md).
