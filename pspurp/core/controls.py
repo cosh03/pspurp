@@ -331,7 +331,7 @@ RETRO_IDS = {"b": 0, "y": 1, "select": 2, "start": 3, "up": 4, "down": 5, "left"
              "l": 10, "r": 11, "l2": 12, "r2": 13, "l3": 14, "r3": 15}
 PSP_SLOT = {"UP": "up", "DOWN": "down", "LEFT": "left", "RIGHT": "right", "CROSS": "b", "CIRCLE": "a",
             "SQUARE": "y", "TRIANGLE": "x", "L": "l", "R": "r", "START": "start", "SELECT": "select"}
-RMP_UNMAPPED = "-1"
+RMP_UNMAPPED = "-1"   # RetroArch reads -1 as RARCH_UNMAPPED (unbound); game remap load checked on the PSP
 CORE_NAMES = {"gpsp": "gpSP", "gambatte": "Gambatte", "quicknes": "QuickNES"}   # RetroArch library names
 
 

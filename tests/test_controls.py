@@ -189,6 +189,20 @@ def test_rmp_from_retro_actions():
     assert k2["input_player1_btn_select"] == "-1" and k2["input_player1_btn_l"] == "12"
 
 
+def test_per_game_rmp_in_cfg_remap_dir(lib, card, gba, rm):
+    """Hardware (RetroArch 1.21.0 on the PSP, 2026-12-02): "[Remaps]: Game-specific remap found at
+    ms0:/PSP/RETROARCH/CONFIG/REMAPS/<core>/<rom>.rmp" — the folder retroarch.cfg names. "-1" there is unbound
+    (configuration.c: -1 -> RARCH_UNMAPPED)."""
+    _sync(lib, card, [gba.id, rm.id])
+    from pspurp.core import runtimes
+    cfg = runtimes.config_dir(card, create=True)
+    (cfg / "retroarch.cfg").write_text('input_remapping_directory = "ms0:/PSP/RETROARCH/CONFIG/REMAPS"\n')
+    controls.set_assignment(lib, gba.id, "retro-default", {"START": "none"})
+    controls.write_to_card(lib, card)
+    rmp = cfg / "CONFIG" / "REMAPS" / "gpSP" / "goodboy-demo-en.rmp"
+    assert 'input_player1_btn_start = "-1"' in rmp.read_text()
+
+
 def test_sync_writes_per_game_rmp(lib, card, gba, rm):
     _sync(lib, card, [gba.id, rm.id])
     rmp = card / "PSP" / "RETROARCH" / "CONFIG" / "gpSP" / "goodboy-demo-en.rmp"
