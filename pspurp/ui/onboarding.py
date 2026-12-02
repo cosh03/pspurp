@@ -16,7 +16,7 @@ from pspurp.core import Layout, Settings, find_cards, human_size, rtp_install
 from pspurp.core.version import APP_FULL_NAME
 from pspurp.core.card import can_mount, find_psp_dir, find_unmounted_drives, mount_drive
 
-from . import icons, theme
+from . import brand as brandmark, icons, theme
 from .context import AppContext
 from .jobs import Job
 from .widgets import (Card, WrapLabel, button, muted_label, primary_button, scrolling_page, section_label,
@@ -200,7 +200,7 @@ class OnboardingDialog(QDialog):
     # --- pages ------------------------------------------------------------------
     def _welcome(self) -> QWidget:
         ic = QLabel()
-        ic.setPixmap(icons.pixmap("psp", 56, theme.tokens().accent))
+        ic.setPixmap(brandmark.phoenix(64))
         ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
         t = title_label("Welcome to PSPURP")
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)

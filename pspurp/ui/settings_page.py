@@ -15,7 +15,7 @@ from pspurp.core.translate.providers import DEFAULT_MODEL, ProviderConfig
 from pspurp.core import rtp as rtpmod
 from pspurp.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
 
-from . import theme
+from . import brand as brandmark, theme
 from .context import AppContext
 from .discover_page import ItchAccountBar
 from .jobs import Job
@@ -330,6 +330,9 @@ class SettingsPage(QWidget):
         # --- about ---
         card = Card()
         card.body.addWidget(section_label("About"))
+        mark = QLabel()
+        mark.setPixmap(brandmark.lockup())
+        card.body.addWidget(mark, 0, Qt.AlignmentFlag.AlignLeft)
         about = QLabel(
             f"PSPURP ({APP_FULL_NAME}) {APP_VERSION} — free software under the GNU GPL version 3.<br>"
             f'<a href="{REPO_URL}">Website and source code</a><br><br>'

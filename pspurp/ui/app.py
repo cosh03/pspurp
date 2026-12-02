@@ -4,26 +4,18 @@ from __future__ import annotations
 import sys
 
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
 from pspurp.core import APP_NAME, PSPURPError
 from pspurp.core import paths
 
 from . import theme
+from .brand import app_icon
 from .context import AppContext
 from .main_window import MainWindow
 from .onboarding import OnboardingDialog, onboarding_needed
 from .widgets import show_error
-
-
-def app_icon() -> QIcon:
-    icon = QIcon()
-    for n in (256, 512):
-        p = paths.package_dir() / "assets" / f"icon-{n}.png"
-        if p.is_file():
-            icon.addFile(str(p))
-    return icon
 
 
 def create_app(argv: list[str] | None = None) -> QApplication:

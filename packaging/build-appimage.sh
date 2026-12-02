@@ -41,6 +41,10 @@ EOF
 chmod +x "$APPDIR/AppRun"
 cp pspurp/assets/icon-256.png "$APPDIR/pspurp.png"
 cp pspurp/assets/icon-256.png "$APPDIR/.DirIcon"
+for n in 16 32 48 64 128 256 512; do   # pixel phoenix, hand-made / integer-scaled sizes
+  mkdir -p "$APPDIR/usr/share/icons/hicolor/${n}x${n}/apps"
+  cp "pspurp/assets/icon-$n.png" "$APPDIR/usr/share/icons/hicolor/${n}x${n}/apps/pspurp.png"
+done
 cat > "$APPDIR/pspurp.desktop" <<EOF
 [Desktop Entry]
 Type=Application

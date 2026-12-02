@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QStackedWidget, 
 from pspurp.core import APP_NAME, APP_VERSION, check_for_updates
 from pspurp.core.version import APP_FULL_NAME
 
-from . import icons, theme
+from . import brand as brandmark, icons, theme
 from .add_game import AddGameDialog
 from .context import AppContext
 from .discover_page import DiscoverPage
@@ -142,8 +142,7 @@ class MainWindow(QMainWindow):
         brand = QHBoxLayout()
         brand.setSpacing(10)
         logo = QLabel()
-        logo.setPixmap(icons.pixmap("psp", 26, theme.tokens().accent))
-        logo.retheme = lambda: logo.setPixmap(icons.pixmap("psp", 26, theme.tokens().accent))   # theme.retheme_all
+        logo.setPixmap(brandmark.phoenix(32))   # pixel phoenix; looks the same in every theme
         brand.addWidget(logo)
         name = QLabel(APP_NAME)
         name.setObjectName("AppTitle")   # pixel wordmark (theme.PIXEL_NAMES)

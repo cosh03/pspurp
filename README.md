@@ -1,4 +1,4 @@
-<p align="center"><img src="pspurp/assets/icon-256.png" width="128" alt="PSPURP icon"></p>
+<p align="center"><img src="assets/brand/pspurp-logo-horizontal-2x.png" width="568" alt="PSPURP – PSP Ultimate Revival Project"></p>
 
 # PSPURP – PSP Ultimate Revival Project
 
