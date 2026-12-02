@@ -653,10 +653,14 @@ class PresetsPanel(QWidget):
         self.delete_btn.clicked.connect(self._delete)
         self.assign_btn = button("Use for games…")
         self.assign_btn.clicked.connect(self._assign)
-        for b in (self.open_btn, self.new_btn, self.dup_btn, self.rename_btn, self.assign_btn, self.delete_btn):
-            row.addWidget(b)
-        row.addStretch(1)
-        lay.addLayout(row)
+        # two rows: six buttons in one row made Settings scroll sideways at the minimum window size
+        row2 = QHBoxLayout()
+        for r, btns in ((row, (self.open_btn, self.new_btn, self.assign_btn)),
+                        (row2, (self.dup_btn, self.rename_btn, self.delete_btn))):
+            for b in btns:
+                r.addWidget(b)
+            r.addStretch(1)
+            lay.addLayout(r)
         ctx.library_changed.connect(self.reload)
         self.reload()
 
