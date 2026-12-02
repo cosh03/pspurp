@@ -1,4 +1,4 @@
 EBOOT.PBP: PSPURP TIC-80 player = the TIC-80 fantasy console core (nesbox/TIC-80 86eac72, MIT) with our native PSP
-front end, Lua carts only. Built from commit 5de962c (per-game controls.cfg; sound at 24000 Hz, which fixes the blip_buf abort after 1-2 minutes; MEMSIZE=1).
+front end, Lua carts only. Built from commit d59151c (per-game controls.cfg, live controls reload from the HOME menu; sound at 24000 Hz, which fixes the blip_buf abort after 1-2 minutes; MEMSIZE=1).
 Source: https://github.com/cosh03/pspurp-tic80
 Licences of the parts are listed in LICENSE.md.

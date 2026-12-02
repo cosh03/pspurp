@@ -3,4 +3,4 @@ pspurp_menu.prx: the PSPURP menu, a CFW game plugin (kernel PRX) that replaces t
 Source: https://github.com/cosh03/pspurp-menu Installed at sync to SEPLUGINS/pspurp_menu.prx and registered in
 SEPLUGINS/game.txt (PRO / ME) or SEPLUGINS/PLUGINS.TXT (ARK-4 / ARK-5) by pspurp/core/menu_plugin.py.
 After dropping in a new build, run: python packaging/refresh_runtimes.py pspurp-menu
-Built from commit 8ad96e5 (Controls page; C++ players found by their quoted module name), laptop pspdev, 2026-12-02.
+Built from commit e9d37e9 (Controls page is an in-game editor with live apply; C++ players found by their quoted module name), laptop pspdev, 2026-12-02.
