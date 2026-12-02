@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "386a5cb721f5",
+  "version": "4df7a1818500",
   "files": {
    "EBOOT.PBP": [
-    892570,
-    "5e14e6df2b3b1822d5e564dcc468ffc997d926273f82311c86faef183511f769"
+    892574,
+    "f22f34e0601e65e25e80e189a5071677f336218e0f63ff4da8ad93f3bfccd8aa"
    ],
    "default.ttf": [
     65932,
@@ -219,19 +219,19 @@
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    49114,
-    "5e42deefb9fe0988e67c698e0170cccd6e164373f57403f287de269ca93cf90d"
+    49178,
+    "c0f4a0664750348782ccd2249b176c42a79f237a0330c567d52e1e3eb058c0f6"
    ]
   },
-  "version": "5e42deefb9fe"
+  "version": "c0f4a0664750"
  },
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1451422,
-    "a8058752f0f1d6f6fdc1a84f430759c70b3874c0d0ae766d1b1f60169cb11e35"
+    1451426,
+    "c7478a9f247bda22dd45ea4e1b736dadeeeda6bcd29b28e469be5a148f9513a2"
    ]
   },
-  "version": "9fc95e5fcdd1"
+  "version": "7277aa2e5235"
  }
 }
