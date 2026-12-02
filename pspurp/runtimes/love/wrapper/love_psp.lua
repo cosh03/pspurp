@@ -384,6 +384,7 @@ local function draw_view_note()
 end
 g._drawViewNote = draw_view_note
 function g._getVirtual() if VIEW_S then return W, H, VIEW_S end end
+function g._viewScale() return view_pp or VIEW_S or 1 end   -- screen pixels per game pixel (the virtual mouse)
 -- setMode / updateMode on a virtual screen: a game with love.resize adapts to whatever window it gets (resolution
 -- libraries such as push.lua), so it gets the real 480x272 screen and the app's shim sends love.resize(480, 272);
 -- a game without love.resize keeps a virtual screen of the new size.
@@ -1508,6 +1509,7 @@ end
 function g.present()
     if warm_dirs[1] then warm_folders() end
     present_n = present_n + 1
+    if g._drawCursor then g._drawCursor() end
     draw_view_note()
     if PSP_FRAMELOG and present_n % PSP_FRAMELOG == 0 then
         PSP_LOG(string.format("present #%d t=%.1f lua=%dKB tex=%dKB draws/frame~%d canvas=%s", present_n, love.timer.getTime(), collectgarbage("count"), (N.tex_mem and N.tex_mem() or 0) / 1024, draws_n, tostring(current_canvas ~= nil)))
@@ -1840,8 +1842,9 @@ function J:isGamepadDown(...)
     for i = 1, select("#", ...) do if gp.down[(select(i, ...))] then return true end end
     return false
 end
-function J:getGamepadAxis(a) return gp.axes[a] or 0 end
-function J:getAxis(i) return 0 end
+local axes_read = false   -- the game reads the stick as axes (the virtual mouse then leaves the axes fed)
+function J:getGamepadAxis(a) axes_read = true; return gp.axes[a] or 0 end
+function J:getAxis(i) axes_read = true; return 0 end
 function J:getAxisCount() return 0 end
 function J:getButtonCount() return 0 end
 function J:getHatCount() return 0 end
@@ -1872,7 +1875,7 @@ local BUTTONS = {
     { 0x100, "leftshoulder" }, { 0x200, "rightshoulder" }, { 0x1000, "y" }, { 0x2000, "b" }, { 0x4000, "a" }, { 0x8000, "x" },
 }
 local prev_mask, frame_no = 0, 0
-local sel_chord, l_eaten = false, false
+local sel_chord, l_eaten, r_eaten = false, false, false
 -- autoplay.lua returns either a list {frame, "press"|"release", button} or a function(api) run as a
 -- coroutine, one step per pump: api.tap(btn), api.wait(frames), api.wait_until(fn), api.log(msg)
 local autoplay, autoplay_co
@@ -1902,11 +1905,151 @@ local function axis_event(name, v)
     if abs(v) < 0.2 then v = 0 end
     if gp.axes[name] ~= v then gp.axes[name] = v; event.push("gamepadaxis", joy, name, v) end
 end
+
+-- ----------------------------------------------------------------------- virtual mouse
+-- The analog stick moves a pointer (deadzone, acceleration), Cross = button 1, Circle = button 2, L / R = wheel
+-- up / down; mousemoved / mousepressed / mousereleased / wheelmoved and love.mouse in the game's coordinates (the
+-- virtual screen's). On when psp_config.lua says mouse = true (the app: the code reads the mouse), or, unless it
+-- says mouse = false, as soon as the game asks love.mouse for the position / buttons or has mouse callbacks after
+-- love.load. Select + R (or the HOME menu's "Mouse cursor" row, which sends that chord) turns it on / off for this
+-- game: the choice is kept in mouse.cfg in the game folder. While on, the stick feeds the gamepad axes only for a
+-- game that reads them (gamepadaxis / joystickaxis, getGamepadAxis / getAxis): no double input elsewhere. The
+-- pointer is drawn unless the game hid it (setVisible(false), e.g. a game that draws its own) or set its own
+-- (newCursor / setCursor: that picture is drawn).
+local mouse = { x = 0, y = 0, on = false, decided = false, visible = true, down = {}, used = false, cursor = nil }
+do
+    local m = love.mouse
+    local cfg_mode   -- "on" / "off" from mouse.cfg (the owner's choice), nil = automatic
+    local f = io.open("mouse.cfg", "r")
+    if f then cfg_mode = (f:read("*l") or ""):match("^(%a+)"); f:close() end
+    local function publish()   -- the menu plugin reads it for its "Mouse cursor" row
+        local dev = (N.cwd and tostring(N.cwd() or "") or ""):match("^(%w+:)") or "ms0:"
+        local o = io.open(dev .. "/PSP/PSPURP/love-mouse.txt", "w")
+        if o then o:write(mouse.on and "on\n" or "off\n"); o:close() end
+    end
+    local function set_on(v, why)
+        v = v and true or false
+        mouse.decided = true
+        if mouse.on == v then return end
+        mouse.on = v
+        if v then
+            local w, h = g.getDimensions(); mouse.x, mouse.y = w / 2, h / 2
+            gp.axes.leftx, gp.axes.lefty = 0, 0
+        else
+            for b in pairs(mouse.down) do mouse.down[b] = nil; love.event.push("mousereleased", mouse.x, mouse.y, b, false, 1) end
+        end
+        PSP_LOG("mouse: " .. (v and "on" or "off") .. " (" .. why .. ")")
+        if native.lastrun then native.lastrun("note", "mouse " .. (v and "on" or "off") .. " (" .. why .. ")") end
+        publish()
+    end
+    mouse.set_on = set_on
+    if cfg_mode == "on" then set_on(true, "mouse.cfg") elseif cfg_mode == "off" then mouse.decided = true
+    elseif PSP_CONFIG.mouse == true then set_on(true, "psp_config")
+    elseif PSP_CONFIG.mouse == false then mouse.decided = true end
+    publish()
+    function mouse.toggle()
+        set_on(not mouse.on, "Select+R")
+        local o = io.open("mouse.cfg", "w"); if o then o:write(mouse.on and "on\n" or "off\n"); o:close() end
+    end
+    local function used() if not mouse.decided and not mouse.used then mouse.used = true end end
+    m.getPosition = function() used(); return mouse.x, mouse.y end
+    m.getX = function() used(); return mouse.x end
+    m.getY = function() used(); return mouse.y end
+    m.setPosition = function(x, y) mouse.x, mouse.y = tonumber(x) or mouse.x, tonumber(y) or mouse.y end
+    m.setX = function(x) mouse.x = tonumber(x) or mouse.x end
+    m.setY = function(y) mouse.y = tonumber(y) or mouse.y end
+    m.isDown = function(...)
+        used()
+        for i = 1, select("#", ...) do
+            local b = select(i, ...)
+            if type(b) == "table" then for _, bb in ipairs(b) do if mouse.down[bb] then return true end end
+            elseif mouse.down[b] then return true end
+        end
+        return false
+    end
+    m.setVisible = function(v) mouse.visible = v and true or false end
+    m.isVisible = function() return mouse.on and mouse.visible end
+    m.newCursor = function(src, hx, hy)
+        local ok, img = pcall(g.newImage, src)
+        return { _img = ok and img or nil, hx = tonumber(hx) or 0, hy = tonumber(hy) or 0, type = function() return "Cursor" end,
+                 typeOf = function(_, t) return t == "Cursor" or t == "Object" end, release = function() end }
+    end
+    m.setCursor = function(c) mouse.cursor = c end
+    m.getCursor = function() return mouse.cursor end
+    m.getSystemCursor = function() return { _system = true, type = function() return "Cursor" end } end
+    m.isCursorSupported = function() return true end
+    m.hasCursor = function() return true end
+end
+local function mouse_auto()   -- not decided yet: the game reads the mouse?
+    if mouse.used or love.mousepressed or love.mousereleased or love.mousemoved or love.wheelmoved then
+        mouse.set_on(true, mouse.used and "game reads love.mouse" or "mouse callbacks")
+    end
+end
+local m_last_t
+local function mouse_step(mask, prev, lx, ly)
+    local t = love.timer.getTime()
+    local dt = m_last_t and math.min(t - m_last_t, 0.1) or 0
+    m_last_t = t
+    local mag = math.sqrt(lx * lx + ly * ly)
+    if mag > 0.18 then
+        -- screen pixels per second: slow near the deadzone for aiming, up to ~420 px/s at full tilt
+        local k = (mag - 0.18) / 0.82; if k > 1 then k = 1 end
+        local speed = (40 + 380 * k * k) / g._viewScale()
+        local w, h = g.getDimensions()
+        local nx = math.max(0, math.min(w - 1, mouse.x + lx / mag * speed * dt * k))
+        local ny = math.max(0, math.min(h - 1, mouse.y + ly / mag * speed * dt * k))
+        local dx, dy = nx - mouse.x, ny - mouse.y
+        if dx ~= 0 or dy ~= 0 then
+            mouse.x, mouse.y = nx, ny
+            love.event.push("mousemoved", nx, ny, dx, dy, false)
+        end
+    end
+    for _, b in ipairs({ { 0x4000, 1 }, { 0x2000, 2 } }) do
+        local was, now = bit.band(prev, b[1]) ~= 0, bit.band(mask, b[1]) ~= 0
+        if was ~= now then
+            mouse.down[b[2]] = now or nil
+            love.event.push(now and "mousepressed" or "mousereleased", mouse.x, mouse.y, b[2], false, 1)
+        end
+    end
+end
+-- the pointer, drawn last in the frame in the game's coordinates (see g.present)
+local arrow = { 0, 0, 0, 11, 3, 8, 5, 12, 7, 11, 5, 7, 9, 7 }
+function g._drawCursor()
+    if not mouse.on or not mouse.visible then return end
+    local c = mouse.cursor
+    if c and c._system == nil and not c._img then return end
+    local r, gg, b, a = g.getColor()
+    local sc = g.getCanvas and g.getCanvas()
+    if sc then g.setCanvas() end
+    g.push(); g.origin()
+    local k = 1 / g._viewScale()
+    if c and c._img then
+        g.setColor(1, 1, 1, 1)
+        g.draw(c._img, mouse.x - c.hx * k, mouse.y - c.hy * k, 0, k, k)
+    else
+        local pts, out = {}, {}
+        for i = 1, #arrow, 2 do pts[i] = mouse.x + arrow[i] * k; pts[i + 1] = mouse.y + arrow[i + 1] * k end
+        g.setColor(0, 0, 0, 1); g.polygon("line", pts)
+        g.setColor(1, 1, 1, 1); g.polygon("fill", pts)
+        g.setColor(0, 0, 0, 1); g.polygon("line", pts)
+    end
+    g.pop()
+    g.setColor(r, gg, b, a)
+end
 local sent_added = false
 function event.pump()
     if not sent_added then sent_added = true; event.push("joystickadded", joy) end
     frame_no = frame_no + 1
     local mask, lx, ly = N.pad()
+    if not mouse.decided and frame_no > 1 then mouse_auto() end
+    if mouse.on then
+        mouse_step(mask, prev_mask, lx, ly)
+        -- L / R: the wheel (not with Select: Select+L / Select+R are chords)
+        if bit.band(mask, 0x1) == 0 then
+            if bit.band(mask, 0x100) ~= 0 and bit.band(prev_mask, 0x100) == 0 then love.event.push("wheelmoved", 0, 1) end
+            if bit.band(mask, 0x200) ~= 0 and bit.band(prev_mask, 0x200) == 0 then love.event.push("wheelmoved", 0, -1) end
+        end
+    end
     for _, b in ipairs(BUTTONS) do
         local was, now = bit.band(prev_mask, b[1]) ~= 0, bit.band(mask, b[1]) ~= 0
         if was ~= now then
@@ -1921,13 +2064,19 @@ function event.pump()
                 if g._cycleView then g._cycleView() end
             elseif bit1 == 0x100 and not now and l_eaten then
                 l_eaten = false
+            elseif bit1 == 0x200 and bit.band(mask, 0x1) ~= 0 and now then
+                sel_chord = true; r_eaten = true
+                mouse.toggle()
+            elseif bit1 == 0x200 and not now and r_eaten then
+                r_eaten = false
             else
                 btn_event(b[2], now)
             end
         end
     end
     prev_mask = mask
-    axis_event("leftx", lx); axis_event("lefty", ly)
+    -- with the mouse on, the stick still feeds the axes of a game that reads them (it moves with the stick there)
+    if not mouse.on or axes_read or love.gamepadaxis or love.joystickaxis then axis_event("leftx", lx); axis_event("lefty", ly) end
     if autoplay_co and coroutine.status(autoplay_co) ~= "dead" then
         local ok, err = coroutine.resume(autoplay_co)
         if not ok then PSP_LOG("autoplay error: " .. tostring(err)); autoplay_co = nil end
@@ -1993,7 +2142,7 @@ do
     -- (font = love.font) or store their own fields in them (font.main = …) still start
     love.font = love.font or {}
     love.video = love.video or {}
-    love.mouse.isCursorSupported = function() return false end
+    -- (love.mouse.isCursorSupported: the virtual mouse answers)
     love.keyboard.getKeyFromScancode = function(sc) return sc end
     love.keyboard.getScancodeFromKey = function(k) return k end
     -- the PSP pad is always a known gamepad: report a mapping so games skip their "unsupported device" setup

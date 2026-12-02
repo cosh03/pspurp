@@ -974,3 +974,14 @@ def test_love_3d_game_is_refused(tmp_path, lib):
     with pytest.raises(UnsupportedGameError) as e:
         import_game(game, lib)
     assert "3D" in str(e.value) and not lib.games()
+
+
+def test_love_uses_mouse_turns_the_virtual_mouse_on(tmp_path):
+    from pspurp.core.systems import love as lovesys
+    g = tmp_path / "g"; g.mkdir()
+    (g / "main.lua").write_text("function love.draw() end\n", encoding="utf-8")
+    assert not lovesys.uses_mouse(g)
+    (g / "menu.lua").write_text("local x, y = love.mouse.getPosition()\n", encoding="utf-8")
+    assert lovesys.uses_mouse(g)
+    (g / "menu.lua").write_text("function love.mousepressed(x, y, b) end\n", encoding="utf-8")
+    assert lovesys.uses_mouse(g)

@@ -63,7 +63,8 @@ COMPAT_RULES = (
     ("mesh", re.compile(r"love\.graphics\.newMesh\s*\("), Severity.INFO,
      "The game draws meshes; simple textured meshes work on the PSP."),
     ("mouse", re.compile(r"love\.mouse(pressed|released|moved)\s*=|function\s+love\.mouse(pressed|released|moved)"),
-     Severity.INFO, "The game reads the mouse. The PSP has none; make sure it can be played with buttons alone."),
+     Severity.INFO, "The game reads the mouse: on the PSP the analog stick moves a pointer, Cross and Circle click "
+                    "(Select + R turns it off)."),
 )
 
 
@@ -143,6 +144,23 @@ def keyboard_only(game_dir: Path) -> bool:
             return False
         kb = kb or bool(_KEYBOARD_RE.search(text))
     return kb
+
+
+_MOUSE_RE = re.compile(r"love\.mouse\.(?:getPosition|getX|getY|isDown)\s*\(|love\.(?:mouse(?:pressed|released|moved)|wheelmoved)\s*=|"
+                       r"function\s+love\.(?:mouse(?:pressed|released|moved)|wheelmoved)")
+
+
+def uses_mouse(game_dir: Path) -> bool:
+    """The game's own code reads the mouse: the player's virtual mouse (stick pointer) starts on (psp_config mouse)."""
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
+            continue
+        try:
+            if _MOUSE_RE.search(p.read_text(encoding="utf-8", errors="replace")):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def short_version(v: str) -> str:
@@ -995,6 +1013,8 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itc
         compat += ", keyboard = true"
         notes.append("The game is played with the keyboard: the PSP buttons press its keys (d-pad = arrows and WASD, "
                      "Cross = Space, Circle = X, Start = Enter).")
+    if uses_mouse(game_dir):
+        compat += ", mouse = true"
     (gdir / "psp_config.lua").write_text(
         f"return {{ identity = {lua_quote(identity_for(title, conf))}, title = {lua_quote(title)}, "
         f"font = \"default.ttf\"{compat} }}\n", encoding="utf-8", newline="\n")

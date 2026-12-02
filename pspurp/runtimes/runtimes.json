@@ -172,8 +172,8 @@
     "320e669a1e44f5e13e06c0456e47d6f0430928daaa59b05e97b2e941befe371a"
    ],
    "wrapper/love_psp.lua": [
-    101518,
-    "866f74cbfdf6d1229b6faf92fd2f00e52b185ac6729649405de1cca08a760efa"
+    109738,
+    "34487064bdde0c00c8599bfd42e04b75c3e20620952feb529d6d1f958ee86941"
    ],
    "wrapper/psp_ffi.lua": [
     13010,
@@ -219,10 +219,10 @@
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    47210,
-    "a7cc575064316cb3e1de88801264253761ff01896c658e4f75fa644cc6fb311a"
+    48682,
+    "4f7e745bfc4c864d1b3b027c0ec07d7d27e88e587c4aaf66d9995a7b5e329076"
    ]
   },
-  "version": "a7cc57506431"
+  "version": "4f7e745bfc4c"
  }
 }
