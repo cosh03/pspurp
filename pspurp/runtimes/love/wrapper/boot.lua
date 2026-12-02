@@ -25,6 +25,8 @@ end
 --   sound_prefetch  with sound_cache: when a short sound loads, the other short MP3s of its folder are decoded into
 --                the cache by a background thread, so a game that loads each jump/hit sound on first use does not
 --                freeze there (default on)
+--   boot_trace   native_log.txt gets a step line before and after every require / newImage / newSource / newFont
+--                until the third frame (finds a load that crashes the PSP; slow: ~35 ms a line on a card)
 --   profile      frame split and the cause of every frame over 50 ms in native_log.txt (default off)
 --   sample       Lua sampling profiler (default off, slows the game): every 1000 VM instructions the running Lua
 --                function is counted; the top 25 go to psp_log.txt with each stats line (where update/draw time goes)
@@ -33,7 +35,7 @@ end
 --                frames or use a fixed dt (Disk Mayhem: dt = 1/60 per update) are not in slow motion; only while
 --                two updates take under 40% of the frame. Each update gets at most 0.1 s of dt.
 PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true, sound_prefetch = true, catchup = true }
-local FLAG_NAMES = { "image_cache", "sound_cache", "sound_prefetch", "push_all", "gc_texture", "files_count", "profile", "catchup", "sample", "stats_5s" }
+local FLAG_NAMES = { "image_cache", "sound_cache", "sound_prefetch", "push_all", "gc_texture", "files_count", "profile", "catchup", "sample", "stats_5s", "boot_trace" }
 for _, dir in ipairs({ P, "" }) do
     local f = io.open(dir .. "engine_flags.txt", "r")
     if f then
@@ -97,7 +99,10 @@ STEP("load psp_ffi.lua")
 local ffi_shim = loadfile(P .. "psp_ffi.lua"); if ffi_shim then package.preload.ffi = ffi_shim; ffi_shim() end
 STEP("done psp_ffi.lua")
 -- Trace the first boot into native_log.txt: every require, image, font and audio source, and the first frames.
-do
+-- The per-file trace (require, newImage, newSource, newFont, newImageData) only with the boot_trace flag: every step
+-- is an append + close of native_log.txt on the card (~35 ms on a PSP: a FAT path walk per open), and DUD's 1400 of
+-- them were 50 s of its 131 s load. The boot steps around them stay.
+if PSP_FLAGS.boot_trace then
     local real_require = require
     function require(name)
         if package.loaded[name] ~= nil then return real_require(name) end
@@ -371,6 +376,7 @@ local ok, err = xpcall(function()
         STEP("love.conf")
         if love.conf then
             local t = { window = {}, modules = {}, audio = {}, graphics = {}, version = "11.5", identity = nil }
+            t.screen = t.window   -- LÖVE 0.8 conf.lua sets t.screen.width / height (the window table since 0.9)
             love.conf(t)
             conf_version = t.version
             LR("title", (PSP_CONFIG or {}).title or (t.window and t.window.title) or t.title or "")

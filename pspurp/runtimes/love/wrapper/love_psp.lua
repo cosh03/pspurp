@@ -30,6 +30,23 @@ local VIEW_S = nil             -- scale of the virtual screen, nil when off
 local DEFAULT_FONT = (PSP_CONFIG or {}).font or "default.ttf"
 local GAME, SAVE = "game/", "save/"
 
+-- LÖVE objects are userdata: a game's deepcopy (DUD: for k, v in next, t do ... end; setmetatable(copy,
+-- deepcopy(getmetatable(t)))) treats them as leaves. Ours are tables whose class has Class.__index = Class, so such a
+-- deepcopy recursed through the class forever (DUD's Play: "stack overflow" in deepcopy). getmetatable(object) now
+-- answers a small stand-in without cycles (its __index a function into the class), which a deepcopy copies in a
+-- few steps and which still works as the copy's metatable. The wrapper itself reads the real metatable
+-- (debug.getmetatable).
+local getmetatable = debug and debug.getmetatable or getmetatable
+PSP_RAW_GETMETATABLE = getmetatable
+local LEAF_MM = { "__tostring", "__eq", "__lt", "__le", "__len", "__call", "__concat", "__unm", "__add", "__sub", "__mul", "__div", "__mod", "__pow", "__newindex" }
+function PSP_LEAF_CLASS(C)
+    local ci = rawget(C, "__index")
+    local P = { __index = type(ci) == "function" and ci or function(_, k) return C[k] end }
+    for _, m in ipairs(LEAF_MM) do P[m] = rawget(C, m) end
+    rawset(C, "__metatable", P)
+    return C
+end
+
 function PSP_LOG(msg)
     local f, err = io.open("psp_log.txt", "a")
     if f then f:write(tostring(msg), "\n"); f:close()
@@ -53,7 +70,7 @@ love._backend = {
     rendersensitive = { blendmode = false, framebufferread = true, texturefilter = true, savepersistence = true },
     system    = { cores = 1, battery = false, vibrate = false, openurl = false, clipboard = "memory" },
     audio     = { voices = 24, seek = true, pitch = true, formats = "mp3" },   -- C mixer thread, see native/src/audio.c
-    blend     = { native = true, modes = { alpha = true, add = true, multiply = true } },
+    blend     = { native = true, modes = { alpha = true, add = true, multiply = true, subtract = true, screen = true } },
 }
 
 if PSP_STEP then PSP_STEP("love_psp: filesystem") end
@@ -78,16 +95,62 @@ local function cached_stat(cache, p)   -- kind, size, mtime (nil when absent), f
     if v then return v[1], v[2], v[3] end
 end
 local function cached_exists(cache, p) return cached_stat(cache, p) ~= nil end
-local function resolve(path)
-    path = path:gsub("^%./", ""):gsub("/%./", "/"):gsub("//+", "/"):gsub("^/", "")
-    if cached_exists(save_seen, SAVE .. path) then return SAVE .. path end
-    if cached_exists(game_seen, GAME .. path) then return GAME .. path end
-    -- a path that already names the game folder (what our require hands to loadfile, e.g. "game/Engine/x.lua";
-    -- TrainPlanner's lua_reload asks getInfo(...).modtime for the files it loaded)
-    if GAME ~= "" and path:sub(1, #GAME) == GAME and cached_exists(game_seen, path) then return path end
+-- Existence without a stat. On the owner's card a stat or an open costs ~15 ms each (a FAT path walk), and
+-- resolve() spent two per picture (save folder, then game folder): DUD's 600 pictures waited 17 s for them.
+-- The game folder: the build manifest (manifest.lua, every folder's names; the app's card copy only replaces
+-- listed files) answers for anything but sounds (those are converted to .mp3 and listed under their original
+-- names, so they keep the stat). The save folder: one listing per folder, until the game writes there.
+local manifest
+do local f = loadfile("manifest.lua"); if f then manifest = f() end end
+local manifest_low = {}   -- folder -> { lower-case name -> true }
+local AUDIO_EXT = { ogg = true, wav = true, mp3 = true, flac = true, oga = true, pcm = true, mod = true, xm = true, it = true, s3m = true }
+local function manifest_has(rel)   -- true / false from the manifest, nil when it cannot tell
+    if not manifest then return nil end
+    local ext = rel:match("%.([%w]+)$")
+    if ext and AUDIO_EXT[ext:lower()] then return nil end
+    if manifest[rel] then return true end   -- a folder
+    local dir, name = rel:match("^(.*)/([^/]+)$")
+    if not dir then dir, name = "", rel end
+    local list = manifest[dir]
+    if not list then return nil end
+    local low = manifest_low[dir]
+    if not low then low = {}; for _, n in ipairs(list) do low[n:lower()] = true end; manifest_low[dir] = low end
+    return low[name:lower()] == true
+end
+local save_lists = {}   -- save sub-folder -> { lower-case name -> name } (false: no such folder)
+local function save_list(dir)
+    local l = save_lists[dir]
+    if l == nil then
+        local items = N.listdir and N.listdir(SAVE .. dir)
+        l = false
+        if items then l = {}; for _, n in ipairs(items) do l[n:lower()] = n end end
+        save_lists[dir] = l
+    end
+    return l
+end
+local function save_has(rel)   -- false when the save folder's listing says it is absent, else nil (ask stat)
+    local dir, name = rel:match("^(.*)/([^/]+)$")
+    if not dir then dir, name = "", rel end
+    local l = save_list(dir)
+    if not l or not l[name:lower()] then return false end
     return nil
 end
-local function save_changed() save_seen = {} end
+local function resolve(path)
+    path = path:gsub("^%./", ""):gsub("/%./", "/"):gsub("//+", "/"):gsub("^/", "")
+    if save_has(path) ~= false and cached_exists(save_seen, SAVE .. path) then return SAVE .. path end
+    local m = manifest_has(path)
+    if m then return GAME .. path end
+    if m == nil and cached_exists(game_seen, GAME .. path) then return GAME .. path end
+    -- a path that already names the game folder (what our require hands to loadfile, e.g. "game/Engine/x.lua";
+    -- TrainPlanner's lua_reload asks getInfo(...).modtime for the files it loaded)
+    if GAME ~= "" and path:sub(1, #GAME) == GAME then
+        local m2 = manifest_has(path:sub(#GAME + 1))
+        if m2 then return path end
+        if m2 == nil and cached_exists(game_seen, path) then return path end
+    end
+    return nil
+end
+local function save_changed() save_seen = {}; save_lists = {} end
 fs._saveChanged = save_changed   -- extras.lua File objects opened for writing
 local function ensure_dirs(path)
     local dir = ""
@@ -129,6 +192,7 @@ function fs.getInfo(path, filter)
     local p = resolve(path)
     if not p then return nil end
     local kind, size, mtime = cached_stat(p:sub(1, #SAVE) == SAVE and save_seen or game_seen, p)
+    if not kind then kind = manifest and manifest[p:sub(#GAME + 1)] and "directory" or "file" end
     if filter and filter ~= kind then return nil end
     return { type = kind, size = size or 0, modtime = mtime or 0 }
 end
@@ -142,8 +206,6 @@ function fs.remove(path)
     local p = SAVE .. path
     return exists(p) and N.remove(p) or false
 end
-local manifest
-do local f = loadfile("manifest.lua"); if f then manifest = f() end end
 function fs.getDirectoryItems(path)
     local seen, out = {}, {}
     path = path:gsub("/$", "")
@@ -154,9 +216,9 @@ function fs.getDirectoryItems(path)
         local list = N.listdir(GAME .. path)
         if list then for _, n in ipairs(list) do seen[n] = true; out[#out + 1] = n end end
     end
-    local list = N.listdir(SAVE .. path)
+    local list = save_list(path)   -- cached until the game writes to its save folder
     if list then
-        for _, n in ipairs(list) do if not seen[n] then seen[n] = true; out[#out + 1] = n end end
+        for _, n in pairs(list) do if not seen[n] then seen[n] = true; out[#out + 1] = n end end
     end
     table.sort(out)
     return out
@@ -275,11 +337,11 @@ local blend_mode = "alpha"
 local cur_font
 local scissor_rect
 
-local Image = {}; Image.__index = Image
-local Quad = {}; Quad.__index = Quad
-local Font = {}; Font.__index = Font
-local Text = {}; Text.__index = Text
-local Stub = {}; Stub.__index = Stub
+local Image = {}; Image.__index = Image; PSP_LEAF_CLASS(Image)
+local Quad = {}; Quad.__index = Quad; PSP_LEAF_CLASS(Quad)
+local Font = {}; Font.__index = Font; PSP_LEAF_CLASS(Font)
+local Text = {}; Text.__index = Text; PSP_LEAF_CLASS(Text)
+local Stub = {}; Stub.__index = Stub; PSP_LEAF_CLASS(Stub)
 
 -- Virtual screen: a game made for a fixed window larger than the PSP's (conf.lua t.window 800x600, not resizable)
 -- sees that size from getWidth/getDimensions/getMode, and the engine scales everything drawn to the screen by one
@@ -446,7 +508,9 @@ function g.clear(a, b, c, d)
 end
 function g.setBlendMode(mode)
     blend_mode = mode
-    N.blend(mode == "add" and 1 or mode == "multiply" and 2 or 0)
+    -- subtract and screen in the GE too (DUD draws its whole scene subtracted at an offset as a drop shadow: as
+    -- alpha it was a second, light copy of everything)
+    N.blend(mode == "add" and 1 or mode == "multiply" and 2 or mode == "subtract" and 3 or mode == "screen" and 4 or 0)
 end
 function g.getBlendMode() return blend_mode, "alphamultiply" end
 function g.setScissor(x, y, w, h)
@@ -487,7 +551,7 @@ function g.reset()
 end
 
 -- images
-local ImageData = {}; ImageData.__index = ImageData
+local ImageData = {}; ImageData.__index = ImageData; PSP_LEAF_CLASS(ImageData)
 -- Path-keyed image cache. Some games create an Image every time something happens (a jump, a hit): decoding the PNG
 -- from the Memory Stick each time stutters. A path loaded again shares the texture of an Image still alive (weak
 -- table) or of one of the last few loaded (kept for a while, at most IMAGE_KEEP_PIXELS in all). Textures cannot be
@@ -500,21 +564,38 @@ local quad_seq, quad_by_seq   -- quads in the order made (g.newQuad, below)
 local warm_frame, warm_count, warm_done, warm_dirs = -1, 0, {}, {}
 local WARM_FILE_MAX, WARM_PIXELS = 64 * 1024, 256 * 1024   -- per folder
 -- at the end of a loading frame: the other small pictures of the folders it loaded from, into the image cache
+-- Bounded: at most WARM_MS of loading per frame (the rest waits for the next frame) and only while the heap has
+-- WARM_ROOM to spare. Unbounded, DUD's Play (a burst over a dozen folders, ~15 ms a file open on a PSP card)
+-- spent 10 s in one frame, then 15 s more until the heap ran out.
+local WARM_MS, WARM_ROOM = 0.06, 12 * 1024 * 1024
+local warm_queue, warm_px = {}, {}   -- { rel path, folder } still to warm; pixels warmed per folder
 local function warm_folders()
     local dirs = warm_dirs; warm_dirs = {}
     for _, dir in ipairs(dirs) do
-        local px = 0   -- per folder: backgrounds in one folder do not crowd out another folder's sprites
+        -- the sizes of the folder's files in one directory read (a stat per file is ~15 ms on a card); only the
+        -- small pictures are warmed (a background the game never asked for is not decoded behind its back)
+        local sizes = N.dir_sizes and N.dir_sizes(GAME .. dir)
         local ok, items = pcall(love.filesystem.getDirectoryItems, dir)
         for _, name in ipairs(ok and items or {}) do
             local low = name:lower()
             if low:match("%.png$") or low:match("%.jpe?g$") then
-                local rel = dir .. "/" .. name
-                local info = love.filesystem.getInfo(rel)
-                if info and (info.size or 0) <= WARM_FILE_MAX and px < WARM_PIXELS then
-                    local ok2, img = pcall(love.graphics.newImage, rel)   -- a cache hit when already loaded
-                    if ok2 and img and img.w then px = px + img.w * img.h end
-                end
+                local size = sizes and sizes[name]
+                if (not sizes and not N.dir_sizes) or (size and size >= 0 and size <= WARM_FILE_MAX) then warm_queue[#warm_queue + 1] = { dir .. "/" .. name, dir } end
             end
+        end
+    end
+    local t0, clock = N.time(), N.time
+    local px_by_dir = warm_px
+    while warm_queue[1] do
+        if clock() - t0 > WARM_MS or (N.heap_free and N.heap_free() < WARM_ROOM) then
+            if N.heap_free and N.heap_free() < WARM_ROOM then warm_queue = {} end   -- no room: stop warming
+            return
+        end
+        local e = table.remove(warm_queue, 1)
+        local px = px_by_dir[e[2]] or 0
+        if px < WARM_PIXELS then   -- per folder: backgrounds in one folder do not crowd out another folder's sprites
+            local ok2, img = pcall(love.graphics.newImage, e[1])   -- a cache hit when already loaded
+            if ok2 and img and img.w then px_by_dir[e[2]] = px + img.w * img.h end
         end
     end
 end
@@ -553,12 +634,12 @@ function g.newImage(path)
         return setmetatable({ _tex = tex, w = d.w, h = d.h, linear = default_linear }, Image)
     end
     if type(path) ~= "string" then error("Could not open file " .. tostring(path), 2) end
-    local p = love.filesystem.getInfo(path) and resolve(path)
+    local p = resolve(path)
     if not p then
         -- not found, or the Memory Stick refused the query (no free handles): collect garbage (closes files and
         -- frees textures the game dropped) and look again before giving up
         collectgarbage("collect")
-        p = love.filesystem.getInfo(path) and resolve(path)
+        p = resolve(path)
         if not p then
             local _, e = N.stat(GAME .. path:gsub("^/", ""))
             error(("Could not open file %s (stat errno %s, %d files open)"):format(path, tostring(e), N.files and N.files() or -1), 2)
@@ -769,6 +850,7 @@ AtlasImage.__index = function(t, k)
     if k == "_tex" then return atlas_fallback(t, "texture") end
     return AtlasImage[k]
 end
+PSP_LEAF_CLASS(AtlasImage)
 g._AtlasImage = AtlasImage
 g._Image = Image
 function AtlasImage:setWrap(h, v)
@@ -994,7 +1076,7 @@ g.getShader = function() return nil end
 -- its 64-aligned width x height x 4 (a 320x180 one 230 KB, a 480x272 one 557 KB). A canvas that does not fit (wider or
 -- taller than 512, or VRAM exhausted) is "null": drawing into it goes to the screen (the general shim scales it to
 -- fit there) and drawing the canvas itself draws nothing.
-local Canvas = setmetatable({}, { __index = Image }); Canvas.__index = Canvas
+local Canvas = setmetatable({}, { __index = Image }); Canvas.__index = Canvas; PSP_LEAF_CLASS(Canvas)
 g._Canvas = Canvas
 local current_canvas = nil
 function g.newCanvas(w, h)
@@ -1078,7 +1160,7 @@ end
 -- (core/spritebatch.lua, which replays love.graphics.draw per sprite and stays for hosts without the C side).
 if N.sb_new then
     local sb_add, sb_addm, sb_count, sb_color = N.sb_add, N.sb_addm, N.sb_count, N.sb_color
-    local SpriteBatch = {}; SpriteBatch.__index = SpriteBatch
+    local SpriteBatch = {}; SpriteBatch.__index = SpriteBatch; PSP_LEAF_CLASS(SpriteBatch)
     g._SpriteBatch = SpriteBatch
     local function tmat(t) local m = t._m; return m[1], m[2], m[4], m[5], m[7], m[8] end
     -- add / set: (quad, x, y, r, sx, sy, ox, oy, kx, ky), (x, y, ...), (transform) or (quad, transform)
@@ -1507,7 +1589,7 @@ local function flushScreenshots()
     end
 end
 function g.present()
-    if warm_dirs[1] then warm_folders() end
+    if warm_dirs[1] or warm_queue[1] then warm_folders() end
     present_n = present_n + 1
     if g._drawCursor then g._drawCursor() end
     draw_view_note()
@@ -1535,7 +1617,7 @@ if PSP_STEP then PSP_STEP("love_psp: audio / sound") end
 -- ending in .ogg or .wav plays its .mp3 sibling. A file that cannot be played (other formats, missing, unreadable, an
 -- .ogg or .wav that was not converted) gives a silent source and a
 -- line in psp_log.txt, so a game that loads its sounds at start keeps running.
-local Source = {}; Source.__index = Source
+local Source = {}; Source.__index = Source; PSP_LEAF_CLASS(Source)
 local all_sources = setmetatable({}, { __mode = "k" })
 
 local function wrap_source(h, kind)
@@ -1677,7 +1759,7 @@ local thread = {}
 love.thread = thread
 local channels = {}
 local running = {}
-local Channel = {}; Channel.__index = Channel
+local Channel = {}; Channel.__index = Channel; PSP_LEAF_CLASS(Channel)
 function thread.getChannel(name)
     local c = channels[name]
     if not c then c = setmetatable({ q = {}, first = 1, last = 0 }, Channel); channels[name] = c end
@@ -1709,7 +1791,7 @@ function Channel:demand(timeout)
     end
     return self:pop()
 end
-local Thread = {}; Thread.__index = Thread
+local Thread = {}; Thread.__index = Thread; PSP_LEAF_CLASS(Thread)
 function thread.newThread(src)
     if type(src) ~= "string" then  -- FileData / ByteData
         local code = src:getString()
@@ -1829,7 +1911,7 @@ end
 
 if PSP_STEP then PSP_STEP("love_psp: joystick + events") end
 -- ----------------------------------------------------------------------- joystick + events
-local J = {}; J.__index = J
+local J = {}; J.__index = J; PSP_LEAF_CLASS(J)
 local joy = setmetatable({}, J)
 local gp = { name = "PSP", down = {}, axes = { leftx = 0, lefty = 0, rightx = 0, righty = 0, triggerleft = 0, triggerright = 0 } }
 function J:isGamepad() return true end
@@ -2127,7 +2209,7 @@ do
     love.image = love.image or {}
     love.image.newImageData = function(a, h)
         if type(a) == "string" or (type(a) == "table" and a.getString) then   -- path or FileData
-            local p = type(a) == "string" and (love.filesystem.getInfo(a) and resolve(a)) or nil
+            local p = type(a) == "string" and resolve(a) or nil
             if not p then error("Could not open file " .. tostring(a), 2) end
             local o = orig_size(p)
             local ae = atlas_for(p)   -- an atlas cut into pages: its whole picture

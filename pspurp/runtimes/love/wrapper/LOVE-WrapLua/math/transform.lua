@@ -7,6 +7,7 @@ local _unpack = table.unpack or unpack
 
 local Transform = {}
 Transform.__index = Transform
+if PSP_LEAF_CLASS then PSP_LEAF_CLASS(Transform) end   -- native PSP: a game's deepcopy treats it as a leaf (love_psp.lua)
 
 function love.math.newTransform(x, y, angle, sx, sy, ox, oy, kx, ky)
     local t = setmetatable({}, Transform)

@@ -139,6 +139,7 @@ end
 -- ByteData object
 local ByteData = {}
 ByteData.__index = ByteData
+if PSP_LEAF_CLASS then PSP_LEAF_CLASS(ByteData) end   -- native PSP: a game's deepcopy treats it as a leaf (love_psp.lua)
 
 function love.data.newByteData(size_or_data)
     local bd = setmetatable({}, ByteData)

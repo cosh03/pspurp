@@ -8,6 +8,8 @@
 --   do-nothing answers for window, mouse, touch, audio effect, system and keyboard functions a game may probe
 
 local N = native
+local getmetatable = PSP_RAW_GETMETATABLE or getmetatable   -- the real class (love_psp.lua: PSP_LEAF_CLASS)
+local PSP_LEAF_CLASS = PSP_LEAF_CLASS or function(C) return C end   -- love_psp.lua's, when loaded
 local g = love.graphics
 local noop = function() end
 
@@ -21,7 +23,7 @@ if g._newSpriteBatchNative then g.newSpriteBatch = g._newSpriteBatchNative end  
 -- Vertices live in one flat table (x, y, u, v, r, g, b, a per vertex) that native.draw_mesh reads directly. Only the
 -- default vertex format is supported; a texture must be a single tile (up to 512x512).
 local MESH_MODES = { fan = 1, strip = 2, triangles = 3 }
-local Mesh = {}; Mesh.__index = Mesh
+local Mesh = {}; Mesh.__index = Mesh; PSP_LEAF_CLASS(Mesh)
 local MESH_DEFAULT = { 0, 0, 0, 0, 1, 1, 1, 1 }
 
 local function isDefaultFormat(f)
@@ -241,7 +243,7 @@ end
 
 -- ── love.filesystem.newFile and File ─────────────────────────────
 local fs = love.filesystem
-local File = {}; File.__index = File
+local File = {}; File.__index = File; PSP_LEAF_CLASS(File)
 local function open_path(path, mode)
     if mode == "r" then
         for _, prefix in ipairs({ fs.getSaveDirectory(), "game/" }) do
@@ -647,7 +649,7 @@ do
     local sourceDone = false
     local COMPAT = false   -- the 0.10 mode (set by PSP_COMPAT)
     love.sound = love.sound or {}
-    local Decoder = {}; Decoder.__index = Decoder
+    local Decoder = {}; Decoder.__index = Decoder; PSP_LEAF_CLASS(Decoder)
     function Decoder:getChannelCount() return 2 end
     Decoder.getChannels = Decoder.getChannelCount
     function Decoder:getBitDepth() return 16 end
