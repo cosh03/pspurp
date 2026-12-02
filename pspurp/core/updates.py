@@ -22,6 +22,8 @@ from .version import APP_VERSION, GITHUB_REPO, USER_AGENT
 
 Fetch = Callable[[str], bytes]
 API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30"
+# GitHub's release list can lag behind a new release for hours; "latest" is asked too and merged in
+LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 
 @dataclass
@@ -106,7 +108,15 @@ def check_for_updates(current_version: str = APP_VERSION, fetch: Optional[Fetch]
     try:
         releases = parse_releases(fetch(API_URL))
     except Exception:  # noqa: BLE001 - offline, rate limit, bad JSON: all just "couldn't check"
+        releases = None
+    try:
+        latest = parse_releases(b"[" + fetch(LATEST_URL) + b"]")
+    except Exception:  # noqa: BLE001 - the list alone is fine
+        latest = []
+    if releases is None and not latest:
         return UpdateCheck(error="Couldn't check for updates (no internet connection?).")
+    releases = list(releases or [])
+    releases += [r for r in latest if r.tag not in {x.tag for x in releases}]
     cur = parse_version(current_version)
     eb = installed_engine_info().get("build", 0) if engine_build_installed is None else engine_build_installed
     res = UpdateCheck()
