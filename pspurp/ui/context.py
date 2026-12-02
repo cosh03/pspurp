@@ -44,10 +44,6 @@ class AppContext(QObject):
         from pspurp.core import community
         self.community = community.CommunityClient(community.load_token())   # pspurp.quire-studio.com
         self.community_me = None                         # community.Me once a page asked the server
-        from pspurp.core.liked_lists import LikedLists
-        self.liked_lists = LikedLists()                  # shared lists the player liked (local copy, works offline)
-        self._liked_job = None
-        self._liked_at = 0.0                             # monotonic time of the last server read
         self.library_changed.connect(self._link_lists)
         self._link_lists()
 
@@ -63,32 +59,6 @@ class AppContext(QObject):
                 self.lists_changed.emit()
         except OSError:
             pass
-
-    def refresh_liked_lists(self, force: bool = False) -> None:
-        """Read the liked shared lists from the community server (in the background, at most every 5 minutes
-        unless ``force``); signed out / offline: the local copy stays as it is."""
-        import time
-        if self._liked_job is not None or not getattr(self.community, "token", None):
-            return
-        if not force and self._liked_at and time.monotonic() - self._liked_at < 300:
-            return
-        from pspurp.core import liked_lists
-        from .jobs import Job
-        client = self.community
-        job = Job(lambda: liked_lists.fetch(client), with_progress=False)
-
-        def done(items) -> None:
-            self._liked_job = None
-            self._liked_at = time.monotonic()
-            if self.liked_lists.replace(items):
-                self.lists_changed.emit()
-
-        def failed(*_a) -> None:
-            self._liked_job = None
-        job.finished_ok.connect(done)
-        job.failed.connect(failed)
-        self._liked_job = job
-        job.start()
 
     def toggle_like(self, ref) -> bool:
         on = self.lists.toggle_like(ref)
