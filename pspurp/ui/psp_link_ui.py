@@ -28,6 +28,7 @@ class PspLinkController(QObject):
         page.open_storage_requested.connect(self.open_storage)
         page.eject_begun.connect(self._eject_begun)
         page.eject_done.connect(self._eject_done)
+        ctx.card_changed.connect(lambda _c: self._emit())   # opened / closed: refresh the sidebar label
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self.tick)
@@ -75,7 +76,10 @@ class PspLinkController(QObject):
         self.page.psp_link_ejects = self.requested
         if self.m.message:
             self.problem.emit(self.take_message())
-        cur = (s, self.m.label(), self.m.icon())
+        label = self.m.label()
+        if s == pl.STORAGE and self.ctx.card is None:
+            label = "Plugged in · not opened"   # USB storage is on, but the memory stick isn't mounted yet
+        cur = (s, label, self.m.icon())
         if cur != self._last:
             self._last = cur
             self.page.set_link_state(s, cur[1])
