@@ -24,15 +24,16 @@ datas = [
 ] + [(str(p), "pspurp/bin") for p in bin_files if p.suffix in (".txt",)]
 binaries = [(str(p), "pspurp/bin") for p in bin_files if p.suffix not in (".txt",)]
 
-# Only QtCore/QtGui/QtWidgets are used; keep the rest of Qt (and other heavy stuff) out.
+# Only QtCore/QtGui/QtWidgets plus QtNetwork/QtWebSockets (community chat) are used; keep the rest of Qt
+# (and other heavy stuff) out.
 QT_UNUSED = [
     "Qt3DAnimation", "Qt3DCore", "Qt3DExtras", "Qt3DInput", "Qt3DLogic", "Qt3DRender", "QtBluetooth", "QtCharts",
     "QtConcurrent", "QtDataVisualization", "QtDBus", "QtDesigner", "QtGraphs", "QtHelp", "QtHttpServer",
-    "QtLocation", "QtMultimedia", "QtMultimediaWidgets", "QtNetwork", "QtNetworkAuth", "QtNfc", "QtOpenGL",
+    "QtLocation", "QtMultimedia", "QtMultimediaWidgets", "QtNetworkAuth", "QtNfc", "QtOpenGL",
     "QtOpenGLWidgets", "QtPdf", "QtPdfWidgets", "QtPositioning", "QtPrintSupport", "QtQml", "QtQuick", "QtQuick3D",
     "QtQuickControls2", "QtQuickWidgets", "QtRemoteObjects", "QtScxml", "QtSensors", "QtSerialBus", "QtSerialPort",
     "QtSpatialAudio", "QtSql", "QtStateMachine", "QtSvg", "QtSvgWidgets", "QtTest", "QtTextToSpeech", "QtUiTools",
-    "QtWebChannel", "QtWebEngineCore", "QtWebEngineQuick", "QtWebEngineWidgets", "QtWebSockets", "QtWebView", "QtXml",
+    "QtWebChannel", "QtWebEngineCore", "QtWebEngineQuick", "QtWebEngineWidgets", "QtWebView", "QtXml",
     "QtAxContainer",
 ]
 excludes = ["PySide6." + m for m in QT_UNUSED] + [

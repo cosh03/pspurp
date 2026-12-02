@@ -9,9 +9,11 @@ runs them on worker threads and never blocks on them.
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import platform
+import re
 import stat
 import sys
 import urllib.error
@@ -29,6 +31,11 @@ OFFLINE_MSG = "Can't reach the PSPURP community right now. Check your internet c
 MAX_REPORT_BYTES = 200 * 1024
 SORTS = ("liked", "new", "trending")
 STATUS_NAMES = {"planned": "Planned", "in_progress": "In progress", "done": "Done"}
+CHAT_MAX = 500
+FORUM_TITLE_MAX = 120
+FORUM_BODY_MAX = 5000
+FORUM_SORTS = (("activity", "Latest activity"), ("liked", "Most liked"), ("new", "New"))
+EDIT_WINDOW = 15 * 60
 
 # transport(method, url, headers, data) -> (status, body bytes); raises OSError when offline
 Transport = Callable[[str, str, dict, Optional[bytes]], tuple[int, bytes]]
@@ -149,6 +156,123 @@ class RoadmapItem:
                    str(d.get("status") or "planned"), int(d.get("like_count") or 0), bool(d.get("liked_by_me")))
 
 
+@dataclass
+class Author:
+    username: str
+    display_name: str
+
+    @classmethod
+    def from_json(cls, d: object) -> "Author":
+        d = d if isinstance(d, dict) else {}
+        return cls(str(d.get("username") or ""), str(d.get("display_name") or d.get("username") or "Someone"))
+
+
+@dataclass
+class ChatMessage:
+    id: int
+    author: Author
+    text: str
+    created: int
+
+    @classmethod
+    def from_json(cls, d: dict) -> "ChatMessage":
+        return cls(int(d.get("id") or 0), Author.from_json(d.get("user")), str(d.get("text") or ""),
+                   int(d.get("created") or 0))
+
+
+@dataclass
+class ForumCategory:
+    id: int
+    name: str
+    description: str
+    thread_count: int = 0
+    last_activity: int = 0
+
+    @classmethod
+    def from_json(cls, d: dict) -> "ForumCategory":
+        return cls(int(d.get("id") or 0), str(d.get("name") or ""), str(d.get("description") or ""),
+                   int(d.get("thread_count") or 0), int(d.get("last_activity") or 0))
+
+
+@dataclass
+class ForumThread:
+    id: int
+    category_id: int
+    category_name: str
+    title: str
+    author: Author
+    created: int
+    last_activity: int
+    reply_count: int
+    like_count: int
+    liked_by_me: bool
+    pinned: bool
+    locked: bool
+    mine: bool = False
+    excerpt: str = ""
+    body: str = ""
+    edited: int = 0
+    can_edit: bool = False
+    edit_until: int = 0
+
+    @classmethod
+    def from_json(cls, d: dict) -> "ForumThread":
+        return cls(int(d.get("id") or 0), int(d.get("category_id") or 0), str(d.get("category_name") or ""),
+                   str(d.get("title") or ""), Author.from_json(d.get("author")), int(d.get("created") or 0),
+                   int(d.get("last_activity") or 0), int(d.get("reply_count") or 0), int(d.get("like_count") or 0),
+                   bool(d.get("liked_by_me")), bool(d.get("pinned")), bool(d.get("locked")), bool(d.get("mine")),
+                   str(d.get("excerpt") or ""), str(d.get("body") or ""), int(d.get("edited") or 0),
+                   bool(d.get("can_edit")), int(d.get("edit_until") or 0))
+
+
+@dataclass
+class ForumReply:
+    id: int
+    thread_id: int
+    body: str
+    author: Author
+    created: int
+    edited: int
+    like_count: int
+    liked_by_me: bool
+    mine: bool = False
+    can_edit: bool = False
+    edit_until: int = 0
+
+    @classmethod
+    def from_json(cls, d: dict) -> "ForumReply":
+        return cls(int(d.get("id") or 0), int(d.get("thread_id") or 0), str(d.get("body") or ""),
+                   Author.from_json(d.get("author")), int(d.get("created") or 0), int(d.get("edited") or 0),
+                   int(d.get("like_count") or 0), bool(d.get("liked_by_me")), bool(d.get("mine")),
+                   bool(d.get("can_edit")), int(d.get("edit_until") or 0))
+
+
+# ------------------------------------------------------------------ plain text → safe rich text
+ITCH_URL = re.compile(r"https://(?:[a-z0-9-]+\.)*itch\.io(?![a-z0-9-]|\.[a-z0-9])(?:/[^\s<>\"'`]*)?", re.IGNORECASE)
+
+
+def is_itch_url(url: str) -> bool:
+    m = re.fullmatch(r"https://((?:[a-z0-9-]+\.)*itch\.io)(?:/[^\s<>\"'`]*)?", url, re.IGNORECASE)
+    return bool(m)
+
+
+def linkify(text: str) -> str:
+    """Community text is plain text: everything is HTML-escaped, newlines become <br>, and only https itch.io
+    addresses become links (re-checked on click). Nothing the author wrote is ever interpreted as markup."""
+    out, pos = [], 0
+    for m in ITCH_URL.finditer(text):
+        url = m.group(0).rstrip(".,;:!?)]}")
+        out.append(html.escape(text[pos:m.start()]))
+        out.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(url)}</a>')
+        pos = m.start() + len(url)
+    out.append(html.escape(text[pos:]))
+    return "".join(out).replace("\n", "<br>")
+
+
+def chat_url(base_url: str) -> str:
+    return re.sub(r"^http", "ws", base_url) + "/chat/ws"
+
+
 def publishable_games(gl: GameList) -> list[dict]:
     """The list's games other PCs can find (an itch.io page or id), in the server's shape."""
     return [{"itch_game_id": g.itch_game_id, "itch_url": g.itch_url, "title": g.title[:200], "cover_url": g.cover_url}
@@ -162,6 +286,7 @@ class CommunityClient:
         self.token = token
         self.transport = transport or urllib_transport
         self.base_url = base_url
+        self.chat_url = chat_url(base_url)     # the chat WebSocket (pspurp/ui/chat_view.py connects to it)
 
     def _call(self, method: str, path: str, body: Optional[dict] = None, auth: bool = True) -> dict:
         headers = {"Accept": "application/json", "User-Agent": "PSPURP"}
@@ -272,6 +397,58 @@ class CommunityClient:
 
     def admin_roadmap_delete(self, item_id: int) -> None:
         self._call("DELETE", f"/admin/roadmap/{int(item_id)}")
+
+    # --- chat (live messages come over the WebSocket; this is for older pages and admin tools) -------------
+    def chat_history(self, before: int = 0, limit: int = 50) -> tuple[list[ChatMessage], bool]:
+        d = self._call("GET", f"/chat/history?before={int(before)}&limit={int(limit)}")
+        return [ChatMessage.from_json(x) for x in d.get("messages") or [] if isinstance(x, dict)], bool(d.get("more"))
+
+    def admin_chat_delete(self, message_id: int) -> None:
+        self._call("DELETE", f"/admin/chat/{int(message_id)}")
+
+    def admin_chat_slow(self, seconds: int) -> int:
+        return int(self._call("PUT", "/admin/chat/slow", {"seconds": int(seconds)}).get("slow") or 0)
+
+    # --- forum ----------------------------------------------------------------
+    def forum_categories(self) -> list[ForumCategory]:
+        return [ForumCategory.from_json(x) for x in self._call("GET", "/forum/categories").get("items") or []]
+
+    def forum_threads(self, category_id: int = 0, sort: str = "activity", offset: int = 0,
+                      limit: int = 20) -> tuple[list[ForumThread], bool]:
+        d = self._call("GET", f"/forum/threads?category={int(category_id)}&sort={sort}&offset={int(offset)}"
+                              f"&limit={int(limit)}")
+        return [ForumThread.from_json(x) for x in d.get("items") or []], bool(d.get("more"))
+
+    def forum_thread(self, thread_id: int, offset: int = 0, limit: int = 30) -> tuple[ForumThread, list[ForumReply], bool]:
+        d = self._call("GET", f"/forum/threads/{int(thread_id)}?offset={int(offset)}&limit={int(limit)}")
+        return (ForumThread.from_json(d.get("thread") or {}),
+                [ForumReply.from_json(x) for x in d.get("replies") or []], bool(d.get("more")))
+
+    def forum_new_thread(self, category_id: int, title: str, body: str) -> int:
+        return int(self._call("POST", "/forum/threads", {"category_id": int(category_id), "title": title,
+                                                          "body": body}).get("id") or 0)
+
+    def forum_edit_thread(self, thread_id: int, title: str, body: str) -> None:
+        self._call("PATCH", f"/forum/threads/{int(thread_id)}", {"title": title, "body": body})
+
+    def forum_delete_thread(self, thread_id: int) -> None:
+        self._call("DELETE", f"/forum/threads/{int(thread_id)}")
+
+    def forum_reply(self, thread_id: int, body: str) -> int:
+        return int(self._call("POST", f"/forum/threads/{int(thread_id)}/replies", {"body": body}).get("id") or 0)
+
+    def forum_edit_reply(self, reply_id: int, body: str) -> None:
+        self._call("PATCH", f"/forum/replies/{int(reply_id)}", {"body": body})
+
+    def forum_delete_reply(self, reply_id: int) -> None:
+        self._call("DELETE", f"/forum/replies/{int(reply_id)}")
+
+    def forum_like(self, kind: str, item_id: int, on: bool) -> int:
+        path = f"/forum/{'threads' if kind == 'thread' else 'replies'}/{int(item_id)}/like"
+        return int(self._call("POST" if on else "DELETE", path).get("like_count") or 0)
+
+    def admin_forum_thread(self, thread_id: int, **fields: object) -> None:
+        self._call("PATCH", f"/admin/forum/threads/{int(thread_id)}", dict(fields))
 
     def support(self) -> dict:
         return self._call("GET", "/support", auth=False)

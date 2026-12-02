@@ -1,4 +1,5 @@
-"""Community page (shared game lists: join, browse most liked / new / trending, view, like, add to my lists),
+"""Community page — tabs Lists (shared game lists: join, browse most liked / new / trending, view, like, add to my
+lists) | Chat (chat_view.py, global live chat) | Forum (forum_view.py) —
 Support page (FAQ, send a report, roadmap with ♥, support the project) and the Share dialog of the Game lists page.
 
 Everything that talks to the server (core/community.py) runs on a worker thread; failures turn into a friendly
@@ -179,13 +180,16 @@ class ListRow(Card):
 
 
 class CommunityPage(QWidget):
-    """Shared game lists. Reading needs nothing; joining (your itch username becomes visible) is needed to like."""
+    """Lists | Chat | Forum. Reading needs nothing; joining (your itch username becomes visible) is needed to like,
+    chat and post."""
 
     get_requested = Signal(object)          # GameRef: show it in Discover
     open_game = Signal(str)                 # library id
     discover_requested = Signal()           # "Sign in to itch.io" lives on the Discover page
 
     TABS = (("liked", "Most liked"), ("new", "New"), ("trending", "Trending"))
+    INTRO = "Chat, a forum, and game lists shared by other PSPURP players."
+    SECTIONS = (("lists", "Lists", "lists"), ("chat", "Chat", "chat"), ("forum", "Forum", "forum"))
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -205,7 +209,7 @@ class CommunityPage(QWidget):
         col = QVBoxLayout()
         col.setSpacing(2)
         col.addWidget(title_label("Community"))
-        self.who = subtitle_label("Game lists shared by other PSPURP players.")
+        self.who = subtitle_label(self.INTRO)
         col.addWidget(self.who)
         head.addLayout(col, 1)
         self.leave_btn = button("Leave", "logout", kind="Flat")
@@ -232,12 +236,32 @@ class CommunityPage(QWidget):
         self.join_card.body.addLayout(jt)
         lay.addWidget(self.join_card)
 
+        # sections: Lists | Chat | Forum
+        srow = QHBoxLayout()
+        srow.setSpacing(6)
+        self.section_group = QButtonGroup(self)
+        self.section_buttons: dict[str, QPushButton] = {}
+        for key, text, icon_name in self.SECTIONS:
+            b = button(text, icon_name)
+            b.setCheckable(True)
+            b.setObjectName("Segment")
+            self.section_group.addButton(b)
+            self.section_buttons[key] = b
+            b.clicked.connect(lambda _c=False, k=key: self.set_section(k))
+            srow.addWidget(b)
+        self.section_buttons["lists"].setChecked(True)
+        srow.addStretch(1)
+        lay.addLayout(srow)
+
         self.notice = NoticeBar()
         self.notice.retry.clicked.connect(self.reload)
         lay.addWidget(self.notice)
 
+        self.sections = QStackedWidget()
+        lay.addWidget(self.sections, 1)
+        self.section = "lists"
         self.stack = QStackedWidget()
-        lay.addWidget(self.stack, 1)
+        self.sections.addWidget(self.stack)
 
         # browse view
         browse = QWidget()
@@ -316,8 +340,28 @@ class CommunityPage(QWidget):
         dl.addWidget(VScrollArea(self.games_host), 1)
         self.stack.addWidget(detail)
 
+        from .chat_view import ChatView
+        from .forum_view import ForumView
+        self.chat = ChatView(ctx, self)
+        self.sections.addWidget(self.chat)
+        self.forum = ForumView(ctx, self)
+        self.sections.addWidget(self.forum)
+
         ctx.itch_changed.connect(self._itch_changed)
         self._show_me()
+
+    def api(self) -> community.CommunityClient:
+        return _api(self.ctx)
+
+    def set_section(self, key: str) -> None:
+        self.section = key
+        self.section_buttons[key].setChecked(True)
+        self.notice.hide()
+        self.sections.setCurrentIndex([k for k, _t, _i in self.SECTIONS].index(key))
+        if key == "chat":
+            self.chat.activate()
+        elif key == "forum":
+            self.forum.activate()
 
     # --- covers -------------------------------------------------------------
     def cover_path(self, url: str):
@@ -348,6 +392,7 @@ class CommunityPage(QWidget):
         if not self.ctx.itch_token:
             _api(self.ctx).sign_out()
         self._show_me()
+        self.chat.identity_changed()
         if self._loaded:
             self.reload()
 
@@ -357,9 +402,10 @@ class CommunityPage(QWidget):
         self.join_card.setVisible(not joined)
         self.leave_btn.setVisible(joined)
         if joined:
-            self.who.setText(f"You're in as {me.username}. Like lists you enjoy, and share your own from Game lists.")
+            self.who.setText(f"You're in as {me.username}. Chat, post in the forum, like lists you enjoy, and share "
+                             "your own from Game lists.")
         else:
-            self.who.setText("Game lists shared by other PSPURP players.")
+            self.who.setText(self.INTRO)
         if not self.ctx.itch_token:
             self.join_text.setText("Sign in to itch.io first (on the Discover page): the community uses your itch.io "
                                    "account so nobody needs a new password.")
@@ -373,8 +419,15 @@ class CommunityPage(QWidget):
 
     def reload(self) -> None:
         self.notice.hide()
+        if self.section == "chat":
+            self.chat.connect_chat()
+            return
+        if self.section == "forum":
+            self.forum.reload()
+            return
         if self.ctx.itch_token:
-            _bg(self, lambda: _ensure_me(self.ctx), lambda _me: (self._show_me(), self._load(reset=True)),
+            _bg(self, lambda: _ensure_me(self.ctx),
+                lambda _me: (self._show_me(), self.chat.identity_changed(force=False), self._load(reset=True)),
                 lambda msg: self._load(reset=True))
         else:
             self._load(reset=True)
@@ -438,7 +491,11 @@ class CommunityPage(QWidget):
         def done(_me) -> None:
             self.join_btn.setEnabled(True)
             self._show_me()
-            self.notice.show_msg("Welcome! You can like lists now, and share yours from Game lists.", "ok")
+            self.chat.identity_changed()
+            if self.forum._loaded:
+                self.forum.reload()
+            self.notice.show_msg("Welcome! You can chat, post in the forum and like lists now, and share yours "
+                                 "from Game lists.", "ok")
             self._load(reset=True)
 
         def fail(msg: str) -> None:
@@ -448,12 +505,14 @@ class CommunityPage(QWidget):
 
     def leave(self) -> None:
         if not confirm(self, "Leave the community?", "Your shared lists will be unpublished and your itch.io "
-                       "username won't be shown any more. Your lists stay on this PC.", "Leave", destructive=True):
+                       "username won't be shown any more (your forum posts stay, as “Former member”). Your lists "
+                       "stay on this PC.", "Leave", destructive=True):
             return
 
         def done(me) -> None:
             self.ctx.community_me = me
             self._show_me()
+            self.chat.identity_changed()
             self._load(reset=True)
         _bg(self, lambda: _api(self.ctx).leave(), done, lambda m: self.notice.show_msg(m, "warn"))
 
