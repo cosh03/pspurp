@@ -493,6 +493,8 @@ def write_to_card(lib, card_root: Path, game_ids: Optional[Iterable[str]] = None
             existing.unlink()
             res.removed.append(_rel(card_root, existing))
             card.pop("sha", None)
+        # stage 3 (HOME-menu editor): the game's Auto mapping and its remap file list
+        _write_menu_files(card_root, lib, rec, cg, res)
         # RetroArch per-game remap
         rmps = rmp_paths(card_root, rec, cg)
         if rmps:
@@ -525,7 +527,51 @@ def write_to_card(lib, card_root: Path, game_ids: Optional[Iterable[str]] = None
         if _write_if_changed(p, text):
             res.written.append(_rel(card_root, p))
         _save_card_state(lib, text)
+        for eng in ENGINES:
+            ap = p.parent / f"actions-{eng}.txt"
+            if _write_if_changed(ap, actions_file_text(eng)):
+                res.written.append(_rel(card_root, ap))
     return res
+
+
+# ---- stage 3: files the HOME-menu editor reads -------------------------------------------------------------------
+AUTO_FILE = "controls-auto.cfg"      # the game's detected mapping ("Reset to Auto")
+RMP_LIST_FILE = "controls-rmp.txt"   # RetroArch games: card paths of the .rmp files the menu rewrites
+MENU_FILES = (AUTO_FILE, RMP_LIST_FILE)
+_ASCII = str.maketrans({"↑": " Up", "↓": " Down", "←": " Left", "→": " Right", "—": "-", "·": "/", "…": "..."})
+
+
+def card_label(text: str) -> str:
+    """The menu's font is ASCII."""
+    return " ".join(text.translate(_ASCII).encode("ascii", "replace").decode().replace("?", "").split())
+
+
+def actions_file_text(engine: str) -> str:
+    """PSP/PSPURP/controls/actions-<engine>.txt: one "<action>\t<label>" line per action the editor offers."""
+    lines = [f"# PSPURP controls actions for {engine}, format 1 (docs/CONTROLS.md); written by the PSPURP app"]
+    lines += [f"{a}\t{card_label(action_label(a))}" for a in actions_for(engine)]
+    return "\n".join(lines) + "\n"
+
+
+def _write_menu_files(card_root: Path, lib, rec, cg, res: CardResult) -> None:
+    if not cg.path.is_dir():
+        return
+    want = {}
+    auto = auto_mapping(lib, rec)
+    if auto is not None:
+        want[AUTO_FILE] = serialize_controls(auto)
+    rmps = rmp_paths(card_root, rec, cg)
+    if rmps:
+        want[RMP_LIST_FILE] = "".join(_rel(card_root, rp) + "\n" for rp in rmps)
+    have = {c.name.lower(): c for c in cg.path.iterdir() if c.name.lower() in MENU_FILES}
+    for name in MENU_FILES:
+        p = have.get(name, cg.path / name)
+        if name in want:
+            if _write_if_changed(p, want[name]):
+                res.written.append(_rel(card_root, p))
+        elif name in have:
+            p.unlink()
+            res.removed.append(_rel(card_root, p))
 
 
 def import_from_card(lib, card_root: Path) -> CardResult:
