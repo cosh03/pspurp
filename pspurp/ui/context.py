@@ -40,6 +40,9 @@ class AppContext(QObject):
         self.downloads = DownloadQueue(self)             # itch.io downloads in the background, one at a time
         from pspurp.core.lists import GameLists
         self.lists = GameLists()                         # Liked + the player's game lists (lists.json, app data)
+        from pspurp.core import community
+        self.community = community.CommunityClient(community.load_token())   # pspurp.quire-studio.com
+        self.community_me = None                         # community.Me once a page asked the server
         self.library_changed.connect(self._link_lists)
         self._link_lists()
 

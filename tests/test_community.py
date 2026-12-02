@@ -1,0 +1,329 @@
+"""Community client (core/community.py) against a fake server, and the Community / Support pages offscreen."""
+import json
+import os
+import stat
+import sys
+
+import pytest
+
+from pspurp.core import community
+from pspurp.core.community import CommunityClient, CommunityError
+from pspurp.core.lists import GameList, GameRef
+
+ITCH_TOKEN = "itch-secret-token"
+
+
+class FakeServer:
+    """A tiny stand-in for pspurp-community: enough state for the client and the pages."""
+
+    def __init__(self):
+        self.calls = []
+        self.offline = False
+        self.joined = False
+        self.admin = False
+        self.lists = {
+            "a" * 16: {"id": "a" * 16, "name": "Spooky picks", "description": "Short horror games",
+                       "owner": {"username": "alice", "display_name": "Alice"}, "game_count": 2, "like_count": 5,
+                       "liked_by_me": False, "covers": [],
+                       "games": [{"itch_game_id": 1, "itch_url": "https://dev.itch.io/alpha", "title": "Alpha Quest",
+                                  "cover_url": ""},
+                                 {"itch_game_id": 2, "itch_url": "https://x.itch.io/ghost", "title": "Ghost",
+                                  "cover_url": ""}]},
+        }
+        self.mine = {}
+        self.roadmap = [{"id": 1, "title": "Global chat", "description": "Talk with other players", "status": "planned",
+                         "like_count": 3, "liked_by_me": False}]
+        self.reports = []
+
+    def __call__(self, method, url, headers, data):
+        if self.offline:
+            raise OSError("no network")
+        path = url.split("pspurp.test", 1)[1]
+        body = json.loads(data) if data else None
+        self.calls.append((method, path, headers.get("Authorization", ""), body))
+        auth = headers.get("Authorization") == "Bearer v1.session"
+        me = {"user": {"id": 7, "username": "cosh03", "display_name": "cosh"}, "joined": self.joined,
+              "admin": self.admin, "can_publish_after": 0}
+
+        def ok(d, status=200):
+            return status, json.dumps(d).encode()
+
+        def err(status, code, message):
+            return status, json.dumps({"error": code, "message": message}).encode()
+
+        if path == "/auth/itch":
+            if body.get("key") != ITCH_TOKEN:
+                return err(401, "itch_rejected", "itch.io didn't accept that key.")
+            return ok({"token": "v1.session", **me})
+        if path.startswith("/lists?") and method == "GET":
+            items = [{k: v for k, v in x.items() if k != "games"} for x in self.lists.values()]
+            return ok({"items": items, "more": False})
+        if path.startswith("/lists/") and method == "GET" and path.count("/") == 2:
+            x = self.lists.get(path.split("/")[2])
+            return ok(x) if x else err(404, "not_found", "That list isn't shared any more.")
+        if path == "/roadmap":
+            return ok({"items": self.roadmap})
+        if path == "/support":
+            return ok({"donate_links": [], "message": ""})
+        if path == "/report":
+            self.reports.append(body)
+            return ok({"id": "r" * 16}, 201)
+        if not auth:
+            return err(401, "signed_out", "Please sign in with itch.io first.")
+        if path == "/me":
+            return ok(me)
+        if path == "/profile/join":
+            self.joined = True
+            return ok({**me, "joined": True})
+        if path == "/profile/leave":
+            self.joined = False
+            return ok({**me, "joined": False})
+        if path == "/my/lists":
+            return ok({"items": list(self.mine.values())})
+        if path == "/lists" and method == "PUT":
+            if not self.joined:
+                return err(403, "not_joined", "Join the community first.")
+            sid = self.mine.get(body["client_id"], {}).get("id", "b" * 16)
+            self.mine[body["client_id"]] = {"id": sid, "client_id": body["client_id"], "like_count": 0}
+            return ok({"id": sid}, 201)
+        if path.startswith("/lists/") and path.endswith("/like"):
+            x = self.lists[path.split("/")[2]]
+            on = method == "POST"
+            if on != x["liked_by_me"]:
+                x["like_count"] += 1 if on else -1
+            x["liked_by_me"] = on
+            return ok({"liked": on, "like_count": x["like_count"]})
+        if path.startswith("/lists/") and method == "DELETE":
+            self.mine = {k: v for k, v in self.mine.items() if v["id"] != path.split("/")[2]}
+            return ok({"ok": True})
+        if path.startswith("/roadmap/") and path.endswith("/like"):
+            it = self.roadmap[0]
+            on = method == "POST"
+            if on != it["liked_by_me"]:
+                it["like_count"] += 1 if on else -1
+            it["liked_by_me"] = on
+            return ok({"liked": on, "like_count": it["like_count"]})
+        if path == "/auth/logout":
+            return ok({"ok": True})
+        return err(404, "not_found", "Nothing here.")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    return tmp_path
+
+
+@pytest.fixture
+def server():
+    return FakeServer()
+
+
+def client(server, token=None):
+    return CommunityClient(token, transport=server, base_url="https://pspurp.test")
+
+
+# ---------------------------------------------------------------- core
+def test_sign_in_stores_only_the_session(home, server):
+    c = client(server)
+    me = c.sign_in(ITCH_TOKEN)
+    assert me.username == "cosh03" and not me.joined
+    saved = community.token_file().read_text()
+    assert "v1.session" in saved and ITCH_TOKEN not in saved
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(community.token_file()).st_mode) == 0o600
+    assert community.load_token() == "v1.session"
+    # the itch token went only to /auth/itch, in the body, never as a header
+    assert [p for m, p, a, b in server.calls if b and ITCH_TOKEN in json.dumps(b)] == ["/auth/itch"]
+    assert all(ITCH_TOKEN not in a for _m, _p, a, _b in server.calls)
+    c.sign_out()
+    assert community.load_token() is None
+
+
+def test_me_signs_in_again_when_the_session_expired(home, server):
+    c = client(server, token="v1.expired")
+    me = c.me(itch_token=ITCH_TOKEN)
+    assert me.username == "cosh03" and c.token == "v1.session"
+    with pytest.raises(CommunityError) as e:
+        client(server).me(itch_token=None)
+    assert e.value.signed_out
+
+
+def test_offline_and_server_errors_are_friendly(home, server):
+    server.offline = True
+    with pytest.raises(CommunityError) as e:
+        client(server).browse()
+    assert e.value.code == "offline" and "internet" in str(e.value)
+    server.offline = False
+    with pytest.raises(CommunityError) as e:
+        client(server).get_list("f" * 16)
+    assert "isn't shared" in str(e.value) and e.value.status == 404
+    c = CommunityClient(transport=lambda *a: (502, b"<html>bad gateway</html>"), base_url="https://pspurp.test")
+    with pytest.raises(CommunityError) as e:
+        c.browse()
+    assert "server had a problem" in str(e.value)
+
+
+def test_publish_sends_only_itch_games(home, server):
+    c = client(server)
+    c.sign_in(ITCH_TOKEN)
+    c.join()
+    gl = GameList(id="l1", name="Mine", description="d", games=[
+        GameRef(itch_game_id=3, itch_url="https://a.itch.io/b", title="B", cover_url="https://img.itch.zone/b.png"),
+        GameRef(library_id="local-only", title="Homebrew")])
+    sid = c.publish(gl)
+    sent = [b for m, p, _a, b in server.calls if p == "/lists" and m == "PUT"][0]
+    assert sent["client_id"] == "l1" and [g["title"] for g in sent["games"]] == ["B"]
+    assert c.my_lists()["l1"]["id"] == sid
+    c.unpublish(sid)
+    assert c.my_lists() == {}
+    with pytest.raises(CommunityError):
+        c.publish(GameList(id="l2", name="Empty", games=[GameRef(library_id="x")]))
+
+
+def test_browse_get_like_and_roadmap(home, server):
+    c = client(server)
+    c.sign_in(ITCH_TOKEN)
+    items, more = c.browse("liked")
+    assert items[0].name == "Spooky picks" and items[0].owner_name == "Alice" and not more
+    sl = c.get_list(items[0].id)
+    assert [g.title for g in sl.games] == ["Alpha Quest", "Ghost"] and sl.games[0].itch_url == "https://dev.itch.io/alpha"
+    assert c.like_list(sl.id, True) == 6
+    rm = c.roadmap()
+    assert rm[0].status_name == "Planned"
+    assert c.like_roadmap(rm[0].id, True) == 4
+
+
+def test_gather_report_fits_the_limit(home, tmp_path):
+    card = tmp_path / "card"
+    base = card / "PSP" / "GAME" / "PSPURP"
+    base.mkdir(parents=True)
+    (base / "device.json").write_text('{"model": "PSP-1000"}')
+    (base / "launcher.log").write_text("x" * 100_000)
+    b = community.gather_report(card, None)
+    assert '"PSP-1000"' in b.device_report
+    assert "launcher.log" in b.logs and b.size < community.MAX_REPORT_BYTES
+    assert any("Device report" in n for n in b.notes)
+    assert community.gather_report(None, None).size == 0
+
+
+# ---------------------------------------------------------------- UI
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("PSPURP_THEME", "light")
+
+
+@pytest.fixture
+def ctx(home, qapp, server):
+    from pspurp.core import Library, Settings
+    from pspurp.ui import theme
+    from pspurp.ui.context import AppContext
+    from test_itch import FakeHttp
+    theme.apply(qapp, dark=False)
+    s = Settings()
+    s.library_dir = str(home / "lib")
+    s.check_updates = False
+    s.save()
+    c = AppContext(s, Library(home / "lib"))
+    c.itch_http = FakeHttp()
+    c.itch_token = ITCH_TOKEN
+    c.community = client(server)
+    return c
+
+
+def test_community_page_join_browse_like_and_add_all(ctx, server, qtbot, monkeypatch):
+    from pspurp.ui.community_page import CommunityPage, ListRow
+    page = CommunityPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(1000, 700)
+    page.show()
+    qtbot.waitUntil(lambda: bool(page.findChildren(ListRow)), timeout=5000)
+    assert page.join_card.isVisible() and "cosh03" in page.join_text.text()
+    row = page.findChildren(ListRow)[0]
+    # liking before joining asks to join first and changes nothing
+    row.heart.click()
+    assert not row.heart.isChecked() and server.lists["a" * 16]["like_count"] == 5
+    page.join_btn.click()
+    qtbot.waitUntil(lambda: not page.join_card.isVisible(), timeout=5000)
+    assert server.joined
+    qtbot.waitUntil(lambda: bool(page.findChildren(ListRow)) and page.findChildren(ListRow)[0].isVisible(), timeout=5000)
+    row = page.findChildren(ListRow)[-1]
+    row.heart.click()
+    qtbot.waitUntil(lambda: row.heart.text() == "6", timeout=5000)
+    # open it and copy it into my lists
+    page.open_list("a" * 16)
+    qtbot.waitUntil(lambda: page.stack.currentIndex() == 1, timeout=5000)
+    assert page.d_name.text() == "Spooky picks"
+    from PySide6.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("Spooky copy", True)))
+    page.add_all()
+    copy = [gl for gl in ctx.lists.lists if gl.name == "Spooky copy"][0]
+    assert [g.title for g in copy.games] == ["Alpha Quest", "Ghost"]
+
+
+def test_community_page_offline_is_friendly(ctx, server, qtbot):
+    from pspurp.ui.community_page import CommunityPage
+    server.offline = True
+    page = CommunityPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.waitUntil(lambda: page.notice.isVisible(), timeout=5000)
+    assert "internet" in page.notice.text.text() and page.notice.retry.isVisible()
+    server.offline = False
+    page.notice.retry.click()
+    qtbot.waitUntil(lambda: not page.notice.isVisible() and page.status.text() == "", timeout=5000)
+
+
+def test_share_dialog_publishes_and_unpublishes(ctx, server, qtbot):
+    from pspurp.ui.community_page import ShareDialog
+    server.joined = True
+    gl = ctx.lists.create("To share")
+    ctx.lists.add_game(gl.id, GameRef(itch_url="https://a.itch.io/b", title="B"))
+    dlg = ShareDialog(ctx, ctx.lists.get(gl.id))
+    qtbot.addWidget(dlg)
+    qtbot.waitUntil(lambda: dlg.publish_btn.isEnabled(), timeout=5000)
+    dlg.publish_btn.click()
+    qtbot.waitUntil(lambda: dlg.unpublish_btn.isVisible() or not dlg.unpublish_btn.isHidden(), timeout=5000)
+    assert gl.id in server.mine
+    dlg.unpublish_btn.click()
+    qtbot.waitUntil(lambda: gl.id not in server.mine, timeout=5000)
+
+
+def test_share_dialog_asks_to_join_first(ctx, server, qtbot):
+    from pspurp.ui.community_page import ShareDialog
+    dlg = ShareDialog(ctx, ctx.lists.liked)
+    qtbot.addWidget(dlg)
+    qtbot.waitUntil(lambda: "Join the community" in dlg.text.text(), timeout=5000)
+    assert not dlg.publish_btn.isEnabled()
+
+
+def test_support_page_roadmap_heart_and_report(ctx, server, qtbot, tmp_path):
+    from pspurp.ui.community_page import RoadmapRow, SupportPage
+    page = SupportPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(1100, 800)
+    page.show()
+    qtbot.waitUntil(lambda: bool(page.findChildren(RoadmapRow)), timeout=5000)
+    row = page.findChildren(RoadmapRow)[0]
+    row.heart.click()
+    qtbot.waitUntil(lambda: row.heart.text() == "4", timeout=5000)
+    assert not page.add_item_btn.isVisible()           # not the admin
+    # report: needs consent
+    page.msg.setPlainText("It crashed")
+    assert not page.send_btn.isEnabled()
+    page.consent.setChecked(True)
+    assert page.send_btn.isEnabled()
+    page.send_btn.click()
+    qtbot.waitUntil(lambda: bool(server.reports), timeout=5000)
+    assert server.reports[0]["message"] == "It crashed" and server.reports[0]["app_version"]
+    qtbot.waitUntil(lambda: "Thanks" in page.notice.text.text(), timeout=5000)
+
+
+def test_main_window_has_real_community_pages(ctx, qtbot):
+    from pspurp.ui.community_page import CommunityPage, SupportPage
+    from pspurp.ui.main_window import MainWindow
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    assert isinstance(win.community, CommunityPage) and isinstance(win.support, SupportPage)
+    assert win.lists.share_btn.text() == "Share"

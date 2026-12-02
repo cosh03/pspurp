@@ -1,0 +1,988 @@
+"""Community page (shared game lists: join, browse most liked / new / trending, view, like, add to my lists),
+Support page (FAQ, send a report, roadmap with ♥, support the project) and the Share dialog of the Game lists page.
+
+Everything that talks to the server (core/community.py) runs on a worker thread; failures turn into a friendly
+line on the page, never a blocked window."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Callable, Optional
+
+import shiboken6
+from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
+                               QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QStackedWidget,
+                               QVBoxLayout, QWidget)
+
+from pspurp.core import community
+from pspurp.core.community import CommunityError, ReportBundle, RoadmapItem, SharedList
+from pspurp.core.lists import GameList, ListError
+from pspurp.core.version import GITHUB_URL
+
+from . import icons, theme
+from .context import AppContext
+from .jobs import run_job
+from .widgets import (Card, Chip, VScrollArea, button, confirm, muted_label, primary_button, section_label,
+                      show_error, subtitle_label, title_label)
+
+MOSAIC = QSize(128, 72)
+MODDING_URL = f"{GITHUB_URL}/blob/main/docs/MODDING.md"
+
+
+def _api(ctx: AppContext) -> community.CommunityClient:
+    if getattr(ctx, "community", None) is None:
+        ctx.community = community.CommunityClient(community.load_token())
+    return ctx.community
+
+
+def _bg(owner: QWidget, fn: Callable, on_done: Callable, on_fail: Callable[[str], None]) -> None:
+    """Run ``fn()`` off the UI thread; ``on_fail`` gets a plain message. The job is not parented to ``owner``
+    (a closed dialog must not destroy a running thread); its results are dropped once ``owner`` is gone."""
+    def alive() -> bool:
+        try:
+            return shiboken6.isValid(owner)
+        except RuntimeError:
+            return False
+    run_job(fn, with_progress=False, on_done=lambda r: alive() and on_done(r),
+            on_fail=lambda msg, _details: alive() and on_fail(msg))
+
+
+def _ensure_me(ctx: AppContext) -> community.Me:
+    """Worker side: who we are on the community server (signs in with the itch token if needed)."""
+    me = _api(ctx).me(itch_token=ctx.itch_token)
+    ctx.community_me = me
+    return me
+
+
+def _counter(n: int) -> str:
+    return f"♥ {n}"
+
+
+class NoticeBar(QWidget):
+    """One friendly line (offline, error, done) with an optional Try again button."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.chip = Chip("", "info")
+        lay.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignTop)
+        self.text = muted_label("")
+        lay.addWidget(self.text, 1)
+        self.retry = button("Try again", "sync")
+        lay.addWidget(self.retry, 0, Qt.AlignmentFlag.AlignTop)
+        self.hide()
+
+    def show_msg(self, text: str, kind: str = "warn", retry: bool = False) -> None:
+        self.chip.set({"warn": "OFFLINE?", "danger": "PROBLEM", "ok": "DONE", "info": "NOTE"}.get(kind, "NOTE"), kind)
+        self.text.setText(text)
+        self.retry.setVisible(retry)
+        self.show()
+
+
+class Mosaic(QLabel):
+    """2x2 cover mosaic of a shared list (covers come in through the Discover cover cache)."""
+
+    def __init__(self, page: "CommunityPage", size: QSize = MOSAIC) -> None:
+        super().__init__()
+        self.page, self.sz, self.urls = page, size, []
+        self.setFixedSize(size + QSize(2, 2))
+
+    def set_urls(self, urls: list[str]) -> None:
+        self.urls = urls[:4]
+        self.redraw()
+
+    def redraw(self) -> None:
+        t = theme.tokens()
+        dpr = self.devicePixelRatioF()
+        w, h = self.sz.width(), self.sz.height()
+        pm = QPixmap(round((w + 2) * dpr), round((h + 2) * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(QColor(t.border))
+        p = QPainter(pm)
+        p.fillRect(1, 1, w, h, QColor(t.surface_alt))
+        cells = [QRect(1, 1, w, h)] if len(self.urls) <= 1 else [
+            QRect(1 + (i % 2) * (w // 2), 1 + (i // 2) * (h // 2), w // 2, h // 2) for i in range(4)]
+        if not self.urls:
+            ic = icons.pixmap("lists", 24, t.text_muted)
+            p.drawPixmap(1 + (w - 24) // 2, 1 + (h - 24) // 2, ic)
+        for rect, url in zip(cells, self.urls):
+            path = self.page.cover_path(url)
+            if path:
+                img = QPixmap(str(path))
+                if not img.isNull():
+                    img = img.scaled(rect.size() * dpr, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                     Qt.TransformationMode.SmoothTransformation)
+                    img.setDevicePixelRatio(dpr)
+                    sx = max(0, (img.width() / dpr - rect.width()) / 2)
+                    sy = max(0, (img.height() / dpr - rect.height()) / 2)
+                    p.drawPixmap(rect, img, QRect(round(sx * dpr), round(sy * dpr), round(rect.width() * dpr),
+                                                  round(rect.height() * dpr)))
+        p.end()
+        self.setPixmap(pm)
+
+
+class HeartButton(QPushButton):
+    """♥ count toggle (lists and roadmap items)."""
+
+    def __init__(self, count: int = 0, on: bool = False) -> None:
+        super().__init__()
+        self.setObjectName("LikeButton")
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setIconSize(QSize(16, 16))
+        self.setMinimumWidth(64)
+        self.set_state(count, on)
+
+    def set_state(self, count: int, on: bool) -> None:
+        self.count = count
+        self.blockSignals(True)
+        self.setChecked(on)
+        self.blockSignals(False)
+        self.setText(str(count))
+        self.setIcon(icons.icon("heart-fill" if on else "heart", 16, theme.tokens().accent if on else None))
+        self.setToolTip("You like this. Click to take your ♥ back." if on else "Like this")
+
+
+# ---------------------------------------------------------------- Community page
+class ListRow(Card):
+    """One shared list in the browse view."""
+
+    def __init__(self, page: "CommunityPage", sl: SharedList) -> None:
+        super().__init__(margin=10, spacing=0)
+        self.sl = sl
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        self.mosaic = Mosaic(page)
+        self.mosaic.set_urls(sl.covers)
+        row.addWidget(self.mosaic)
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        name = section_label(sl.name)
+        name.setWordWrap(True)
+        col.addWidget(name)
+        col.addWidget(muted_label(f"by {sl.owner_name} · {sl.game_count} game" + ("" if sl.game_count == 1 else "s")))
+        if sl.description:
+            d = sl.description if len(sl.description) < 140 else sl.description[:137] + "…"
+            col.addWidget(subtitle_label(d))
+        col.addStretch(1)
+        row.addLayout(col, 1)
+        self.heart = HeartButton(sl.like_count, sl.liked_by_me)
+        self.heart.toggled.connect(lambda on: page.like(self.sl, on, self.heart))
+        row.addWidget(self.heart, 0, Qt.AlignmentFlag.AlignVCenter)
+        view = button("View", "list")
+        view.clicked.connect(lambda: page.open_list(sl.id))
+        row.addWidget(view, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.body.addLayout(row)
+
+
+class CommunityPage(QWidget):
+    """Shared game lists. Reading needs nothing; joining (your itch username becomes visible) is needed to like."""
+
+    get_requested = Signal(object)          # GameRef: show it in Discover
+    open_game = Signal(str)                 # library id
+    discover_requested = Signal()           # "Sign in to itch.io" lives on the Discover page
+
+    TABS = (("liked", "Most liked"), ("new", "New"), ("trending", "Trending"))
+
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.sort = "liked"
+        self.items: list[SharedList] = []
+        self.more = False
+        self.current: Optional[SharedList] = None
+        self._loaded = False
+        self._covers = None
+        self._busy = 0
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 20)
+        lay.setSpacing(12)
+        head = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(title_label("Community"))
+        self.who = subtitle_label("Game lists shared by other PSPURP players.")
+        col.addWidget(self.who)
+        head.addLayout(col, 1)
+        self.leave_btn = button("Leave", "logout", kind="Flat")
+        self.leave_btn.setToolTip("Leave the community: your shared lists are unpublished and your name is hidden")
+        self.leave_btn.clicked.connect(self.leave)
+        self.leave_btn.hide()
+        head.addWidget(self.leave_btn, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(head)
+
+        # opt-in card
+        self.join_card = Card(margin=14, spacing=8)
+        jt = QHBoxLayout()
+        ic = QLabel()
+        ic.setPixmap(icons.pixmap("users", 28, theme.tokens().accent))
+        jt.addWidget(ic, 0, Qt.AlignmentFlag.AlignTop)
+        jcol = QVBoxLayout()
+        jcol.addWidget(section_label("Join the community"))
+        self.join_text = subtitle_label("")
+        jcol.addWidget(self.join_text)
+        jt.addLayout(jcol, 1)
+        self.join_btn = primary_button("Join the community", "users")
+        self.join_btn.clicked.connect(self.join)
+        jt.addWidget(self.join_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.join_card.body.addLayout(jt)
+        lay.addWidget(self.join_card)
+
+        self.notice = NoticeBar()
+        self.notice.retry.clicked.connect(self.reload)
+        lay.addWidget(self.notice)
+
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
+
+        # browse view
+        browse = QWidget()
+        bl = QVBoxLayout(browse)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(10)
+        tabs = QHBoxLayout()
+        tabs.setSpacing(6)
+        self.tab_group = QButtonGroup(self)
+        self.tab_buttons: dict[str, QPushButton] = {}
+        for key, text in self.TABS:
+            b = button(text)
+            b.setCheckable(True)
+            b.setObjectName("Segment")
+            self.tab_group.addButton(b)
+            self.tab_buttons[key] = b
+            b.clicked.connect(lambda _c=False, k=key: self.set_sort(k))
+            tabs.addWidget(b)
+        self.tab_buttons["liked"].setChecked(True)
+        tabs.addStretch(1)
+        self.status = muted_label("")
+        tabs.addWidget(self.status)
+        bl.addLayout(tabs)
+        self.rows_host = QWidget()
+        self.rows = QVBoxLayout(self.rows_host)
+        self.rows.setContentsMargins(0, 0, 4, 0)
+        self.rows.setSpacing(8)
+        self.rows.addStretch(1)
+        bl.addWidget(VScrollArea(self.rows_host), 1)
+        self.stack.addWidget(browse)
+
+        # list view
+        detail = QWidget()
+        dl = QVBoxLayout(detail)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(10)
+        top = QHBoxLayout()
+        back = button("All lists", "back", kind="Flat")
+        back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        top.addWidget(back)
+        top.addStretch(1)
+        dl.addLayout(top)
+        info = QHBoxLayout()
+        info.setSpacing(16)
+        self.d_mosaic = Mosaic(self, QSize(192, 108))
+        info.addWidget(self.d_mosaic, 0, Qt.AlignmentFlag.AlignTop)
+        icol = QVBoxLayout()
+        icol.setSpacing(4)
+        self.d_name = section_label("")
+        self.d_name.setWordWrap(True)
+        icol.addWidget(self.d_name)
+        self.d_meta = muted_label("")
+        icol.addWidget(self.d_meta)
+        self.d_desc = subtitle_label("")
+        icol.addWidget(self.d_desc)
+        db = QHBoxLayout()
+        db.setSpacing(8)
+        self.d_heart = HeartButton()
+        self.d_heart.toggled.connect(lambda on: self.current and self.like(self.current, on, self.d_heart))
+        db.addWidget(self.d_heart)
+        self.add_all_btn = primary_button("Add all to my lists", "plus")
+        self.add_all_btn.clicked.connect(self.add_all)
+        db.addWidget(self.add_all_btn)
+        self.remove_btn = button("Remove (admin)", "trash", kind="Danger")
+        self.remove_btn.clicked.connect(self.admin_remove)
+        db.addWidget(self.remove_btn)
+        db.addStretch(1)
+        icol.addLayout(db)
+        icol.addStretch(1)
+        info.addLayout(icol, 1)
+        dl.addLayout(info)
+        self.games_host = QWidget()
+        self.games = QVBoxLayout(self.games_host)
+        self.games.setContentsMargins(0, 0, 4, 0)
+        self.games.setSpacing(6)
+        dl.addWidget(VScrollArea(self.games_host), 1)
+        self.stack.addWidget(detail)
+
+        ctx.itch_changed.connect(self._itch_changed)
+        self._show_me()
+
+    # --- covers -------------------------------------------------------------
+    def cover_path(self, url: str):
+        from pspurp.core import itch
+        p = itch.cover_path(url)
+        if p.is_file():
+            return p
+        if self._covers is None:
+            from .discover_page import CoverLoader
+            self._covers = CoverLoader(self.ctx.itch_http, self)
+            self._covers.loaded.connect(lambda _u, path: path and self._repaint_covers())
+        self._covers.request(url)
+        return None
+
+    def _repaint_covers(self) -> None:
+        for m in self.findChildren(Mosaic):
+            m.redraw()
+
+    # --- state ----------------------------------------------------------------
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        if not self._loaded:
+            self._loaded = True
+            self.reload()
+
+    def _itch_changed(self) -> None:
+        self.ctx.community_me = None
+        if not self.ctx.itch_token:
+            _api(self.ctx).sign_out()
+        self._show_me()
+        if self._loaded:
+            self.reload()
+
+    def _show_me(self) -> None:
+        me = getattr(self.ctx, "community_me", None)
+        joined = bool(me and me.joined)
+        self.join_card.setVisible(not joined)
+        self.leave_btn.setVisible(joined)
+        if joined:
+            self.who.setText(f"You're in as {me.username}. Like lists you enjoy, and share your own from Game lists.")
+        else:
+            self.who.setText("Game lists shared by other PSPURP players.")
+        if not self.ctx.itch_token:
+            self.join_text.setText("Sign in to itch.io first (on the Discover page): the community uses your itch.io "
+                                   "account so nobody needs a new password.")
+            self.join_btn.setText("Sign in on Discover")
+        else:
+            name = me.username if me else "your itch.io username"
+            self.join_text.setText(f"Joining makes {name} visible to other players next to the lists you share. "
+                                   "Your itch.io key never leaves this PC except once, to prove who you are. "
+                                   "You can leave at any time.")
+            self.join_btn.setText("Join the community")
+
+    def reload(self) -> None:
+        self.notice.hide()
+        if self.ctx.itch_token:
+            _bg(self, lambda: _ensure_me(self.ctx), lambda _me: (self._show_me(), self._load(reset=True)),
+                lambda msg: self._load(reset=True))
+        else:
+            self._load(reset=True)
+
+    def set_sort(self, key: str) -> None:
+        self.sort = key
+        self.tab_buttons[key].setChecked(True)
+        self.stack.setCurrentIndex(0)
+        self._load(reset=True)
+
+    def _load(self, reset: bool) -> None:
+        offset = 0 if reset else len(self.items)
+        sort = self.sort
+        self.status.setText("Loading…")
+        _bg(self, lambda: _api(self.ctx).browse(sort, offset),
+            lambda res: self._loaded_page(sort, reset, res), self._failed)
+
+    def _failed(self, msg: str) -> None:
+        self.status.setText("")
+        self.notice.show_msg(msg, "warn", retry=True)
+
+    def _loaded_page(self, sort: str, reset: bool, res) -> None:
+        if sort != self.sort:
+            return
+        items, more = res
+        self.items = (items if reset else self.items + items)
+        self.more = more
+        self.status.setText("")
+        self._fill()
+
+    def _fill(self) -> None:
+        while self.rows.count() > 1:
+            it = self.rows.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not self.items:
+            empty = subtitle_label("No shared lists yet. Be the first: open Game lists and press Share.")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.rows.insertWidget(0, empty)
+            return
+        for i, sl in enumerate(self.items):
+            self.rows.insertWidget(i, ListRow(self, sl))
+        if self.more:
+            more = button("Show more")
+            more.clicked.connect(lambda: self._load(reset=False))
+            self.rows.insertWidget(len(self.items), more, 0, Qt.AlignmentFlag.AlignHCenter)
+
+    # --- actions --------------------------------------------------------------
+    def join(self) -> None:
+        if not self.ctx.itch_token:
+            self.discover_requested.emit()
+            return
+        self.join_btn.setEnabled(False)
+
+        def work():
+            _ensure_me(self.ctx)
+            me = _api(self.ctx).join()
+            self.ctx.community_me = me
+            return me
+
+        def done(_me) -> None:
+            self.join_btn.setEnabled(True)
+            self._show_me()
+            self.notice.show_msg("Welcome! You can like lists now, and share yours from Game lists.", "ok")
+            self._load(reset=True)
+
+        def fail(msg: str) -> None:
+            self.join_btn.setEnabled(True)
+            self.notice.show_msg(msg, "warn")
+        _bg(self, work, done, fail)
+
+    def leave(self) -> None:
+        if not confirm(self, "Leave the community?", "Your shared lists will be unpublished and your itch.io "
+                       "username won't be shown any more. Your lists stay on this PC.", "Leave", destructive=True):
+            return
+
+        def done(me) -> None:
+            self.ctx.community_me = me
+            self._show_me()
+            self._load(reset=True)
+        _bg(self, lambda: _api(self.ctx).leave(), done, lambda m: self.notice.show_msg(m, "warn"))
+
+    def like(self, sl: SharedList, on: bool, btn: HeartButton) -> None:
+        me = getattr(self.ctx, "community_me", None)
+        if not (me and me.joined):
+            btn.set_state(btn.count, not on)
+            self.notice.show_msg("Join the community to like lists (the Join button is just above).", "info")
+            return
+        btn.setEnabled(False)
+
+        def done(count: int) -> None:
+            btn.setEnabled(True)
+            sl.like_count, sl.liked_by_me = count, on
+            btn.set_state(count, on)
+
+        def fail(msg: str) -> None:
+            btn.setEnabled(True)
+            btn.set_state(btn.count, not on)
+            self.notice.show_msg(msg, "warn")
+        _bg(self, lambda: _api(self.ctx).like_list(sl.id, on), done, fail)
+
+    def open_list(self, list_id: str) -> None:
+        self.status.setText("Opening…")
+        _bg(self, lambda: _api(self.ctx).get_list(list_id), self.show_list, self._failed)
+
+    def show_list(self, sl: SharedList) -> None:
+        self.status.setText("")
+        self.current = sl
+        self.d_mosaic.set_urls([g.cover_url for g in sl.games if g.cover_url])
+        self.d_name.setText(sl.name)
+        self.d_meta.setText(f"by {sl.owner_name} · {len(sl.games)} game" + ("" if len(sl.games) == 1 else "s"))
+        self.d_desc.setText(sl.description)
+        self.d_desc.setVisible(bool(sl.description))
+        self.d_heart.set_state(sl.like_count, sl.liked_by_me)
+        me = getattr(self.ctx, "community_me", None)
+        self.remove_btn.setVisible(bool(me and me.admin))
+        while self.games.count():
+            it = self.games.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        by_url = {r.itch_url: r for r in self.ctx.library.games() if getattr(r, "itch_url", "")}
+        from pspurp.core.lists import norm_url
+        by_url = {norm_url(k): v for k, v in by_url.items()}
+        for ref in sl.games:
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            m = Mosaic(self, QSize(64, 36))
+            m.set_urls([ref.cover_url] if ref.cover_url else [])
+            row.addWidget(m)
+            row.addWidget(QLabel(ref.title or ref.itch_url), 1)
+            rec = by_url.get(ref.itch_url)
+            if rec is not None:
+                b = button("Open")
+                b.clicked.connect(lambda _c=False, gid=rec.id: self.open_game.emit(gid))
+            else:
+                b = primary_button("Get", "download")
+                b.clicked.connect(lambda _c=False, r=ref: self.get_requested.emit(r))
+            row.addWidget(b)
+            w = QWidget()
+            w.setLayout(row)
+            self.games.addWidget(w)
+        self.games.addStretch(1)
+        self.stack.setCurrentIndex(1)
+
+    def add_all(self) -> None:
+        sl = self.current
+        if sl is None:
+            return
+        name, ok = QInputDialog.getText(self, "Add to my lists", "Name of your copy of this list:", text=sl.name)
+        if not ok or not name.strip():
+            return
+        try:
+            gl = self.ctx.lists.create(name)
+            if sl.description:
+                self.ctx.lists.set_description(gl.id, f"{sl.description}\n\n(from {sl.owner_name} on PSPURP community)")
+        except ListError as e:
+            show_error(self, str(e))
+            return
+        n = self.ctx.add_to_list(gl.id, [community.GameRef(**{k: getattr(r, k) for k in ("itch_game_id", "itch_url",
+                                                                                      "title", "cover_url")})
+                                         for r in sl.games])
+        self.notice.show_msg(f"Added {n} game" + ("" if n == 1 else "s") + f" to your new list “{gl.name}”.", "ok")
+
+    def admin_remove(self) -> None:
+        sl = self.current
+        if sl is None or not confirm(self, "Remove this list?", f"“{sl.name}” by {sl.owner_name} will be removed "
+                                     "from the community.", "Remove", destructive=True):
+            return
+        _bg(self, lambda: _api(self.ctx).admin_delete_list(sl.id),
+            lambda _r: (self.stack.setCurrentIndex(0), self._load(reset=True)), lambda m: self.notice.show_msg(m, "warn"))
+
+
+# ---------------------------------------------------------------- Share dialog (Game lists page)
+class ShareDialog(QDialog):
+    """Publish / update / unpublish one of the player's lists."""
+
+    def __init__(self, ctx: AppContext, gl: GameList, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx, self.gl = ctx, gl
+        self.server_id = ""
+        self.setWindowTitle("Share list")
+        self.setMinimumWidth(440)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        lay.addWidget(section_label(f"Share “{gl.name}”"))
+        n_ok = len(community.publishable_games(gl))
+        skipped = len(gl.games) - n_ok
+        self.text = subtitle_label("Checking…")
+        lay.addWidget(self.text)
+        bits = f"{n_ok} itch.io game" + ("" if n_ok == 1 else "s") + " will be shared"
+        if skipped:
+            bits += f"; {skipped} game" + (" isn't" if skipped == 1 else "s aren't") + " on itch.io and stay private"
+        self.games_line = muted_label(bits + ".")
+        lay.addWidget(self.games_line)
+        row = QHBoxLayout()
+        self.publish_btn = primary_button("Publish", "users")
+        self.publish_btn.clicked.connect(self.publish)
+        self.publish_btn.setEnabled(False)
+        row.addWidget(self.publish_btn)
+        self.unpublish_btn = button("Unpublish", "cross", kind="Danger")
+        self.unpublish_btn.clicked.connect(self.unpublish)
+        self.unpublish_btn.hide()
+        row.addWidget(self.unpublish_btn)
+        row.addStretch(1)
+        close = button("Close")
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.check()
+
+    def _fail(self, msg: str) -> None:
+        self.text.setText(msg)
+        self.publish_btn.setEnabled(bool(self.ctx.itch_token))
+
+    def check(self) -> None:
+        if not self.ctx.itch_token:
+            self.text.setText("Sign in to itch.io (Discover page) and join the community (Community page) to share lists.")
+            return
+
+        def work():
+            me = _ensure_me(self.ctx)
+            return me, (_api(self.ctx).my_lists() if me.joined else {})
+        _bg(self, work, self._checked, self._fail)
+
+    def _checked(self, res) -> None:
+        me, mine = res
+        if not me.joined:
+            self.text.setText("Join the community first (Community page): sharing shows your itch.io username "
+                              f"({me.username}) next to the list.")
+            return
+        shared = mine.get(self.gl.id)
+        self.server_id = str(shared.get("id")) if shared else ""
+        if shared:
+            likes = int(shared.get("like_count") or 0)
+            self.text.setText(f"This list is shared as {me.username} (♥ {likes}). Publish again to send your changes.")
+            self.publish_btn.setText("Update")
+            self.unpublish_btn.show()
+        else:
+            self.text.setText(f"Other players will see this list, its description and its games, with your name "
+                              f"({me.username}).")
+        wait = me.can_publish_after
+        if wait:
+            when = datetime.fromtimestamp(wait).strftime("%d %b %H:%M")
+            self.text.setText(self.text.text() + f" New accounts can share after their first day: from {when}.")
+        self.publish_btn.setEnabled(not wait)
+
+    def publish(self) -> None:
+        self.publish_btn.setEnabled(False)
+        self.text.setText("Sharing…")
+
+        def done(sid: str) -> None:
+            self.server_id = sid
+            self.text.setText("Shared! Other players can find it on the Community page.")
+            self.publish_btn.setText("Update")
+            self.publish_btn.setEnabled(True)
+            self.unpublish_btn.show()
+        _bg(self, lambda: _api(self.ctx).publish(self.gl), done, self._fail)
+
+    def unpublish(self) -> None:
+        sid = self.server_id
+
+        def done(_r) -> None:
+            self.server_id = ""
+            self.text.setText("Unpublished. The list is only on this PC now.")
+            self.publish_btn.setText("Publish")
+            self.unpublish_btn.hide()
+        _bg(self, lambda: _api(self.ctx).unpublish(sid), done, self._fail)
+
+
+# ---------------------------------------------------------------- Support page
+FAQ = [
+    ("How do I put games on my PSP?",
+     "Add games to your Library, connect the memory stick (USB Connection on the PSP, or a card reader) and press "
+     "Sync on the Memory Stick page. Eject the stick before you unplug it."),
+    ("My PSP needs custom firmware",
+     f'PSPURP games run on a PSP with custom firmware. The <b>Your PSP</b> panel on the Memory Stick page walks you '
+     f'through it; the background is in the <a href="{MODDING_URL}">modding guide</a>.'),
+    ("A game crashes, freezes or is slow",
+     "Play it once, then connect the memory stick: PSPURP copies the game's last-run log into your library "
+     "(game details → Logs). Send us a report below and attach those logs."),
+    ("The memory stick shows errors or games went missing",
+     "Always eject before unplugging. PSPURP checks the stick when it connects and offers Repair when it finds "
+     "damage; your saves can be backed up on the Saves page first."),
+    ("Where are my saves?",
+     "On the memory stick, next to each game. The Saves page backs them up to this PC and restores them."),
+]
+
+
+class FaqItem(QWidget):
+    def __init__(self, q: str, a: str) -> None:
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        self.q = button("▸ " + q, kind="Flat")
+        self.q.setStyleSheet("text-align: left; font-weight: bold;")
+        self.q.clicked.connect(self.toggle)
+        lay.addWidget(self.q)
+        self.a = subtitle_label(a)
+        self.a.setTextFormat(Qt.TextFormat.RichText)
+        self.a.setOpenExternalLinks(True)
+        self.a.setContentsMargins(22, 0, 0, 6)
+        self.a.hide()
+        lay.addWidget(self.a)
+        self._q = q
+
+    def toggle(self) -> None:
+        self.a.setVisible(not self.a.isVisible())
+        self.q.setText(("▾ " if self.a.isVisible() else "▸ ") + self._q)
+
+
+class RoadmapRow(QWidget):
+    def __init__(self, page: "SupportPage", it: RoadmapItem, admin: bool) -> None:
+        super().__init__()
+        self.it = it
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 4, 0, 4)
+        lay.setSpacing(10)
+        kind = {"done": "ok", "in_progress": "accent"}.get(it.status, "neutral")
+        chip = Chip(it.status_name.upper(), kind)
+        chip.setFixedWidth(104)
+        lay.addWidget(chip, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        t = QLabel(it.title)
+        t.setStyleSheet("font-weight: bold;")
+        t.setWordWrap(True)
+        col.addWidget(t)
+        if it.description:
+            col.addWidget(muted_label(it.description))
+        lay.addLayout(col, 1)
+        if admin:
+            st = QComboBox()
+            for key, name in community.STATUS_NAMES.items():
+                st.addItem(name, key)
+            st.setCurrentIndex(list(community.STATUS_NAMES).index(it.status) if it.status in community.STATUS_NAMES else 0)
+            st.currentIndexChanged.connect(lambda _i: page.admin_status(it, st.currentData()))
+            lay.addWidget(st, 0, Qt.AlignmentFlag.AlignTop)
+            rm = button("", "trash", kind="Flat")
+            rm.setToolTip("Delete this roadmap item")
+            rm.clicked.connect(lambda: page.admin_delete(it))
+            lay.addWidget(rm, 0, Qt.AlignmentFlag.AlignTop)
+        self.heart = HeartButton(it.like_count, it.liked_by_me)
+        self.heart.toggled.connect(lambda on: page.heart(it, on, self.heart))
+        lay.addWidget(self.heart, 0, Qt.AlignmentFlag.AlignTop)
+
+
+class ReportPreview(QDialog):
+    def __init__(self, bundle: ReportBundle, message: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("What will be sent")
+        self.resize(720, 520)
+        lay = QVBoxLayout(self)
+        lay.addWidget(muted_label("This is everything the report contains. Nothing else from your PC is sent."))
+        txt = QPlainTextEdit()
+        txt.setReadOnly(True)
+        parts = [f"Message:\n{message or '(none)'}"]
+        if bundle.device_report:
+            parts.append("Device report:\n" + bundle.device_report)
+        if bundle.logs:
+            parts.append(bundle.logs)
+        txt.setPlainText("\n\n".join(parts))
+        lay.addWidget(txt, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+
+class SupportPage(QWidget):
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.bundle = ReportBundle()
+        self._loaded = False
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(28, 24, 28, 20)
+        outer.setSpacing(12)
+        outer.addWidget(title_label("Support"))
+        self.notice = NoticeBar()
+        self.notice.retry.clicked.connect(self.reload)
+        outer.addWidget(self.notice)
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(14)
+        outer.addWidget(VScrollArea(host), 1)
+
+        cols = QHBoxLayout()
+        cols.setSpacing(14)
+        left = QVBoxLayout()
+        left.setSpacing(14)
+        right = QVBoxLayout()
+        right.setSpacing(14)
+        cols.addLayout(left, 3)
+        cols.addLayout(right, 2)
+        lay.addLayout(cols)
+
+        faq = Card(spacing=4)
+        faq.body.addWidget(section_label("Questions & answers"))
+        for q, a in FAQ:
+            faq.body.addWidget(FaqItem(q, a))
+        left.addWidget(faq)
+
+        # send a report
+        rep = Card(spacing=8)
+        rep.body.addWidget(section_label("Send a report"))
+        rep.body.addWidget(muted_label("Something broke or a game misbehaves? Tell us what happened."))
+        self.msg = QPlainTextEdit()
+        self.msg.setPlaceholderText("What happened, and what did you expect?")
+        self.msg.setFixedHeight(96)
+        rep.body.addWidget(self.msg)
+        self.contact = QLineEdit()
+        self.contact.setPlaceholderText("How can we reach you? (optional: e-mail, itch.io or Discord name)")
+        rep.body.addWidget(self.contact)
+        att = QHBoxLayout()
+        self.attach = QCheckBox("Attach the device report and the latest game logs")
+        self.attach.setChecked(True)
+        self.attach.toggled.connect(self._update_report_ui)
+        att.addWidget(self.attach, 1)
+        self.preview_btn = button("Preview…", "file")
+        self.preview_btn.clicked.connect(lambda: ReportPreview(self.bundle if self.attach.isChecked() else ReportBundle(),
+                                                               self.msg.toPlainText(), self).exec())
+        att.addWidget(self.preview_btn)
+        rep.body.addLayout(att)
+        self.attach_info = muted_label("")
+        rep.body.addWidget(self.attach_info)
+        self.consent = QCheckBox("I agree to send this to the PSPURP developer")
+        self.consent.toggled.connect(self._update_report_ui)
+        rep.body.addWidget(self.consent)
+        sr = QHBoxLayout()
+        sr.addStretch(1)
+        self.send_btn = primary_button("Send report", "export")
+        self.send_btn.clicked.connect(self.send_report)
+        sr.addWidget(self.send_btn)
+        rep.body.addLayout(sr)
+        self.msg.textChanged.connect(self._update_report_ui)
+        left.addWidget(rep)
+        left.addStretch(1)
+
+        # roadmap
+        road = Card(spacing=4)
+        rh = QHBoxLayout()
+        rh.addWidget(section_label("Roadmap"), 1)
+        self.add_item_btn = button("Add", "plus")
+        self.add_item_btn.clicked.connect(self.admin_add)
+        self.add_item_btn.hide()
+        rh.addWidget(self.add_item_btn)
+        road.body.addLayout(rh)
+        road.body.addWidget(muted_label("What's coming. Give a ♥ to the things you want most."))
+        self.road_rows = QVBoxLayout()
+        self.road_rows.setSpacing(2)
+        road.body.addLayout(self.road_rows)
+        right.addWidget(road)
+
+        # support the project
+        sup = Card(spacing=8)
+        sup.body.addWidget(section_label("Support the project"))
+        sup.body.addWidget(subtitle_label("PSPURP is free. If it brought your PSP back to life, you can help keep it going."))
+        self.donate_rows = QVBoxLayout()
+        self.donate_rows.setSpacing(6)
+        sup.body.addLayout(self.donate_rows)
+        right.addWidget(sup)
+        right.addStretch(1)
+
+        self._set_donate([])
+        self._update_report_ui()
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        if not self._loaded:
+            self._loaded = True
+            self.reload()
+        self.gather()
+
+    def reload(self) -> None:
+        self.notice.hide()
+        api = _api(self.ctx)
+
+        def work():
+            me = None
+            if self.ctx.itch_token:
+                try:
+                    me = _ensure_me(self.ctx)
+                except CommunityError as e:
+                    if e.code == "offline":
+                        raise
+            return me, api.roadmap(), api.support()
+        _bg(self, work, self._loaded_data, lambda m: self.notice.show_msg(m, "warn", retry=True))
+
+    def _loaded_data(self, res) -> None:
+        me, items, sup = res
+        admin = bool(me and me.admin)
+        self.add_item_btn.setVisible(admin)
+        while self.road_rows.count():
+            it = self.road_rows.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not items:
+            self.road_rows.addWidget(muted_label("Nothing on the roadmap yet."))
+        for it in items:
+            self.road_rows.addWidget(RoadmapRow(self, it, admin))
+        self._set_donate(sup.get("donate_links") or [])
+
+    def _set_donate(self, links: list) -> None:
+        while self.donate_rows.count():
+            it = self.donate_rows.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not links:
+            self.donate_rows.addWidget(Chip("DONATION LINKS COMING SOON", "neutral"), 0, Qt.AlignmentFlag.AlignLeft)
+            return
+        from .discover_page import open_url
+        for link in links:
+            if not isinstance(link, dict) or not link.get("url"):
+                continue
+            b = button(str(link.get("label") or "Donate"), "external")
+            b.clicked.connect(lambda _c=False, u=str(link["url"]): open_url(u))
+            self.donate_rows.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
+
+    # --- report -----------------------------------------------------------------
+    def gather(self) -> None:
+        card = getattr(self.ctx, "card", None)
+        root = getattr(card, "root", None)
+        lib = self.ctx.library
+        _bg(self, lambda: community.gather_report(root, lib), self._gathered, lambda _m: None)
+
+    def _gathered(self, bundle: ReportBundle) -> None:
+        self.bundle = bundle
+        self._update_report_ui()
+
+    def _update_report_ui(self) -> None:
+        b = self.bundle
+        if b.notes:
+            kb = max(1, round(b.size / 1024))
+            more = "" if len(b.notes) <= 3 else f" and {len(b.notes) - 3} more"
+            self.attach_info.setText(f"{', '.join(b.notes[:3])}{more} ({kb} KB). "
+                                     + ("" if getattr(self.ctx, "card", None) else "Connect the memory stick to add its device report."))
+        else:
+            self.attach_info.setText("No device report or game logs yet: connect the memory stick after playing.")
+        has = bool(self.msg.toPlainText().strip()) or (self.attach.isChecked() and bool(b.notes))
+        self.send_btn.setEnabled(self.consent.isChecked() and has)
+
+    def send_report(self) -> None:
+        msg = self.msg.toPlainText().strip()
+        b = self.bundle if self.attach.isChecked() else ReportBundle()
+        contact = self.contact.text().strip()
+        self.send_btn.setEnabled(False)
+        self.send_btn.setText("Sending…")
+
+        def work():
+            api = _api(self.ctx)
+            if self.ctx.itch_token and api.token is None:
+                try:
+                    _ensure_me(self.ctx)
+                except CommunityError:
+                    pass   # reports work signed out too
+            return api.send_report(msg, b.device_report, b.logs, contact)
+
+        def done(_rid: str) -> None:
+            self.send_btn.setText("Send report")
+            self.msg.clear()
+            self.consent.setChecked(False)
+            self.notice.show_msg("Thanks! Your report was sent.", "ok")
+
+        def fail(m: str) -> None:
+            self.send_btn.setText("Send report")
+            self._update_report_ui()
+            self.notice.show_msg(m, "warn")
+        _bg(self, work, done, fail)
+
+    # --- roadmap --------------------------------------------------------------
+    def heart(self, it: RoadmapItem, on: bool, btn: HeartButton) -> None:
+        if not self.ctx.itch_token:
+            btn.set_state(btn.count, not on)
+            self.notice.show_msg("Sign in to itch.io (Discover page) to give the roadmap a ♥.", "info")
+            return
+        btn.setEnabled(False)
+
+        def work():
+            if getattr(self.ctx, "community_me", None) is None:
+                _ensure_me(self.ctx)
+            return _api(self.ctx).like_roadmap(it.id, on)
+
+        def done(n: int) -> None:
+            btn.setEnabled(True)
+            btn.set_state(n, on)
+
+        def fail(m: str) -> None:
+            btn.setEnabled(True)
+            btn.set_state(btn.count, not on)
+            self.notice.show_msg(m, "warn")
+        _bg(self, work, done, fail)
+
+    def admin_add(self) -> None:
+        title, ok = QInputDialog.getText(self, "New roadmap item", "Title:")
+        if not ok or not title.strip():
+            return
+        desc, ok = QInputDialog.getMultiLineText(self, "New roadmap item", "Description (optional):")
+        if not ok:
+            return
+        _bg(self, lambda: _api(self.ctx).admin_roadmap_add(title.strip(), desc.strip()),
+            lambda _i: self.reload(), lambda m: show_error(self, m))
+
+    def admin_status(self, it: RoadmapItem, status: str) -> None:
+        _bg(self, lambda: _api(self.ctx).admin_roadmap_edit(it.id, status=status),
+            lambda _r: self.reload(), lambda m: show_error(self, m))
+
+    def admin_delete(self, it: RoadmapItem) -> None:
+        if confirm(self, "Delete roadmap item?", f"“{it.title}” and its ♥ will be gone.", "Delete", destructive=True):
+            _bg(self, lambda: _api(self.ctx).admin_roadmap_delete(it.id), lambda _r: self.reload(),
+                lambda m: show_error(self, m))

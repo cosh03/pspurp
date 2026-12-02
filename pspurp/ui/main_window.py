@@ -18,7 +18,8 @@ from .export_dialog import ExportDialog
 from .game_detail import GameDetailDialog
 from .jobs import Job
 from .library_page import LibraryPage
-from .lists_page import ComingSoonPage, GameListsPage
+from .community_page import CommunityPage, SupportPage
+from .lists_page import GameListsPage
 from .lists_ui import MIME as LIST_MIME
 from .psp_page import PspPage
 from .saves_page import SavesPage
@@ -138,10 +139,8 @@ class MainWindow(QMainWindow):
         self.saves = SavesPage(ctx)
         self.settings = SettingsPage(ctx)
         self.lists = GameListsPage(ctx)
-        self.community = ComingSoonPage("Community", "users",
-                                        "Share your game lists with other players and find theirs.")
-        self.support = ComingSoonPage("Support", "help",
-                                      "Help with PSPURP, answers to common questions, and a way to reach us.")
+        self.community = CommunityPage(ctx)
+        self.support = SupportPage(ctx)
         # stack order = page index (show_page): the first five keep their old numbers
         pages = (("Library", "library", self.library), ("Discover", "compass", self.discover),
                  ("Memory Stick", "card", self.psp), ("Saves", "save", self.saves),
@@ -152,7 +151,7 @@ class MainWindow(QMainWindow):
             idx = self.stack.addWidget(page)
             b.clicked.connect(lambda _c=False, i=idx: self.show_page(i))
             self.nav.append(b)
-        # sidebar: the PSP tools, then the player sections (Game lists now; Community and Support later)
+        # sidebar: the PSP tools, then the player sections (Game lists, Community, Support)
         for i in (0, 1, 2, 3, 4):
             sl.addWidget(self.nav[i])
         sl.addSpacing(10)
@@ -180,6 +179,9 @@ class MainWindow(QMainWindow):
         self.library.search_itch_requested.connect(self.search_itch)
         self.lists.open_game.connect(self.open_game)
         self.lists.get_requested.connect(self.get_from_list)
+        self.community.open_game.connect(self.open_game)
+        self.community.get_requested.connect(self.get_from_list)
+        self.community.discover_requested.connect(lambda: self.show_page(1))
         self.psp.states_changed.connect(self.library.set_sync_states)
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)

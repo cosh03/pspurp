@@ -151,3 +151,13 @@ def rar4_stored(files: dict) -> bytes:
         out += block(0x74, 0x8000, body) + data
     out += block(0x7B, 0x4000, b"")
     return out
+
+
+@pytest.fixture(autouse=True)
+def _community_offline(monkeypatch):
+    """No test talks to the real community server: unmocked calls behave like being offline."""
+    from pspurp.core import community
+
+    def offline(*_a, **_k):
+        raise OSError("tests are offline")
+    monkeypatch.setattr(community, "urllib_transport", offline)

@@ -346,6 +346,10 @@ class GameListsPage(QWidget):
         self.delete_btn = button("Delete list", "trash", kind="Danger")
         self.delete_btn.clicked.connect(lambda: self.delete_list(self.current_id))
         btns.addWidget(self.delete_btn)
+        self.share_btn = button("Share", "users")
+        self.share_btn.setToolTip("Publish this list on the PSPURP community (or update / unpublish it)")
+        self.share_btn.clicked.connect(self.share_list)
+        btns.addWidget(self.share_btn)
         btns.addStretch(1)
         info.addStretch(1)
         info.addLayout(btns)
@@ -527,6 +531,11 @@ class GameListsPage(QWidget):
             show_error(self, str(e))
             return
         self.ctx.lists_changed.emit()
+
+    def share_list(self) -> None:
+        """Publish / update / unpublish the shown list on the community server (ui/community_page.py)."""
+        from .community_page import ShareDialog
+        ShareDialog(self.ctx, self.current(), self).exec()
 
     def delete_list(self, list_id: str, ask: bool = True) -> None:
         try:
