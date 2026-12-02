@@ -1,4 +1,4 @@
 EBOOT.PBP: the PSPURP launcher (one XMB icon with a cover home screen that starts every system's game and comes
 back to it when the game quits). MIT, LICENSE. Source: cosh03/pspurp-launcher (to be published), design brief
 DESIGN.md in that repository. Card layout and launch protocol: pspurp/core/pspurp.py.
-Built from ~/psp-easyrpg/pspurp-launcher commit 7bf6985 (developer mode tells owner input from remote input; Connect to PC paused, usb_session pending-file handover), laptop pspdev, 2026-12-02.
+Built from ~/psp-easyrpg/pspurp-launcher commit 0ef9a48 (sleep/wake power callback, developer-mode PSPLink link across sleep; launcher.log batched + rotated), laptop pspdev, 2026-12-02.
