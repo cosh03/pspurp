@@ -6,6 +6,39 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-03
+
+### Added
+- **New PSPURP logo:** a pixel phoenix app icon, with matching branding in the app, the launcher header, the splash
+  and the XMB art.
+- **Controls:** per-game controls for every engine, with built-in presets and an *Auto* preset found by scanning
+  the game (and its itch page) at import. Edit them in the desktop app, in the launcher's game details, or in-game
+  from the HOME menu (changes apply live, no restart). Presets saved on the PSP come back at two-way sync;
+  RetroArch games get per-game remaps. **Public presets** for itch.io games can be shared and picked up in
+  Community, in the editor and right after *Get* in Discover.
+- **PSP button** in the sidebar: shows the PSP's state (Not connected / Connected · battery / Plugged in) and opens
+  its memory stick over the developer link; Eject sends the PSP back to the launcher. *Connect to PC* is back on
+  in the launcher.
+- **itch.io auto-matching** for games added by hand (tags, "Made with" and files decide the engine), and
+  *Link to itch.io page…* on any game.
+- **Liked lists** in Game lists; shared lists now **update automatically** (with retry when offline).
+- **Free up space on PC** (keep only the PSP version, or keep a game only on the card and get the files back later)
+  and **Backups**: settings & progress or complete, a weekly automatic backup and one before every update, restore.
+- EasyRPG engine updates `engine-9` (per-game button remapping, file I/O fix) and `engine-10` (live controls)
+  through the app's engine update.
+
+### Changed
+- The update check also asks GitHub for `/releases/latest`, so a new release is found even while the release
+  list still lags behind.
+- Bundled players and the launcher / HOME menu updated for controls and the new logo.
+
+### Fixed
+- Games no longer show a Crashed/Error badge for a failure recorded by an older player build; reading the card
+  leaves run logs alone during a sync.
+- TIC-80: sound at 24000 Hz fixes the abort that ended every cart after 1–2 minutes.
+- HOME menu finds the PICO-8, AGS and EasyRPG players reliably; LÖVE reports the keys a game polls that no PSP
+  button sends.
+
 ## [0.3.0] — 2026-12-02
 
 ### Added
@@ -79,7 +112,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
   for the PSP, RTP filling, per-game EBOOTs with icons, memory stick sync, save backups, export for PSP, update
   check, Windows exe and Linux AppImage built by CI.
 
-[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/cosh03/pspurp/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/cosh03/pspurp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/cosh03/pspurp/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/cosh03/pspurp/compare/v0.1.2...v0.1.3
