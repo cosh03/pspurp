@@ -19,7 +19,7 @@ Target users have no technical knowledge: every message is plain language, nothi
 - Name: PSPURP.
 
 ## Engine facts
-- Engine EBOOT = a release build of the EasyRPG Player PSP fork (GPLv3, source cosh03/Player branch psp-pspurp). Game data sits NEXT to
+- Engine EBOOT = a release build of the EasyRPG Player PSP fork (GPLv3, source cosh03/pspurp-easyrpg branch psp-pspurp). Game data sits NEXT to
   the EBOOT in `PSP/GAME/<Folder>/`. Saves are `Save01.lsd`… in the game folder. Engine config:
   check src/platform/psp + src/player.cpp for where config.ini lives (was PSP/GAME/EasyRPG/config.ini).
 - Engine can't play MP3/Ogg/Opus/XM etc (decoders removed for memory). Supported: WAV (PCM, IMA ADPCM), MIDI.
@@ -67,7 +67,7 @@ AppImage script, ffmpeg fetch script), `.github/workflows/release.yml`.
    saves, export, settings, update dialog. Light/dark following the system. Jobs on QThreads.
 3. **Packaging + release** (Opus): PyInstaller onefile Windows + AppImage Linux, bundled ffmpeg/7z/unrar,
    GitHub Actions on tag; engine EBOOT pulled from an engine release. Also: commit the engine fixes to a fork
-   (cosh03/Player branch psp-pspurp), verify launcher mode in PPSSPP.
+   (cosh03/pspurp-easyrpg branch psp-pspurp), verify launcher mode in PPSSPP.
 4. **Final review + one fix round**; end-to-end: import Space Funeral + Kidnapped (.lzh) + a zip, export,
    sync to a fake card dir, back up / restore saves, run an exported game in PPSSPP.
 

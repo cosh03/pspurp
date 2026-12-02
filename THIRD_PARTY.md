@@ -9,10 +9,10 @@ with the repository that holds the exact source.
 
 | Binary in the app | What it is | Licence | Source |
 |---|---|---|---|
-| `pspurp/engine/EBOOT.PBP` | RPG Maker 2000/2003 player (EasyRPG Player, PSP port, PSPURP fixes; version in `engine.json`) | GPL-3.0-or-later | [cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree/psp-pspurp), upstream [EasyRPG/Player](https://github.com/EasyRPG/Player) |
+| `pspurp/engine/EBOOT.PBP` | RPG Maker 2000/2003 player (EasyRPG Player, PSP port, PSPURP fixes; version in `engine.json`) | GPL-3.0-or-later | [cosh03/pspurp-easyrpg, branch psp-pspurp](https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp), upstream [EasyRPG/Player](https://github.com/EasyRPG/Player) |
 | `pspurp/runtimes/pspurp-launcher/EBOOT.PBP` | PSPURP cover launcher | MIT | [cosh03/pspurp-launcher](https://github.com/cosh03/pspurp-launcher) |
 | `pspurp/runtimes/pspurp-menu/pspurp_menu.prx` | HOME-menu plugin (PRO / ARK) | MIT | [cosh03/pspurp-menu](https://github.com/cosh03/pspurp-menu) |
-| `pspurp/runtimes/pico8/EBOOT.PBP` | PICO-8 cart player (FAKE-08 with a PSP platform layer) | MIT (+ parts in its `LICENSE.md`) | [cosh03/fake-08, branch psp](https://github.com/cosh03/fake-08/tree/psp), upstream [jtothebell/fake-08](https://github.com/jtothebell/fake-08) |
+| `pspurp/runtimes/pico8/EBOOT.PBP` | PICO-8 cart player (FAKE-08 with a PSP platform layer) | MIT (+ parts in its `LICENSE.md`) | [cosh03/pspurp-pico8, branch psp](https://github.com/cosh03/pspurp-pico8/tree/psp), upstream [jtothebell/fake-08](https://github.com/jtothebell/fake-08) |
 | `pspurp/runtimes/tic80/EBOOT.PBP` | TIC-80 player (Lua carts) | MIT; blip_buf LGPL-2.1 (statically linked, source in the repo) | [cosh03/pspurp-tic80](https://github.com/cosh03/pspurp-tic80), upstream [nesbox/TIC-80](https://github.com/nesbox/TIC-80) |
 | `pspurp/runtimes/love/EBOOT.PBP`, `wrapper/`, `fixes/` | LÖVE player (native engine + LOVE-WrapLua) | MIT | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love), upstream [LukeeGD/LOVE-WrapLua](https://github.com/LukeeGD/LOVE-WrapLua) |
 | `pspurp/runtimes/love-physics/EBOOT.PBP` | the same LÖVE player built with `PHYSICS=1` (love.physics from LÖVE 11.5 over Box2D 2.3.2) | MIT + zlib (LÖVE, Box2D) | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love) |

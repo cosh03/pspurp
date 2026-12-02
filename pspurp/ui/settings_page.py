@@ -25,7 +25,7 @@ from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, mu
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
 REPO_URL = GITHUB_URL
-ENGINE_SRC_URL = "https://github.com/cosh03/Player/tree/psp-pspurp"
+ENGINE_SRC_URL = "https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp"
 
 
 def engine_mb() -> str:

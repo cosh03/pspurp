@@ -29,7 +29,7 @@ stopped.
 
 ## RPG Maker 2000/2003 (EasyRPG)
 
-Player: [cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree/psp-pspurp), based on
+Player: [cosh03/pspurp-easyrpg, branch psp-pspurp](https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp), based on
 [EasyRPG Player](https://github.com/EasyRPG/Player) and xeonliu's PSP port (GPLv3).
 
 - Runs RPG Maker 2000 and 2003 games, including Japanese games and games using EasyRPG extensions.
@@ -43,7 +43,7 @@ Player: [cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree
 
 ## PICO-8 (FAKE-08)
 
-Player: [cosh03/fake-08, branch psp](https://github.com/cosh03/fake-08/tree/psp), based on
+Player: [cosh03/pspurp-pico8, branch psp](https://github.com/cosh03/pspurp-pico8/tree/psp), based on
 [FAKE-08](https://github.com/jtothebell/fake-08) by jtothebell (MIT). Not affiliated with Lexaloffle.
 
 - Plays `.p8` and `.p8.png` carts and PICO-8 browser exports (the cart is extracted).

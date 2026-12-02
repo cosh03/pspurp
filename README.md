@@ -18,8 +18,8 @@ volume and "back to PSPURP" inside every game. Your saves stay safe and can be b
 
 | Games made with | PSP player | Based on | Status |
 |---|---|---|---|
-| RPG Maker 2000 / 2003 | [cosh03/Player (psp-pspurp)](https://github.com/cosh03/Player/tree/psp-pspurp) | [EasyRPG Player](https://easyrpg.org/) | Stable, tested on hardware |
-| PICO-8 carts (`.p8`, `.p8.png`, browser builds) | [cosh03/fake-08 (psp)](https://github.com/cosh03/fake-08/tree/psp) | [FAKE-08](https://github.com/jtothebell/fake-08) by jtothebell | Works on hardware, most carts full speed |
+| RPG Maker 2000 / 2003 | [cosh03/pspurp-easyrpg (psp-pspurp)](https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp) | [EasyRPG Player](https://easyrpg.org/) | Stable, tested on hardware |
+| PICO-8 carts (`.p8`, `.p8.png`, browser builds) | [cosh03/pspurp-pico8 (psp)](https://github.com/cosh03/pspurp-pico8/tree/psp) | [FAKE-08](https://github.com/jtothebell/fake-08) by jtothebell | Works on hardware, most carts full speed |
 | TIC-80 carts (`.tic`, Lua only) | [cosh03/pspurp-tic80](https://github.com/cosh03/pspurp-tic80) | [TIC-80](https://github.com/nesbox/TIC-80) by nesbox | Experimental, 69 of 99 popular carts work in the emulator |
 | LÖVE (love2d) 11.x / 0.10 | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love) | [LOVE-WrapLua](https://github.com/LukeeGD/LOVE-WrapLua) + [LÖVE](https://love2d.org/)'s love.physics and [Box2D](https://box2d.org/) | Experimental, 2D games only |
 | Bitsy 6.x – 8.x | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) | [Bitsy](https://github.com/le-doux/bitsy) by Adam Le Doux (own native player) | Works on hardware |
@@ -83,14 +83,14 @@ The full guide (RTP, layouts, backups, troubleshooting, FAQ) is in **[docs/USER-
 | Desktop app (Windows/Linux) | [cosh03/pspurp](https://github.com/cosh03/pspurp) |
 | PSP cover launcher | [cosh03/pspurp-launcher](https://github.com/cosh03/pspurp-launcher) |
 | HOME-menu plugin (PRO/ARK) | [cosh03/pspurp-menu](https://github.com/cosh03/pspurp-menu) |
-| RPG Maker 2000/2003 (EasyRPG Player fork) | [cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree/psp-pspurp) |
-| PICO-8 (FAKE-08 fork) | [cosh03/fake-08, branch psp](https://github.com/cosh03/fake-08/tree/psp) |
+| RPG Maker 2000/2003 (EasyRPG Player fork) | [cosh03/pspurp-easyrpg, branch psp-pspurp](https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp) |
+| PICO-8 (FAKE-08 fork) | [cosh03/pspurp-pico8, branch psp](https://github.com/cosh03/pspurp-pico8/tree/psp) |
 | TIC-80 | [cosh03/pspurp-tic80](https://github.com/cosh03/pspurp-tic80) |
 | LÖVE (love2d) | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love) |
 | Bitsy | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) |
 | Adventure Game Studio (AGS fork) | [cosh03/pspurp-ags, branch psp](https://github.com/cosh03/pspurp-ags/tree/psp) |
 | GBA/GB/GBC/NES via RetroArch | [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) |
-| PSPLink fork (USB debugging) | [cosh03/psplinkusb, branch pspurp](https://github.com/cosh03/psplinkusb/tree/pspurp) |
+| PSPLink fork (USB debugging) | [cosh03/pspurp-psplink, branch pspurp](https://github.com/cosh03/pspurp-psplink/tree/pspurp) |
 | Community backend | [cosh03/pspurp-community](https://github.com/cosh03/pspurp-community) |
 
 The shared pixel theme used by the app, the launcher and the HOME menu is documented in [docs/THEME.md](docs/THEME.md).
@@ -101,7 +101,7 @@ PSPURP stands on the work of many open-source projects. Thank you!
 
 - **[EasyRPG Player](https://github.com/EasyRPG/Player)** by the EasyRPG team — the RPG Maker 2000/2003 engine
   (GPLv3). PSP port by **[xeonliu](https://github.com/xeonliu/Player)**; our hardware fixes are in
-  [cosh03/Player](https://github.com/cosh03/Player/tree/psp-pspurp).
+  [cosh03/pspurp-easyrpg](https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp).
 - **[FAKE-08](https://github.com/jtothebell/fake-08)** by jtothebell and contributors — PICO-8 cart player (MIT),
   with z8lua by Sam Hocevar. Not affiliated with Lexaloffle; PICO-8 is a trademark of Lexaloffle Games.
 - **[TIC-80](https://github.com/nesbox/TIC-80)** by Vadim Grigoruk (nesbox) and contributors (MIT).
