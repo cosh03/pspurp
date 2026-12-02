@@ -109,6 +109,19 @@ class GameRef:
                 changed = True
         return changed
 
+    def follow_record(self, rec) -> bool:
+        """The library record this ref points at is the truth for its itch.io page: a game linked (by hand or
+        automatically) after it went into the list takes that page, so the list can be shared with it."""
+        r = GameRef.from_record(rec)
+        changed = False
+        if r.itch_url and r.itch_url != self.itch_url:
+            self.itch_url, changed = r.itch_url, True
+            if self.itch_game_id != r.itch_game_id:
+                self.itch_game_id = r.itch_game_id
+        elif r.itch_game_id and r.itch_game_id != self.itch_game_id and not self.itch_url:
+            self.itch_game_id, changed = r.itch_game_id, True
+        return self.merge_from(r) or changed
+
     def to_dict(self) -> dict:
         d = dict(self.extra)
         d.update({f: getattr(self, f) for f in _REF_FIELDS})
@@ -151,6 +164,21 @@ class GameList:
     @property
     def is_liked(self) -> bool:
         return self.builtin == LIKED_ID
+
+    def drop_duplicates(self) -> bool:
+        """Two entries that became the same game (one was linked to itch.io later): keep the first, filled from
+        the other. True when one went."""
+        out: list[GameRef] = []
+        for g in self.games:
+            dup = next((o for o in out if o.key and o.key == g.key), None)
+            if dup is None:
+                out.append(g)
+            else:
+                dup.merge_from(g)
+        if len(out) == len(self.games):
+            return False
+        self.games = out
+        return True
 
     def find(self, ref: GameRef) -> int:
         """Index of ``ref``'s game in this list, or -1."""
@@ -438,7 +466,7 @@ class GameLists:
                     continue
                 if g.library_id:
                     rec = next(r for r in recs if r.id == g.library_id)
-                    if g.merge_from(GameRef.from_record(rec)):   # linked to itch.io since it was added
+                    if g.follow_record(rec):   # linked to itch.io (or relinked) since it was added
                         changed = True
                     continue
                 for r in recs:
@@ -446,6 +474,7 @@ class GameLists:
                         g.library_id = r.id
                         changed = True
                         break
+            changed |= gl.drop_duplicates()
         if changed:
             self.save()
         return changed

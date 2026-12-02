@@ -170,3 +170,24 @@ def test_game_list_from_dict_rejects_garbage():
         GameList.from_dict({"name": "x"})
     with pytest.raises(ValueError):
         GameRef.from_dict("x")
+
+
+def test_list_refs_follow_the_library_record_and_count_as_shareable(tmp_path):
+    from pspurp.core import community
+    lists = GameLists(tmp_path / "lists.json")
+    gl = lists.create("Mine")
+    rec = SimpleNamespace(id="ss", title="Spectral Slash", itch_url="", itch_game_id=0)
+    lists.add_game(gl.id, GameRef.from_record(rec))
+    assert community.publishable_games(gl) == []
+    # linked later (auto match / "Link to itch.io page…"), and the same game was also added from Discover
+    rec.itch_url, rec.itch_game_id = "https://abhimonk.itch.io/spectral-slash", 2153659
+    lists.add_game(gl.id, GameRef(itch_game_id=2153659, itch_url=rec.itch_url, title="spectral slash"))
+    assert lists.link_records([rec])
+    assert [g.key for g in gl.games] == ["url:https://abhimonk.itch.io/spectral-slash"]
+    assert gl.games[0].library_id == "ss"
+    assert [g["itch_url"] for g in community.publishable_games(gl)] == [rec.itch_url]
+    # relinked to another page: the library wins; saved, so a fresh load shares it too
+    rec.itch_url, rec.itch_game_id = "https://abhimonk.itch.io/spectral-slash-2", 9
+    assert lists.link_records([rec])
+    again = GameLists(tmp_path / "lists.json").get(gl.id)
+    assert again.games[0].itch_url == rec.itch_url and again.games[0].itch_game_id == 9

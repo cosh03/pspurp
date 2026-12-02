@@ -538,6 +538,8 @@ class LibraryPage(QWidget):
         keep.setChecked(not rec.psp_sync)
         keep.toggled.connect(lambda on: self.set_pc_only(gid, on))
         menu.addAction("Change cover…").triggered.connect(lambda: self.change_cover(gid))
+        if not rec.itch_url:
+            menu.addAction("Link to itch.io page…").triggered.connect(lambda: self.link_itch(gid))
         st = storage.state_of(rec)
         if st != storage.FULL:
             menu.addAction("Get the game files back…").triggered.connect(lambda: self.files_back(gid))
@@ -564,6 +566,12 @@ class LibraryPage(QWidget):
         """The itch cover, an itch screenshot or a picture file as the game's cover (icon, background, launcher)."""
         from .cover_dialog import CoverDialog
         CoverDialog(self.ctx, game_id, self).exec()
+        self.view.viewport().update()
+
+    def link_itch(self, game_id: str) -> None:
+        """Paste the game's itch.io page when the automatic match didn't find it."""
+        from .itch_automatch_ui import LinkItchDialog
+        LinkItchDialog(self.ctx, game_id, self).exec()
         self.view.viewport().update()
 
     def set_pc_only(self, game_id: str, on: bool) -> None:

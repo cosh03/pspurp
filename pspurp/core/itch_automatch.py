@@ -7,6 +7,7 @@ automatic one. Every auto-link can be undone (:func:`undo`): the link goes, the 
 game is never auto-matched again. Unsure, offline, signed out: the game is left alone."""
 from __future__ import annotations
 
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from . import covers
 from .library import GameRecord, Library
 
 DELAY = 4.0             # seconds between itch.io requests
+MATCH_VERSION = 2       # bump when the matcher finds more: games tried by an older one are tried again
 UNDO_DIR = "pre-itch"   # entry/pre-itch/ICON0.PNG + PIC1.PNG: the pictures before the auto cover
 
 
@@ -93,7 +95,7 @@ def candidates(library: Library) -> list[Candidate]:
     out = []
     for rec in library.games():
         a = rec.itch_auto or {}
-        if rec.itch_url or a.get("off") or a.get("tried") == rec.title:
+        if rec.itch_url or a.get("off") or (a.get("tried") == rec.title and int(a.get("v") or 1) >= MATCH_VERSION):
             continue
         out.append(Candidate(rec.id, rec.title))
     return out
@@ -140,7 +142,7 @@ def apply_matches(library: Library, found: list[Found]) -> list[str]:
         if rec.title != f.title or rec.itch_url or (rec.itch_auto or {}).get("off"):
             continue      # renamed / linked by hand / switched off meanwhile
         if f.game is None:
-            rec.itch_auto = {"tried": f.title}
+            rec.itch_auto = {"tried": f.title, "v": MATCH_VERSION}
             continue
         undo = {"icon_source": rec.icon_source, "icon_box": rec.icon_box, "background_source": rec.background_source,
                 "notes": rec.notes, "itch_game_id": rec.itch_game_id, "cover": False}
@@ -157,7 +159,7 @@ def apply_matches(library: Library, found: list[Found]) -> list[str]:
             except Exception:  # noqa: BLE001 - a broken picture: link only
                 pass
         covers.link_to_itch(library, rec, f.game)
-        rec.itch_auto = {"tried": f.title, "linked": rec.itch_url, "when": int(time.time()), "undo": undo}
+        rec.itch_auto = {"tried": f.title, "v": MATCH_VERSION, "linked": rec.itch_url, "when": int(time.time()), "undo": undo}
         linked.append(rec.id)
     library.save()
     return linked
@@ -203,3 +205,64 @@ def keep(library: Library, game_id: str) -> None:
     shutil.rmtree(library.entry_dir(rec.id) / UNDO_DIR, ignore_errors=True)
     rec.itch_auto = a
     library.save()
+
+
+# ---------------------------------------------------------------- linking by hand ("Link to itch.io page…")
+_PAGE_URL = re.compile(r"^(?:https?://)?([a-z0-9][a-z0-9-]*)\.itch\.io/([^/?#\s]+)/?(?:[?#].*)?$", re.I)
+
+
+def page_url(text: str) -> str:
+    """``https://<creator>.itch.io/<game>`` from what the player pasted, or "" when it isn't a game page link."""
+    m = _PAGE_URL.match((text or "").strip())
+    if not m or m.group(2).lower() in ("data.json", "devlog", "devlogs"):
+        return ""
+    return f"https://{m.group(1).lower()}.itch.io/{m.group(2)}"
+
+
+@dataclass
+class ManualLink:
+    game: object            # ItchGame
+    cover: bytes = b""
+
+
+def fetch_manual(text: str, http, want_cover: bool, progress=None, cancel=None) -> ManualLink:
+    """Worker thread: check the pasted link is an itch game page (its data.json answers with an id), and fetch
+    its cover when wanted. Raises ItchError with a plain message otherwise."""
+    from . import itch
+    url = page_url(text)
+    if not url:
+        raise itch.ItchError("That isn't an itch.io game page link. It looks like https://creator.itch.io/game.")
+    try:
+        data = itch.game_page_data(url, http)
+    except (ValueError, AttributeError) as e:
+        raise itch.ItchError("That page isn't an itch.io game page.", str(e)) from e
+    except itch.ItchError as e:
+        raise itch.ItchError("That page isn't an itch.io game page (or itch.io didn't answer).", e.details) from e
+    links = data.get("links") or {}
+    url = str(links.get("self") or url) if isinstance(links, dict) else url
+    game = itch.ItchGame(url=url, title=str(data.get("title") or ""), game_id=int(data["id"]),
+                         cover_url=str(data.get("cover_image") or ""))
+    out = ManualLink(game)
+    if want_cover and game.cover_url:
+        try:
+            out.cover = covers.fetch_image(game.cover_url, http)
+        except Exception:  # noqa: BLE001 - linked without the cover
+            out.cover = b""
+    return out
+
+
+def apply_manual(library: Library, game_id: str, link: ManualLink) -> bool:
+    """UI thread: link the game; the itch cover replaces only PSPURP's automatic cover. True = cover taken."""
+    rec = library.get(game_id)
+    took = False
+    if link.cover and auto_cover(library, rec):
+        try:
+            dest = covers.save_cover_bytes(library, rec, link.cover)
+            covers.use_picture(library, rec, dest)
+            took = True
+        except Exception:  # noqa: BLE001 - a broken picture: link only
+            took = False
+    covers.link_to_itch(library, rec, link.game)
+    rec.itch_auto = {"tried": rec.title, "v": MATCH_VERSION, "manual": True}
+    library.save()
+    return took

@@ -24,6 +24,9 @@ from .widgets import (Card, Chip, button, confirm, hline, muted_label, primary_b
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
 
 
+LINK_ITCH = "pspurp:link-itch"
+
+
 def systems_experimental_note(rec: GameRecord) -> str:
     from pspurp.core.systems import love
     return love.EXPERIMENTAL_NOTE
@@ -93,6 +96,8 @@ class GameDetailDialog(QDialog):
         self._refresh_like()
         root.addLayout(head)
         self.meta = subtitle_label("")
+        self.meta.setOpenExternalLinks(False)
+        self.meta.linkActivated.connect(self._meta_link)
         root.addWidget(self.meta)
 
         split = QSplitter()
@@ -239,13 +244,24 @@ class GameDetailDialog(QDialog):
         added = self.rec.added[:10] if self.rec.added else ""
         self.meta.setText(f"{self.rec.kind} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
                           + (f" · from “{self.rec.source}”" if self.rec.source else "")
-                          + (f' · <a href="{self.rec.itch_url}">Open on itch.io</a>' if self.rec.itch_url else "")
+                          + (f' · <a href="{self.rec.itch_url}">Open on itch.io</a>' if self.rec.itch_url
+                             else f' · <a href="{LINK_ITCH}">Link to itch.io page…</a>')
                           + (f" · <b>{storage.STATE_CHIP[storage.state_of(self.rec)]}</b>"
                              if storage.state_of(self.rec) in storage.STATE_CHIP else ""))
-        self.meta.setOpenExternalLinks(True)
         self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
         self._fill_compat()
         self._fill_languages()
+
+    def _meta_link(self, href: str) -> None:
+        if href == LINK_ITCH:
+            from .itch_automatch_ui import LinkItchDialog
+            if LinkItchDialog(self.ctx, self.gid, self).exec():
+                self._refresh()
+                self._fill_sources()
+            return
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl(href))
 
     def _controls_line(self) -> str:
         """Read-only controls summary: the game's preset (+ mapping), or the player's default."""

@@ -48,11 +48,11 @@ class AppContext(QObject):
         self.liked_lists = LikedLists()                  # shared lists the player liked (local copy, works offline)
         self._liked_job = None
         self._liked_at = 0.0                             # monotonic time of the last server read
-        self.library_changed.connect(self._link_lists)
-        self._link_lists()
+        self.library_changed.connect(self.link_lists)
+        self.link_lists()
 
     # --- game lists -----------------------------------------------------------
-    def _link_lists(self) -> None:
+    def link_lists(self) -> None:
         """List games that were downloaded / removed / linked to itch.io since: their library link follows."""
         try:
             recs = self.library.games()

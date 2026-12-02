@@ -595,6 +595,34 @@ def game_page_data(game_url: str, http: Optional[Http] = None) -> dict:
     return data
 
 
+_WEB_LINK = re.compile(r"<a\b([^>]*\btitle game_link\b[^>]*)>(.*?)</a>", re.S)
+
+
+def web_search_games(query: str, http: Optional[Http] = None, limit: int = 20) -> list[ItchGame]:
+    """itch.io's public search page (itch.io/search?q=…). It finds games the API search (``/search/games``)
+    misses, e.g. "Spectral Slash". Title, url and id only; an unreadable page is an empty list."""
+    http = http or default_http()
+    r = http.get("https://itch.io/search", headers={"Accept": "text/html"}, params={"q": query})
+    if r.status != 200 or not r.body:
+        return []
+    page = r.body.decode("utf-8", "replace") if isinstance(r.body, bytes) else str(r.body)
+    out, seen = [], set()
+    for attrs, inner in _WEB_LINK.findall(page):
+        href = re.search(r'href="(https://[^"]+)"', attrs)
+        if not href:
+            continue
+        url = html.unescape(href.group(1)).split("?")[0].rstrip("/")
+        if url in seen or not re.match(r"https://[a-z0-9-]+\.itch\.io/[^/]+$", url, re.I):
+            continue
+        seen.add(url)
+        gid = re.search(r'data-label="game:(\d+):', attrs)
+        title = html.unescape(_HTML_TAG_RE.sub("", inner)).strip()
+        out.append(ItchGame(url=url, title=title, game_id=int(gid.group(1)) if gid else None))
+        if len(out) >= limit:
+            break
+    return out
+
+
 _DESC_START = re.compile(r'<div[^>]*class="[^"]*formatted_description[^"]*"[^>]*>', re.I)
 _BLOCK_END = re.compile(r"<br\s*/?>|</(?:p|li|h\d|div|tr)>|<(?:p|li|h\d|tr)\b[^>]*>", re.I)
 

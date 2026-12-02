@@ -259,21 +259,60 @@ def _made_with(url: str, http) -> str:
     return itch.runnable_system(_MADE_WITH.findall(html))
 
 
+_ANY_RPGMAKER = {"rpgmaker", "madewithrpgmaker"}
+
+
+def _engine_agrees(rec: GameRecord, g, data: dict, client, http) -> bool:
+    """Does any engine signal on the page say the game's system? Its tags, then the "Made with" row, then what
+    itch found in its files. Each is checked on its own: a LÖVE game whose uploads are HTML5 + Windows (no
+    .love file) still matches on its "Made with LÖVE" row."""
+    from . import itch
+    tags = [str(t) for t in (data.get("tags") or [])]
+    if _system_matches(rec.system, itch.runnable_system(tags)):
+        return True
+    if rec.system == "rpgmaker" and {itch._tag_key(t) for t in tags} & _ANY_RPGMAKER:
+        return True     # a plain "rpgmaker" tag: not enough to offer a download, enough for a game we already have
+    if _system_matches(rec.system, _made_with(g.url, http)):
+        return True
+    gid = g.game_id or (data.get("id") if isinstance(data.get("id"), int) else None)
+    if gid:
+        try:
+            uploads = client.uploads(int(gid))
+        except itch.ItchError:
+            return False
+        if rec.system == "love" and any("love" in u.engines or u.ext == ".love" for u in uploads):
+            return True
+        return _system_matches(rec.system, itch.runnable_system((), uploads))
+    return False
+
+
+def _search(client, http, q: str) -> list:
+    """The API search, then itch.io's public search page when the API has nothing by that name (its coverage
+    is partial: "Spectral Slash" is only on the page)."""
+    from . import itch
+    try:
+        results = list(client.search_games(q))
+    except itch.ItchError:
+        results = []
+    if not any(norm_title(g.title) == norm_title(q) for g in results):
+        try:
+            results += itch.web_search_games(q, http)
+        except (itch.ItchError, AttributeError):
+            pass
+    return results
+
+
 def find_itch_match(rec: GameRecord, client, http=None, game_root: Optional[Path] = None,
                     max_queries: int = 3) -> Optional[tuple[object, dict]]:
     """(ItchGame, data.json) of the itch page this game is, or None. Confident only: a searched name equals the
-    itch title once both are normalised, and the page's tags (or files) say the same engine."""
+    itch title once both are normalised, and the page's tags, "Made with" row or files say the same engine."""
     from . import itch
     http = http or client.http
     names = match_names(rec, game_root)
     wanted = {norm_title(n) for n in names}
     seen: set[str] = set()
     for q in names[:max_queries]:
-        try:
-            results = client.search_games(q)
-        except itch.ItchError:
-            continue
-        for g in results[:10]:
+        for g in _search(client, http, q)[:30]:
             key = g.url.rstrip("/").lower()
             if key in seen or norm_title(g.title) not in wanted:
                 continue
@@ -282,15 +321,7 @@ def find_itch_match(rec: GameRecord, client, http=None, game_root: Optional[Path
                 data = itch.game_page_data(g.url, http)
             except (itch.ItchError, ValueError, AttributeError):
                 continue
-            label = itch.runnable_system([str(t) for t in (data.get("tags") or [])])
-            if not label and g.game_id:
-                try:
-                    label = itch.runnable_system((), client.uploads(int(g.game_id)))
-                except itch.ItchError:
-                    label = ""
-            if not label:
-                label = _made_with(g.url, http)
-            if _system_matches(rec.system, label):
+            if _engine_agrees(rec, g, data, client, http):
                 if g.game_id is None and isinstance(data.get("id"), int):
                     g.game_id = data["id"]
                 if not g.cover_url:

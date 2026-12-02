@@ -625,6 +625,7 @@ class ShareDialog(QDialog):
     def __init__(self, ctx: AppContext, gl: GameList, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx, self.gl = ctx, gl
+        ctx.link_lists()        # games linked to itch.io since they went into the list count as shareable
         self.server_id = ""
         self.setWindowTitle("Share list")
         self.setMinimumWidth(440)
@@ -693,6 +694,7 @@ class ShareDialog(QDialog):
         self.publish_btn.setEnabled(not wait)
 
     def publish(self) -> None:
+        self.ctx.link_lists()
         self.publish_btn.setEnabled(False)
         self.text.setText("Sharing…")
 

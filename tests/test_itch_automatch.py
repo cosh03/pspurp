@@ -95,7 +95,7 @@ def test_auto_match_links_sure_games_keeps_hand_covers_and_undoes(tmp_path, home
     assert moon.icon_source.endswith("cover.png")             # automatic cover -> itch cover
     assert Image.open(lib.icon0_path(moon.id)).convert("RGB").getpixel((72, 40)) == (200, 30, 30)
     assert hand.itch_url and hand.icon_source == "/abs/pic.png"   # cover chosen by hand stays
-    assert not nobody.itch_url and nobody.itch_auto == {"tried": "Nobody Knows"}   # unsure: left alone
+    assert not nobody.itch_url and nobody.itch_auto == {"tried": "Nobody Knows", "v": am.MATCH_VERSION}   # unsure: left alone
     assert am.candidates(lib) == []                           # tried: not again ...
     nobody.title = "Nobody Knows Two"
     assert [c.id for c in am.candidates(lib)] == [nobody.id]  # ... unless renamed
@@ -165,3 +165,56 @@ def test_engine_from_made_with_row_when_tags_and_files_are_silent():
     assert m is not None and m[0].url == "https://l.itch.io/winter"
     http.routes["https://l.itch.io/winter"] = (200, page.replace(b"adventure-game-studio", b"unity"))
     assert covers.find_itch_match(rec, Client(http, {rec.title: [g]}), http) is None
+
+
+def test_web_search_finds_what_the_api_search_misses_and_love_by_made_with():
+    """Spectral Slash: itch's API search returns nothing; the public search page has it. Its uploads are HTML5 +
+    Windows (no .love), so the "Made with LÖVE" row decides the engine."""
+    from pspurp.core import covers
+    rec = GameRecord(id="x", title="Spectral Slash", folder="X", launcher_folder="", system="love",
+                     source="PSP memory stick")
+    search = (b'<div class="game_cell"><a class="title game_link" href="https://abhimonk.itch.io/spectral-slash" '
+              b'data-label="game:2153659:title">spectral slash</a></div>'
+              b'<a data-label="game:5:title" class="title game_link" href="https://x.itch.io/spectral">Spectral</a>')
+    page = b'<td>Made with</td><td><a href="https://itch.io/games/made-with-love2d">L\xc3\x96VE</a></td>'
+    http = Http({"https://itch.io/search": (200, search),
+                 "https://abhimonk.itch.io/spectral-slash/data.json": (200, {"id": 2153659, "tags": ["roguelike"]}),
+                 "https://abhimonk.itch.io/spectral-slash": (200, page)})
+    games = itch.web_search_games("Spectral Slash", http)
+    assert [(g.url, g.game_id) for g in games] == [("https://abhimonk.itch.io/spectral-slash", 2153659),
+                                                   ("https://x.itch.io/spectral", 5)]
+    m = covers.find_itch_match(rec, Client(http, {}), http)
+    assert m is not None and m[0].url == "https://abhimonk.itch.io/spectral-slash" and m[0].game_id == 2153659
+    http.routes["https://abhimonk.itch.io/spectral-slash"] = (200, b"made with unity")
+    assert covers.find_itch_match(rec, Client(http, {}), http) is None
+
+
+def test_games_tried_by_an_older_matcher_are_tried_again(tmp_path, home):
+    lib = _lib(tmp_path)
+    for r in lib.games():
+        r.itch_auto = {"tried": r.title}                       # the first matcher (no "v")
+    assert len(am.candidates(lib)) == 3
+    am.apply_matches(lib, _run(lib, Http(ROUTES)))
+    assert am.candidates(lib) == []
+
+
+def test_link_by_hand_checks_the_page_and_only_replaces_an_automatic_cover(tmp_path, home):
+    lib = _lib(tmp_path)
+    assert am.page_url(" abhimonk.itch.io/spectral-slash/ ") == "https://abhimonk.itch.io/spectral-slash"
+    assert am.page_url("https://itch.io/games/made-with-love2d") == ""
+    assert am.page_url("https://example.com/x") == ""
+    http = Http(ROUTES)
+    with pytest.raises(itch.ItchError):
+        am.fetch_manual("https://zz.itch.io/not-a-game", http, True)    # no data.json
+    with pytest.raises(itch.ItchError):
+        am.fetch_manual("hello", http, True)
+    link = am.fetch_manual("https://c.itch.io/moon-trip?x=1", http, True)
+    assert link.game.game_id == 4 and link.cover
+    assert am.apply_manual(lib, "aaaaaaaaaaaa", link)              # automatic cover: replaced
+    moon = lib.get("aaaaaaaaaaaa")
+    assert moon.itch_url == "https://c.itch.io/moon-trip" and moon.icon_source.endswith("cover.png")
+    assert moon.id not in [c.id for c in am.candidates(lib)]
+    assert not am.apply_manual(lib, "bbbbbbbbbbbb", am.fetch_manual("https://d.itch.io/hand-cover", http, True))
+    hand = Library(tmp_path / "lib").get("bbbbbbbbbbbb")
+    assert hand.itch_url == "https://d.itch.io/hand-cover" and hand.itch_game_id == 5
+    assert hand.icon_source == "/abs/pic.png"                       # chosen by hand: stays

@@ -167,3 +167,80 @@ class ReviewDialog(QDialog):
             show_error(self, "That didn't work.", str(e))
         self.ctx.library_changed.emit()
         self.fill()
+
+
+class LinkItchDialog(QDialog):
+    """Right-click → "Link to itch.io page…" (and the game details): paste the page link, PSPURP checks it is a
+    game page, links it and (if ticked) takes its cover, only in place of PSPURP's own automatic cover."""
+
+    def __init__(self, ctx: AppContext, game_id: str, parent: QWidget | None = None) -> None:
+        from PySide6.QtWidgets import QCheckBox, QLineEdit
+        super().__init__(parent)
+        self.ctx, self.gid = ctx, game_id
+        rec = ctx.library.get(game_id)
+        self.setWindowTitle(f"Link to itch.io page – {rec.title}")
+        self.resize(560, 0)
+        lay = QVBoxLayout(self)
+        lay.addWidget(muted_label("Paste the game's itch.io page link, e.g. https://creator.itch.io/game."))
+        self.url = QLineEdit(rec.itch_url)
+        self.url.setPlaceholderText("https://creator.itch.io/game")
+        self.url.textChanged.connect(self._check)
+        lay.addWidget(self.url)
+        self.cover = QCheckBox("Use its itch.io cover")
+        mine = not am.auto_cover(ctx.library, rec)
+        self.cover.setChecked(not mine)
+        self.cover.setEnabled(not mine)
+        if mine:
+            self.cover.setToolTip("This game has a cover you chose, so it stays.")
+            self.cover.setText("Use its itch.io cover (this game keeps the cover you chose)")
+        lay.addWidget(self.cover)
+        self.info = muted_label("")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = button("Cancel")
+        cancel.clicked.connect(self.reject)
+        self.ok = primary_button("Link")
+        self.ok.clicked.connect(self._link)
+        row.addWidget(cancel)
+        row.addWidget(self.ok)
+        lay.addLayout(row)
+        self.job: Job | None = None
+        self._check()
+
+    def _check(self) -> None:
+        ok = bool(am.page_url(self.url.text()))
+        self.ok.setEnabled(ok and self.job is None)
+        self.info.setText("" if ok or not self.url.text().strip() else "That doesn't look like an itch.io game page link.")
+
+    def _link(self) -> None:
+        self.ok.setEnabled(False)
+        self.info.setText("Checking the page on itch.io…")
+        self.job = Job(am.fetch_manual, self.url.text(), self.ctx.itch_http, self.cover.isChecked() and self.cover.isEnabled())
+        self.job.finished_ok.connect(self._fetched)
+        self.job.failed.connect(self._failed)
+        self.job.start()
+
+    def _failed(self, msg: str, details: str) -> None:
+        self.job = None
+        self.info.setText(msg)
+        self._check()
+
+    def _fetched(self, link) -> None:
+        self.job = None
+        if self.gid not in self.ctx.library:
+            self.reject()
+            return
+        try:
+            am.apply_manual(self.ctx.library, self.gid, link)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            show_error(self, "The link couldn't be saved.", str(e))
+            return
+        self.ctx.library_changed.emit()
+        self.accept()
+
+    def done(self, r: int) -> None:  # noqa: D401 - stop the check when the dialog goes away
+        if self.job is not None and self.job.isRunning():
+            self.job.cancel()
+        super().done(r)
