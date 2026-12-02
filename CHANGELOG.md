@@ -31,6 +31,10 @@ bundled; their own histories live in their repositories. Engine-only updates are
 - The update check also asks GitHub for `/releases/latest`, so a new release is found even while the release
   list still lags behind.
 - Bundled players and the launcher / HOME menu updated for controls and the new logo.
+- The recommended layout (one PSPURP icon with game covers) is now the default and listed first.
+- TIC-80 is faster: a Lua memory allocator for small objects, hardware blits for carts that draw per scanline or
+  border, and continuous sound when a cart runs below 60 ticks a second.
+- Clearer eject hint on the launcher's Connected-to-PC screen.
 
 ### Fixed
 - Games no longer show a Crashed/Error badge for a failure recorded by an older player build; reading the card

@@ -162,3 +162,13 @@ def _community_offline(monkeypatch):
     def offline(*_a, **_k):
         raise OSError("tests are offline")
     monkeypatch.setattr(community, "urllib_transport", offline)
+
+
+@pytest.fixture(autouse=True)
+def _collect_on_ui_thread():
+    """Collect garbage on the UI thread after each test. Left to the cyclic GC, a test's AppContext (and the
+    QTimers of its children, e.g. the shared-lists ListSync) can be freed on a worker thread, where Qt cannot
+    stop the timers; the UI thread then fires a timer of a deleted object (segfault in a later test)."""
+    yield
+    import gc
+    gc.collect()
