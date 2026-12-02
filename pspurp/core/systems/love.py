@@ -462,7 +462,9 @@ def conf_values(game_dir: Path) -> dict[str, str]:
     return out
 
 
-IMGSIZES = "psp_imgsizes.lua"   # next to psp_config.lua: images stored smaller at import -> their original size
+IMGSIZES = "psp_imgsizes.lua"
+ATLASES = "psp_atlases.lua"     # card copy: sprite atlases cut into frame pages (see _split_atlas)
+ATLAS_PAGE = 512   # next to psp_config.lua: images stored smaller at import -> their original size
 _WINDOW_RE = re.compile(r"\.window\.(width|height)\s*=\s*(\d+)")
 
 
@@ -480,7 +482,7 @@ def window_size(game_dir: Path) -> tuple[int, int]:
 
 
 CARD_META = "love_card.json"
-CARD_VERSION = 5
+CARD_VERSION = 10
 TEXTURE_BUDGET = 16 * 1024 * 1024   # bytes of textures the pictures may take on the PSP (see make_card_copy)
 PCM_FILE_MAX = 96 * 1024        # MP3s up to this size (sound effects, ~5 s) go to the card decoded as well
 PCM_BUDGET = 8 * 1024 * 1024    # card bytes of decoded sound per game
@@ -495,6 +497,188 @@ def card_dir(gdir: Path) -> Path:
 def _stamp(p: Path) -> list:
     st = p.stat()
     return [st.st_size, st.st_mtime_ns]
+
+
+_QUAD_TABLE = re.compile(r"x\s*=\s*(-?\d+)\s*,\s*y\s*=\s*(-?\d+)\s*,\s*width\s*=\s*(\d+)\s*,\s*height\s*=\s*(\d+)")
+
+
+def _atlas_frames(game_dir: Path, pictures: list) -> dict:
+    """Frame rectangles (x, y, w, h in atlas pixels, metadata order) for the pictures that come with sprite-atlas
+    metadata: Sparrow / Starling XML (<SubTexture x y width height rotated>, imagePath or the same name), TexturePacker
+    / Aseprite JSON ("frames": {"frame": {x, y, w, h}, "rotated"}, meta.image or the same name), and Lua files
+    holding frame tables (x = .., y = .., width = .., height = ..: FNF Rewritten's sprites/*.lua, made from its XML)
+    that name the picture in a string ("week4/girlfriend" -> images/png/week4/girlfriend.png; the longest name that
+    ends a picture's path wins). Only these pictures are cut into frames. Rotated frames keep their atlas rectangle."""
+    import json as _json
+    out: dict = {}
+    by_path = {q.resolve(): q for q in pictures}
+    lua_sets: list = []   # (names, rects)
+    for f in walk_files(game_dir, max_depth=10):
+        suf = f.suffix.lower()
+        if suf not in (".xml", ".json", ".lua") or f.stat().st_size > 8_000_000:
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rects: list = []
+        target = None
+        if suf == ".xml" and "<SubTexture" in text:
+            m = re.search(r'imagePath\s*=\s*"([^"]+)"', text)
+            target = (f.parent / m.group(1)) if m else f.with_suffix(".png")
+            for st in re.finditer(r"<SubTexture\b([^>]*)>", text):
+                at = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', st.group(1)))
+                try:
+                    x, y, w, h = (int(float(at[k])) for k in ("x", "y", "width", "height"))
+                except (KeyError, ValueError):
+                    continue
+                rects.append((x, y, h, w) if at.get("rotated") == "true" else (x, y, w, h))
+        elif suf == ".json" and '"frames"' in text:
+            try:
+                js = _json.loads(text)
+            except ValueError:
+                continue
+            fr = js.get("frames") if isinstance(js, dict) else None
+            items = fr.values() if isinstance(fr, dict) else fr if isinstance(fr, list) else []
+            for it in items:
+                r = it.get("frame") if isinstance(it, dict) else None
+                if isinstance(r, dict) and all(k in r for k in ("x", "y", "w", "h")):
+                    x, y, w, h = int(r["x"]), int(r["y"]), int(r["w"]), int(r["h"])
+                    rects.append((x, y, h, w) if it.get("rotated") is True else (x, y, w, h))
+            img = js.get("meta", {}).get("image") if isinstance(js.get("meta"), dict) else None
+            target = (f.parent / img) if img else f.with_suffix(".png")
+        elif suf == ".lua":
+            found = [tuple(int(v) for v in m) for m in _QUAD_TABLE.findall(text)]
+            if len(found) >= 4:
+                names = {n.replace("\\", "/").strip("/").lower().removesuffix(".png")
+                         for n in re.findall(r'["\']([^"\'\n]{1,200})["\']', text)}
+                lua_sets.append(({n for n in names if n}, found))
+            continue
+        if target is not None and rects and target.resolve() in by_path:
+            out[by_path[target.resolve()]] = rects
+    for q in pictures:
+        if q in out:
+            continue
+        key = q.with_suffix("").as_posix().lower()
+        best = None
+        for names, rects in lua_sets:
+            for n in names:
+                if (key == n or key.endswith("/" + n)) and (best is None or len(n) > best[0]):
+                    best = (len(n), rects)
+        if best:
+            out[q] = best[1]
+    return out
+
+
+# a page of 256 colours whose smooth areas are off by more than this (mean, 0-255) would show banding: 32-bit
+PAGE_BANDING = 3.5
+
+
+def _page_banding(im) -> float:
+    """Mean error of the 256-colour page in its smooth, opaque areas (where banding shows; flat cartoon colours
+    stay exact, painted gradients do not): FNF's characters 1.5-2.7, smooth gradients 4.2+."""
+    from PIL import Image, ImageChops, ImageFilter, ImageStat
+    q = im.quantize(colors=256, method=Image.Quantize.FASTOCTREE).convert("RGB")
+    luma = im.convert("RGB").convert("L")
+    smooth = ImageChops.multiply(luma.filter(ImageFilter.FIND_EDGES).point(lambda v: 255 if v < 6 else 0),
+                                 im.getchannel("A").point(lambda v: 255 if v == 255 else 0))
+    st = ImageStat.Stat(ImageChops.difference(im.convert("RGB"), q).convert("L"), mask=smooth)
+    return st.mean[0] if st.count[0] else 0.0
+
+
+def _r32z(im) -> bytes:
+    """A 32-bit page (.t8z name, "R32Z" header): u16 width, height, 0, zlib(RGBA), transparent pixels black."""
+    import struct, zlib
+    from PIL import Image
+    im = im.convert("RGBA")
+    black = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    im = Image.composite(im, black, im.getchannel("A").point(lambda v: 255 if v else 0))
+    return b"R32Z" + struct.pack("<HHH", im.size[0], im.size[1], 0) + zlib.compress(im.tobytes(), 9)
+
+
+def _write_small(p: Path, ow: int, oh: int, few: bool, k: float, dst: Path) -> None:
+    """The picture at scale k, as the card copy stores pictures."""
+    from PIL import Image
+    with Image.open(p) as im:
+        im.load()
+        nw, nh = max(1, round(ow * k)), max(1, round(oh * k))
+        out = im.resize((nw, nh), Image.NEAREST if few else Image.LANCZOS)
+        fmt = "PNG" if p.suffix.lower() == ".png" else "JPEG"
+        if fmt == "JPEG" and out.mode not in ("RGB", "L"):
+            out = out.convert("RGB")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    out.save(dst, fmt, **({"quality": 92} if fmt == "JPEG" else {"optimize": True}))
+
+
+def _t8z(im) -> bytes:
+    """A page as the engine's .t8z: "T8Z1", u16 width, height, colours, the palette (RGBA bytes), zlib(indices).
+    256 colours with alpha: an 8-bit paletted texture on the PSP, a quarter of RGBA's memory, loaded with no decode
+    (FNF: three characters' animations stay loaded at once)."""
+    import struct, zlib
+    from PIL import Image
+    q = im.quantize(colors=256, method=Image.Quantize.FASTOCTREE)
+    pal = q.getpalette(rawmode="RGBA")[: 4 * 256]
+    n = len(pal) // 4
+    used = max(q.tobytes()) + 1
+    n = max(1, min(n, used))
+    out = bytearray()
+    for j in range(n):
+        r, g, b, a = pal[4 * j: 4 * j + 4]
+        out += bytes((r, g, b, a) if a else (0, 0, 0, 0))   # transparent: one colour, black (as the engine's PNG path)
+    return b"T8Z1" + struct.pack("<HHH", q.size[0], q.size[1], n) + bytes(out) + zlib.compress(q.tobytes(), 9)
+
+
+def _split_atlas(p: Path, k: float, cd: Path, rel: str, rects: list) -> Optional[dict]:
+    """A big sprite atlas cut into its frames (the metadata's rectangles, each trimmed to its opaque pixels and
+    scaled by k), packed in ATLAS_PAGE pages in metadata order (an animation's frames share pages) under
+    <rel>.pages/. Returns the manifest entry, or None (no frames, or a frame too big for a page)."""
+    from PIL import Image
+    with Image.open(p) as im:
+        im = im.convert("RGBA")
+        W, H = im.size
+        alpha = im.getchannel("A")
+        isl, seen = [], set()
+        for (x, y, w, h) in rects:
+            x0, y0, x1, y1 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
+            if x1 <= x0 or y1 <= y0 or (x0, y0, x1, y1) in seen:
+                continue
+            seen.add((x0, y0, x1, y1))
+            box = alpha.crop((x0, y0, x1, y1)).getbbox()
+            if box:   # trimmed to its opaque pixels; the frame's rectangle kept for the engine's quad match
+                isl.append((x0 + box[0], y0 + box[1], box[2] - box[0], box[3] - box[1], (x0, y0, x1 - x0, y1 - y0)))
+        if len(isl) < 4:
+            return None
+        pad = 1
+        place = []   # (island, page, px, py, pw, ph)
+        page, cx, cy, rowh = 0, 0, 0, 0
+        for (x, y, iw, ih, fr) in isl:
+            pw, ph = max(1, round(iw * k)), max(1, round(ih * k))
+            if pw + 2 * pad > ATLAS_PAGE or ph + 2 * pad > ATLAS_PAGE:
+                return None
+            if cx + pw + 2 * pad > ATLAS_PAGE:
+                cx, cy, rowh = 0, cy + rowh, 0
+            if cy + ph + 2 * pad > ATLAS_PAGE:
+                page, cx, cy, rowh = page + 1, 0, 0, 0
+            place.append(((x, y, iw, ih, fr), page, cx + pad, cy + pad, pw, ph))
+            cx += pw + 2 * pad
+            rowh = max(rowh, ph + 2 * pad)
+        # each page only as big as its frames: the engine keeps just those rows and columns in memory
+        ext = [[1, 1] for _ in range(page + 1)]
+        for _, pg, px, py, pw, ph in place:
+            ext[pg][0] = max(ext[pg][0], px + pw + pad)
+            ext[pg][1] = max(ext[pg][1], py + ph + pad)
+        pages = [Image.new("RGBA", (ew, eh), (0, 0, 0, 0)) for ew, eh in ext]
+        for (x, y, iw, ih, _fr), pg, px, py, pw, ph in place:
+            pages[pg].paste(im.crop((x, y, x + iw, y + ih)).resize((pw, ph), Image.LANCZOS), (px, py))
+    names = []
+    for i, pim in enumerate(pages):
+        name = f"{rel}.pages/{i + 1}.t8z"
+        dst = cd / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(_r32z(pim) if _page_banding(pim) > PAGE_BANDING else _t8z(pim))
+        names.append(name)
+    return {"k": k, "pages": names,
+            "isl": [(x, y, iw, ih, pg + 1, px, py, pw, ph) + fr for (x, y, iw, ih, fr), pg, px, py, pw, ph in place]}
 
 
 def make_card_copy(gdir: Path, cancel=None) -> list[str]:
@@ -547,21 +731,43 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
         f = (max(TEXTURE_BUDGET - rest, share) / big) ** 0.5
         plan = [(p, ow, oh, few, k * f if not few and nbytes(ow, oh, few, k) > share else k)
                 for p, ow, oh, few, k in plan]
+    atlases: dict[str, dict] = {}
+    frames = _atlas_frames(game_dir, [q for q, *_ in plan])
     for p, ow, oh, few, k in plan:
         if k > 0.85 or max(ow, oh) * k < 32:
             continue
         rel = p.relative_to(gdir).as_posix()
+        # a big sprite atlas: its frames at the on-screen scale s, in pages the engine pages in and out (LRU), not
+        # the whole sheet squeezed to fit (FNF Rewritten's 8192 px characters drawn from 1024 px sheets looked
+        # blocky); the atlas file itself becomes a 1x1 placeholder
+        # Only with frame metadata; the engine still checks every Quad the game makes against the frames and falls
+        # back to the whole picture (full, stored as any other picture) for that Image when one does not fit.
+        if not few and max(ow, oh) > 1024 and p.suffix.lower() == ".png" \
+                and p in frames:
+            try:
+                entry = _split_atlas(p, min(1.0, s), cd, rel, frames[p])
+                if entry:
+                    full = f"{rel}.pages/full.png"
+                    _write_small(p, ow, oh, few, k, cd / full)
+                    entry["pages"].append(full)   # listed with the pages for the sync; the manifest names it apart
+                    entry.update(full=full, ow=ow, oh=oh)
+            except (OSError, ValueError, MemoryError):
+                entry = None
+            if entry:
+                for name in entry["pages"]:
+                    meta["files"][name] = {"src": rel, "source": _stamp(p), "card_size": (cd / name).stat().st_size,
+                                           "sha": file_sha256(cd / name)}
+                dst = cd / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(dst, "PNG")
+                meta["files"][rel] = {"source": _stamp(p), "card_size": dst.stat().st_size, "sha": file_sha256(dst)}
+                key = p.relative_to(game_dir.parent).as_posix()
+                sizes[key] = (ow, oh)
+                atlases[key] = entry
+                continue
         try:
-            with Image.open(p) as im:
-                im.load()
-                nw, nh = max(1, round(ow * k)), max(1, round(oh * k))
-                out = im.resize((nw, nh), Image.NEAREST if few else Image.LANCZOS)
-                fmt = "PNG" if p.suffix.lower() == ".png" else "JPEG"
-                if fmt == "JPEG" and out.mode not in ("RGB", "L"):
-                    out = out.convert("RGB")
             dst = cd / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            out.save(dst, fmt, **({"quality": 92} if fmt == "JPEG" else {"optimize": True}))
+            _write_small(p, ow, oh, few, k, dst)
             meta["files"][rel] = {"source": _stamp(p), "card_size": dst.stat().st_size, "sha": file_sha256(dst)}
             sizes[p.relative_to(game_dir.parent).as_posix()] = (ow, oh)   # "game/<path>", as the engine resolves it
         except (OSError, ValueError):
@@ -577,7 +783,21 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
     side = cd / IMGSIZES
     side.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     meta["imgsizes"] = {"card_size": side.stat().st_size, "sha": file_sha256(side)}
+    alines = ["-- sprite atlases cut into frame pages (pspurp card copy): path -> { k, pages, islands", "--   {x, y, w, h (atlas pixels, trimmed), page, px, py, pw, ph (page pixels), fx, fy, fw, fh (the frame)};\n--   full: the whole picture, smaller }", "return {"]
+    for key, e in sorted(atlases.items()):
+        alines.append(f"  [{lua_quote(key)}] = {{ k = {e['k']:.4f}, ow = {e['ow']}, oh = {e['oh']}, "
+                      f"full = {lua_quote(e['full'])}, pages = {{ "
+                      + ", ".join(lua_quote(n) for n in e["pages"] if n != e["full"])
+                      + " }, isl = {")
+        alines += ["    {" + ",".join(str(v) for v in i) + "}," for i in e["isl"]]
+        alines.append("  } },")
+    alines.append("}")
+    aside = cd / ATLASES
+    aside.write_text("\n".join(alines) + "\n", encoding="utf-8", newline="\n")
+    meta["atlases"] = {"card_size": aside.stat().st_size, "sha": file_sha256(aside)}
     (cd / CARD_META).write_text(json.dumps(meta), encoding="utf-8")
+    if atlases:
+        notes.insert(0, f"{len(atlases)} sprite atlas(es) go to the PSP cut into frames at screen size.")
     if sizes:
         notes.insert(0, f"{len(sizes)} large picture(s) go to the PSP stored smaller (the library keeps the originals); "
                         f"the game still sees their original size.")
@@ -639,6 +859,9 @@ def card_files(gdir: Path) -> dict[str, tuple[Path, int, str]]:
     side = meta.get("imgsizes")
     if side and (cd / IMGSIZES).is_file():
         out[IMGSIZES] = (cd / IMGSIZES, side["card_size"], side["sha"])
+    aside = meta.get("atlases")
+    if aside and (cd / ATLASES).is_file():
+        out[ATLASES] = (cd / ATLASES, aside["card_size"], aside["sha"])
     return out
 
 
@@ -649,7 +872,8 @@ def card_copy_current(gdir: Path) -> bool:
         meta = json.loads((cd / CARD_META).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return meta.get("version") == CARD_VERSION and len(card_files(gdir)) == len(meta.get("files", {})) + 1
+    return meta.get("version") == CARD_VERSION and \
+        len(card_files(gdir)) == len(meta.get("files", {})) + 1 + (1 if meta.get("atlases") else 0)
 
 
 def lua_quote(s: str) -> str:

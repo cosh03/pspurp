@@ -820,6 +820,74 @@ def test_love_big_pictures_go_to_the_card_copy_and_the_library_keeps_the_origina
     assert not lovemod.refresh_wrapper(gdir)
 
 
+def test_love_sprite_atlas_goes_to_the_card_copy_cut_into_frame_pages(tmp_path, lib):
+    """A big sprite atlas (frames with transparent gaps, as Sparrow / TexturePacker / Aseprite sheets are) is cut
+    into frames at screen size, packed into 256-colour .t8z pages with psp_atlases.lua (frame boxes in atlas and
+    page pixels); the atlas itself becomes a 1x1 placeholder that keeps its original size, the library keeps the
+    original, and the sync stages the pages."""
+    import struct
+    import zlib
+    from pspurp.core import Layout
+    game = love_folder(tmp_path / "fnf", title="Fnf", with_wav=False, shader=False)
+    (game / "conf.lua").write_text("function love.conf(c) c.window.width=1280 c.window.height=720 end\n")
+    (game / "img").mkdir()
+    atlas = Image.new("RGBA", (2048, 1024), (0, 0, 0, 0))
+    for i in range(8):   # 8 frames of 400x400 in two rows, 10 px apart, each a gradient (many colours)
+        fr = Image.new("RGBA", (400, 400))
+        fr.putdata([(x % 256, y % 256, (i * 30) % 256, 255) for y in range(400) for x in range(400)])
+        atlas.paste(fr, ((i % 4) * 410, (i // 4) * 410))
+    atlas.save(game / "img" / "sheet.png")
+    atlas.save(game / "img" / "plain.png")   # the same picture with no frame metadata: stored as usual
+    (game / "img" / "sheet.xml").write_text('<TextureAtlas imagePath="sheet.png">'
+                                            + "".join(f'<SubTexture name="f{i}" x="{(i % 4) * 410}" y="{(i // 4) * 410}" '
+                                                      f'width="400" height="400"/>' for i in range(8))
+                                            + "</TextureAtlas>")
+    original = (game / "img" / "sheet.png").read_bytes()
+    rec = import_game(game, lib)
+    gdir = lib.game_dir(rec.id)
+    assert (gdir / "game" / "img" / "sheet.png").read_bytes() == original
+    cd = lovemod.card_dir(gdir)
+    assert Image.open(cd / "game" / "img" / "sheet.png").size == (1, 1)
+    assert '["game/img/sheet.png"] = { 2048, 1024 }' in (cd / lovemod.IMGSIZES).read_text()
+    man = (cd / lovemod.ATLASES).read_text()
+    assert '["game/img/sheet.png"]' in man and man.count("\n    {") == 8 and "plain.png" not in man
+    # the whole picture too, stored smaller as usual: the engine falls back to it for an Image used whole
+    full = cd / "game" / "img" / "sheet.png.pages" / "full.png"
+    assert 'full = "game/img/sheet.png.pages/full.png"' in man and Image.open(full).size[0] < 2048
+    assert Image.open(cd / "game" / "img" / "plain.png").size[0] < 2048
+    pages = sorted((cd / "game" / "img" / "sheet.png.pages").glob("*.t8z"))
+    assert pages
+    data = pages[0].read_bytes()
+    w, h, n = struct.unpack("<HHH", data[4:10])
+    # smooth gradients would band in 256 colours: these pages are 32-bit
+    assert data[:4] == b"R32Z" and w <= 512 and h <= 512 and n == 0
+    assert len(zlib.decompress(data[10:])) == w * h * 4
+    staged = sync.staged_files(lib, rec.id, Layout.PSPURP)
+    assert any(f.src == pages[0] for f in staged.values()) and any(f.src == full for f in staged.values())
+    assert any(f.src == cd / lovemod.ATLASES for f in staged.values())
+    assert lovemod.card_copy_current(gdir)
+
+
+def test_love_flat_colour_atlas_pages_are_256_colours(tmp_path):
+    """Cartoon frames (flat colours) go to 8-bit paletted pages; frame tables in a Lua file count as metadata."""
+    from PIL import ImageDraw
+    game = tmp_path / "w" / "game"
+    (game / "img").mkdir(parents=True)
+    (game / "main.lua").write_text("function love.draw() end\n")
+    atlas = Image.new("RGBA", (2048, 1024), (0, 0, 0, 0))
+    for i in range(8):
+        big = Image.new("RGBA", (800, 800), (40 * i, 200, 90, 255))   # flat colours, antialiased outlines
+        ImageDraw.Draw(big).ellipse((100, 100, 700, 700), fill=(250, 30 * i % 256, 60, 255), outline=(0, 0, 0, 255), width=9)
+        atlas.paste(big.resize((400, 400), Image.LANCZOS), ((i % 4) * 410, (i // 4) * 410))
+    atlas.save(game / "img" / "hero.png")
+    (game / "hero.lua").write_text('return sprite(img("hero"), {\n' + "".join(
+        f"  {{x = {(i % 4) * 410}, y = {(i // 4) * 410}, width = 400, height = 400}},\n" for i in range(8)) + "})\n")
+    (game / "conf.lua").write_text("function love.conf(c) c.window.width=1280 c.window.height=720 end\n")
+    lovemod.make_card_copy(tmp_path / "w")
+    pages = sorted((lovemod.card_dir(tmp_path / "w") / "game" / "img" / "hero.png.pages").glob("*.t8z"))
+    assert pages and all(p.read_bytes()[:4] == b"T8Z1" for p in pages)
+
+
 @pytest.mark.parametrize("extra", [
     {"main.lua": 'local ffi = require("ffi")\nlocal fmod = ffi.load("fmodstudio")\n'},
     {"lib/fmodstudio/readme.txt": "x"},
