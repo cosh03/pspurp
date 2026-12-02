@@ -1016,6 +1016,9 @@ class GameDetails(QWidget):
         self.retry_dl_btn.clicked.connect(self._retry_download)
         self.retry_dl_btn.setVisible(False)
         lay.addWidget(self.retry_dl_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        from .public_presets import PublicPresetsBox   # shared controls for the game just added (controls stage 5)
+        self.public_presets = PublicPresetsBox(ctx, hide_empty=True)
+        lay.addWidget(self.public_presets)
         self.open_btn = button("Open on itch.io", "external")
         self.open_btn.clicked.connect(lambda: open_url(self.game.url if self.game else ""))
         lay.addWidget(self.open_btn)
@@ -1479,6 +1482,11 @@ class GameDetails(QWidget):
             kind, headline, text = describe_result(it.record)
             self.banner.show_result(kind, headline, text)
             self.banner.setVisible(True)
+            rid = getattr(it.record, "id", "")
+            if rid and rid in self.ctx.library:
+                self.public_presets.set_game(rid)
+            return False
+        self.public_presets.set_game("")
         return False
 
     def _set_busy(self, busy: bool) -> None:

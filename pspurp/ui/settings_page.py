@@ -296,6 +296,10 @@ class SettingsPage(QWidget):
         from .controls_editor import PresetsPanel
         self.controls_presets = PresetsPanel(ctx)
         card.body.addWidget(self.controls_presets)
+        card.body.addWidget(section_label("My shared presets"))
+        from .public_presets import MySharedPresets
+        self.shared_presets = MySharedPresets(ctx)
+        card.body.addWidget(self.shared_presets)
         lay.addWidget(card)
 
         # --- controls ---

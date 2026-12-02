@@ -991,3 +991,79 @@ def import_card_presets(lib, card_root: Path) -> list[str]:
     if taken:
         save_user_presets(lib, mine)
     return taken
+
+
+# ---- public presets (controls stage 5: Community, pspurp-community src/presets.ts) ----------------------------
+PUBLIC_ACTION = re.compile(r"^(none|~?[a-z][a-z0-9]{0,11}:[a-z0-9_+\-]{1,24})$")   # the server's whitelist
+PUBLIC_MAX_ACTIONS = 8
+PUBLIC_MAX_BYTES = 4096
+LOCAL_GAME_TIP = ("Public presets are matched by the game's itch.io page, so only games downloaded from (or linked "
+                  "to) itch.io can share or use them. Games added by hand stay private to this PC.")
+
+
+def norm_itch_url(url: str) -> str:
+    """https://<x>.itch.io/<path> in lower case, no query / fragment / trailing slash ("" when not an itch page)."""
+    m = re.match(r"^https?://([a-z0-9.-]*itch\.io)(/[^?#]*)?", (url or "").strip(), re.IGNORECASE)
+    if not m or not (m.group(1).lower() == "itch.io" or m.group(1).lower().endswith(".itch.io")):
+        return ""
+    return f"https://{m.group(1).lower()}{(m.group(2) or '').rstrip('/').lower()}"
+
+
+def itch_key(rec) -> tuple[int, str]:
+    """(itch game id, normalised itch page) of a library record; (0, "") for a local game."""
+    gid = int(getattr(rec, "itch_game_id", 0) or 0)
+    return (gid if gid > 0 else 0), norm_itch_url(getattr(rec, "itch_url", "") or "")
+
+
+def can_share_public(rec) -> bool:
+    """Only itch.io games (an id or page, like shared lists) with a controls engine have public presets."""
+    return bool(engine_for_system(getattr(rec, "system", "")) and any(itch_key(rec)))
+
+
+def _clean_value(value: str) -> str:
+    acts = [a for a in (value or "").split() if PUBLIC_ACTION.match(a)][:PUBLIC_MAX_ACTIONS]
+    return " ".join(acts) or "none"
+
+
+def to_public(m: Mapping) -> dict:
+    """The part of a mapping that is shared: stick, mouse and the button actions (nothing else)."""
+    inputs = {k: _clean_value(v) for k, v in m.ordered_inputs()}
+    return {"stick": m.stick if m.stick in STICK_MODES else "", "mouse": m.mouse if m.mouse in MOUSE_MODES else "",
+            "inputs": inputs}
+
+
+def from_public(engine: str, d: dict, name: str = "") -> Mapping:
+    """A shared preset's controls as a mapping on the engine's default preset (unknown keys / actions dropped)."""
+    m = Mapping(engine=engine, name=name, preset=DEFAULT_PRESET.get(engine, ""))
+    d = d if isinstance(d, dict) else {}
+    if d.get("stick") in STICK_MODES:
+        m.stick = d["stick"]
+    if d.get("mouse") in MOUSE_MODES:
+        m.mouse = d["mouse"]
+    for k, v in (d.get("inputs") or {}).items():
+        key = _norm_key(str(k))
+        base = key[6:] if key.startswith("mouse.") else key
+        if base in _INPUT_SET and isinstance(v, str):
+            m.inputs[key] = _clean_value(v)
+    return m
+
+
+def use_public(lib, game_id: str, engine: str, controls: dict) -> None:
+    """Copy a public preset into the game's per-game controls (default preset + changes)."""
+    rec = lib.get(game_id)
+    if engine_for_system(rec.system) != engine:
+        raise PSPURPError("That preset is for a different player.")
+    base = find_preset(DEFAULT_PRESET[engine], lib, engine)
+    m = _copy(base)
+    m.id, m.preset = "", base.id
+    pub = from_public(engine, controls)
+    m.stick, m.mouse = pub.stick or m.stick, pub.mouse or m.mouse
+    main = {k: v for k, v in pub.inputs.items() if not k.startswith("mouse.")}
+    mouse = {k: v for k, v in pub.inputs.items() if k.startswith("mouse.")}
+    if main:   # a shared preset lists every button: one it leaves out is unbound
+        m.inputs = {k: v for k, v in m.inputs.items() if k.startswith("mouse.")}
+        m.inputs.update({inp: main.get(inp, "none") for inp in INPUTS})
+    if mouse:  # its virtual-mouse layer replaces the default one
+        m.inputs = {k: v for k, v in m.inputs.items() if not k.startswith("mouse.")}
+        m.inputs.update(mouse)
+    set_mapping(lib, game_id, m, base.id)

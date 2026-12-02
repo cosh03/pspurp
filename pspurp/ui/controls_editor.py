@@ -358,6 +358,13 @@ class ControlsEditorDialog(QDialog):
         self.tree.setColumnWidth(0, 150)
         self.tree.setColumnWidth(1, 200)
         lay.addWidget(self.tree, 2)
+        self.public_box = None
+        if self.rec is not None:   # controls stage 5: presets other players shared for this itch.io game
+            from .public_presets import PublicPresetsBox
+            self.public_box = PublicPresetsBox(ctx)
+            self.public_box.on_use = self.use_public
+            self.public_box.set_game(game_id)
+            lay.addWidget(self.public_box)
 
         foot = QHBoxLayout()
         if self.rec is not None:
@@ -368,6 +375,14 @@ class ControlsEditorDialog(QDialog):
             save_as = button("Save as preset…")
             save_as.clicked.connect(self._save_as_preset)
             foot.addWidget(save_as)
+            self.share_btn = button("Share this preset publicly…", "users")
+            if C.can_share_public(self.rec):
+                self.share_btn.setToolTip("Let other PSPURP players with this game use these controls (Community)")
+            else:
+                self.share_btn.setEnabled(False)
+                self.share_btn.setToolTip(C.LOCAL_GAME_TIP)
+            self.share_btn.clicked.connect(self._share_public)
+            foot.addWidget(self.share_btn)
         elif self.read_only:
             dup = button("Duplicate to edit")
             dup.clicked.connect(self._duplicate)
@@ -544,6 +559,24 @@ class ControlsEditorDialog(QDialog):
         self.choice = p.id
         self._fill_presets()
         self._touch()
+
+    def use_public(self, p) -> bool:
+        """"Use this" on a community preset: it becomes this game's controls right away (saved)."""
+        C.use_public(self.lib, self.gid, self.engine, p.controls)
+        self.rec = self.lib.get(self.gid)
+        self.m = C.resolve(self.lib, self.rec)
+        self.choice = C.assignment(self.rec).get("preset", "")
+        self._fill_presets()
+        self.dirty = False
+        self.ctx.library_changed.emit()
+        self._refresh()
+        return True
+
+    def _share_public(self) -> None:
+        from .public_presets import SharePresetDialog
+        dlg = SharePresetDialog(self.ctx, self.gid, self.m, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and self.public_box is not None:
+            self.public_box.set_game(self.gid, fresh=True)
 
     def _duplicate(self) -> None:
         p = C.duplicate_preset(self.lib, self.m.id, engine=self.engine)

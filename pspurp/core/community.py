@@ -17,6 +17,7 @@ import re
 import stat
 import sys
 import urllib.error
+import time
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -135,6 +136,43 @@ class SharedList:
                    str(o.get("username") or ""), str(o.get("display_name") or o.get("username") or ""),
                    int(d.get("game_count") or 0), int(d.get("like_count") or 0), bool(d.get("liked_by_me")),
                    [c for c in d.get("covers") or [] if isinstance(c, str)], games, int(d.get("updated") or 0))
+
+
+@dataclass
+class PublicPreset:
+    """A controls preset shared for one itch.io game (controls stage 5)."""
+    id: str
+    name: str
+    description: str
+    engine: str
+    controls: dict
+    use_count: int
+    author: str
+    author_name: str
+    itch_game_id: int = 0
+    itch_url: str = ""
+    mine: bool = False
+    used_by_me: bool = False
+    hidden: bool = False
+    updated: int = 0
+
+    @property
+    def used_text(self) -> str:
+        n = self.use_count
+        return "Not used yet" if n == 0 else f"Used by {n} player" + ("" if n == 1 else "s")
+
+    @classmethod
+    def from_json(cls, d: dict) -> "PublicPreset":
+        a = d.get("author") or {}
+        return cls(str(d.get("id") or ""), str(d.get("name") or ""), str(d.get("description") or ""),
+                   str(d.get("engine") or ""), d.get("controls") if isinstance(d.get("controls"), dict) else {},
+                   int(d.get("use_count") or 0), str(a.get("username") or ""),
+                   str(a.get("display_name") or a.get("username") or ""), int(d.get("itch_game_id") or 0),
+                   str(d.get("itch_url") or ""), bool(d.get("mine")), bool(d.get("used_by_me")),
+                   bool(d.get("hidden")), int(d.get("updated") or 0))
+
+
+PRESETS_CACHE_S = 300   # a game's public presets are fetched again after five minutes (or after a change)
 
 
 @dataclass
@@ -287,6 +325,8 @@ class CommunityClient:
         self.transport = transport or urllib_transport
         self.base_url = base_url
         self.chat_url = chat_url(base_url)     # the chat WebSocket (pspurp/ui/chat_view.py connects to it)
+        self._preset_cache: dict[tuple, tuple[float, list[PublicPreset]]] = {}
+        self.clock: Callable[[], float] = time.monotonic
 
     def _call(self, method: str, path: str, body: Optional[dict] = None, auth: bool = True) -> dict:
         headers = {"Accept": "application/json", "User-Agent": "PSPURP"}
@@ -449,6 +489,53 @@ class CommunityClient:
 
     def admin_forum_thread(self, thread_id: int, **fields: object) -> None:
         self._call("PATCH", f"/admin/forum/threads/{int(thread_id)}", dict(fields))
+
+    # --- public controls presets (controls stage 5) ----------------------------------------------------------
+    def game_presets(self, itch_game_id: int, itch_url: str, engine: str = "",
+                     fresh: bool = False) -> list[PublicPreset]:
+        """A game's shared presets, most used first (cached for a few minutes)."""
+        from urllib.parse import urlencode
+        key = (int(itch_game_id or 0), itch_url or "", engine, bool(self.token))
+        hit = self._preset_cache.get(key)
+        if hit and not fresh and self.clock() - hit[0] < PRESETS_CACHE_S:
+            return list(hit[1])
+        q = {k: v for k, v in (("game_id", key[0] or ""), ("url", key[1]), ("engine", engine)) if v}
+        if not q.get("game_id") and not q.get("url"):
+            return []
+        items = [PublicPreset.from_json(x) for x in self._call("GET", "/presets?" + urlencode(q)).get("items") or []
+                 if isinstance(x, dict)]
+        self._preset_cache[key] = (self.clock(), items)
+        return list(items)
+
+    def my_presets(self) -> list[PublicPreset]:
+        return [PublicPreset.from_json(x) for x in self._call("GET", "/my/presets").get("items") or []
+                if isinstance(x, dict)]
+
+    def publish_preset(self, itch_game_id: int, itch_url: str, engine: str, name: str, description: str,
+                       controls: dict) -> str:
+        if not itch_game_id and not itch_url:
+            raise CommunityError("Only itch.io games can have public presets.", "bad_game")
+        self._preset_cache.clear()
+        return str(self._call("POST", "/presets", {"itch_game_id": int(itch_game_id or 0), "itch_url": itch_url,
+                                                   "engine": engine, "name": name, "description": description,
+                                                   "controls": controls}).get("id") or "")
+
+    def update_preset(self, preset_id: str, **fields: object) -> None:
+        self._preset_cache.clear()
+        self._call("PATCH", f"/presets/{preset_id}", dict(fields))
+
+    def unshare_preset(self, preset_id: str) -> None:
+        self._preset_cache.clear()
+        self._call("DELETE", f"/presets/{preset_id}")
+
+    def preset_used(self, preset_id: str) -> int:
+        """Tell the server this account used a preset (counted once per account)."""
+        self._preset_cache.clear()
+        return int(self._call("POST", f"/presets/{preset_id}/used").get("use_count") or 0)
+
+    def admin_hide_preset(self, preset_id: str, hidden: bool = True) -> None:
+        self._preset_cache.clear()
+        self._call("PATCH", f"/admin/presets/{preset_id}", {"hidden": bool(hidden)})
 
     def support(self) -> dict:
         return self._call("GET", "/support", auth=False)
