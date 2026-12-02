@@ -23,6 +23,10 @@ def main(args: list[str]) -> int:
         players = {sid: systems.get(sid).engine_eboot().is_file() for sid in ("gba", "pico8", "tic80", "bitsy", "love", "ags")}
         print("players:", players)
         ok = ok and all(players.values())
+        from PySide6.QtNetwork import QSslSocket
+        from PySide6.QtWebSockets import QWebSocket  # noqa: F401  (community chat)
+        print("tls:", QSslSocket.supportsSsl(), QSslSocket.activeBackend())
+        ok = ok and QSslSocket.supportsSsl()
         if getattr(sys, "frozen", False):
             ok = ok and paths.bundled_tool("ffmpeg") == ff and sz.startswith(str(paths.package_dir() / "bin"))
         if sz:

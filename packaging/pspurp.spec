@@ -51,9 +51,9 @@ a = Analysis(
 )
 
 # Drop Qt shared libraries / plugins that slipped in for the excluded modules.
-DROP = ("Qt6Quick", "Qt6Qml", "Qt6Pdf", "Qt6Network", "Qt6Svg", "Qt6OpenGL", "Qt6VirtualKeyboard", "Qt6WebEngine",
+DROP = ("Qt6Quick", "Qt6Qml", "Qt6Pdf", "Qt6NetworkAuth", "Qt6Svg", "Qt6OpenGL", "Qt6VirtualKeyboard", "Qt6WebEngine",
         "Qt6Multimedia", "Qt6Designer", "Qt6Sql", "Qt6Test", "Qt6Positioning", "Qt6ShaderTools", "Qt6LabsAnimation",
-        "/qml/", "\\qml\\", "translations", "qtvirtualkeyboard", "networkinformation", "tls/", "tls\\",
+        "/qml/", "\\qml\\", "translations", "qtvirtualkeyboard", "networkinformation",
         "sqldrivers", "multimedia", "position", "qmltooling", "renderers", "sceneparsers", "assetimporters",
         "opengl32sw", "Qt6Pdf", "qpdf", "qsvg", "geometryloaders", "canbus", "texttospeech", "designer",
         # Qt plugins we don't need (the GTK theme plugin would also drag the whole host GTK stack in)

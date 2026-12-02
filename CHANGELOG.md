@@ -4,7 +4,9 @@ All notable changes to the PSPURP desktop app. The format follows [Keep a Change
 versions follow [Semantic Versioning](https://semver.org/). PSP player changes are listed here when a new build is
 bundled; their own histories live in their repositories. Engine-only updates are published as `engine-N` releases.
 
-## [Unreleased] — 0.3.0-dev
+## [Unreleased]
+
+## [0.3.0] — 2026-12-02
 
 ### Added
 - **New engines:** PICO-8 (FAKE-08 port), Bitsy (native player), GBA/GB/GBC/NES through RetroArch 1.21.0 with cores
@@ -29,6 +31,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
 - Pixel-art theme (dark default, light option) shared with the launcher and the HOME menu.
 - RTP packs download themselves when a game needs them; first-run guide.
 - Community: shared game lists with likes, chat and forum, and a Support page, on pspurp.quire-studio.com.
+- Docs: user guide, modding guide, engine compatibility list, contributing guide and THIRD_PARTY.md with the
+  source of every bundled binary.
 
 ### Changed
 - Renamed from *RPG Pocket* to **PSPURP** (PSP Ultimate Revival Project): Python package `pspurp`, data folder,
@@ -40,6 +44,7 @@ bundled; their own histories live in their repositories. Engine-only updates are
 ### Fixed
 - Many hardware-only PSP crashes found with real-console testing (unaligned reads in TIC-80 and AGS, import-table
   errors, heap fragmentation, sleep/resume), and the AGS managed-object slot leak that ran games out of memory.
+- Release builds keep Qt's network, WebSocket and TLS modules (needed by the community chat); the self-test checks them.
 
 ## [0.2.0] — 2026-11-28
 
@@ -74,7 +79,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
   for the PSP, RTP filling, per-game EBOOTs with icons, memory stick sync, save backups, export for PSP, update
   check, Windows exe and Linux AppImage built by CI.
 
-[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/cosh03/pspurp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/cosh03/pspurp/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/cosh03/pspurp/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/cosh03/pspurp/compare/v0.1.1...v0.1.2
