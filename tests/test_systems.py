@@ -888,6 +888,17 @@ def test_love_flat_colour_atlas_pages_are_256_colours(tmp_path):
     assert pages and all(p.read_bytes()[:4] == b"T8Z1" for p in pages)
 
 
+def test_love_physics_game_is_accepted(tmp_path, lib):
+    """love.physics is in the PSP engine (LÖVE 11.5's module over Box2D): a physics game imports with a note only."""
+    game = love_folder(tmp_path / "arr", title="Arr", with_wav=False, shader=False)
+    (game / "main.lua").write_text((game / "main.lua").read_text()
+                                   + "world = love.physics.newWorld(0, 300)\nlove.physics.setMeter(64)\n")
+    phys = [i for i in lovemod.compat_issues(game) if i.code == "love_physics"]
+    assert phys and phys[0].severity == lovemod.Severity.INFO and "doesn't have" not in phys[0].message
+    rec = import_game(game, lib)
+    assert "love_physics" in [i.code for i in rec.compat.issues]
+
+
 @pytest.mark.parametrize("extra", [
     {"main.lua": 'local ffi = require("ffi")\nlocal fmod = ffi.load("fmodstudio")\n'},
     {"lib/fmodstudio/readme.txt": "x"},

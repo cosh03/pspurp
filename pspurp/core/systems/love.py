@@ -51,8 +51,9 @@ COMPAT_RULES = (
     ("imagedata", re.compile(r"(love\.image\.newImageData\s*\(|:mapPixel\s*\(|:getPixel\s*\(|:setPixel\s*\()"),
      Severity.WARNING,
      "The game edits pictures pixel by pixel (ImageData). The PSP engine can't do that; such pictures may stay blank."),
-    ("physics", re.compile(r"love\.physics\."), Severity.WARNING,
-     "The game uses love.physics (Box2D), which the PSP engine doesn't have. It may not start."),
+    ("physics", re.compile(r"love\.physics\."), Severity.INFO,
+     "The game uses love.physics (Box2D). The PSP engine has LÖVE 11's physics; scenes with very many bodies may "
+     "run slower."),
     ("thread", re.compile(r"love\.thread\.(newThread|getChannel)\s*\("), Severity.WARNING,
      "The game uses threads. On the PSP they run one after the other; a thread that loops forever hangs the game."),
     ("canvas", re.compile(r"love\.graphics\.newCanvas\s*\("), Severity.INFO,
