@@ -480,8 +480,8 @@ def window_size(game_dir: Path) -> tuple[int, int]:
 
 
 CARD_META = "love_card.json"
-CARD_VERSION = 4
-TEXTURE_BUDGET = 14 * 1024 * 1024   # bytes of textures the pictures may take on the PSP (see make_card_copy)
+CARD_VERSION = 5
+TEXTURE_BUDGET = 16 * 1024 * 1024   # bytes of textures the pictures may take on the PSP (see make_card_copy)
 PCM_FILE_MAX = 96 * 1024        # MP3s up to this size (sound effects, ~5 s) go to the card decoded as well
 PCM_BUDGET = 8 * 1024 * 1024    # card bytes of decoded sound per game
 
@@ -530,17 +530,23 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
             continue
         k = 1.0
         if not (big <= 128 or (big <= 512 and s > 0.75) or (few and big <= 512)):
-            k = min(s, 1024 / big)
+            k = s
         plan.append((p, ow, oh, few, k))
-    # the textures all the pictures would take (4 bytes a pixel in full colour, 1 for <= 256 colours): over
-    # TEXTURE_BUDGET, the full-colour pictures over 128 px are scaled down further by the same factor (Don't Get a
-    # Virus: 32 Mpx of 2000-3200 px art ran out of memory on a PSP even at 0.45)
-    total = sum(ow * k * oh * k * (1 if few else 4) for _p, ow, oh, few, k in plan)
-    if total > TEXTURE_BUDGET:
-        # never below 0.7 of the on-screen size: a global squeeze made FNF Rewritten's characters blocky (the game
-        # keeps only the sheets of the current song loaded, so the total over every picture overstates its need)
-        f = max((TEXTURE_BUDGET / total) ** 0.5, 0.7)
-        plan = [(p, ow, oh, few, k * f if not few and max(ow, oh) * k > 128 else k) for p, ow, oh, few, k in plan]
+    # One scale for every big full-colour picture, so all of a game's sprites are equally sharp (a per-picture cap
+    # of 1024 px kept FNF's 4096 px Daddy Dearest at 0.175 but its 8192 px Boyfriend / Girlfriend at 0.0875: much
+    # blockier side by side). The scale fits the pictures that can be on screen together, approximated by the 4
+    # largest (FNF: Girlfriend, Boyfriend, the week's opponent and stage), into TEXTURE_BUDGET of textures
+    # (4 bytes a pixel in full colour, 1 for <= 256 colours). The engine splits textures over 512 px into tiles.
+    # Pictures within a quarter of the budget (backgrounds, small sheets) keep the on-screen scale.
+    share = TEXTURE_BUDGET / 4
+    def nbytes(ow, oh, few, k): return ow * k * oh * k * (1 if few else 4)
+    sized = sorted(((nbytes(ow, oh, few, k), few) for _p, ow, oh, few, k in plan), reverse=True)[:4]
+    big = sum(b for b, few in sized if b > share and not few)
+    rest = sum(b for b, few in sized if not (b > share and not few))
+    if big and big + rest > TEXTURE_BUDGET:
+        f = (max(TEXTURE_BUDGET - rest, share) / big) ** 0.5
+        plan = [(p, ow, oh, few, k * f if not few and nbytes(ow, oh, few, k) > share else k)
+                for p, ow, oh, few, k in plan]
     for p, ow, oh, few, k in plan:
         if k > 0.85 or max(ow, oh) * k < 32:
             continue
