@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT))
 
 from pspurp.core import lcf, pbp  # noqa: E402
 
-PSP_EASYRPG = Path.home() / "psp-easyrpg"
+# optional real-data workspace for the slow tests (skipped when absent): $PSPURP_WORKSPACE, else ~/psp-easyrpg
+PSP_EASYRPG = Path(os.environ.get("PSPURP_WORKSPACE") or Path.home() / "psp-easyrpg")
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
 needs_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg not installed")
 

@@ -1,6 +1,6 @@
 """Pixel-art light / dark theme (matches the PSPURP HOME menu) that follows the system.
 
-Colours and spacing come from theme_tokens.py (generated from ~/psp-easyrpg/pspurp-theme/theme.json); every
+Colours and spacing come from theme_tokens.py (generated from the PSPURP theme's theme.json, see docs/THEME.md); every
 other module gets colours from ``tokens()``. Square 1-2 px borders, hard offset shadows, Press Start 2P accents.
 
 Override for screenshots or tests with ``PSPURP_THEME=light|dark``.

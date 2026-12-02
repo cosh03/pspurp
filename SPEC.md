@@ -19,17 +19,17 @@ Target users have no technical knowledge: every message is plain language, nothi
 - Name: PSPURP.
 
 ## Engine facts
-- Engine EBOOT = `~/psp-easyrpg/rel-EBOOT.PBP` (GPLv3, source ~/psp-easyrpg/player). Game data sits NEXT to
+- Engine EBOOT = a release build of the EasyRPG Player PSP fork (GPLv3, source cosh03/Player branch psp-pspurp). Game data sits NEXT to
   the EBOOT in `PSP/GAME/<Folder>/`. Saves are `Save01.lsd`… in the game folder. Engine config:
   check src/platform/psp + src/player.cpp for where config.ini lives (was PSP/GAME/EasyRPG/config.ini).
 - Engine can't play MP3/Ogg/Opus/XM etc (decoders removed for memory). Supported: WAV (PCM, IMA ADPCM), MIDI.
-  Convert: Music → IMA ADPCM WAV 22050 Hz, Sound → PCM 16-bit WAV 22050 Hz (see ~/psp-easyrpg/tools/to22k.sh).
+  Convert: Music → IMA ADPCM WAV 22050 Hz, Sound → PCM 16-bit WAV 22050 Hz (the original manual conversion script, `to22k.sh`).
   Keep file base names (engine looks up by name without extension).
 - RAM ~24 MB free on PSP-1000. Warn (not block) for images > 2048 px wide/high (shown as checkerboard),
   total size > card free space, RPG Maker XP/VX/VX Ace/MV/MZ (unsupported → refuse with clear message).
 - Detect game: RPG_RT.ldb + RPG_RT.lmt (+ Map*.lmu). Title from RPG_RT.ini `GameTitle`, else folder name.
   Encoding: Japanese games need Shift-JIS (engine auto-detects; just keep files).
-- Existing manual pipeline to port: ~/psp-easyrpg/tools/{stage.sh,to22k.sh,brand.sh,survey.sh}. EBOOT
+- Existing manual pipeline to port: the original shell tools (stage.sh, to22k.sh, brand.sh, survey.sh). EBOOT
   branding: replace PARAM.SFO (title, DISC_ID unique per game, MEMSIZE=1, APP_VER), ICON0.PNG, PIC1.PNG,
   keep DATA.PSP. Implement PBP + SFO read/write in pure Python (no pspsdk tools).
 
@@ -57,7 +57,7 @@ Target users have no technical knowledge: every message is plain language, nothi
 ## Repo layout
 `pspurp/core/` (no Qt: library, importers, audio, rtp, pbp/sfo, card, sync, saves, export, updates),
 `pspurp/ui/` (Qt), `pspurp/engine/EBOOT.PBP` (bundled engine), `tests/` (pytest, core only, use tiny
-synthetic games + one real small game from ~/psp-easyrpg/dl if available), `packaging/` (PyInstaller specs,
+synthetic games + one real small game from the local workspace if available), `packaging/` (PyInstaller specs,
 AppImage script, ffmpeg fetch script), `.github/workflows/release.yml`.
 
 ## Tasks
@@ -67,7 +67,7 @@ AppImage script, ffmpeg fetch script), `.github/workflows/release.yml`.
    saves, export, settings, update dialog. Light/dark following the system. Jobs on QThreads.
 3. **Packaging + release** (Opus): PyInstaller onefile Windows + AppImage Linux, bundled ffmpeg/7z/unrar,
    GitHub Actions on tag; engine EBOOT pulled from an engine release. Also: commit the engine fixes to a fork
-   (cosh03/Player branch psp-pspurp), verify launcher mode in PPSSPP (~/psp-easyrpg/tools/play.sh).
+   (cosh03/Player branch psp-pspurp), verify launcher mode in PPSSPP.
 4. **Final review + one fix round**; end-to-end: import Space Funeral + Kidnapped (.lzh) + a zip, export,
    sync to a fake card dir, back up / restore saves, run an exported game in PPSSPP.
 

@@ -1,0 +1,2 @@
+EBOOT.PBP: the PSPURP retro launcher (starts a RetroArch core with the game and the EBOOT to return to). MIT, LICENSE.
+Source: https://github.com/cosh03/pspurp-retro (the RetroArch core patches and build script are in its retroarch/ folder).

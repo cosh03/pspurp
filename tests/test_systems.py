@@ -15,8 +15,6 @@ from pspurp.core import runtimes
 from pspurp.core.errors import NoGameFoundError, PSPURPError, UnsupportedGameError
 from pspurp.core.systems import love as lovemod
 
-SCRATCH = Path("/tmp/claude-1000/-home-lish/51fd4fea-2a09-416e-a73b-2f94b3fb2b4c/scratchpad")
-
 
 # ---- fixtures: one tiny game per system -----------------------------------------------------------
 def gba_rom(title=b"GOODBOY DEMO") -> bytes:

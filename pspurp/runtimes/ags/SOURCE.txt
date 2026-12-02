@@ -1,3 +1,4 @@
 EBOOT.PBP: PSPURP AGS player = Adventure Game Studio engine 3.6.3.17 (adventuregamestudio/ags, Artistic License 2.0)
-with our PSP port (GE renderer, PSP input, PSPURP argv / return, lastrun.log). Built from ~/psp-easyrpg/ags-psp
-branch psp, commit 9ad2dd3+laptop2+triple-buffer (to be published; patch ~/psp-easyrpg/pending-patches/ags-psp-triple-buffer.patch). Licences of the parts are listed in LICENSE.md.
+with our PSP port (GE renderer, PSP input, PSPURP argv / return, lastrun.log). Source: https://github.com/cosh03/pspurp-ags
+branch psp (built from commit 9ad2dd3 plus the triple-buffer and owner-input changes, which are committed to that branch
+before publishing). Licences of the parts are listed in LICENSE.md.

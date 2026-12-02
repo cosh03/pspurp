@@ -1,0 +1,49 @@
+# Third-party components and sources
+
+PSPURP (this app) is Copyright (c) 2026 PSPURP contributors, under the GNU GPL v3 ([LICENSE](LICENSE)).
+It bundles PSP binaries built from other open-source projects and from PSPURP's own component repositories.
+Every binary below has its licence and a `SOURCE.txt` next to it in the app; this page lists them in one place,
+with the repository that holds the exact source.
+
+## Bundled PSP binaries
+
+| Binary in the app | What it is | Licence | Source |
+|---|---|---|---|
+| `pspurp/engine/EBOOT.PBP` | RPG Maker 2000/2003 player (EasyRPG Player, PSP port, PSPURP fixes; version in `engine.json`) | GPL-3.0-or-later | [cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree/psp-pspurp), upstream [EasyRPG/Player](https://github.com/EasyRPG/Player) |
+| `pspurp/runtimes/pspurp-launcher/EBOOT.PBP` | PSPURP cover launcher | MIT | [cosh03/pspurp-launcher](https://github.com/cosh03/pspurp-launcher) |
+| `pspurp/runtimes/pspurp-menu/pspurp_menu.prx` | HOME-menu plugin (PRO / ARK) | MIT | [cosh03/pspurp-menu](https://github.com/cosh03/pspurp-menu) |
+| `pspurp/runtimes/pico8/EBOOT.PBP` | PICO-8 cart player (FAKE-08 with a PSP platform layer) | MIT (+ parts in its `LICENSE.md`) | [cosh03/fake-08, branch psp](https://github.com/cosh03/fake-08/tree/psp), upstream [jtothebell/fake-08](https://github.com/jtothebell/fake-08) |
+| `pspurp/runtimes/tic80/EBOOT.PBP` | TIC-80 player (Lua carts) | MIT; blip_buf LGPL-2.1 (statically linked, source in the repo) | [cosh03/pspurp-tic80](https://github.com/cosh03/pspurp-tic80), upstream [nesbox/TIC-80](https://github.com/nesbox/TIC-80) |
+| `pspurp/runtimes/love/EBOOT.PBP`, `wrapper/`, `fixes/` | LÖVE player (native engine + LOVE-WrapLua) | MIT | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love), upstream [LukeeGD/LOVE-WrapLua](https://github.com/LukeeGD/LOVE-WrapLua) |
+| `pspurp/runtimes/love-physics/EBOOT.PBP` | the same LÖVE player built with `PHYSICS=1` (love.physics from LÖVE 11.5 over Box2D 2.3.2) | MIT + zlib (LÖVE, Box2D) | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love) |
+| `pspurp/runtimes/love/default.ttf` | Bitstream Vera Sans (LÖVE's default font) | Bitstream Vera licence | [GNOME](https://download.gnome.org/sources/ttf-bitstream-vera/) |
+| `pspurp/runtimes/bitsy/EBOOT.PBP` | Bitsy player (native reimplementation) | MIT | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) |
+| `pspurp/runtimes/bitsy/fonts/ascii_small.txt` | Bitsy's default font | MIT | [le-doux/bitsy](https://github.com/le-doux/bitsy) |
+| `pspurp/runtimes/ags/EBOOT.PBP`, `exception.prx` | Adventure Game Studio 3.6 engine, PSP port | Artistic License 2.0 (+ parts in its `LICENSE.md`) | [cosh03/pspurp-ags, branch psp](https://github.com/cosh03/pspurp-ags/tree/psp), upstream [adventuregamestudio/ags](https://github.com/adventuregamestudio/ags) |
+| `pspurp/runtimes/retro-launcher/EBOOT.PBP` | retro loader (starts a RetroArch core and returns to the launcher) | MIT | [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) |
+| `pspurp/runtimes/retroarch/official/*` | RetroArch 1.21.0 PSP release, unmodified | GPL-3.0-or-later | [libretro/RetroArch, tag v1.21.0](https://github.com/libretro/RetroArch/tree/v1.21.0) |
+| `pspurp/runtimes/retroarch/cores/gpsp_libretro.PBP` | RetroArch 1.21.0 + gpSP core, PSPURP patches | GPL-3.0-or-later (gpSP: GPL-2.0-or-later) | patches + build script: [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) (`retroarch/`); core [libretro/gpsp](https://github.com/libretro/gpsp) at b0d5d27 |
+| `pspurp/runtimes/retroarch/cores/gambatte_libretro.PBP` | RetroArch 1.21.0 + Gambatte core, PSPURP patches | GPL-3.0-or-later (Gambatte: GPL-2.0) | patches + build script: [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro); core [libretro/gambatte-libretro](https://github.com/libretro/gambatte-libretro) at b285b08 |
+| `pspurp/runtimes/retroarch/cores/quicknes_libretro.PBP` | RetroArch 1.21.0 + QuickNES core, PSPURP patches | GPL-3.0-or-later (QuickNES: LGPL-2.1) | patches + build script: [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro); core [libretro/QuickNES_Core](https://github.com/libretro/QuickNES_Core) at dbf19f7 |
+
+The exact commit each binary was built from is in its `SOURCE.txt` (or `engine.json`). The GPL source offer for
+the patched RetroArch cores is in `pspurp/runtimes/retroarch/LICENCE.txt`.
+
+## Fonts and other bundled files
+
+| File | Licence | Source |
+|---|---|---|
+| `pspurp/assets/fonts/PressStart2P-Regular.ttf` | SIL OFL 1.1 (`PressStart2P-OFL.txt`) | [Press Start 2P](https://fonts.google.com/specimen/Press+Start+2P) by CodeMan38 |
+| `pspurp/assets/fonts/PixelOperator*.ttf` | CC0 1.0 (`PixelOperator-CC0.txt`) | [Pixel Operator](https://www.dafont.com/pixel-operator.font) by Jayvee Enaguas |
+
+## Fetched at build time (release packages only, not in this repository)
+
+| Tool | Licence | Source |
+|---|---|---|
+| FFmpeg (Linux: John Van Sickle static build; Windows: gyan.dev essentials) | GPL | [ffmpeg.org](https://ffmpeg.org/download.html) |
+| 7-Zip 7zz / 7z.exe | LGPL-2.1 (+ unRAR restriction) | [7-zip.org](https://www.7-zip.org/), [ip7z/7zip](https://github.com/ip7z/7zip) |
+| Qt for Python (PySide6) and the other Python packages in `requirements.txt` | LGPL-3.0 / their own | [qt.io](https://www.qt.io/qt-for-python), PyPI |
+
+See `packaging/fetch-tools.py` for the exact versions and download URLs.
+
+PSPURP contains no games.

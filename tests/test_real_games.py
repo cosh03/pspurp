@@ -1,4 +1,4 @@
-"""Real games from ~/psp-easyrpg (read-only). Skipped when absent. Slow-ish (real audio conversion)."""
+"""Real games from the local PSPURP workspace ($PSPURP_WORKSPACE, read-only). Skipped when absent. Slow-ish (real audio conversion)."""
 import shutil
 from pathlib import Path
 

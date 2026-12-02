@@ -1,6 +1,6 @@
 """The PSPURP launcher layout: one XMB icon ("PSPURP") with a cover home screen that starts every system's game.
 
-Card layout (contract: ~/psp-easyrpg/pspurp-launcher/DESIGN.md, sections 1-2)::
+Card layout (contract: DESIGN.md in cosh03/pspurp-launcher, sections 1-2)::
 
     PSP/GAME/PSPURP/EBOOT.PBP                  the launcher (bundled runtime "pspurp-launcher")
     PSP/GAME/PSPURP/kernel_functions.prx       chain-load helper (RetroArch 1.21.0 official file)

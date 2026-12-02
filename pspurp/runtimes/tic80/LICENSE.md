@@ -1,5 +1,5 @@
 # PSPURP TIC-80 player (PSP front end)
-- License: MIT (c) 2026 cosh
+- License: MIT (c) 2026 PSPURP contributors
 
 # TIC-80
 - Website: https://github.com/nesbox/TIC-80

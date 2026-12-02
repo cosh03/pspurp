@@ -1,5 +1,5 @@
 """Glyphs of the engine's built-in bitmap fonts (PSP build: ttyp0, Shinonome gothic/mincho, rmg2000;
-no WenQuanYi/Baekmuk). Generated from ~/psp-easyrpg/player/src/generated/*.h; half = 6 px, full = 12 px wide."""
+no WenQuanYi/Baekmuk). Generated from the EasyRPG Player tree's src/generated/*.h; half = 6 px, full = 12 px wide."""
 from __future__ import annotations
 
 import base64

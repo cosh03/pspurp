@@ -58,3 +58,9 @@ Spacing (px): border 1, frame 2, shadow offset 2, padding 8, gap 4, row height 1
 
 The launcher bakes the TTFs into a 1-bit atlas with `tools/bakefont.sh`. The app ships Press Start 2P and Pixel
 Operator in `pspurp/assets/fonts/` with their licence texts.
+
+## Licence
+
+The theme itself (`theme.json`, `gen.py` and the generated `theme.h` / `theme_tokens.py`) is Copyright (c) 2026
+PSPURP contributors, MIT licence, so the MIT launcher and HOME-menu plugin can use it as well as this GPL app.
+The fonts keep their own licences (table above).

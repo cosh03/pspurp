@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 cosh
+Copyright (c) 2026 PSPURP contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the Software without restriction, including without limitation
@@ -17,4 +17,4 @@ CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFT
 DEALINGS IN THE SOFTWARE.
 
 EBOOT.PBP: the PSPURP retro loader (reads pspurp-launch.txt and chain-loads a RetroArch core with the ROM).
-Source: cosh03/pspurp, folder psp/retro-launcher (to be published).
+Source: https://github.com/cosh03/pspurp-retro

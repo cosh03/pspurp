@@ -1,4 +1,5 @@
 EBOOT.PBP: FAKE-08 (a PICO-8 cartridge player, MIT) with our native PSP platform layer. MIT; third-party parts and
-their licences are listed in LICENSE.md. Source: cosh03/fake08-psp (to be published), based on jtothebell/fake-08.
+their licences are listed in LICENSE.md. Source: https://github.com/cosh03/fake-08 branch psp, based on
+https://github.com/jtothebell/fake-08.
 Not related to Lexaloffle's PICO-8.
-Built from ~/psp-easyrpg/fake08-psp commit 9b24a4f (owner-input detection in developer mode, themed error screen, adaptive draw skips, remote input, rrect/circle fixes, Cross = X buttons, triple-buffered vblank flips), laptop pspdev, 2026-12-02.
+Built from commit 9b24a4f (owner-input detection in developer mode, themed error screen, adaptive draw skips, remote input, rrect/circle fixes, Cross = X buttons, triple-buffered vblank flips), laptop pspdev, 2026-12-02.

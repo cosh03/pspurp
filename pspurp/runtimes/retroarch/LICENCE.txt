@@ -9,7 +9,16 @@ sha256 995116d70a331cd75fd9360e497720fddf96d5ef2fd510e9d06cf5d9183e1a9b). Source
 cores/gpsp_libretro.PBP, gambatte_libretro.PBP and quicknes_libretro.PBP are OUR rebuilds of the 1.21.0-era
 cores with one small patch to RetroArch's frontend/drivers/platform_psp.c: when the game is quit, the core
 starts the EBOOT given as argv[2] (so the PSP returns to the PSPURP game picker instead of the XMB).
-Built with pspdev v20230818 (GCC 11.2). Core sources: https://github.com/libretro/gpsp,
-https://github.com/libretro/gambatte-libretro, https://github.com/libretro/libretro-quicknes (pinned to the
-revisions that shipped with 1.21.0). The patch and build script are published with the app's source
-(cosh03/pspurp, folder psp/retroarch, to be published) so the GPL's source requirement is met.
+They also carry two smaller frontend patches (an audio DC-blocking filter in audio/drivers/psp_audio.c and an
+L+R+Start quit in runloop.c). Built with pspdev v20230818 (GCC 11.2).
+
+Corresponding source (GPL-3.0-or-later, sections 6 and 6d):
+- the three patches and the exact build script (retroarch/pspurp-return.patch, pspurp-audio.patch,
+  pspurp-quit.patch, build-cores.sh): https://github.com/cosh03/pspurp-retro (folder retroarch/);
+- RetroArch at tag v1.21.0: https://github.com/libretro/RetroArch/tree/v1.21.0
+- the cores, at the revisions build-cores.sh pins (the last commits before the official 1.21.0 PSP build):
+  gpsp b0d5d27 https://github.com/libretro/gpsp
+  gambatte-libretro b285b08 https://github.com/libretro/gambatte-libretro
+  QuickNES_Core dbf19f7 https://github.com/libretro/QuickNES_Core
+If any of these links stops working, ask through https://github.com/cosh03/pspurp/issues and we will send the
+complete corresponding source.

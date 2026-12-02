@@ -1,6 +1,6 @@
 """The PSPURP menu: a CFW game plugin (kernel PRX) that replaces the HOME dialog in games with our own menu
-(brightness, battery, back to PSPURP; holding HOME still opens the system menu). Source: moonfall
-~/psp-easyrpg/pspurp-menu (MIT); bundled as pspurp/runtimes/pspurp-menu/pspurp_menu.prx.
+(brightness, battery, back to PSPURP; holding HOME still opens the system menu). Source:
+cosh03/pspurp-menu (MIT); bundled as pspurp/runtimes/pspurp-menu/pspurp_menu.prx.
 
 At sync (Settings › "PSPURP menu on HOME", on by default) the PRX is copied to ``SEPLUGINS/pspurp_menu.prx`` and
 registered in the custom firmware's plugin list:

@@ -1,3 +1,4 @@
 EBOOT.PBP: PSPURP TIC-80 player = the TIC-80 fantasy console core (nesbox/TIC-80 86eac72, MIT) with our native PSP
-front end, Lua carts only. Built from ~/psp-easyrpg/tic80-psp commit 6e91733 (triple-buffered vblank flips; cosh03/tic80-psp, to be published).
+front end, Lua carts only. Built from commit 6e91733 (triple-buffered vblank flips).
+Source: https://github.com/cosh03/pspurp-tic80
 Licences of the parts are listed in LICENSE.md.

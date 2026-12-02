@@ -128,15 +128,17 @@ PSPURP stands on the work of many open-source projects. Thank you!
   [ARK-5](https://github.com/PSP-Arkfive/ARK-5), [FasterARK](https://github.com/PSP-Arkfive/FasterARK),
   [CustomIPL](https://github.com/PSP-Arkfive/CustomIPL), [Infinity](https://github.com/DaveeFTW/Infinity) by DaveeFTW, PRO CFW.
 
-Each bundled PSP binary in `pspurp/runtimes/` has its licence and a `SOURCE.txt` next to it.
+Each bundled PSP binary in `pspurp/runtimes/` has its licence and a `SOURCE.txt` next to it; [THIRD_PARTY.md](THIRD_PARTY.md)
+lists every bundled binary with the repository that holds its source.
 
 RPG Maker is a trademark of its owners; PSP and PlayStation are trademarks of Sony Interactive Entertainment.
 PSPURP is not affiliated with any of them. **PSPURP contains no games**: bring your own or download free ones.
 
 ## License
 
-PSPURP is free software under the [GNU General Public License v3](LICENSE). Bundled engines keep their own
-licences (see above and `pspurp/runtimes/*/LICENSE*`).
+Copyright (c) 2026 PSPURP contributors. PSPURP is free software under the
+[GNU General Public License v3](LICENSE). Bundled engines keep their own licences (see above,
+[THIRD_PARTY.md](THIRD_PARTY.md) and `pspurp/runtimes/*/LICENSE*`).
 
 ## For developers
 
