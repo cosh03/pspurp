@@ -390,11 +390,11 @@ local ok, err = xpcall(function()
         local auto = w and h and (w > 480 or h > 272)
         -- no size in conf.lua: LÖVE opens 800x600, and games lay out for it (Don't Get a Virus places its windows
         -- at random(100, getWidth() - w - 100)); a game that sets its own mode later gets that one (g._remode)
-        if not (w or h) and conf_window then
-            -- fullscreen without a size takes the desktop's resolution in LÖVE: 1920x1080, the common one (Don't
-            -- Get a Virus lays out for 1920x1080: sys.w / 1920)
-            if conf_window.fullscreen then w, h = 1920, 1080 else w, h = 800, 600 end
-            auto = true
+        if not (w or h) and conf_window and vs == nil then
+            -- no size: LÖVE opens 800x600, or the desktop's resolution when fullscreen (1920x1080, the common one;
+            -- Don't Get a Virus lays out for sys.w / 1920). Decided once main.lua has run: a game with love.resize
+            -- adapts to any window (FNF Rewritten letterboxes its 1280x720 itself) and keeps the PSP's 480x272.
+            PSP_DEFAULT_WINDOW = conf_window.fullscreen and { 1920, 1080 } or { 800, 600 }
         end
         if vs == true or (vs == nil and auto) then
             w, h = w or 800, h or 600
@@ -435,6 +435,14 @@ local ok, err = xpcall(function()
     -- the general shim must run even when main.lua returned before its last line (an early top-level return)
     if not package.loaded["psp_shims_pspurp"] and love.filesystem.getInfo and love.filesystem.getInfo("psp_shims_pspurp.lua") then
         require("psp_shims_pspurp")
+    end
+    if PSP_DEFAULT_WINDOW and not love.resize and not love.graphics._getVirtual() then
+        local w, h = PSP_DEFAULT_WINDOW[1], PSP_DEFAULT_WINDOW[2]
+        if love.graphics._setVirtual(w, h) then
+            local _, _, sc = love.graphics._getVirtual()
+            PSP_LOG(string.format("virtual screen %dx%d at %.3f (LÖVE's default window)", w, h, sc))
+            LR("note", string.format("virtual screen %dx%d scale %.3f (default window)", w, h, sc))
+        end
     end
     STEP("main.lua done")
     local loop

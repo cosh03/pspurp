@@ -264,13 +264,28 @@ function fs.newFile(path, mode)
     end
     return file
 end
+-- After a sleep / wake the PSP's open file handles are dead: a File opened before it is reopened at its last
+-- position on the next use (the AGS player's FileStream does the same).
+local pgen = N.power_gen or function() return 0 end
+local function alive(self)
+    local f = self._f
+    if not f or self._gen == pgen() then return f end
+    pcall(f.close, f)
+    local m = self._mode
+    local nf = open_path(self._path, m == "r" and "r" or "a")
+    if nf and m == "r" and (self._pos or 0) > 0 then nf:seek("set", self._pos) end
+    self._f, self._gen = nf, pgen()
+    if not nf then self._mode = "c" end
+    return nf
+end
+local function mark(self) local f = self._f; if f then self._pos = f:seek("cur") or self._pos end end
 function File:open(mode)
     if self._f then return false, "File is already open" end
     if mode ~= "r" and mode ~= "w" and mode ~= "a" then error("Invalid file mode: " .. tostring(mode), 2) end
     if mode ~= "r" and love.filesystem._saveChanged then love.filesystem._saveChanged() end   -- cached stats (love_psp.lua)
     local f = open_path(self._path, mode)
     if not f then return false, "Could not open file " .. self._path end
-    self._f, self._mode = f, mode
+    self._f, self._mode, self._gen, self._pos = f, mode, pgen(), 0
     return true
 end
 function File:close() if self._f then self._f:close(); self._f = nil; self._mode = "c" end return true end
@@ -285,25 +300,34 @@ function File:getSize()
     return info and info.size or 0
 end
 function File:read(a, b)
+    alive(self)
     if not self._f or self._mode ~= "r" then return nil, "File is not opened for reading" end
     if a == "data" then a = b end
     local data
     if a == nil or a == "all" then data = self._f:read("*a") else data = self._f:read(a) end
     data = data or ""
+    mark(self)
     return data, #data
 end
 function File:write(data, size)
+    alive(self)
     if not self._f or self._mode == "r" then return false, "File is not opened for writing" end
     if type(data) ~= "string" then data = data:getString() end
     if size then data = data:sub(1, size) end
     self._f:write(data)
+    mark(self)
     return true
 end
 function File:lines()
+    alive(self)
     if not self._f then return function() end end
     return function() return self._f:read("*l") end
 end
-function File:seek(pos) if self._f then return self._f:seek("set", pos) ~= nil end return false end
+function File:seek(pos)
+    alive(self)
+    if self._f then local ok = self._f:seek("set", pos) ~= nil; if ok then self._pos = pos end; return ok end
+    return false
+end
 function File:tell() return self._f and self._f:seek("cur") or -1 end
 function File:isEOF()
     if not self._f then return true end
