@@ -125,6 +125,7 @@ class SharedList:
     covers: list[str] = field(default_factory=list)
     games: list[GameRef] = field(default_factory=list)
     updated: int = 0
+    liked_at: int = 0
 
     @classmethod
     def from_json(cls, d: dict) -> "SharedList":
@@ -417,6 +418,16 @@ class CommunityClient:
 
     def like_list(self, list_id: str, on: bool) -> int:
         return int(self._call("POST" if on else "DELETE", f"/lists/{list_id}/like").get("like_count") or 0)
+
+    def liked_lists(self) -> list[SharedList]:
+        """The shared lists this account liked (full, with games), newest like first."""
+        out = []
+        for x in self._call("GET", "/lists/liked").get("items") or []:
+            if isinstance(x, dict):
+                sl = SharedList.from_json(x)
+                sl.liked_at = int(x.get("liked_at") or 0)
+                out.append(sl)
+        return out
 
     def admin_delete_list(self, list_id: str) -> None:
         self._call("DELETE", f"/admin/lists/{list_id}")

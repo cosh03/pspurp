@@ -243,6 +243,22 @@ def _system_matches(rec_system: str, label: str) -> bool:
     return bool(s) and _SAME_FAMILY.get(s, s) == _SAME_FAMILY.get(rec_system, rec_system)
 
 
+_MADE_WITH = re.compile(r"itch\.io/games/(made-with-[a-z0-9-]+)")
+
+
+def _made_with(url: str, http) -> str:
+    """The engine from the page's "Made with" row (itch.io/games/made-with-…), when tags and files don't say."""
+    from . import itch
+    try:
+        r = http.get(url, headers={"Accept": "text/html"})
+    except itch.ItchError:
+        return ""
+    if r.status != 200 or not r.body:
+        return ""
+    html = r.body.decode("utf-8", "replace") if isinstance(r.body, bytes) else str(r.body)
+    return itch.runnable_system(_MADE_WITH.findall(html))
+
+
 def find_itch_match(rec: GameRecord, client, http=None, game_root: Optional[Path] = None,
                     max_queries: int = 3) -> Optional[tuple[object, dict]]:
     """(ItchGame, data.json) of the itch page this game is, or None. Confident only: a searched name equals the
@@ -272,6 +288,8 @@ def find_itch_match(rec: GameRecord, client, http=None, game_root: Optional[Path
                     label = itch.runnable_system((), client.uploads(int(g.game_id)))
                 except itch.ItchError:
                     label = ""
+            if not label:
+                label = _made_with(g.url, http)
             if _system_matches(rec.system, label):
                 if g.game_id is None and isinstance(data.get("id"), int):
                     g.game_id = data["id"]

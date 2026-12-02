@@ -171,7 +171,15 @@ class MainWindow(QMainWindow):
         sl.addWidget(self.card_hint)
         sl.addWidget(muted_label(f"Version {APP_VERSION}"))
         root.addWidget(side)
-        root.addWidget(self.stack, 1)
+        main = QVBoxLayout()
+        main.setContentsMargins(0, 0, 0, 0)
+        main.setSpacing(0)
+        main.addWidget(self.stack, 1)
+        from .itch_automatch_ui import AutoMatcher, AutoMatchNotice
+        self.automatch_notice = AutoMatchNotice(ctx)
+        main.addWidget(self.automatch_notice)
+        self.automatch = AutoMatcher(ctx, self.automatch_notice, self)
+        root.addLayout(main, 1)
 
         self.library.add_requested.connect(self.add_game)
         self.library.export_requested.connect(self.export)
@@ -179,6 +187,7 @@ class MainWindow(QMainWindow):
         self.library.search_itch_requested.connect(self.search_itch)
         self.lists.open_game.connect(self.open_game)
         self.lists.get_requested.connect(self.get_from_list)
+        self.lists.community_requested.connect(self.open_community_list)
         self.community.open_game.connect(self.open_game)
         self.community.get_requested.connect(self.get_from_list)
         self.community.discover_requested.connect(lambda: self.show_page(1))
@@ -212,6 +221,7 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         self.ctx.downloads.stop_for_quit()
+        self.automatch.stop()
         super().closeEvent(e)
 
     # --- first-run guide ----------------------------------------------------
@@ -237,6 +247,10 @@ class MainWindow(QMainWindow):
         """A list game that isn't in the library: show it in Discover, where it can be downloaded."""
         self.show_page(1)
         self.discover.show_itch_game(ref.itch_url, ref.title, ref.cover_url, ref.itch_game_id)
+
+    def open_community_list(self, list_id: str) -> None:
+        self.show_page(6)
+        self.community.open_list(list_id)
 
     def search_itch(self, query: str) -> None:
         self.show_page(1)

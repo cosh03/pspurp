@@ -528,12 +528,24 @@ class CommunityPage(QWidget):
             btn.setEnabled(True)
             sl.like_count, sl.liked_by_me = count, on
             btn.set_state(count, on)
+            self.liked_changed(sl, on)
 
         def fail(msg: str) -> None:
             btn.setEnabled(True)
             btn.set_state(btn.count, not on)
             self.notice.show_msg(msg, "warn")
         _bg(self, lambda: _api(self.ctx).like_list(sl.id, on), done, fail)
+
+    def liked_changed(self, sl: SharedList, on: bool) -> None:
+        """Keep the Game lists page's Liked lists in step (the full list with games comes from the server)."""
+        from pspurp.core.liked_lists import LikedList
+        import time
+        if on:
+            self.ctx.liked_lists.put(LikedList.from_shared(sl, int(time.time())))
+            self.ctx.refresh_liked_lists(force=True)
+        else:
+            self.ctx.liked_lists.remove(sl.id)
+        self.ctx.lists_changed.emit()
 
     def open_list(self, list_id: str) -> None:
         self.status.setText("Opening…")

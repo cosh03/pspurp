@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QInputDialog, QLa
                                QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size
-from pspurp.core.lists import LIKED_ID, GameList, GameRef, ListError
+from pspurp.core.liked_lists import PREFIX as SHARED
+from pspurp.core.lists import LIKED_ID, GameList, GameRef, ListError, norm_url
 
 from . import icons, theme
 from .context import AppContext
@@ -28,6 +29,8 @@ MOSAIC_BIG = QSize(192, 108)
 DROP_HINT = ("Drag games here from your Library or Discover, or right-click a game and pick “Add to list…”. "
              "Games you haven't downloaded yet can be in a list too.")
 LIKED_HINT = "Click the ♥ on any game in your Library or in Discover and it shows up here."
+SHARED_HINT = "This list's games show up once PSPURP has read it from the community server."
+HEADER_ID = "__liked_lists__"
 
 
 def _when(iso: str) -> str:
@@ -51,15 +54,26 @@ class ListDelegate(QStyledItemDelegate):
         self.page = page
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:  # noqa: N802
-        return QSize(option.rect.width() or 240, self.ROW_H)
+        return QSize(option.rect.width() or 240, 34 if index.data(ROLE_LIST) == HEADER_ID else self.ROW_H)
 
     def paint(self, p: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         lid = index.data(ROLE_LIST)
-        try:
-            gl = self.page.ctx.lists.get(lid)
-        except ListError:
-            return
         t = theme.tokens()
+        if lid == HEADER_ID:      # "Liked lists": the shared lists the player liked in Community
+            p.save()
+            font = QFont(option.font)
+            font.setBold(True)
+            font.setPointSizeF(option.font.pointSizeF() - 1)
+            p.setFont(font)
+            p.setPen(QColor(t.text_muted))
+            r = option.rect.adjusted(10, 12, -8, 0)
+            p.drawPixmap(r.x(), r.y() + 1, icons.pixmap("users", 14, t.text_muted))
+            p.drawText(r.adjusted(20, 0, 0, 0), Qt.AlignmentFlag.AlignLeft, "LIKED LISTS")
+            p.restore()
+            return
+        gl = self.page.list_for(lid)
+        if gl is None:
+            return
         p.save()
         r = option.rect.adjusted(2, 3, -6, -3)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
@@ -91,8 +105,12 @@ class ListDelegate(QStyledItemDelegate):
         p.setFont(sub)
         p.setPen(QColor(t.text_muted))
         tx = mr.right() + 12
+        shared = self.page.ctx.liked_lists.get(lid) if lid.startswith(SHARED) else None
+        sub_text = _games_text(len(gl.games) or (shared.game_count if shared else 0))
+        if shared is not None and shared.author:
+            sub_text = f"by {shared.author} · " + sub_text
         p.drawText(QRect(tx, r.y() + 13 + fm.height(), r.right() - tx - 8, 18), Qt.AlignmentFlag.AlignLeft,
-                   _games_text(len(gl.games)))
+                   fm.elidedText(sub_text, Qt.TextElideMode.ElideRight, r.right() - tx - 8))
         p.restore()
 
 
@@ -162,7 +180,7 @@ class ListsView(QListWidget):
 class GameRow(QWidget):
     """One game in a list: picture, title, where it is, and Open (in the library) or Get (itch.io)."""
 
-    def __init__(self, page: "GameListsPage", ref: GameRef, pos: int) -> None:
+    def __init__(self, page: "GameListsPage", ref: GameRef, pos: int, readonly: bool = False) -> None:
         super().__init__()
         self.ref = ref
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -219,6 +237,8 @@ class GameRow(QWidget):
             self.action.clicked.connect(lambda: page.get_requested.emit(ref))
         if self.action is not None:
             lay.addWidget(self.action)
+        if readonly:
+            return
         rm = button("", "cross", kind="Flat")
         rm.setToolTip("Remove from this list")
         rm.setFixedWidth(34)
@@ -283,6 +303,7 @@ class GamesView(QListWidget):
 class GameListsPage(QWidget):
     open_game = Signal(str)          # library game id
     get_requested = Signal(object)   # GameRef of a game not in the library: show it in Discover
+    community_requested = Signal(str)   # server id of a liked shared list: open it in Community
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -350,6 +371,17 @@ class GameListsPage(QWidget):
         self.share_btn.setToolTip("Publish this list on the PSPURP community (or update / unpublish it)")
         self.share_btn.clicked.connect(self.share_list)
         btns.addWidget(self.share_btn)
+        self.copy_btn = primary_button("Copy to my lists", "plus")
+        self.copy_btn.setToolTip("Make your own copy of this list, which you can change")
+        self.copy_btn.clicked.connect(lambda: self.copy_shared(self.current_id))
+        btns.addWidget(self.copy_btn)
+        self.community_btn = button("Open in Community", "users")
+        self.community_btn.clicked.connect(lambda: self.open_in_community(self.current_id))
+        btns.addWidget(self.community_btn)
+        self.unlike_btn = button("Unlike", "heart")
+        self.unlike_btn.setToolTip("Take back your like; the list leaves this page")
+        self.unlike_btn.clicked.connect(lambda: self.unlike_shared(self.current_id))
+        btns.addWidget(self.unlike_btn)
         btns.addStretch(1)
         info.addStretch(1)
         info.addLayout(btns)
@@ -430,7 +462,8 @@ class GameListsPage(QWidget):
     # --- filling ----------------------------------------------------------------
     def refresh(self) -> None:
         lists = self.ctx.lists
-        if self.current_id not in lists:
+        self._lib_index = None
+        if self.list_for(self.current_id) is None:
             self.current_id = LIKED_ID
         self.lists_view.blockSignals(True)
         self.lists_view.clear()
@@ -445,6 +478,20 @@ class GameListsPage(QWidget):
             self.lists_view.addItem(it)
             if gl.id == self.current_id:
                 self.lists_view.setCurrentItem(it)
+        liked_lists = self.ctx.liked_lists.items
+        if liked_lists:
+            head = QListWidgetItem("Liked lists")
+            head.setData(ROLE_LIST, HEADER_ID)
+            head.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.lists_view.addItem(head)
+        for ll in liked_lists:
+            it = QListWidgetItem(ll.name)
+            it.setData(ROLE_LIST, SHARED + ll.id)
+            it.setToolTip(f"{ll.name} by {ll.author}: a shared list you liked (read-only)")
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self.lists_view.addItem(it)
+            if SHARED + ll.id == self.current_id:
+                self.lists_view.setCurrentItem(it)
         self.lists_view.blockSignals(False)
         own = len(lists.lists) - 1
         liked = len(lists.liked.games)
@@ -453,7 +500,39 @@ class GameListsPage(QWidget):
         self._show_list()
 
     def current(self) -> GameList:
-        return self.ctx.lists.get(self.current_id)
+        gl = self.list_for(self.current_id)
+        return gl if gl is not None else self.ctx.lists.get(LIKED_ID)
+
+    _lib_index = None
+
+    def list_for(self, list_id: str) -> Optional[GameList]:
+        """One of the player's lists, or a liked shared list (read-only, its games linked to the library)."""
+        if not list_id or list_id == HEADER_ID:
+            return None
+        if not list_id.startswith(SHARED):
+            try:
+                return self.ctx.lists.get(list_id)
+            except ListError:
+                return None
+        ll = self.ctx.liked_lists.get(list_id)
+        if ll is None:
+            return None
+        if self._lib_index is None:
+            idx = {}
+            for r in self.ctx.library.games():
+                if r.itch_url:
+                    idx[norm_url(r.itch_url)] = r.id
+                if r.itch_game_id:
+                    idx[f"id:{r.itch_game_id}"] = r.id
+            self._lib_index = idx
+        gl = ll.as_game_list()
+        for g in gl.games:
+            g.library_id = self._lib_index.get(g.itch_url) or self._lib_index.get(f"id:{g.itch_game_id}") or ""
+        return gl
+
+    @property
+    def readonly(self) -> bool:
+        return self.current_id.startswith(SHARED)
 
     def _show_list(self) -> None:
         gl = self.current()
@@ -467,19 +546,29 @@ class GameListsPage(QWidget):
         p.end()
         self.cover.setPixmap(big)
         self.name.setText(gl.name)
-        bits = [_games_text(len(gl.games))]
-        if gl.is_liked:
+        ro = self.readonly
+        shared = self.ctx.liked_lists.get(self.current_id) if ro else None
+        bits = [_games_text(len(gl.games) or (shared.game_count if shared else 0))]
+        if shared is not None:
+            bits = ([f"by {shared.author}"] if shared.author else []) + bits + ["a shared list you liked (read-only)"]
+        elif gl.is_liked:
             bits.append("Built in: every game you ♥ goes here")
         elif _when(gl.updated):
             bits.append("changed " + _when(gl.updated))
         self.meta.setText(" · ".join(bits))
-        self.rename_btn.setVisible(not gl.is_liked)
-        self.delete_btn.setVisible(not gl.is_liked)
+        self.rename_btn.setVisible(not gl.is_liked and not ro)
+        self.delete_btn.setVisible(not gl.is_liked and not ro)
+        self.share_btn.setVisible(not ro)
+        for b in (self.copy_btn, self.community_btn, self.unlike_btn):
+            b.setVisible(ro)
+        self.notes.setReadOnly(ro)
+        self.games_view.setDragEnabled(not ro)
+        self.games_view.setAcceptDrops(not ro)
         if not self.notes.hasFocus() and self.notes.toPlainText() != gl.description:
             self.notes.blockSignals(True)
             self.notes.setPlainText(gl.description)
             self.notes.blockSignals(False)
-        self.notes.setVisible(not gl.is_liked)
+        self.notes.setVisible(not gl.is_liked and not (ro and not gl.description))
         sel = {self.games_view.item(i).data(ROLE_KEY) for i in range(self.games_view.count())
                if self.games_view.item(i).isSelected()}
         self.games_view.clear()
@@ -488,17 +577,19 @@ class GameListsPage(QWidget):
             it.setData(ROLE_KEY, ref.key)
             it.setSizeHint(QSize(100, 58))
             self.games_view.addItem(it)
-            self.games_view.setItemWidget(it, GameRow(self, ref, i + 1))
+            self.games_view.setItemWidget(it, GameRow(self, ref, i + 1, readonly=ro))
             it.setSelected(ref.key in sel)
         self.empty_icon.setPixmap(icons.pixmap("heart" if gl.is_liked else "lists", 48, t.text_muted))
-        self.empty_text.setText(LIKED_HINT if gl.is_liked else DROP_HINT)
+        self.empty_text.setText(SHARED_HINT if ro else LIKED_HINT if gl.is_liked else DROP_HINT)
         self.empty_text.setMinimumHeight(max(self.empty_text.heightForWidth(380), 0))
         self.games_stack.setCurrentWidget(self.games_view if gl.games else self.empty)
+        self.footer.setText("Get a game to see it in Discover, or copy the list to change it." if ro else
+                            "Drag games to change their order. Drop games from the Library or Discover to add them.")
         self.footer.setVisible(bool(gl.games))
 
     # --- list actions --------------------------------------------------------------
     def _list_picked(self, item: Optional[QListWidgetItem], _prev=None) -> None:
-        if item is None:
+        if item is None or item.data(ROLE_LIST) == HEADER_ID:
             return
         self._save_notes()
         self.current_id = item.data(ROLE_LIST)
@@ -557,7 +648,7 @@ class GameListsPage(QWidget):
         self.ctx.lists_changed.emit()
 
     def _lists_reordered(self, ids: list) -> None:
-        self.ctx.lists.reorder_lists(ids)
+        self.ctx.lists.reorder_lists([i for i in ids if i in self.ctx.lists])
         self.ctx.lists_changed.emit()
 
     def _list_menu(self, pos) -> None:
@@ -565,8 +656,19 @@ class GameListsPage(QWidget):
         if item is None:
             return
         lid = item.data(ROLE_LIST)
-        gl = self.ctx.lists.get(lid)
         menu = QMenu(self)
+        if lid.startswith(SHARED):
+            menu.addAction("Copy to my lists…").triggered.connect(lambda: self.copy_shared(lid))
+            menu.addAction(icons.icon("users", 16), "Open in Community").triggered.connect(
+                lambda: self.open_in_community(lid))
+            menu.addSeparator()
+            menu.addAction(icons.icon("heart", 16, theme.tokens().accent), "Unlike").triggered.connect(
+                lambda: self.unlike_shared(lid))
+            menu.exec(self.lists_view.viewport().mapToGlobal(pos))
+            return
+        if lid == HEADER_ID:
+            return
+        gl = self.ctx.lists.get(lid)
         if gl.is_liked:
             menu.addAction("The Liked list is built in").setEnabled(False)
         else:
@@ -589,13 +691,15 @@ class GameListsPage(QWidget):
             gl = self.current()
         except ListError:
             return
-        if gl.is_liked or self.notes.toPlainText().rstrip() == gl.description:
+        if gl.is_liked or self.readonly or self.notes.toPlainText().rstrip() == gl.description:
             return
         self.ctx.lists.set_description(gl.id, self.notes.toPlainText())
         self.lists_view.viewport().update()
 
     # --- games -------------------------------------------------------------------
     def _dropped_on_list(self, list_id: str, refs: list) -> None:
+        if list_id == HEADER_ID or list_id.startswith(SHARED):
+            return
         if list_id == LIKED_ID:
             for r in refs:
                 self.ctx.lists.set_liked(r, True)
@@ -604,6 +708,8 @@ class GameListsPage(QWidget):
             self.ctx.add_to_list(list_id, refs)
 
     def _dropped_in_list(self, refs: list, row: int) -> None:
+        if self.readonly:
+            return
         gl = self.current()
         if gl.is_liked:
             for r in refs:
@@ -613,10 +719,15 @@ class GameListsPage(QWidget):
         self.ctx.add_to_list(gl.id, refs, row)
 
     def _games_reordered(self, keys: list) -> None:
+        if self.readonly:
+            self._show_list()
+            return
         self.ctx.lists.reorder_games(self.current_id, keys)
         self.ctx.lists_changed.emit()
 
     def remove_games(self, keys: list) -> None:
+        if self.readonly:
+            return
         for k in keys:
             self.ctx.lists.remove_game(self.current_id, k)
         self.ctx.lists_changed.emit()
@@ -625,6 +736,55 @@ class GameListsPage(QWidget):
         keys = [it.data(ROLE_KEY) for it in self.games_view.selectedItems()]
         if keys:
             self.remove_games(keys)
+
+    # --- liked shared lists ---------------------------------------------------------
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        self.ctx.refresh_liked_lists()
+
+    def copy_shared(self, list_id: str) -> Optional[GameList]:
+        ll = self.ctx.liked_lists.get(list_id)
+        if ll is None:
+            return None
+        name, ok = QInputDialog.getText(self, "Copy to my lists", "Name of your copy:", text=ll.name)
+        if not ok or not name.strip():
+            return None
+        return self._copy(ll, name)
+
+    def _copy(self, ll, name: str) -> Optional[GameList]:
+        try:
+            gl = self.ctx.lists.create(name)
+            note = f"(copied from {ll.author or 'a player'}'s shared list on PSPURP community)"
+            self.ctx.lists.set_description(gl.id, f"{ll.description}\n\n{note}" if ll.description else note)
+        except ListError as e:
+            show_error(self, str(e))
+            return None
+        self.ctx.add_to_list(gl.id, [GameRef(itch_game_id=g.itch_game_id, itch_url=g.itch_url, title=g.title,
+                                             cover_url=g.cover_url) for g in ll.games])
+        self.select_list(gl.id)
+        return gl
+
+    def open_in_community(self, list_id: str) -> None:
+        ll = self.ctx.liked_lists.get(list_id)
+        if ll is not None:
+            self.community_requested.emit(ll.id)
+
+    def unlike_shared(self, list_id: str) -> None:
+        ll = self.ctx.liked_lists.get(list_id)
+        if ll is None:
+            return
+        from .community_page import _api, _bg
+        self.unlike_btn.setEnabled(False)
+
+        def done(_count) -> None:
+            self.unlike_btn.setEnabled(True)
+            self.ctx.liked_lists.remove(ll.id)
+            self.ctx.lists_changed.emit()
+
+        def fail(msg: str) -> None:
+            self.unlike_btn.setEnabled(True)
+            show_error(self, msg)
+        _bg(self, lambda: _api(self.ctx).like_list(ll.id, False), done, fail)
 
     def move_game(self, key: str, index: int) -> None:
         self.ctx.lists.move_game(self.current_id, key, index)
@@ -657,6 +817,12 @@ class GameListsPage(QWidget):
         if ref.itch_url:
             from .discover_page import open_url
             menu.addAction(icons.icon("external", 16), "Open on itch.io").triggered.connect(lambda: open_url(ref.itch_url))
+        if self.readonly:
+            liked = self.ctx.lists.is_liked(ref)
+            menu.addAction(icons.icon("heart" if liked else "heart-fill", 16, theme.tokens().accent),
+                           "Unlike" if liked else "Like").triggered.connect(lambda: self.ctx.toggle_like(ref))
+            menu.exec(self.games_view.viewport().mapToGlobal(pos))
+            return
         menu.addSeparator()
         for text, to, ok in (("Move to top", 0, idx > 0), ("Move up", idx - 1, idx > 0),
                              ("Move down", idx + 1, idx < len(gl.games) - 1),

@@ -76,6 +76,7 @@ class GameRecord:
     controls: dict = field(default_factory=dict)       # controls assignment (core/controls.py): preset + overrides
     controls_card: dict = field(default_factory=dict)  # what the app last wrote to / read from the card (sha)
     controls_auto: dict = field(default_factory=dict)  # controls detection (core/controls_detect.py): used, labels, Auto
+    itch_auto: dict = field(default_factory=dict)      # itch auto-match (core/itch_automatch.py): tried / off / undo
 
     @property
     def sys(self):

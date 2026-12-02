@@ -83,4 +83,6 @@ def main(argv: list[str] | None = None) -> int:
     if ctx.settings.check_updates:
         QTimer.singleShot(1500, win.check_updates)
     QTimer.singleShot(3000, win.refresh_card_copies)
+    win.automatch.schedule()                                  # itch.io pages for games added by hand
+    QTimer.singleShot(5000, lambda: ctx.refresh_liked_lists(force=True))   # Liked lists (Game lists page)
     return app.exec()
