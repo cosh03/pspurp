@@ -168,13 +168,23 @@ class GameDetailDialog(QDialog):
         if ctl:
             hints = hints[:2] + [ctl] + hints[2:]
         self.psp_card: Optional[Card] = None
-        if hints:
+        self.controls_label: Optional[QLabel] = None
+        from ..core import controls as _ctl
+        has_controls = bool(_ctl.engine_for_system(self.rec.system))
+        if hints or has_controls:
             rl.addWidget(section_label("On the PSP"))
             self.psp_card = Card(margin=14, spacing=6)
             for h in hints[:4]:
                 lb = muted_label(h)
                 lb.setWordWrap(True)
                 self.psp_card.body.addWidget(lb)
+                if h == ctl:
+                    self.controls_label = lb
+            if has_controls:
+                self.controls_btn = button("Controls…", "gear")
+                self.controls_btn.setToolTip("Which PSP button does what in this game (presets, Auto, your changes).")
+                self.controls_btn.clicked.connect(self._edit_controls)
+                self.psp_card.body.addWidget(self.controls_btn, 0, Qt.AlignmentFlag.AlignLeft)
             rl.addWidget(self.psp_card)
         # what happened the last time it ran on the PSP (lastrun.log, copied when the card was read)
         self.run_section = section_label("Last run on the PSP")
@@ -247,6 +257,18 @@ class GameDetailDialog(QDialog):
             return f"Controls — the player's default ({p.name})." if p else ""
         except (OSError, ValueError):
             return ""
+
+    def _edit_controls(self) -> None:
+        from .controls_editor import ControlsEditorDialog
+        try:
+            dlg = ControlsEditorDialog(self.ctx, game_id=self.gid, parent=self)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            return
+        dlg.exec()
+        self.rec = self.lib.get(self.gid)
+        if self.controls_label is not None:
+            self.controls_label.setText(self._controls_line())
 
     def _fill_last_run(self) -> None:
         try:

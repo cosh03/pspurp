@@ -156,6 +156,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         gdir.mkdir()
         if det.system != "rpgmaker":
             rec = _import_other(det, gid, gdir, library, source, work, rep, cancel)
+            _detect_controls(library, rec)
             rep(1.0, f"“{rec.title}” is ready.")
             return rec
         found: detect.DetectedGame = det.extra["game"]
@@ -208,6 +209,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         check(cancel)
         rec.needs_rtp = needs_rtp
         library.save()
+        _detect_controls(library, rec)
         rep(1.0, f"“{rec.title}” is ready.")
         return rec
     except BaseException as e:
@@ -221,6 +223,12 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         raise
     finally:
         rmtree_force(work)
+
+
+def _detect_controls(library: Library, rec: GameRecord) -> None:
+    """Controls detection (buttons used, Auto mapping); never fails the import."""
+    from .controls_detect import detect_at_import
+    detect_at_import(library, rec)
 
 
 def _unique_disc_id(library: Library, gid: str) -> str:
@@ -278,6 +286,9 @@ def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None
         src = rom_path      # the cart lives elsewhere on the card (e.g. a shared PICO-8 roms folder)
     rec = import_game(src, library, None, rep.sub(0.0, 0.95), cancel)
     rec.source = "PSP memory stick"
+    if (rec.controls or {}).get("auto") and cg.path.is_dir() and any(
+            c.name.lower() == "controls.cfg" for c in cg.path.iterdir()):
+        rec.controls = {}      # the card's own controls.cfg wins (two-way sync takes it in)
     rec.needs_rtp = False
     if cg.title.strip():
         rec.title = cg.title.strip()

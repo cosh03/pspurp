@@ -1,0 +1,534 @@
+"""Controls detection (controls stage 2): which buttons a game uses, an "Auto" mapping, and verbs for its actions.
+
+Run at import (and from the editor's "Detect" button). Results go to ``GameRecord.controls_auto``::
+
+    {"engine": "love", "used": ["key:space", "pad:a", …],   # actions the game reads ([] = unknown: nothing dimmed)
+     "inputs": {"UP": "pad:dpup key:up key:w", …},          # the Auto mapping (only the inputs it changes)
+     "base": "love-gamepad", "labels": {"key:z": "jump"},   # verbs: from the code's key tables and the itch page
+     "notes": ["…"], "seen": ["j"]}                          # seen: keys polled on the PSP (controls-seen.txt)
+
+* LÖVE: love.keyboard.isDown / isScancodeDown / key comparisons in keypressed, gamepad buttons, mouse use.
+* TIC-80: btn()/btnp() ids and key()/keyp() codes in the cart's code.
+* AGS: one default preset; only games that poll the keyboard (IsKeyPressed, or eKey… names in shipped sources)
+  get arrow keys on the d-pad and their extra keys on free buttons.
+* PICO-8, EasyRPG, Bitsy: the buttons used (the editor dims the others).
+* itch.io page text: "Controls:" lines such as "Z = jump", "Arrow keys - move", "Press X to shoot".
+No per-game rules: everything here is generic.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Optional
+
+from . import controls as C
+
+# ---- LÖVE --------------------------------------------------------------------------------------------------------
+_STR = re.compile(r"""["']([^"'\n]{1,14})["']""")
+_ISDOWN = re.compile(r"(?:isDown|isScancodeDown)\s*\(([^()]*)\)")
+_CMP = re.compile(r"""(?:==|~=)\s*["']([^"'\n]{1,14})["']|["']([^"'\n]{1,14})["']\s*(?:==|~=)""")
+_FIELD = re.compile(r"""\b([A-Za-z_]\w{1,15})\s*=\s*["']([^"'\n]{1,14})["']""")
+_FIELD_LIST = re.compile(r"""\b([A-Za-z_]\w{1,15})\s*=\s*\{\s*((?:["'][^"'\n]{1,14}["']\s*,?\s*){1,6})\}""")
+_KEYCB = re.compile(r"love\.key(?:pressed|released)|function\s+\w*[.:]?key(?:pressed|released)|love\.textinput")
+_PADCB = re.compile(r"gamepad(?:pressed|released)|isGamepadDown")
+_PADDOWN = re.compile(r"isGamepadDown\s*\(([^()]*)\)")
+# field names that name what a key does (a key table such as controls = {jump = "space"})
+VERBS = {"jump", "shoot", "fire", "attack", "action", "pause", "menu", "interact", "dash", "run", "use", "confirm",
+         "cancel", "back", "restart", "inventory", "map", "special", "bomb", "block", "crouch", "sprint", "talk",
+         "accept", "skip", "reset", "quit", "select", "start", "shield", "throw", "grab", "swap", "switch", "boost",
+         "brake", "accelerate", "item", "slide", "roll", "dodge", "punch", "kick", "spell", "magic", "reload",
+         "up", "down", "left", "right", "move_up", "move_down", "move_left", "move_right", "a", "b", "x", "y"}
+_DIRS = ("up", "down", "left", "right")
+_WASD = {"up": "w", "down": "s", "left": "a", "right": "d"}
+_MENU = ("return", "escape", "p", "kpenter")
+ACTION_ORDER = ("CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "R", "L")
+_PREFER = ("space", "z", "x", "c", "lshift", "e", "f", "q", "r", "j", "k", "l", "v", "lctrl", "tab", "1", "2")
+LOVE_KEY_SET = set(C.LOVE_KEYS) | {"rshift", "rctrl", "ralt", "kp0", "kp1", "kp2", "kp3", "kp4", "kp5", "kp6",
+                                   "kp7", "kp8", "kp9"}
+_LOVE_GAMEPAD = None
+
+
+def _love_sources(game_dir: Path) -> list[str]:
+    from .systems import love
+    out = []
+    game_dir = Path(game_dir)
+    if (game_dir / "game").is_dir():
+        game_dir = game_dir / "game"          # a library copy: the wrapper sits beside the game's own folder
+    for p in love.lua_files(game_dir):
+        if p.name in (love.GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or p.name.startswith("psp_shims") \
+                or love.is_luajit_bytecode(p):
+            continue
+        try:
+            out.append(p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+    return out
+
+
+def scan_love(texts: list[str]) -> dict:
+    keys: Counter = Counter()
+    pads: Counter = Counter()
+    labels: dict[str, str] = {}
+    keyboard = False
+    for t in texts:
+        for m in _ISDOWN.finditer(t):
+            keyboard = True
+            for s in _STR.findall(m.group(1)):
+                if s in LOVE_KEY_SET:
+                    keys[s] += 2
+        kb_cb = bool(_KEYCB.search(t))
+        keyboard = keyboard or kb_cb
+        if kb_cb or "isDown" in t:
+            for a, b in _CMP.findall(t):
+                s = a or b
+                if s in LOVE_KEY_SET:
+                    keys[s] += 1
+            for name, s in _FIELD.findall(t):
+                if s in LOVE_KEY_SET and name.lower() in VERBS:
+                    keys[s] += 1
+                    labels.setdefault(f"key:{s}", name.lower().replace("_", " "))
+            for name, lst in _FIELD_LIST.findall(t):
+                if name.lower() in VERBS:
+                    for s in _STR.findall(lst):
+                        if s in LOVE_KEY_SET:
+                            keys[s] += 1
+                            labels.setdefault(f"key:{s}", name.lower().replace("_", " "))
+        if _PADCB.search(t):
+            for m in _PADDOWN.finditer(t):
+                for s in _STR.findall(m.group(1)):
+                    if s in C.LOVE_PAD:
+                        pads[s] += 2
+            for a, b in _CMP.findall(t):
+                s = a or b
+                if s in C.LOVE_PAD:
+                    pads[s] += 1
+    # direction verbs on their own keys say little ("up" = up)
+    labels = {k: v for k, v in labels.items() if v not in _DIRS and v not in ("a", "b", "x", "y")
+              and not (v.startswith("move ") and k[4:] in _DIRS + tuple(_WASD.values()))}
+    return {"keys": keys, "pads": pads, "labels": labels, "keyboard": keyboard}
+
+
+def love_auto(keys: Counter, base) -> dict:
+    """The Auto mapping for a keyboard game: movement keys → d-pad, the most used action keys → Cross, Circle,
+    Square, Triangle, R, L; Enter / Escape → Start / Select. The gamepad actions of ``base`` stay."""
+    if not keys:
+        return {}
+    inputs = {}
+    used_keys = set()
+    for d in _DIRS:
+        ks = [k for k in (d, _WASD[d]) if keys.get(k)]
+        if d not in ks and _WASD[d] in ks and not any(keys.get(x) for x in _WASD.values() if x != _WASD[d]):
+            ks = []          # a lone "w"/"a"… is an action key, not WASD movement
+        if ks:
+            inputs[d.upper()] = " ".join([f"pad:dp{d}"] + [f"key:{k}" for k in ks])
+            used_keys.update(ks)
+    menu = [k for k in _MENU if keys.get(k)]
+    start = menu[0] if menu else ""
+    select = next((k for k in menu[1:] if k == "escape"), "") or next((k for k in menu[1:]), "")
+    if start:
+        inputs["START"] = f"pad:start key:{start}"
+        used_keys.add(start)
+    if select:
+        inputs["SELECT"] = f"pad:back key:{select}"
+        used_keys.add(select)
+    rank = sorted((k for k in keys if k not in used_keys),
+                  key=lambda k: (-keys[k], _PREFER.index(k) if k in _PREFER else 99, k))
+    for inp, k in zip(ACTION_ORDER, rank):
+        pad = (base.inputs.get(inp, "").split() or [""])[0] if base is not None else ""
+        inputs[inp] = " ".join(x for x in (pad if pad.startswith("pad:") else "", f"key:{k}") if x)
+    return inputs
+
+
+def detect_love(game_dir: Path) -> dict:
+    from .systems import love
+    sc = scan_love(_love_sources(game_dir))
+    base = C.find_preset("love-gamepad", engine="love")
+    used = [f"key:{k}" for k in sc["keys"]] + [f"pad:{b}" for b in sc["pads"]]
+    mouse = love.uses_mouse(game_dir / "game" if (Path(game_dir) / "game").is_dir() else game_dir)
+    if mouse:
+        used += ["mouse:1", "mouse:2", "wheel:up", "wheel:down"]
+    notes = []
+    if sc["keys"]:
+        top = ", ".join(k for k, _ in sc["keys"].most_common(8))
+        notes.append(f"Reads the keyboard: {top}")
+    if sc["pads"]:
+        notes.append("Reads the gamepad: " + ", ".join(b for b, _ in sc["pads"].most_common(8)))
+    if mouse:
+        notes.append("Uses the mouse")
+    if not sc["pads"] and not sc["keys"] and sc["keyboard"]:
+        notes.append("Reads the keyboard (no key names found in the code)")
+    if not used:
+        used = []                       # nothing known: nothing dimmed
+    elif not sc["pads"]:
+        pass                            # the gamepad actions of the preset are unused, dimming follows the keys
+    return {"engine": "love", "used": sorted(set(used)), "inputs": love_auto(sc["keys"], base) if not sc["pads"] else {},
+            "base": "love-gamepad", "labels": sc["labels"], "notes": notes}
+
+
+# ---- TIC-80 ------------------------------------------------------------------------------------------------------
+_TIC_BTN = re.compile(r"\bbtnp?\s*\(\s*([^,()]*)")
+_TIC_KEY = re.compile(r"\bkeyp?\s*\(\s*([^,()]*)")
+TIC_BTN = ("up", "down", "left", "right", "a", "b", "x", "y")
+
+
+def tic_key_name(code: int) -> str:
+    if 1 <= code <= 26:
+        return chr(ord("a") + code - 1)
+    if 27 <= code <= 36:
+        return str(code - 27)
+    i = code - 37
+    return C.TIC_KEY_NAMES[i] if 0 <= i < len(C.TIC_KEY_NAMES) else ""
+
+
+def scan_tic(code: str) -> dict:
+    btns, keys = set(), Counter()
+    for m in _TIC_BTN.finditer(code):
+        arg = m.group(1).strip()
+        if not arg:
+            btns.update(TIC_BTN)              # btn() = the whole bit mask
+        elif arg.isdigit():
+            btns.add(TIC_BTN[int(arg) % 8])
+        else:
+            btns.update(TIC_BTN)              # a variable: any of them
+    for m in _TIC_KEY.finditer(code):
+        arg = m.group(1).strip()
+        if arg.isdigit():
+            name = tic_key_name(int(arg))
+            if name:
+                keys[name] += 1
+    return {"btns": btns, "keys": keys}
+
+
+def detect_tic80(path: Path) -> dict:
+    from .systems import tic80
+    try:
+        if path.suffix.lower() == ".tic":
+            data = tic80.read_cart(path)
+            code = tic80.cart_code(data) if data else ""
+        else:
+            code = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        code = ""
+    sc = scan_tic(code or "")
+    base = C.find_preset("tic80-default", engine="tic80")
+    used = [f"tic:{b}" for b in sorted(sc["btns"])] + [f"key:{k}" for k in sc["keys"]]
+    sent = {a for v in base.inputs.values() for a in C.value_actions(v)}
+    extra = [k for k, _ in sc["keys"].most_common() if f"key:{k}" not in sent]
+    inputs = {}
+    free = [i for i in ("L", "R", "TRIANGLE", "SQUARE")
+            if i in ("L", "R") or not (set(C.value_actions(base.inputs.get(i, ""))) & set(used))]
+    for inp, k in zip(free, extra):
+        old = base.inputs.get(inp, "none")
+        inputs[inp] = " ".join(x for x in (C.value_actions(old) + [f"key:{k}"]))
+    notes = []
+    if sc["btns"]:
+        notes.append("Buttons used: " + ", ".join(b for b in TIC_BTN if b in sc["btns"]))
+    if sc["keys"]:
+        notes.append("Keyboard keys: " + ", ".join(sc["keys"]))
+    return {"engine": "tic80", "used": sorted(set(used)) if code else [], "inputs": inputs, "base": "tic80-default",
+            "labels": {}, "notes": notes}
+
+
+# ---- AGS ---------------------------------------------------------------------------------------------------------
+_AGS_EKEY = re.compile(rb"eKey([A-Z][A-Za-z0-9]{0,14})")
+_AGS_KEYMAP = {"Space": "space", "Return": "return", "Escape": "escape", "Tab": "tab", "Backspace": "backspace",
+               "UpArrow": "up", "DownArrow": "down", "LeftArrow": "left", "RightArrow": "right"}
+
+
+def detect_ags(game_dir: Path) -> dict:
+    polls = False
+    keys: Counter = Counter()
+    for p in sorted(Path(game_dir).rglob("*")):
+        if not p.is_file():
+            continue
+        ext = p.suffix.lower()
+        try:
+            if ext in (".ags", ".exe", ".dta") or p.name.lower() in ("ac2game.dta", "game.ags"):
+                if p.stat().st_size > 400 * 1024 * 1024:
+                    continue
+                data = p.read_bytes()
+                polls = polls or b"IsKeyPressed" in data
+                for m in _AGS_EKEY.finditer(data):
+                    n = m.group(1).decode("ascii", "replace")
+                    k = _AGS_KEYMAP.get(n) or (n.lower() if len(n) == 1 or re.fullmatch(r"F\d{1,2}", n) else "")
+                    if k:
+                        keys[k] += 1
+            elif ext in (".asc", ".ash"):
+                data = p.read_bytes()
+                polls = polls or b"IsKeyPressed" in data
+                for m in _AGS_EKEY.finditer(data):
+                    n = m.group(1).decode("ascii", "replace")
+                    k = _AGS_KEYMAP.get(n) or (n.lower() if len(n) == 1 or re.fullmatch(r"F\d{1,2}", n) else "")
+                    if k:
+                        keys[k] += 1
+        except OSError:
+            continue
+    inputs, notes = {}, []
+    if polls:
+        notes.append("Polls the keyboard (IsKeyPressed): arrow keys on the d-pad")
+        for d in _DIRS:
+            inputs[d.upper()] = f"key:{d}"
+        keys.update({d: 1 for d in _DIRS})
+    base = C.find_preset("ags-default", engine="ags")
+    sent = {a for v in list(base.inputs.values()) + list(inputs.values()) for a in C.value_actions(v)}
+    extra = [k for k, _ in keys.most_common() if f"key:{k}" not in sent and k not in _DIRS]
+    if extra:
+        notes.append("Extra keys: " + ", ".join(extra[:6]))
+        if not polls:
+            # the d-pad keeps the 1-pixel cursor steps; extra keys go to L / R (cursor modes stay on the mouse wheel)
+            pass
+        for inp, k in zip(("L", "R"), extra):
+            inputs[inp] = f"key:{k}"
+    return {"engine": "ags", "used": [], "inputs": inputs, "base": "ags-default", "labels": {}, "notes": notes}
+
+
+# ---- PICO-8 / EasyRPG / Bitsy: the buttons used ---------------------------------------------------------------------
+_P8_BTN = re.compile(r"\bbtnp?\s*\(\s*([^,()]*)")
+_P8_IDS = ("left", "right", "up", "down", "o", "x")
+_P8_GLYPHS = {"⬅️": "left", "➡️": "right", "⬆️": "up", "⬇️": "down", "🅾️": "o", "❎": "x",
+              "\x8b": "left", "\x91": "right", "\x94": "up", "\x83": "down", "\x8e": "o", "\x97": "x"}
+
+
+def scan_pico8(code: str) -> set[str]:
+    used = set()
+    for m in _P8_BTN.finditer(code):
+        arg = m.group(1).strip()
+        if not arg:
+            used.update(_P8_IDS)
+        elif arg.isdigit():
+            if int(arg) < 6:
+                used.add(_P8_IDS[int(arg)])
+        else:
+            g = next((v for k, v in _P8_GLYPHS.items() if arg.startswith(k)), None)
+            if g:
+                used.add(g)
+            else:
+                used.update(_P8_IDS)
+    return used
+
+
+def detect_pico8(path: Path) -> dict:
+    from .systems import pico8
+    try:
+        code = pico8.cart_code(path) or ""
+    except (OSError, ValueError):
+        code = ""
+    used = scan_pico8(code)
+    notes = ["Buttons used: " + ", ".join(b.upper() if len(b) == 1 else b for b in _P8_IDS if b in used)] if used else []
+    acts = [f"p8:{b}" for b in sorted(used)] + (["p8:pause", "sys:stretch"] if used else [])
+    return {"engine": "pico8", "used": acts, "inputs": {}, "base": "", "labels": {}, "notes": notes}
+
+
+_RPG_KEYPROC = re.compile(rb"\xda\x5a[\x00-\x1f]\x00[\x03-\x12]")   # event command 11610 (Key Input Processing)
+
+
+def detect_easyrpg(game_dir: Path) -> dict:
+    used = ["rpg:up", "rpg:down", "rpg:left", "rpg:right", "rpg:decision", "rpg:cancel", "rpg:settings_menu",
+            "rpg:fast_forward_a", "rpg:shift"]
+    notes = []
+    for p in sorted(Path(game_dir).iterdir()) if Path(game_dir).is_dir() else []:
+        if p.suffix.lower() in (".lmu", ".ldb") and p.is_file():
+            try:
+                if _RPG_KEYPROC.search(p.read_bytes()):
+                    used += [f"rpg:{b}" for b in C.RPG_BUTTONS if b.startswith("n") and b[1:].isdigit()]
+                    used += ["rpg:plus", "rpg:minus", "rpg:multiply", "rpg:divide", "rpg:period"]
+                    notes.append("Events read extra keys (Key Input Processing): number keys kept")
+                    break
+            except OSError:
+                continue
+    return {"engine": "easyrpg", "used": sorted(set(used)), "inputs": {}, "base": "", "labels": {}, "notes": notes}
+
+
+def detect_bitsy() -> dict:
+    return {"engine": "bitsy", "used": [f"bitsy:{b}" for b in ("up", "down", "left", "right", "a", "start")],
+            "inputs": {}, "base": "", "labels": {}, "notes": []}
+
+
+# ---- itch.io page text ------------------------------------------------------------------------------------------------
+_KEY_WORDS = {"space": ["space"], "spacebar": ["space"], "space bar": ["space"], "enter": ["return"],
+              "return": ["return"], "esc": ["escape"], "escape": ["escape"], "shift": ["lshift"],
+              "left shift": ["lshift"], "ctrl": ["lctrl"], "control": ["lctrl"], "alt": ["lalt"], "tab": ["tab"],
+              "backspace": ["backspace"], "arrows": list(_DIRS), "arrow keys": list(_DIRS), "arrow": list(_DIRS),
+              "cursor keys": list(_DIRS), "wasd": ["w", "a", "s", "d"], "up": ["up"], "down": ["down"],
+              "left": ["left"], "right": ["right"], "up arrow": ["up"], "down arrow": ["down"],
+              "left arrow": ["left"], "right arrow": ["right"], "left click": ["mouse:1"], "lmb": ["mouse:1"],
+              "left mouse": ["mouse:1"], "left mouse button": ["mouse:1"], "click": ["mouse:1"],
+              "mouse": ["mouse:1"], "right click": ["mouse:2"], "rmb": ["mouse:2"], "right mouse": ["mouse:2"],
+              "right mouse button": ["mouse:2"], "mouse click": ["mouse:1"]}
+_SEP = re.compile(r"\s*(?:=|:|->|→|–|—|\s-\s)\s*")
+_PRESS = re.compile(r"^(?:press|hold|use|tap)?\s*(.+?)\s+(?:key|keys|button)?\s*to\s+(.+)$", re.I)
+_SPLIT_KEYS = re.compile(r"\s*(?:/|,|\bor\b|\band\b|\+|&)\s*", re.I)
+
+
+def _keys_of(side: str) -> Optional[list[str]]:
+    """Key names for a text such as "Z / Space", "arrow keys", "WASD or arrows"; None when it isn't keys."""
+    s = side.strip().strip(".!*_`[]()\"'").lower()
+    s = re.sub(r"\s+(?:key|keys|button|buttons)$", "", s)
+    if not s or len(s) > 40:
+        return None
+    out = []
+    for part in _SPLIT_KEYS.split(s):
+        part = re.sub(r"\s+(?:key|keys|button)$", "", part.strip().strip(".()[]\"'`"))
+        if not part:
+            continue
+        if part in _KEY_WORDS:
+            out += _KEY_WORDS[part]
+        elif re.fullmatch(r"[a-z0-9]", part) or re.fullmatch(r"f\d{1,2}", part):
+            out.append(part)
+        else:
+            return None
+    return out or None
+
+
+def parse_controls_text(text: str) -> list[tuple[list[str], str]]:
+    """(keys, verb) pairs from a game page's text: "Z = jump", "Arrow keys - move", "Jump: Space",
+    "Press X to shoot". Key names are LÖVE KeyConstants ("mouse:1"/"mouse:2" for clicks)."""
+    out = []
+    for raw in (text or "").splitlines():
+        line = raw.strip().lstrip("-*•·>#").strip()
+        if not line or len(line) > 90:
+            continue
+        pair = None
+        parts = _SEP.split(line, maxsplit=1)
+        if len(parts) == 2 and parts[1]:
+            a, b = parts
+            ka, kb = _keys_of(a), _keys_of(b)
+            if ka and not kb:
+                pair = (ka, b)
+            elif kb and not ka:
+                pair = (kb, a)
+        if pair is None:
+            m = _PRESS.match(line)
+            if m:
+                k = _keys_of(m.group(1))
+                if k:
+                    pair = (k, m.group(2))
+        if pair is None:
+            continue
+        verb = re.sub(r"\s+", " ", pair[1]).strip(" .!:;,*_`").lower()
+        if 0 < len(verb) <= 32 and len(verb.split()) <= 5 and verb not in ("controls", "keys"):
+            out.append((pair[0], verb))
+    return out
+
+
+_ENGINE_KEYMAP = {
+    "pico8": {"left": "p8:left", "right": "p8:right", "up": "p8:up", "down": "p8:down", "z": "p8:o", "c": "p8:o",
+              "n": "p8:o", "x": "p8:x", "v": "p8:x", "m": "p8:x", "return": "p8:pause", "p": "p8:pause"},
+    "tic80": {"z": "tic:a", "x": "tic:b", "a": "tic:x", "s": "tic:y", "up": "tic:up", "down": "tic:down",
+              "left": "tic:left", "right": "tic:right"},
+    "bitsy": {"up": "bitsy:up", "down": "bitsy:down", "left": "bitsy:left", "right": "bitsy:right",
+              "w": "bitsy:up", "s": "bitsy:down", "a": "bitsy:left", "d": "bitsy:right"},
+    "easyrpg": {"up": "rpg:up", "down": "rpg:down", "left": "rpg:left", "right": "rpg:right", "z": "rpg:decision",
+                "space": "rpg:decision", "return": "rpg:decision", "x": "rpg:cancel", "escape": "rpg:cancel",
+                "lshift": "rpg:shift"},
+    "ags": {"mouse:1": "click:left", "mouse:2": "click:right"},
+}
+
+
+def labels_from_text(text: str, engine: str) -> dict[str, str]:
+    """{action: verb} for an engine from page text ("Z = jump" → {"key:z": "jump"} for LÖVE, {"p8:o": "jump"} …)."""
+    out: dict[str, str] = {}
+    table = _ENGINE_KEYMAP.get(engine, {})
+    for keys, verb in parse_controls_text(text):
+        for k in keys:
+            acts = []
+            if k.startswith("mouse:"):
+                acts.append(table.get(k, k) if engine in ("love", "ags") else "")
+            else:
+                if k in table:
+                    acts.append(table[k])
+                if engine in ("love", "ags", "tic80"):
+                    acts.append(f"key:{'shift' if k == 'lshift' and engine == 'tic80' else k}")
+            for a in acts:
+                if a:
+                    out.setdefault(a, verb)
+    return out
+
+
+def _add_labeled_keys(info: dict, labels: dict, lib=None) -> None:
+    """Keys the page names that no input sends yet get a free button (LÖVE / AGS / TIC-80 Auto mappings)."""
+    eng = info["engine"]
+    if eng not in ("love", "ags", "tic80"):
+        return
+    base = C.find_preset(info.get("base") or C.DEFAULT_PRESET[eng], lib, eng)
+    if base is None:
+        return
+    merged = dict(base.inputs)
+    merged.update(info.get("inputs") or {})
+    sent = {a.lstrip("~") for v in merged.values() for a in C.value_actions(v)}
+    want = [a for a in labels if a.startswith("key:") and a not in sent]
+    if eng == "love" and not (info.get("inputs") or any(a.startswith("key:") for a in info.get("used") or [])):
+        return                     # a gamepad game: the page's keys are its PC keyboard keys
+    order = ("CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "R", "L") if eng == "love" else ("L", "R", "SQUARE", "TRIANGLE")
+    taken = set(info.get("inputs") or {})
+    for a in want:
+        inp = next((i for i in order if i not in taken and not any(
+            x.startswith("key:") for x in C.value_actions(merged.get(i, "")))), None)
+        if inp is None:
+            break
+        keep = [x for x in C.value_actions(merged.get(inp, "")) if x.startswith(("pad:", "tic:"))]
+        info.setdefault("inputs", {})[inp] = " ".join(keep + [a])
+        taken.add(inp)
+        info.setdefault("used", []).append(a)
+
+
+# ---- entry points -------------------------------------------------------------------------------------------------------
+def detect_game(lib, rec, page_text: Optional[str] = None) -> dict:
+    """Scan a library game; the result (+ labels from ``page_text``) is stored in ``rec.controls_auto`` (keys seen
+    on the PSP are kept)."""
+    eng = C.engine_for_system(rec.system)
+    gdir = lib.game_dir(rec.id)
+    rom = gdir / rec.rom if rec.rom else gdir
+    if eng == "love":
+        info = detect_love(gdir)
+    elif eng == "tic80":
+        info = detect_tic80(rom)
+    elif eng == "ags":
+        info = detect_ags(gdir)
+    elif eng == "pico8":
+        info = detect_pico8(rom)
+    elif eng == "easyrpg":
+        info = detect_easyrpg(gdir)
+    elif eng == "bitsy":
+        info = detect_bitsy()
+    else:
+        info = {"engine": eng, "used": [], "inputs": {}, "base": "", "labels": {}, "notes": []}
+    old = C.auto_info(rec)
+    if page_text is None and old.get("page_labels"):
+        page = dict(old["page_labels"])
+    else:
+        page = labels_from_text(page_text or "", eng) if page_text else {}
+    if page:
+        info["page_labels"] = page
+        _add_labeled_keys(info, page, lib)
+        info["labels"] = {**info.get("labels", {}), **page}
+    if old.get("seen"):
+        info["seen"] = list(old["seen"])
+    info["version"] = 1
+    rec.controls_auto = info
+    lib.save()
+    return info
+
+
+def page_text(url: str, http=None) -> str:
+    """The game page's description as plain text (best effort; "" offline)."""
+    from . import itch
+    try:
+        return itch.game_page_text(url, http)
+    except Exception:  # noqa: BLE001 - labels are a nicety
+        return ""
+
+
+def detect_at_import(lib, rec, http=None, fetch_page: bool = False) -> None:
+    """Import hook: detect, and give LÖVE / TIC-80 / AGS games their Auto mapping when they have no controls yet.
+    Never fails the import."""
+    try:
+        text = page_text(rec.itch_url, http) if fetch_page and rec.itch_url else None
+        detect_game(lib, rec, text)
+        rec = lib.get(rec.id)
+        a = C.assignment(rec)
+        if (not a or a.get("auto")) and C.engine_for_system(rec.system) in ("love", "tic80", "ags"):
+            C.use_auto(lib, rec.id)
+    except Exception:  # noqa: BLE001
+        pass

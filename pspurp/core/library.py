@@ -75,6 +75,7 @@ class GameRecord:
     psp_sync: bool = True       # False = "Keep on PC only": unticked in every sync (a one-off tick there doesn't change it)
     controls: dict = field(default_factory=dict)       # controls assignment (core/controls.py): preset + overrides
     controls_card: dict = field(default_factory=dict)  # what the app last wrote to / read from the card (sha)
+    controls_auto: dict = field(default_factory=dict)  # controls detection (core/controls_detect.py): used, labels, Auto
 
     @property
     def sys(self):

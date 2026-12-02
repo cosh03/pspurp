@@ -305,7 +305,9 @@ def summary(lib, rec) -> list[str]:
     ov = (assignment(rec).get("overrides") or {})
     head = f"Preset: {m.name or m.preset}" + (f" (+{len(ov)} changed)" if ov else "")
     out = [head] + ([f"Stick: {m.stick}"] if m.stick else [])
-    return out + [f"{k}: {v}" for k, v in m.ordered_inputs() if not k.startswith("mouse.")]
+    labels = labels_for(rec)
+    return out + [f"{k}: {v}" + (f" ({action_verb(v, labels)})" if action_verb(v, labels) else "")
+                  for k, v in m.ordered_inputs() if not k.startswith("mouse.")]
 
 
 def assignment_from_mapping(lib, m: Mapping, engine: str) -> dict:
@@ -464,6 +466,10 @@ def write_to_card(lib, card_root: Path, game_ids: Optional[Iterable[str]] = None
     card_root = Path(card_root)
     want = set(game_ids) if game_ids is not None else None
     live = _live_games(lib, card_root)
+    try:
+        read_seen(lib, card_root)
+    except OSError:
+        pass
     touched = False
     for rec, cg in live:
         if want is not None and rec.id not in want:
@@ -515,8 +521,10 @@ def write_to_card(lib, card_root: Path, game_ids: Optional[Iterable[str]] = None
         lib.save()
     if live or user_presets(lib):
         p = card_presets_path(card_root, create=True)
-        if _write_if_changed(p, card_presets_text(lib)):
+        text = card_presets_text(lib)
+        if _write_if_changed(p, text):
             res.written.append(_rel(card_root, p))
+        _save_card_state(lib, text)
     return res
 
 
@@ -525,17 +533,8 @@ def import_from_card(lib, card_root: Path) -> CardResult:
     assignment, come into the library."""
     res = CardResult()
     card_root = Path(card_root)
-    pp = card_presets_path(card_root)
-    if pp.is_file():
-        try:
-            card_presets = parse_presets(pp.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            card_presets = []
-        have = {p.id for p in all_presets(lib)}
-        new = [p for p in card_presets if p.id.startswith(USER_PREFIX) and p.engine in ENGINES and p.id not in have]
-        if new:
-            save_user_presets(lib, user_presets(lib) + new)
-            res.imported += [p.id for p in new]
+    res.imported += import_card_presets(lib, card_root)
+    read_seen(lib, card_root)
     touched = False
     for rec, cg in _live_games(lib, card_root):
         engine = engine_for_system(rec.system)
@@ -562,3 +561,387 @@ def import_from_card(lib, card_root: Path) -> CardResult:
     if touched:
         lib.save()
     return res
+
+
+# ==== stage 2: the editor's vocabulary, preset management, detection data, PSP-side round trip ================
+# What each engine's actions are (docs/CONTROLS.md "Action vocabulary"); the editor offers these per button.
+_LETTERS = [chr(c) for c in range(ord("a"), ord("z") + 1)]
+_DIGITS = [str(d) for d in range(10)]
+_FKEYS = [f"f{n}" for n in range(1, 13)]
+LOVE_KEYS = (["up", "down", "left", "right", "space", "return", "escape", "backspace", "tab", "lshift", "rshift",
+              "lctrl", "rctrl", "lalt", "ralt", "delete", "insert", "home", "end", "pageup", "pagedown",
+              "kpenter", ",", ".", "/", "-", "=", "[", "]", ";", "'", "`", "\\"]
+             + _LETTERS + _DIGITS + _FKEYS)
+LOVE_PAD = ("a", "b", "x", "y", "back", "start", "leftshoulder", "rightshoulder", "dpup", "dpdown", "dpleft",
+            "dpright", "leftstick", "rightstick")
+LOVE_AXES = ("leftx-", "leftx+", "lefty-", "lefty+", "rightx-", "rightx+", "righty-", "righty+", "triggerleft",
+             "triggerright")
+AGS_KEYS = ["space", "return", "escape", "tab", "backspace", "up", "down", "left", "right"] + _FKEYS + _LETTERS + _DIGITS
+TIC_KEY_NAMES = ("minus", "equals", "leftbracket", "rightbracket", "backslash", "semicolon", "apostrophe", "grave",
+                 "comma", "period", "slash", "space", "tab", "return", "backspace", "delete", "insert", "pageup",
+                 "pagedown", "home", "end", "up", "down", "left", "right", "capslock", "ctrl", "shift", "alt",
+                 "escape") + tuple(_FKEYS)     # TIC-80 key codes 37… (tic80-psp tic_key_by_name)
+TIC_KEYS = ["z", "x", "a", "s", "return", "space", "up", "down", "left", "right", "tab", "backspace", "escape",
+            "shift", "ctrl", "alt"] + [k for k in _LETTERS if k not in ("z", "x", "a", "s")] + _DIGITS
+RPG_BUTTONS = ("up", "down", "left", "right", "decision", "cancel", "shift", "n0", "n1", "n2", "n3", "n4", "n5", "n6",
+               "n7", "n8", "n9", "plus", "minus", "multiply", "divide", "period", "settings_menu", "fast_forward_a",
+               "fast_forward_b", "toggle_fps", "take_screenshot", "page_up", "page_down", "reset")
+
+_NICE_KEY = {"return": "Enter", "escape": "Esc", "space": "Space", "lshift": "L-Shift", "rshift": "R-Shift",
+             "lctrl": "L-Ctrl", "rctrl": "R-Ctrl", "lalt": "L-Alt", "ralt": "R-Alt", "backspace": "Bksp",
+             "up": "↑", "down": "↓", "left": "←", "right": "→", "tab": "Tab", "kpenter": "KP Enter",
+             "pageup": "PgUp", "pagedown": "PgDn"}
+_NICE_PAD = {"a": "A", "b": "B", "x": "X", "y": "Y", "back": "Back", "start": "Start", "leftshoulder": "LB",
+             "rightshoulder": "RB", "dpup": "D↑", "dpdown": "D↓", "dpleft": "D←", "dpright": "D→",
+             "leftstick": "LS", "rightstick": "RS"}
+
+
+def actions_for(engine: str) -> list[str]:
+    """Every action the editor offers for an engine's buttons ("none" is the empty choice, not listed)."""
+    if engine == "love":
+        return ([f"key:{k}" for k in LOVE_KEYS] + [f"pad:{b}" for b in LOVE_PAD] + ["mouse:1", "mouse:2", "mouse:3",
+                "wheel:up", "wheel:down"] + [f"axis:{a}" for a in LOVE_AXES] + ["sys:screen", "sys:mouse"])
+    if engine == "pico8":
+        return [f"p8:{b}" for b in ("left", "right", "up", "down", "o", "x", "pause")] + ["sys:stretch"]
+    if engine == "tic80":
+        return [f"tic:{b}" for b in ("up", "down", "left", "right", "a", "b", "x", "y")] + [f"key:{k}" for k in TIC_KEYS]
+    if engine == "ags":
+        return ([f"click:{b}" for b in ("left", "right", "middle")] + [f"key:{k}" for k in AGS_KEYS]
+                + [f"cursor:{c}" for c in ("up", "down", "left", "right", "prev", "next")])
+    if engine == "easyrpg":
+        return [f"rpg:{b}" for b in RPG_BUTTONS]
+    if engine == "bitsy":
+        return [f"bitsy:{b}" for b in ("up", "down", "left", "right", "a", "start")]
+    if engine == "retro":
+        return [f"retro:{b}" for b in RETRO_IDS]
+    return []
+
+
+def action_label(action: str, short: bool = False) -> str:
+    """Plain words for an action: "key:space" → "Space key" (short: "Space")."""
+    held = action.startswith("~")
+    a = action.lstrip("~")
+    kind, _, arg = a.partition(":")
+    kind = kind.lower()
+    if a == "none" or not a:
+        return "—" if short else "Nothing"
+    if kind == "key":
+        nice = _NICE_KEY.get(arg, arg.upper() if len(arg) == 1 else arg.capitalize())
+        text = nice if short else f"{nice} key"
+    elif kind == "pad":
+        text = ("Pad " if short else "Gamepad ") + _NICE_PAD.get(arg, arg)
+    elif kind == "mouse":
+        names = {"1": ("LMB", "Left click"), "2": ("RMB", "Right click"), "3": ("MMB", "Middle click")}
+        text = names.get(arg, (f"M{arg}", f"Mouse {arg}"))[0 if short else 1]
+    elif kind == "wheel":
+        text = ("Wheel " if short else "Mouse wheel ") + arg
+    elif kind == "axis":
+        text = ("Axis " if short else "Gamepad axis ") + arg
+    elif kind == "sys":
+        text = {"screen": "Screen mode", "mouse": "Virtual mouse on/off", "stretch": "Stretch screen"}.get(arg, arg)
+    elif kind == "p8":
+        text = {"o": "O", "x": "X", "pause": "Pause"}.get(arg, _NICE_KEY.get(arg, arg))
+        text = text if short else f"PICO-8 {text}"
+    elif kind == "tic":
+        text = _NICE_KEY.get(arg, arg.upper())
+        text = text if short else f"TIC-80 {text}"
+    elif kind == "click":
+        text = arg.capitalize() + (" click" if not short else "")
+    elif kind == "cursor":
+        text = {"prev": "Prev cursor", "next": "Next cursor"}.get(arg, "Cursor " + _NICE_KEY.get(arg, arg))
+    elif kind == "rpg":
+        text = arg.replace("_", " ").capitalize()
+        if arg.startswith("n") and arg[1:].isdigit():
+            text = f"Num {arg[1:]}"
+    elif kind == "bitsy":
+        text = {"a": "Action", "start": "Restart"}.get(arg, _NICE_KEY.get(arg, arg))
+    elif kind == "retro":
+        text = arg.upper() if len(arg) <= 2 else arg.capitalize()
+        text = text if short else f"RetroArch {text}"
+    else:
+        text = a
+    return text + (" (held)" if held and not short else "")
+
+
+def value_actions(value: str) -> list[str]:
+    return [a for a in (value or "").split() if a != "none"]
+
+
+def value_label(value: str, labels: Optional[dict] = None, short: bool = True) -> str:
+    """Drawing / list text for a button's value: "Space · Pad A", plus the game's verb when known ("Jump")."""
+    acts = value_actions(value)
+    if not acts:
+        return "—"
+    words = " · ".join(action_label(a, short) for a in acts[:3]) + (" …" if len(acts) > 3 else "")
+    verb = action_verb(value, labels)
+    return f"{verb} ({words})" if verb else words
+
+
+def action_verb(value: str, labels: Optional[dict]) -> str:
+    """The game's own word for what a button does ("jump"), from detection / itch labels."""
+    if not labels:
+        return ""
+    for a in value_actions(value):
+        v = labels.get(a.lstrip("~"))
+        if v:
+            return v
+    return ""
+
+
+# reserved system shortcuts (not remappable): shown locked in the editors
+def reserved_shortcuts(engine: str) -> list[tuple[str, str]]:
+    out = [("L+R+Start", "Back to the PSPURP launcher" + (" (hold 1 s)" if engine == "ags" else "")),
+           ("HOME", "PSPURP menu")]
+    if engine == "love":
+        out += [("Select+L", "Screen mode"), ("Select+R", "Virtual mouse on/off")]
+    elif engine == "ags":
+        out += [("Select+L", "Screen mode"), ("Select+Square", "F5 (save)"), ("Select+Triangle", "F7 (load)")]
+    elif engine == "easyrpg":
+        out += [("Select+R", "Quick save menu")]
+    return out
+
+
+def has_mouse_layer(engine: str) -> bool:
+    return engine in ("love", "ags")
+
+
+def is_builtin(preset_id: str) -> bool:
+    return any(p.id == preset_id for p in builtin_presets())
+
+
+def rename_user_preset(lib, preset_id: str, name: str) -> None:
+    ps = user_presets(lib)
+    for p in ps:
+        if p.id == preset_id:
+            p.name = name.strip() or p.name
+    save_user_presets(lib, ps)
+
+
+def update_user_preset(lib, m: Mapping) -> None:
+    """Save an edited user preset in place (same id)."""
+    if not m.id.startswith(USER_PREFIX):
+        raise PSPURPError("Built-in presets can't be changed. Duplicate it first.")
+    ps = user_presets(lib)
+    for i, p in enumerate(ps):
+        if p.id == m.id:
+            ps[i] = _copy(m)
+            ps[i].preset = ""
+            break
+    else:
+        ps.append(_copy(m))
+    save_user_presets(lib, ps)
+
+
+def duplicate_preset(lib, preset_id: str, name: str = "", engine: str = "") -> Mapping:
+    src = find_preset(preset_id, lib, engine)
+    if src is None:
+        raise PSPURPError("That controls preset doesn't exist.")
+    m = _copy(src)
+    m.id, m.name = "", (name or f"{src.name} (copy)")
+    return add_user_preset(lib, m)
+
+
+def delete_user_preset(lib, preset_id: str) -> list[str]:
+    """Remove a user preset; games that used it keep their mapping as per-game changes on their player's default
+    preset. Returns the titles of those games."""
+    users = [(rec, resolve(lib, rec)) for rec in lib.games() if assignment(rec).get("preset") == preset_id]
+    remove_user_preset(lib, preset_id)
+    for rec, m in users:
+        eng = engine_for_system(rec.system)
+        new = assignment_from_mapping(lib, Mapping(engine=eng, stick=m.stick, mouse=m.mouse,
+                                                   inputs=dict(m.inputs)), eng)
+        rec.controls = dict(new, updated=_now_iso())
+    if users:
+        lib.save()
+    return [rec.title for rec, _ in users]
+
+
+def games_with_controls(lib, engine: str = "") -> list:
+    """Records with a per-game controls assignment (the editor's "Per-game" list)."""
+    out = []
+    for rec in lib.games():
+        e = engine_for_system(rec.system)
+        if assignment(rec) and e and (not engine or e == engine):
+            out.append(rec)
+    return sorted(out, key=lambda r: r.title.lower())
+
+
+def games_for_engine(lib, engine: str) -> list:
+    return sorted((r for r in lib.games() if engine_for_system(r.system) == engine), key=lambda r: r.title.lower())
+
+
+def set_mapping(lib, game_id: str, m: Mapping, base_id: str = "") -> None:
+    """Store a full mapping for a game as its preset (``base_id`` or m.preset) + the differences."""
+    rec = lib.get(game_id)
+    eng = engine_for_system(rec.system)
+    probe = _copy(m)
+    probe.preset = base_id or m.preset
+    a = assignment_from_mapping(lib, probe, eng)
+    set_assignment(lib, game_id, a["preset"], a["overrides"])
+
+
+# ---- detection results (core/controls_detect.py fills GameRecord.controls_auto) ------------------------------
+AUTO_ID = "auto"     # pseudo preset id in the editor: the game's detected mapping
+
+
+def auto_info(rec) -> dict:
+    return getattr(rec, "controls_auto", None) or {}
+
+
+def labels_for(rec) -> dict:
+    return dict(auto_info(rec).get("labels") or {})
+
+
+def auto_mapping(lib, rec) -> Optional[Mapping]:
+    """The game's detected "Auto" mapping (its base preset + detected inputs), None when nothing was detected."""
+    info = auto_info(rec)
+    eng = engine_for_system(rec.system)
+    if not info.get("inputs") or not eng:
+        return None
+    base = find_preset(info.get("base") or DEFAULT_PRESET[eng], lib, eng) or find_preset(DEFAULT_PRESET[eng], lib, eng)
+    m = _copy(base)
+    m.id, m.preset, m.engine, m.name = "", base.id, eng, "Auto (detected)"
+    for k, v in info["inputs"].items():
+        m.set(k, v)
+    for k in ("stick", "mouse"):
+        if info.get(k):
+            setattr(m, k, info[k])
+    return m
+
+
+def use_auto(lib, game_id: str) -> bool:
+    """Assign the detected mapping to a game. False when nothing was detected."""
+    rec = lib.get(game_id)
+    m = auto_mapping(lib, rec)
+    if m is None:
+        return False
+    a = assignment_from_mapping(lib, m, m.engine)
+    set_assignment(lib, game_id, a["preset"], a["overrides"])
+    rec = lib.get(game_id)
+    rec.controls["auto"] = True
+    lib.save()
+    return True
+
+
+def unused_inputs(m: Mapping, rec) -> set[str]:
+    """Inputs whose actions the game never uses (detection's "used" list), for dimming in the editor."""
+    used = auto_info(rec).get("used")
+    if not used:
+        return set()
+    used = set(used)
+    out = set()
+    for inp in INPUTS:
+        acts = [a.lstrip("~") for a in value_actions(m.inputs.get(inp, ""))]
+        if acts and not any(a in used for a in acts):
+            out.add(inp)
+        elif not acts:
+            out.add(inp)
+    return out
+
+
+def seen_unmapped(m: Optional[Mapping], rec) -> list[str]:
+    """Keys the game polled on the PSP that no button sends (controls-seen.txt), as key: actions."""
+    seen = auto_info(rec).get("seen") or []
+    sent = set()
+    if m is not None:
+        for v in m.inputs.values():
+            sent.update(a.lstrip("~") for a in value_actions(v))
+    return [f"key:{k}" for k in seen if f"key:{k}" not in sent]
+
+
+SEEN_FILE = "controls-seen.txt"
+
+
+def parse_seen(text: str) -> list[str]:
+    out = []
+    for line in text.splitlines():
+        k = line.strip()
+        if k and not k.startswith("#") and k not in out and len(k) <= 24:
+            out.append(k.lower())
+    return out
+
+
+def read_seen(lib, card_root: Path) -> list[str]:
+    """controls-seen.txt of every live game (written by the LÖVE player) into GameRecord.controls_auto["seen"].
+    Returns the titles of games with new keys."""
+    out, touched = [], False
+    for rec, cg in _live_games(lib, Path(card_root)):
+        if not cg.path.is_dir():
+            continue
+        f = next((c for c in cg.path.iterdir() if c.name.lower() == SEEN_FILE), None)
+        if f is None:
+            continue
+        try:
+            keys = parse_seen(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        info = dict(auto_info(rec))
+        have = list(info.get("seen") or [])
+        new = [k for k in keys if k not in have]
+        if new:
+            info["seen"] = have + new
+            rec.controls_auto = info
+            out.append(rec.title)
+            touched = True
+    if touched:
+        lib.save()
+    return out
+
+
+# ---- user presets edited on the PSP: what the app last wrote, so a changed card file can be told apart ----------
+def _card_state_file(lib) -> Path:
+    return Path(lib.root) / "controls" / "card-presets.json"
+
+
+def _card_state(lib) -> dict:
+    import json
+    try:
+        return json.loads(_card_state_file(lib).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_card_state(lib, text: str) -> None:
+    import json
+    st = {"sha": _sha(text.encode("utf-8")), "user_ids": [p.id for p in user_presets(lib)]}
+    _write_text(_card_state_file(lib), json.dumps(st))
+
+
+def import_card_presets(lib, card_root: Path) -> list[str]:
+    """User presets from the card's presets.cfg: new ones, and ones changed (or deleted) on the PSP since the app
+    last wrote that file, unless the library's own copy changed later. Returns the preset ids taken in/removed."""
+    pp = card_presets_path(Path(card_root))
+    if not pp.is_file():
+        return []
+    try:
+        data = pp.read_bytes()
+        card_mtime = pp.stat().st_mtime
+    except OSError:
+        return []
+    st = _card_state(lib)
+    changed_on_psp = bool(st) and _sha(data) != st.get("sha")
+    try:
+        lib_mtime = user_presets_file(lib).stat().st_mtime
+    except OSError:
+        lib_mtime = 0.0
+    card_wins = changed_on_psp and card_mtime - lib_mtime > -TIME_TOLERANCE_S
+    card = [p for p in parse_presets(data.decode("utf-8", errors="replace"))
+            if p.id.startswith(USER_PREFIX) and p.engine in ENGINES]
+    mine = user_presets(lib)
+    ids = {p.id: i for i, p in enumerate(mine)}
+    taken = []
+    for p in card:
+        if p.id not in ids and not is_builtin(p.id):
+            mine.append(p)
+            taken.append(p.id)
+        elif p.id in ids and card_wins and mine[ids[p.id]] != p:
+            mine[ids[p.id]] = p
+            taken.append(p.id)
+    if card_wins:
+        on_card = {p.id for p in card}
+        gone = [i for i in st.get("user_ids") or [] if i not in on_card and i in ids]
+        mine = [p for p in mine if p.id not in gone]
+        taken += gone
+    if taken:
+        save_user_presets(lib, mine)
+    return taken

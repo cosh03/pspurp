@@ -595,6 +595,33 @@ def game_page_data(game_url: str, http: Optional[Http] = None) -> dict:
     return data
 
 
+_DESC_START = re.compile(r'<div[^>]*class="[^"]*formatted_description[^"]*"[^>]*>', re.I)
+_BLOCK_END = re.compile(r"<br\s*/?>|</(?:p|li|h\d|div|tr)>|<(?:p|li|h\d|tr)\b[^>]*>", re.I)
+
+
+def page_html_text(page: str) -> str:
+    """The description of an itch.io game page as plain text, one line per paragraph / list item / <br>."""
+    m = _DESC_START.search(page or "")
+    body = page[m.end():] if m else (page or "")
+    end = re.search(r'class="[^"]*(?:more_information_toggle|game_info_panel_widget|game_comments_widget)', body)
+    body = body[:end.start()] if end else body[:60000]
+    body = re.sub(r"(?is)<(script|style)\b.*?</\1>", "", body)
+    body = _BLOCK_END.sub("\n", body)
+    text = html.unescape(_HTML_TAG_RE.sub("", body))
+    return "\n".join(re.sub(r"[ \t\xa0]+", " ", ln).strip() for ln in text.splitlines() if ln.strip())
+
+
+def game_page_text(game_url: str, http: Optional[Http] = None) -> str:
+    """The game page's description text (controls labels: "Z = jump"); "" when the page can't be read."""
+    if not game_url:
+        return ""
+    http = http or default_http()
+    r = http.get(game_url.rstrip("/"))
+    if r.status != 200 or not r.body:
+        return ""
+    return page_html_text(r.body.decode("utf-8", "replace"))
+
+
 # ------------------------------------------------------------------ sign in (PKCE)
 def pkce_pair() -> tuple[str, str]:
     """(code_verifier, S256 code_challenge)."""
@@ -1740,6 +1767,9 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
         if note not in (rec.notes or ""):
             rec.notes = (rec.notes + "\n" if rec.notes else "") + note
         library.save()
+        # controls: the code scan again, now with the page's "Controls:" text for labels (never fails the import)
+        from .controls_detect import detect_at_import
+        detect_at_import(library, rec, client.http, fetch_page=True)
         rep(1.0, f"“{rec.title}” is ready.")
         return rec
     finally:

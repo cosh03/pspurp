@@ -286,6 +286,18 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.translation)
         lay.addWidget(card)
 
+        # --- controls presets (per-game controls, stage 2) ---
+        card = Card()
+        card.body.addWidget(section_label("Controls presets"))
+        card.body.addWidget(muted_label("Button layouts for every player (LÖVE, PICO-8, TIC-80, AGS, EasyRPG, Bitsy, "
+                                        "RetroArch). Built-in presets are read-only: duplicate one to make your own. "
+                                        "A game's own controls are under “Controls…” in its details. Everything goes "
+                                        "to the memory stick at the next sync."))
+        from .controls_editor import PresetsPanel
+        self.controls_presets = PresetsPanel(ctx)
+        card.body.addWidget(self.controls_presets)
+        lay.addWidget(card)
+
         # --- controls ---
         card = Card()
         card.body.addWidget(section_label("PSP buttons"))

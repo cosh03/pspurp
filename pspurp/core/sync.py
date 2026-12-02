@@ -961,8 +961,9 @@ def _remove_game_folder(folder: Path, files: dict, removed_manifest: dict) -> No
         except OSError:
             pass
     left = [p for p in folder.iterdir() if p.name != MANIFEST and not p.name.endswith(PART_SUFFIX)]
-    if len(left) == 1 and left[0].name.lower() == "controls.cfg" and left[0].is_file():
-        left[0].unlink()      # the game's controls stay in the library; alone they don't keep the folder
+    if left and all(p.name.lower() in ("controls.cfg", "controls-seen.txt") and p.is_file() for p in left):
+        for p in left:
+            p.unlink()        # the game's controls stay in the library; alone they don't keep the folder
         left = []
     if left:
         # saves (or the user's own files) remain: keep the folder, mark it as removed

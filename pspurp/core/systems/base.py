@@ -30,7 +30,8 @@ LAUNCH_FILE = "pspurp-launch.txt"          # read by the retro loader and the PI
 SKIP_DIRS = {"__macosx", ".git", "node_modules"}
 # left behind by our own installs / players: never game data when a card folder is imported back
 CARD_EXTRAS = {"eboot.pbp", "pspurp.json", LAUNCH_FILE, "psp.ini", "pico.log", "bitsy.log", "native_log.txt",
-               "psp_log.txt", "spectral.log", "settings.ini", "controls.cfg"}
+               "psp_log.txt", "spectral.log", "settings.ini", "controls.cfg",
+               "controls-seen.txt"}
 
 
 @dataclass
