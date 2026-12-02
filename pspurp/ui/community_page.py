@@ -719,9 +719,9 @@ class ShareDialog(QDialog):
 FAQ = [
     ("How do I put games on my PSP?",
      "Add games to your Library, connect the memory stick (USB Connection on the PSP, or a card reader) and press "
-     "Sync on the Memory Stick page. Eject the stick before you unplug it."),
+     "Sync on the PSP page. Eject the stick before you unplug it."),
     ("My PSP needs custom firmware",
-     f'PSPURP games run on a PSP with custom firmware. The <b>Your PSP</b> panel on the Memory Stick page walks you '
+     f'PSPURP games run on a PSP with custom firmware. The <b>Your PSP</b> panel on the PSP page walks you '
      f'through it; the background is in the <a href="{MODDING_URL}">modding guide</a>.'),
     ("A game crashes, freezes or is slow",
      "Play it once, then connect the memory stick: PSPURP copies the game's last-run log into your library "

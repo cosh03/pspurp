@@ -1,0 +1,117 @@
+"""The PSP button: polls the PSP's USB link (core/psp_link.py) once a second, shows the state on the sidebar
+button and drives "open storage" / eject for the PSP page."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from pspurp.core import psp_link as pl
+
+from .context import AppContext
+
+
+class PspLinkController(QObject):
+    changed = Signal(str, str, str)   # state, label, icon name
+    problem = Signal(str)             # the PSP didn't answer, the link isn't reachable, …
+
+    def __init__(self, ctx: AppContext, page, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.ctx, self.page = ctx, page
+        self.m = pl.LinkMachine()
+        self.root: Optional[Path] = None
+        self.cmd_line = ""
+        self._started_host = False
+        self.requested = False   # the open storage now was asked for by us (the PSP returns to PSPLink after the eject)
+        self._last = ("", "", "")
+        page.open_storage_requested.connect(self.open_storage)
+        page.eject_begun.connect(self._eject_begun)
+        page.eject_done.connect(self._eject_done)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start()
+        QTimer.singleShot(0, self.tick)
+
+    # --- polling ---
+    def _host0(self) -> Optional[Path]:
+        """Attach to whichever usbhostfs_pc runs (any tool's); start one only if none does (once a session)."""
+        self.root = pl.find_host0()
+        if self.root is None and not self._started_host:
+            self._started_host = True
+            self.root = pl.start_host()
+        return self.root
+
+    def tick(self) -> None:
+        usb = pl.usb_mode()
+        status = pl.read_status(self._host0()) if usb == pl.USB_LINK else None
+        snap = pl.Snapshot(usb=usb, status=status, card_mounted=self.ctx.card is not None)
+        for act in self.m.update(snap):
+            self._do(act)
+        self._emit()
+
+    def _do(self, act: str) -> None:
+        if act == "clear_cmd":
+            pl.clear_command(self.root, self.cmd_line)
+            self.cmd_line = ""
+        elif act == "mount":
+            self.page.mount_psp(pl.is_psp_block)
+        elif act == "send_open":
+            root = self.root or self._host0()
+            if root is None:
+                self.m.state, self.m.message = pl.CONNECTED, ("PSPURP can't reach the PSP's link (usbhostfs_pc is not "
+                                                              "running). Start psplink-host/devhost.sh and try again.")
+                return
+            try:
+                self.cmd_line = pl.send_storage_open(root)
+            except OSError as e:
+                self.m.state, self.m.message = pl.CONNECTED, f"Couldn't send the request to the PSP: {e}"
+
+    def _emit(self) -> None:
+        s = self.m.state
+        if s in (pl.CONNECTED, pl.NOT_CONNECTED):
+            self.requested = False
+        self.page.psp_link_ejects = self.requested
+        if self.m.message:
+            self.problem.emit(self.take_message())
+        cur = (s, self.m.label(), self.m.icon())
+        if cur != self._last:
+            self._last = cur
+            self.page.set_link_state(s, cur[1])
+            self.changed.emit(*cur)
+
+    # --- user actions ---
+    def open_storage(self) -> None:
+        if self.m.state != pl.CONNECTED:
+            return
+        ok, why = self.m.can_open()
+        if not ok:
+            if why:
+                self.problem.emit(why)
+            return
+        for act in self.m.request_open():
+            self.requested = True
+            self._do(act)
+        self._emit()
+
+    def clicked(self) -> None:
+        """The PSP button: connected over the dev link and no memory stick open -> open storage."""
+        if self.m.state == pl.CONNECTED and self.ctx.card is None:
+            self.open_storage()
+
+    def _eject_begun(self) -> None:
+        if self.m.state == pl.STORAGE and pl.usb_mode() == pl.USB_STORAGE:
+            self.m.eject_started()
+            self._emit()
+
+    def _eject_done(self, ok: bool) -> None:
+        if ok:
+            self.m.eject_finished()
+        if not ok:
+            self.m.eject_failed()
+            self._emit()
+
+    def take_message(self) -> str:
+        msg, self.m.message = self.m.message, ""
+        return msg

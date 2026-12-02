@@ -25,7 +25,7 @@ from .psp_page import PspPage
 from .saves_page import SavesPage
 from .settings_page import SettingsPage
 from .updates_dialog import UpdatesDialog
-from .widgets import confirm, local_paths, muted_label
+from .widgets import confirm, local_paths, muted_label, show_error
 
 
 class NavButton(QToolButton):
@@ -50,6 +50,7 @@ class NavButton(QToolButton):
         self.setIcon(icons.icon(self.icon_name, 20, t.accent if self.isChecked() else t.text))
 
     badge = ""
+    sub = ""        # a small state line under the name (the PSP button: Connected · 60%, Storage open…)
     spring = None   # callable: a game dragged here and held opens this page (the Game lists entry)
 
     def dragEnterEvent(self, e) -> None:  # noqa: N802
@@ -79,8 +80,27 @@ class NavButton(QToolButton):
         self.setToolTip(tip)
         self.update()
 
+    def set_sub(self, text: str, icon_name: str | None = None) -> None:
+        self.sub = text
+        if icon_name and icon_name != self.icon_name:
+            self.icon_name = icon_name
+            self.refresh_icon()
+        self.setMinimumHeight(48 if text else 0)
+        self.update()
+
     def paintEvent(self, e) -> None:  # noqa: N802
         super().paintEvent(e)
+        if self.sub:
+            t = theme.tokens()
+            p = QPainter(self)
+            f = QFont(self.font())
+            f.setPointSizeF(max(7.0, f.pointSizeF() * 0.78))
+            f.setWeight(QFont.Weight.Normal)
+            p.setFont(f)
+            p.setPen(QColor(t.text_muted))
+            r = self.rect().adjusted(self.iconSize().width() + 22, 0, -8, -5)
+            p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, self.sub)
+            p.end()
         if not self.badge:
             return
         t = theme.tokens()
@@ -143,7 +163,7 @@ class MainWindow(QMainWindow):
         self.support = SupportPage(ctx)
         # stack order = page index (show_page): the first five keep their old numbers
         pages = (("Library", "library", self.library), ("Discover", "compass", self.discover),
-                 ("Memory Stick", "card", self.psp), ("Saves", "save", self.saves),
+                 ("PSP", "psp", self.psp), ("Saves", "save", self.saves),
                  ("Settings", "gear", self.settings), ("Game lists", "lists", self.lists),
                  ("Community", "users", self.community), ("Support", "help", self.support))
         for text, icon_name, page in pages:
@@ -192,6 +212,11 @@ class MainWindow(QMainWindow):
         self.community.get_requested.connect(self.get_from_list)
         self.community.discover_requested.connect(lambda: self.show_page(1))
         self.psp.states_changed.connect(self.library.set_sync_states)
+        from .psp_link_ui import PspLinkController
+        self.psp_link = PspLinkController(ctx, self.psp, self)
+        self.psp_link.changed.connect(lambda _s, label, icon: self.nav[2].set_sub(label, icon))
+        self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
+        self.nav[2].clicked.connect(lambda _c=False: self.psp_link.clicked())
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
         ctx.card_changed.connect(self._card_hint)

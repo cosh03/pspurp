@@ -122,7 +122,7 @@ class SettingsPage(QWidget):
         card = Card()
         card.body.addWidget(section_label("How games appear on the PSP"))
         card.body.addWidget(muted_label("This is the default for a new memory stick. A memory stick that already has games keeps "
-                                        "the way they are set up on it; you can switch it on the Memory Stick page."))
+                                        "the way they are set up on it; you can switch it on the PSP page."))
         self.per_game = QRadioButton("One icon per game (recommended)")
         self.pspurp = QRadioButton("PSPURP launcher (covers)")
         grp = QButtonGroup(self)

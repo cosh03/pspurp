@@ -1,0 +1,162 @@
+"""PSP button: link probes and the state machine (fakes only, no USB)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from pspurp.core import psp_link as pl
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 100.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def snap(usb=pl.USB_NONE, status=None, mounted=False):
+    return pl.Snapshot(usb=usb, status=status, card_mounted=mounted)
+
+
+LAUNCHER = {"game": "launcher", "battery": "60", "charging": "0"}
+
+
+def test_usb_mode_from_sysfs(tmp_path: Path) -> None:
+    def dev(name, vid, pid):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "idVendor").write_text(vid + "\n")
+        (d / "idProduct").write_text(pid + "\n")
+    dev("1-1", "046d", "c52b")
+    (tmp_path / "usb1").mkdir()                   # no ids: skipped
+    assert pl.usb_mode(tmp_path) == pl.USB_NONE
+    dev("3-2", "054c", "01c8")
+    assert pl.usb_mode(tmp_path) == pl.USB_STORAGE
+    dev("3-3", "054c", "01c9")
+    assert pl.usb_mode(tmp_path) == pl.USB_LINK
+    assert pl.usb_mode(tmp_path / "missing") == pl.USB_NONE
+
+
+def test_host0_from_cmdline() -> None:
+    assert pl.host0_from_cmdline(["usbhostfs_pc", "-c", "/a/run"], "/x") == Path("/a/run")
+    assert pl.host0_from_cmdline(["./usbhostfs_pc", "-b", "4", "run", "/g"], "/h") == Path("/h/run")
+    assert pl.host0_from_cmdline(["usbhostfs_pc"], "/h") == Path("/h")
+
+
+def test_find_host0_reads_proc(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    root.mkdir()
+    p = tmp_path / "proc" / "4242"
+    p.mkdir(parents=True)
+    (p / "cmdline").write_bytes(b"/opt/usbhostfs_pc\0-c\0" + str(root).encode() + b"\0")
+    (p / "cwd").symlink_to(tmp_path)
+    other = tmp_path / "proc" / "17"
+    other.mkdir()
+    (other / "cmdline").write_bytes(b"bash\0")
+    assert pl.find_host0(tmp_path / "proc") == root
+
+
+def test_status_and_command_files(tmp_path: Path) -> None:
+    (tmp_path / "pspurp-status").write_text("game=launcher remote=0 owner=0 writer=launcher battery=87 charging=1\n")
+    st = pl.read_status(tmp_path)
+    assert st["game"] == "launcher" and st["battery"] == "87" and st["charging"] == "1"
+    assert pl.read_status(None) is None
+    line = pl.send_storage_open(tmp_path)
+    assert line.endswith(" storage open\n") and line.split()[0].isdigit()
+    assert (tmp_path / "pspurp-input").read_text() == line
+    # another tool replaced it: left alone
+    (tmp_path / "pspurp-input").write_text("5 press 4000 -1 -1 120\n")
+    pl.clear_command(tmp_path, line)
+    assert (tmp_path / "pspurp-input").exists()
+    (tmp_path / "pspurp-input").write_text(line)
+    pl.clear_command(tmp_path, line)
+    assert not (tmp_path / "pspurp-input").exists()
+
+
+def test_is_psp_block(tmp_path: Path) -> None:
+    usb = tmp_path / "devices" / "usb3" / "3-2"
+    blk = usb / "3-2:1.0" / "host0" / "block" / "sda" / "sda1"
+    blk.mkdir(parents=True)
+    (usb / "idVendor").write_text("054c\n")
+    cls = tmp_path / "class"
+    cls.mkdir()
+    (cls / "sda1").symlink_to(blk)
+    assert pl.is_psp_block("/dev/sda1", cls)
+    (usb / "idVendor").write_text("0bda\n")
+    assert not pl.is_psp_block("/dev/sda1", cls)
+
+
+def test_states_follow_the_bus() -> None:
+    m = pl.LinkMachine(clock=Clock())
+    m.update(snap())
+    assert m.state == pl.NOT_CONNECTED and m.label() == "Not connected" and m.icon() == "psp"
+    m.update(snap(pl.USB_LINK, LAUNCHER))
+    assert m.state == pl.CONNECTED and m.label() == "Connected · 60%"
+    m.update(snap(pl.USB_LINK, {"game": "launcher", "battery": "-"}))
+    assert m.label() == "Connected"
+    # non-dev user: the launcher's auto-connect mounted the stick
+    m.update(snap(pl.USB_STORAGE, None, mounted=True))
+    assert m.state == pl.STORAGE and m.label() == "Storage open" and m.icon() == "card"
+    # card reader
+    m.update(snap(pl.USB_NONE, None, mounted=True))
+    assert m.state == pl.STORAGE
+
+
+def test_open_eject_round_trip() -> None:
+    c = Clock()
+    m = pl.LinkMachine(clock=c)
+    m.update(snap(pl.USB_LINK, LAUNCHER))
+    assert m.request_open() == ["send_open"]
+    assert m.state == pl.OPENING and m.label() == "Opening…"
+    assert m.request_open() == []                       # no second command
+    c.t += 1
+    assert m.update(snap(pl.USB_LINK, LAUNCHER)) == []   # PSP still switching
+    c.t += 2
+    assert m.update(snap(pl.USB_STORAGE)) == ["mount"]
+    assert m.update(snap(pl.USB_STORAGE)) == []          # not again at once
+    c.t += 3
+    assert m.update(snap(pl.USB_STORAGE)) == ["mount"]   # the drive can show up after the USB device
+    assert m.state == pl.OPENING
+    assert m.update(snap(pl.USB_STORAGE, mounted=True)) == ["clear_cmd"]
+    assert m.state == pl.STORAGE
+    m.eject_started()
+    assert m.label() == "Ejecting…"
+    c.t += 1
+    m.update(snap(pl.USB_STORAGE))       # unmounted, PSP leaving
+    m.update(snap(pl.USB_NONE))
+    assert m.state == pl.EJECTING
+    m.update(snap(pl.USB_LINK, LAUNCHER))
+    assert m.state == pl.CONNECTED
+
+
+def test_open_refused_in_a_game_and_timeout() -> None:
+    c = Clock()
+    m = pl.LinkMachine(clock=c)
+    m.update(snap(pl.USB_LINK, {"game": "abc123", "writer": "love"}))
+    assert m.request_open() == [] and "in a game" in m.message
+    m.message = ""
+    m.update(snap(pl.USB_LINK, LAUNCHER))
+    m.request_open()
+    c.t += pl.OPEN_TIMEOUT + 1
+    assert m.update(snap(pl.USB_LINK, LAUNCHER)) == ["clear_cmd"]
+    assert m.state == pl.CONNECTED and "didn't switch" in m.message
+    # not connected: nothing to open
+    m2 = pl.LinkMachine(clock=c)
+    assert m2.request_open() == []
+
+
+def test_eject_failure_and_eject_timeout() -> None:
+    c = Clock()
+    m = pl.LinkMachine(clock=c)
+    m.update(snap(pl.USB_STORAGE, mounted=True))
+    m.eject_started()
+    m.eject_failed()
+    assert m.state == pl.STORAGE
+    m.eject_started()
+    c.t += pl.EJECT_TIMEOUT + 1
+    m.update(snap(pl.USB_STORAGE, mounted=True))   # a slow flush: still ejecting
+    assert m.state == pl.EJECTING
+    m.eject_finished()
+    c.t += pl.EJECT_TIMEOUT + 1
+    m.update(snap(pl.USB_NONE))
+    assert m.state == pl.NOT_CONNECTED

@@ -65,6 +65,9 @@ class GameRow(QWidget):
 
 class PspPage(QWidget):
     states_changed = Signal(object)   # dict[id, SyncState] | None
+    eject_begun = Signal()
+    eject_done = Signal(bool)          # True: ejected
+    open_storage_requested = Signal()  # "Open storage" (the PSP over PSPLink, developer mode)
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -79,6 +82,7 @@ class PspPage(QWidget):
         self.mount_job: Job | None = None
         self.eject_job: Job | None = None
         self.rows: dict[str, GameRow] = {}
+        self.psp_link_ejects = False   # the PSP itself has the stick (storage on request): no "unplug" dialog
         self.remove_checks: dict[str, QCheckBox] = {}
 
         lay = QVBoxLayout(self)
@@ -87,8 +91,9 @@ class PspPage(QWidget):
         head = QHBoxLayout()
         col = QVBoxLayout()
         col.setSpacing(2)
-        col.addWidget(title_label("Memory Stick"))
-        col.addWidget(subtitle_label("Connect the PSP with its USB cable (Settings › USB Connection) or put the memory stick in a card reader."))
+        col.addWidget(title_label("PSP"))
+        col.addWidget(subtitle_label("Connect the PSP with its USB cable (PSPURP's Connect to PC, or Settings › USB "
+                                     "Connection) or put the memory stick in a card reader."))
         head.addLayout(col, 1)
         lay.addLayout(head)
 
@@ -112,7 +117,7 @@ class PspPage(QWidget):
         self.mount_text.setWordWrap(True)
         mrow.addWidget(self.mount_text, 1)
         self.mount_btn = primary_button("Open memory stick", "card")
-        self.mount_btn.clicked.connect(self._mount_first)
+        self.mount_btn.clicked.connect(lambda _c=False: self._mount_first())
         mrow.addWidget(self.mount_btn)
         self.mount_banner.body.addLayout(mrow)
         self.mount_banner.hide()
@@ -129,8 +134,16 @@ class PspPage(QWidget):
                                 "Open memory stick")
         if self.found.button is not None:
             self.found.button.setIcon(QIcon())
-            self.found.button.clicked.connect(self._mount_first)
+            self.found.button.clicked.connect(lambda _c=False: self._mount_first())
         self.stack.addWidget(self.found)
+        # the PSP is on its developer link (PSPLink): its memory stick opens on request
+        self.linked = EmptyState("psp", "PSP connected",
+                                 "Open its memory stick here. The PSP shows “Connected to PC” until you eject it.", "Open storage")
+        if self.linked.button is not None:
+            self.linked.button.setIcon(QIcon())
+            self.linked.button.clicked.connect(self.open_storage_requested.emit)
+        self.stack.addWidget(self.linked)
+        self._link_state = ""
 
         body = QWidget()
         bl = QVBoxLayout(body)
@@ -249,14 +262,45 @@ class PspPage(QWidget):
             self.found.button.setEnabled(not busy)
             self.found.button.setText("Opening…" if busy else "Open memory stick")
         if not has_cards:
-            self.stack.setCurrentWidget(self.found if n else self.empty)
+            self.stack.setCurrentWidget(self._no_card_widget())
         if self.ctx.card is not None:
             self.eject_btn.setVisible(can_eject(self.ctx.card))
 
-    def _mount_first(self) -> None:
-        if not self.unmounted or self.mount_job is not None:
+    def _no_card_widget(self) -> QWidget:
+        if self.unmounted:
+            return self.found
+        return self.linked if self._link_state in ("connected", "opening") else self.empty
+
+    def set_link_state(self, state: str, label: str) -> None:
+        """From the PSP link controller: the empty page shows "PSP connected / Open storage" on the dev link."""
+        self._link_state = state
+        if self.linked.button is not None:
+            self.linked.button.setEnabled(state == "connected")
+            self.linked.button.setText("Opening…" if state == "opening" else "Open storage")
+        if self.ctx.card is None:
+            self.stack.setCurrentWidget(self._no_card_widget())
+
+    def mount_psp(self, is_psp) -> None:
+        """Storage opened on request: find the PSP's drive and open it (unless the desktop already did)."""
+        def found(result) -> None:
+            self._scan_done(result)
+            if self.ctx.card is None and self.mount_job is None:
+                for d in self.unmounted:
+                    if is_psp(d.device):
+                        self._mount_first(d)
+                        return
+        if self.poll_job is not None:
+            QTimer.singleShot(800, lambda: self.mount_psp(is_psp))
             return
-        drive = self.unmounted[0]
+        self.poll_job = Job(scan_drives, with_progress=False)
+        self.poll_job.finished_ok.connect(found)
+        self.poll_job.failed.connect(lambda *_: self._scan_done(([], [])))
+        self.poll_job.start()
+
+    def _mount_first(self, drive: UnmountedDrive | None = None) -> None:
+        if (drive is None and not self.unmounted) or self.mount_job is not None:
+            return
+        drive = drive or self.unmounted[0]
         self._mounting = drive.device
         self.mount_job = Job(mount_drive, drive.device, with_progress=False)
         self.mount_job.finished_ok.connect(self._mounted)
@@ -286,6 +330,7 @@ class PspPage(QWidget):
         self.eject_btn.setEnabled(False)
         self.eject_btn.setText("Ejecting…")
         self.timer.stop()
+        self.eject_begun.emit()
         busy = [j for j in (self.poll_job, self.status_job, self.psp_job) if j is not None]
         self.eject_job = Job(_eject_after, busy, card, with_progress=False)
         self.eject_job.finished_ok.connect(self._ejected)
@@ -302,11 +347,14 @@ class PspPage(QWidget):
         self._eject_done_ui()
         if self.manual is not None and self.ctx.card is not None and Path(self.manual.root) == Path(self.ctx.card.root):
             self.manual = None
+        self.eject_done.emit(True)
         self.poll()
-        show_info(self, "Safe to unplug", "The memory stick is ejected. You can unplug it now.")
+        if not self.psp_link_ejects:   # storage on request: the PSP goes back to its home screen by itself
+            show_info(self, "Safe to unplug", "The memory stick is ejected. You can unplug it now.")
 
     def _eject_failed(self, msg: str, details: str) -> None:
         self._eject_done_ui()
+        self.eject_done.emit(False)
         show_error(self, msg, details, title="Couldn't eject")
 
     @staticmethod
@@ -436,7 +484,7 @@ class PspPage(QWidget):
     # --- status -----------------------------------------------------------
     def _show_card(self, card: Optional[Card]) -> None:
         if card is None:
-            self.stack.setCurrentWidget(self.found if self.unmounted else self.empty)
+            self.stack.setCurrentWidget(self._no_card_widget())
             self.states_changed.emit(None)
             return
         self.stack.setCurrentWidget(self.body)

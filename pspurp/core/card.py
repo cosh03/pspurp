@@ -332,6 +332,11 @@ def eject_card(card: Card) -> None:
     _sync_card(card.root)
     t1 = time.monotonic()
     r = _run_quiet(["udisksctl", "unmount", "--no-user-interaction", "-b", dev], 120)
+    for _ in range(8):   # a scan still reading the card (another window, a file manager preview): retry briefly
+        if r.returncode == 0 or "busy" not in (r.stdout + r.stderr).lower():
+            break
+        time.sleep(1.0)
+        r = _run_quiet(["udisksctl", "unmount", "--no-user-interaction", "-b", dev], 120)
     print(f"eject: flush {t1 - t0:.1f}s, unmount {time.monotonic() - t1:.1f}s", file=sys.stderr, flush=True)
     if r.returncode != 0:
         text = (r.stdout + r.stderr)

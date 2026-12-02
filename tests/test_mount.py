@@ -60,6 +60,7 @@ def test_eject_busy_is_plain(monkeypatch, tmp_path):
         calls.append(cmd[1])
         return _R(1, "", "Error unmounting /dev/sda1: target is busy")
     monkeypatch.setattr(C, "_run_quiet", run)
+    monkeypatch.setattr("time.sleep", lambda s: None)
     with pytest.raises(CardError, match="still in use"):
         C.eject_card(C.Card(tmp_path, "x", 1, 1))
-    assert calls == ["unmount"]
+    assert calls == ["unmount"] * 9   # busy: retried for a few seconds, then the plain message

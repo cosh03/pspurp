@@ -226,7 +226,7 @@ class OnboardingDialog(QDialog):
     def _layout(self) -> QWidget:
         head = title_label("How games appear on the PSP")
         sub = subtitle_label("Pick a default for new memory sticks. A stick that already has games keeps the way it is "
-                             "set up; you can change this later in Settings or on the Memory Stick page.")
+                             "set up; you can change this later in Settings or on the PSP page.")
         row = QHBoxLayout()
         row.setSpacing(14)
         self.choice_per_game = LayoutChoice(Layout.PER_GAME, "One icon per game (recommended)",
@@ -318,7 +318,7 @@ class OnboardingDialog(QDialog):
         brow.addWidget(self.mount_btn)
         brow.addStretch(1)
         card.body.addLayout(brow)
-        self.card_note = muted_label("You can also do this later: the Memory Stick page keeps looking for it on its own.")
+        self.card_note = muted_label("You can also do this later: the PSP page keeps looking for it on its own.")
         return _page(head, sub, rows, card, self.card_note)
 
     def _done(self) -> QWidget:
