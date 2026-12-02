@@ -216,7 +216,6 @@ class MainWindow(QMainWindow):
         self.psp_link = PspLinkController(ctx, self.psp, self)
         self.psp_link.changed.connect(lambda _s, label, icon: self.nav[2].set_sub(label, icon))
         self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
-        self.nav[2].clicked.connect(lambda _c=False: self.psp_link.clicked())
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
         ctx.card_changed.connect(self._card_hint)

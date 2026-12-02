@@ -95,11 +95,6 @@ class PspLinkController(QObject):
             self._do(act)
         self._emit()
 
-    def clicked(self) -> None:
-        """The PSP button: connected over the dev link and no memory stick open -> open storage."""
-        if self.m.state == pl.CONNECTED and self.ctx.card is None:
-            self.open_storage()
-
     def _eject_begun(self) -> None:
         if self.m.state == pl.STORAGE and pl.usb_mode() == pl.USB_STORAGE:
             self.m.eject_started()
