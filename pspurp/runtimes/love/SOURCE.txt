@@ -3,5 +3,6 @@ and fixes (branch psp-hw-boot-trace, ee4f915: this EBOOT is built without love.p
 LÖVE-accurate font sizing). Source: https://github.com/cosh03/pspurp-love
 (the commit ids above are from the development history; the public repository starts from a clean import of that tree).
 This EBOOT and the physics one: built from pspurp-love commit 3d922d7 (per-game controls.cfg; axis: actions hold while pressed).
+wrapper/: pspurp-love commit 76c66f7 (controls-seen.txt: keys a game polls that no PSP button sends).
 default.ttf: Bitstream Vera Sans (Bitstream Vera licence, free to redistribute), LÖVE's default font.
 fixes/utf8.lua: small stand-in for LÖVE's utf8 module (ours, MIT). fixes/<game>/: per-game shims (ours, MIT).
