@@ -2,8 +2,7 @@
 ready, connection, sync) in the page's ``PspModel`` shape.
 
 The pending model's signals already arrive on the UI thread. The core
-reports one progress line for the whole sync, so the row being copied is the one named in that line; rows before it
-show Done, and the outcome corrects any that failed. The recent-sync history is kept in ``settings.extra``.
+reports each row's progress (``itemProgress``); a row at 1.0 is Done, and the outcome marks any that failed. The recent-sync history is kept in ``settings.extra``.
 """
 from __future__ import annotations
 
@@ -36,11 +35,14 @@ class LivePspModel(PspModel):
         core.itemsChanged.connect(lambda: self._on_core("items"))
         core.progressChanged.connect(lambda *_: self._on_core("progress"))
         core.syncFinished.connect(lambda *_: self._on_core("result"))
+        if hasattr(core, "itemProgress"):
+            core.itemProgress.connect(self._on_item_progress)
         self.auto_sync = bool(getattr(settings, "auto_sync_on_connect", False))
         self.history = [HistoryEntry(*h) for h in settings.extra.get(HISTORY_KEY, [])][:HISTORY_MAX]
         self._run: dict[str, str] = {}        # key -> state for the sync in flight (or the one just finished)
         self._run_titles: dict[str, str] = {}
         self._progress = (0.0, "")
+        self._item_frac: dict[str, float] = {}
         self._dev_link = False
         self._ever = seen_before     # a card was known before the live model (old snapshot / last card)
         self._pull_status()
@@ -94,7 +96,7 @@ class LivePspModel(PspModel):
         out = []
         for it in self.core.items():
             state = self._run.get(it.key, IDLE)
-            frac, msg = (self._progress if state == RUNNING else (0.0, ""))
+            frac, msg = (self._item_frac.get(it.key, 0.0) if state == RUNNING else 0.0), ""
             if state == FAILED:
                 msg = self._run.get(it.key + "#msg", "")
             out.append(Change(
@@ -115,17 +117,12 @@ class LivePspModel(PspModel):
             self.syncing = True
             self._run = {c.key: WAITING for c in self.changes if c.selected and not c.blocked}
             self._run_titles = {c.key: c.title for c in self.changes if c.key in self._run}
+            self._item_frac = {}
             self.error = ""
             self.error_changed.emit()
             self.sync_changed.emit()
         if self.syncing:
             self._progress = (max(0.0, min(1.0, p.fraction)), p.message)
-            hit = next((k for k, t in self._run_titles.items() if t and t in (p.message or "")), None)
-            if hit is not None and self._run.get(hit) != RUNNING:
-                for k, v in self._run.items():
-                    if v == RUNNING:
-                        self._run[k] = DONE
-                self._run[hit] = RUNNING
             self._pull_changes()
             for c in self.changes:
                 if c.key in self._run:
@@ -133,6 +130,19 @@ class LivePspModel(PspModel):
         if phase == "verifying" or (phase == "idle" and self.status.busy):
             self._pull_status()
             self.status_changed.emit()
+
+    def _on_item_progress(self, key: str, fraction: float) -> None:
+        """Exact per-row progress from the core while the sync writes ``key``."""
+        if not self.syncing or key not in self._run:
+            return
+        for k, v in list(self._run.items()):
+            if v == RUNNING and k != key:
+                self._run[k] = DONE
+        f = max(0.0, min(1.0, fraction))
+        self._run[key] = DONE if f >= 1.0 else RUNNING
+        self._item_frac[key] = f
+        self._pull_changes()
+        self.item_changed.emit(key)
 
     def _on_result(self) -> None:
         out = self.core.last_outcome

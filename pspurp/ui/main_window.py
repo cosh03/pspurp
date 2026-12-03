@@ -326,6 +326,7 @@ class MainWindow(QMainWindow):
         return LivePspModel(self.ctx.pending, self.ctx.settings, self.ctx.settings.save, seen_before=seen, actions={
             "connect_usb": lambda: self.psp_link.open_storage(),
             "disconnect": self.psp._eject,
+            "disconnect_link": lambda: self.ctx.pending.disconnect_link(),
             "choose_folder": lambda path: self.psp.use_folder(Path(path)),
         }, parent=self)
 

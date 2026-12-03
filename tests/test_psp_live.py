@@ -83,6 +83,7 @@ class FakeCore(QObject):
     connectionChanged = Signal()
     progressChanged = Signal(str, float, str)
     syncFinished = Signal(object)
+    itemProgress = Signal(str, float)
 
     def __init__(self):
         super().__init__()
@@ -167,14 +168,13 @@ def test_sync_rows_follow_progress_and_outcome(setup, qapp):
     m.sync()
     flush(qapp)
     assert m.syncing and {c.key: c.state for c in m.changes} == {k: WAITING for k in ("game:a", "game:b", "save:c")}
-    core._progress = Progress("syncing", 0.3, "Copying Alpha…")
-    core.on_change("progress")
+    core.itemProgress.emit("game:a", 0.3)
     flush(qapp)
     assert m.change("game:a").state == RUNNING and m.change("game:a").progress == pytest.approx(0.3)
-    core._progress = Progress("syncing", 0.6, "Copying Beta…")
-    core.on_change("progress")
-    flush(qapp)
-    assert m.change("game:a").state == DONE and m.change("game:b").state == RUNNING
+    core.itemProgress.emit("game:a", 1.0)
+    assert m.change("game:a").state == DONE and m.change("game:b").state == WAITING
+    core.itemProgress.emit("game:b", 0.5)
+    assert m.change("game:b").state == RUNNING and m.change("game:b").progress == pytest.approx(0.5)
     core.last_outcome = Outcome(done=["x"], failed={"Beta": "The PSP stopped answering."})
     core._progress = Progress("idle", 1.0, "Sync finished.")
     core.on_change("result")
@@ -212,8 +212,18 @@ def test_actions_and_dev_link(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("PSPURP_HOME", str(tmp_path))
     core, hits = FakeCore(), []
     m = LivePspModel(core, Settings(), actions={"connect_usb": lambda: hits.append("usb"),
-                                                 "disconnect": lambda: hits.append("eject")})
-    assert m.can("connect_usb") and m.can("disconnect", "usb") and not m.can("disconnect", "link")
+                                                 "disconnect": lambda: hits.append("eject"),
+                                                 "disconnect_link": lambda: hits.append("unlink")})
+    assert m.can("connect_usb") and m.can("disconnect", "usb") and m.can("disconnect", "link")
+    core._conn = Conn("link", "PSP", 5.0, Hello())
+    core.on_change("connection")
+    flush(qapp)
+    m.disconnect()
+    assert hits == ["unlink"]
+    hits.clear()
+    core._conn = Conn("disconnected", "PSP", 6.0)
+    core.on_change("connection")
+    flush(qapp)
     m.set_dev_link(True)
     assert m.status.storage_closed
     m.connect_usb()
