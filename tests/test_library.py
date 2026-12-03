@@ -197,3 +197,19 @@ def test_move_to_nonempty_refused(lib, tmp_path):
     (d / "x").write_text("x")
     with pytest.raises(PSPURPError):
         lib.move_to(d)
+
+
+def test_moved_library_picture_paths_are_remapped(tmp_path):
+    import json
+    from pspurp.core.library import Library
+    root = tmp_path / "lib"
+    gdir = root / "games" / "abc123" / "game"
+    gdir.mkdir(parents=True)
+    (root / "games" / "abc123" / "cover.png").write_bytes(b"x")
+    old = str(tmp_path / "old-app" / "Library" / "games" / "abc123" / "cover.png")
+    (root / "library.json").write_text(json.dumps({"games": [
+        {"id": "abc123", "title": "T", "folder": "T", "launcher_folder": "T", "kind": "Game Boy", "source": "", "added": "", "icon_source": old, "background_source": old}]}))
+    lib = Library(root)
+    rec = lib.get("abc123")
+    assert rec.icon_source == str(root / "games" / "abc123" / "cover.png")
+    assert rec.background_source == rec.icon_source

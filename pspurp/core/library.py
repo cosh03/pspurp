@@ -212,11 +212,32 @@ class Library:
             # a game whose files were removed to free space keeps its record (cover, saves, notes…)
             if self.game_dir(rec.id).is_dir() or (rec.files_state == "none" and self.entry_dir(rec.id).is_dir()):
                 self._games[rec.id] = rec
+        self._upgrade_moved_paths()
         self._upgrade_folder_names()
         self._upgrade_extensions()
         self._upgrade_pico8_images()
         self._upgrade_store_covers()
         self._upgrade_love_games()
+
+    def _upgrade_moved_paths(self) -> None:
+        """Picture paths saved as absolute paths into an older library folder (e.g. the rpg-pocket data folder
+        before the rename): point them at the same file in this library when it is there."""
+        changed = False
+        for rec in self._games.values():
+            for attr in ("icon_source", "background_source"):
+                src = getattr(rec, attr)
+                if not src or not Path(src).is_absolute() or Path(src).exists():
+                    continue
+                parts = Path(src).parts
+                for i in range(len(parts) - 2):
+                    if parts[i] == "games" and parts[i + 1] == rec.id:
+                        moved = self.entry_dir(rec.id).joinpath(*parts[i + 2:])
+                        if moved.exists():
+                            setattr(rec, attr, str(moved))
+                            changed = True
+                        break
+        if changed:
+            self.save()
 
     def _upgrade_extensions(self) -> None:
         """One-time check for games added before PSPURP knew about deep-colour images: switch EasyRPG's
