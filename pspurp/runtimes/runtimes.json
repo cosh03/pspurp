@@ -188,20 +188,20 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    709339,
-    "8cb29bf8990e074e8e671dddc35552a497016391719419724eb5a10457a9d805"
+    709739,
+    "56094cd2a2252196fb52da5aa9eb9d825b101aebfa141333f5fbe5bfeba1efa3"
    ]
   },
-  "version": "f8ded9c25d22"
+  "version": "abbd741cb01e"
  },
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    873824,
-    "438491183ac06a844f7bd31462c36d1446ddda0529761c104f9ec6a43831ad35"
+    908432,
+    "663f8a2a85dd2ed7e1a32b92aecc9564dfb0891943bbfc0aef664e7b95161234"
    ]
   },
-  "version": "a23de1c0c0ea"
+  "version": "692512cfa676"
  },
  "ags": {
   "files": {
