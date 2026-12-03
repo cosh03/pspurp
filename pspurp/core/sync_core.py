@@ -76,14 +76,16 @@ class CoreResult:
     @property
     def failed(self) -> dict:
         out = dict(self.two_way.failed)
-        if self.replay.failed:
+        if self.replay.error:
+            out["PSP"] = self.replay.error
+        elif self.replay.failed:
             out["PSP"] = (f"{len(self.replay.failed)} file{'s' if len(self.replay.failed) != 1 else ''} couldn't be "
                           "written to the PSP. Sync again to finish.")
         return out
 
     @property
     def cancelled(self) -> bool:
-        return self.two_way.cancelled or self.replay.cancelled
+        return self.two_way.cancelled or (self.replay.cancelled and not self.replay.error)
 
 
 def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel: twoway.Selection,

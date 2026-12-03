@@ -150,6 +150,7 @@ class ReplayResult:
     failed: dict = field(default_factory=dict)
     skipped: list = field(default_factory=list)      # rels left alone: inside the running game's folders
     cancelled: bool = False
+    error: str = ""                                   # a stop for the whole replay (no room on the stick, link lost)
 
 
 FINAL_NAMES = {"pspurp.json", "index.json", "last_sync.json"}
@@ -753,9 +754,14 @@ class ShadowCard:
                 if r and r in m["files"] and not sync.is_save(r) and not sysm.is_user_file(r) and o.rel in self.entries:
                     free_first.append(o.rel)
         if prov and not stop():
-            r = fs.push_batch(prov, cancelled=cancelled)
-            res.failed.update(r.failed)
-            if r.cancelled:
+            try:
+                r = fs.push_batch(prov, cancelled=cancelled)
+                res.failed.update(r.failed)
+                if r.cancelled:
+                    res.cancelled = True
+            except (OSError, PSPURPError) as e:
+                res.error = str(e) or "Writing to the PSP failed."
+                res.failed.update({it.rel: res.error for it in prov})
                 res.cancelled = True
         if not res.cancelled and not stop():
             if deletes or free_first:
@@ -771,8 +777,14 @@ class ShadowCard:
             if res.cancelled or stop():
                 res.cancelled = True
                 break
-            r = fs.install_folder(folder, [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in items],
-                                  replace=replace, on_bytes=on_bytes, cancelled=cancelled)
+            try:
+                r = fs.install_folder(folder, [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in items],
+                                      replace=replace, on_bytes=on_bytes, cancelled=cancelled)
+            except (OSError, PSPURPError) as e:
+                res.error = str(e) or "Writing to the PSP failed."
+                res.failed.update({o.rel: res.error for o in items})
+                res.cancelled = True          # stop here; what wasn't written is read back from the card
+                break
             res.written += r.done
             res.failed.update(r.failed)
             if r.cancelled:
@@ -792,7 +804,13 @@ class ShadowCard:
                 break
             batch = pushes if stage == "data" else finals
             items = [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in batch]
-            r = fs.push_batch(items, on_bytes=on_bytes, cancelled=cancelled)
+            try:
+                r = fs.push_batch(items, on_bytes=on_bytes, cancelled=cancelled)
+            except (OSError, PSPURPError) as e:
+                res.error = str(e) or "Writing to the PSP failed."
+                res.failed.update({o.rel: res.error for o in batch})
+                res.cancelled = True
+                break
             res.written += r.done
             res.failed.update(r.failed)
             if r.cancelled:

@@ -497,6 +497,13 @@ class LinkCardFS:
             f()
 
 
+class NoSpace(CardFSError):
+    """The PSP refused a batch up front: it doesn't fit on the memory stick (nothing was written)."""
+
+
+RESUME_MIN = 16 << 20       # only batches with files this big keep half-sent .part files for resuming
+
+
 class PspTransferLink:
     """:class:`LinkTransport` over ``psplink_transfer.PspTransfer`` (pspurp-link's batch transfer engine)."""
     ENOENT = 0x80010002
@@ -531,11 +538,15 @@ class PspTransferLink:
 
         batch = [pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), dst,
                              int(mtime) if mtime is not None else None) for src, dst, _n, _sha, mtime in items]
+        big = any((n or 0) >= RESUME_MIN for _s, _d, n, _h, _m in items)
         try:
-            r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare,
+            r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare, resume=big,
                                   reconnect_wait=self.reconnect_wait)
         except Cancelled:
             return {"done": [], "failed": {}, "cancelled": True}
+        except pt.TransferError as e:
+            self._raise_space(e)
+            raise
         out = self._files(r.files)
         out["cancelled"] = ev.is_set()
         return out
@@ -570,6 +581,10 @@ class PspTransferLink:
         except Cancelled:
             drop_stage()
             return {"done": [], "failed": {}, "cancelled": True}
+        except pt.TransferError as e:
+            drop_stage()
+            self._raise_space(e)
+            raise
         if not r.ok or ev.is_set():
             drop_stage()
             bad = {f.dest: f.message for f in r.errors}
@@ -596,6 +611,18 @@ class PspTransferLink:
             except PSPURPError:
                 pass
         return {"done": finals, "failed": {}}
+
+    @staticmethod
+    def _raise_space(e) -> None:
+        from . import psplink_transfer as pt
+        if (getattr(e, "code", 0) & 0xFFFFFFFF) == pt.XE_SPACE:
+            raise NoSpace(f"{e} Remove a game from the PSP (or untick one) and sync again.") from e
+
+    def free_bytes(self) -> Optional[int]:
+        try:
+            return int(self.t.statfs()[0])
+        except PSPURPError:
+            return getattr(self.t.hello, "card_free", None)
 
     def _rename_or_fail(self, a: str, b: str) -> None:
         r = self.t.rename_batch([(a, b)])

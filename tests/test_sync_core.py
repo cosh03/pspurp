@@ -208,3 +208,31 @@ def test_install_folder_swaps_whole_folders(tmp_path, backend):
     finally:
         if t is not None:
             t.close()
+
+
+def test_real_psptransfer_no_space_is_a_clear_stop(lib, card, world, tmp_path):
+    """Real PspTransfer + the fake PSP engine: XE_SPACE stops the sync with a plain message, nothing half-written,
+    and the shadow agrees with the card afterwards."""
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    fake = FakePsp(card)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.link_cardfs(t)
+        assert fs.free_bytes() == fake.free_bytes
+        sh = sync_core.shadow_for(lib, "space")
+        sh.verify(fs)
+        p = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+        fake.free_bytes = 4096                         # the stick filled up meanwhile
+        out = sync_core.run(lib, sh, fs, p, Selection.proposed(p))
+        assert "Not enough free space" in out.failed["PSP"] and "sync again" in out.failed["PSP"]
+        assert not out.cancelled
+        assert not list(card.rglob("*.part")) and not any((card / "PSP/PSPURP/staging").glob("*"))
+        fake.free_bytes = 8 << 30
+        sh2 = sync_core.shadow_for(lib, "space2")
+        sh2.verify(fs)
+        p2 = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+        p3 = sync_core.plan(lib, sh2, LA, free=1 << 30, total=2 << 30)
+        summary = lambda pl: sorted((it.title, str(it.game_action), str(it.save_action)) for it in pl.items)  # noqa: E731
+        assert summary(p2) == summary(p3)
+        out2 = sync_core.run(lib, sh, fs, p2, Selection.proposed(p2))
+        assert not out2.failed, out2.failed
