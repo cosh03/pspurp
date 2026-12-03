@@ -41,7 +41,7 @@ MAX_PAYLOAD = 4096
 T_HELLO, T_PUT, T_DELETE, T_MKDIR, T_RENAME, T_MANIFEST, T_STAT, T_GET, T_SYNC, T_CLEAN, T_BYE, T_PING = range(1, 13)
 R_HELLO, R_RESULT, R_ENTRY, R_DONE, R_DATA = 0x81, 0x82, 0x83, 0x84, 0x85
 
-PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC = 0x01, 0x02, 0x04, 0x08, 0x10
+PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC, PF_NEW = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 DF_RECURSIVE = 0x01
 MF_RECURSIVE, MF_HASH = 0x01, 0x02
 RF_OVERWRITE = 0x01
@@ -179,20 +179,30 @@ class _Wire:
         self.buf = bytearray()
         self.lock = threading.Lock()   # writers
         sock.settimeout(timeout)
+        # the sender thread gets its own socket object: a timeout is per object, and the reader's short poll
+        # timeouts must not cut a send that waits on a slow memory stick (flow control)
+        self.wsock = sock.dup()
+        self.wsock.settimeout(self.SEND_STALL)
 
     def send(self, typ: int, seq: int, payload: bytes = b"", flags: int = 0, raw: bytes = b"") -> None:
         if len(payload) > MAX_PAYLOAD:
             raise TransferError("message too long (path list too big)", XE_PROTO)
         with self.lock:
             try:
-                self.sock.sendall(HDR.pack(MAGIC, typ, flags, seq, len(payload)) + payload + raw)
+                self.wsock.sendall(HDR.pack(MAGIC, typ, flags, seq, len(payload)) + payload + raw)
             except OSError as e:
                 raise LinkLost(f"The PSP link dropped while sending ({e}).") from e
 
+    SEND_STALL = 60.0   # no progress at all for this long while sending = the PSP is gone
+
     def send_raw(self, data) -> None:
+        """In 64 KB pieces: a slow memory stick legitimately holds the stream back (flow control), so the
+        timeout is per piece (no progress), not for the whole buffer."""
+        mv = memoryview(data)
         with self.lock:
             try:
-                self.sock.sendall(data)
+                for i in range(0, len(mv), 65536):
+                    self.wsock.sendall(mv[i:i + 65536])
             except OSError as e:
                 raise LinkLost(f"The PSP link dropped while sending ({e}).") from e
 
@@ -288,6 +298,7 @@ class PspTransfer:
         self._seq = 1
         self._connector = connector
         self.closed = False
+        self._missing: set = set()
 
     # -- connect / close --
     @classmethod
@@ -301,11 +312,13 @@ class PspTransfer:
             w.send(T_HELLO, 0, struct.pack("<I", VERSION))
             typ, _, _, pl = w.recv(hello_timeout)
         except LinkLost as e:
+            w.wsock.close()
             sock.close()
             raise LinkUnavailable(
                 "The PSP did not answer on the transfer link (PSP not connected, asleep, or running a link "
                 "without the transfer engine).") from e
         if typ != R_HELLO:
+            w.wsock.close()
             sock.close()
             raise LinkUnavailable("Unexpected answer from the PSP link.")
         v, chunk, nb, fl = _HELLO.unpack_from(pl)
@@ -325,7 +338,7 @@ class PspTransfer:
             pass
         finally:
             try:
-                self._sock.close()
+                self._close_socks()
             except OSError:
                 pass
 
@@ -338,7 +351,7 @@ class PspTransfer:
     def reconnect(self, wait: float = 30.0) -> None:
         """New session after LinkLost (e.g. the PSP woke up: its link comes back ~1.2 s after resume)."""
         try:
-            self._sock.close()
+            self._close_socks()
         except OSError:
             pass
         end = time.monotonic() + wait
@@ -354,6 +367,13 @@ class PspTransfer:
         raise last
 
     # -- helpers --
+    def _close_socks(self) -> None:
+        for so in (self._w.wsock, self._sock):
+            try:
+                so.close()
+            except OSError:
+                pass
+
     def _next(self) -> int:
         self._seq += 1
         return self._seq
@@ -410,6 +430,30 @@ class PspTransfer:
                     out[e.path] = e if e.status == 0 else None
                 elif typ == R_DONE:
                     break
+        return out
+
+    def _lookup(self, paths: Sequence[str]) -> dict:
+        """Like stat(), but a folder holding several of the paths is listed once (one directory read is
+        ~40x cheaper on the PSP than a getstat per file)."""
+        by_dir: dict = {}
+        for p in paths:
+            d, _, name = p.rpartition("/")
+            by_dir.setdefault(d, []).append((p, name))
+        out: dict = {}
+        single = []
+        for d, lst in by_dir.items():
+            if len(lst) < 4:
+                single += [p for p, _ in lst]
+                continue
+            m = self.manifest(d, recursive=False)
+            low = {k.lower(): e for k, e in m.items()}   # FAT: case-insensitive
+            for p, name in lst:
+                e = low.get(name.lower())
+                if e is not None:
+                    e.path = p
+                out[p] = e
+        if single:
+            out.update(self.stat(single))
         return out
 
     def manifest(self, folder: str, recursive: bool = True, hashes: bool = False) -> dict:
@@ -540,7 +584,8 @@ class PspTransfer:
     def _plan(self, prep, todo, results, compare, resume, direct) -> dict:
         """{index: offset} to send; fills results with skips."""
         dests = [prep[i][0].dest for i in todo]
-        st = self.stat(dests + ([] if direct else [d + ".part" for d in dests]))
+        st = self._lookup(dests + ([] if direct else [d + ".part" for d in dests]))
+        self._missing = {d for d in dests if st.get(d) is None}
         need_hash = []
         plan = {}
         for i in todo:
@@ -591,7 +636,8 @@ class PspTransfer:
                     seq = self._next()
                     seqmap[seq] = (i, off)
                     current[0] = it.dest
-                    self._w.send(T_PUT, seq, _PUT.pack(size, off, crc, mtime) + it.dest.encode(), flags)
+                    self._w.send(T_PUT, seq, _PUT.pack(size, off, crc, mtime) + it.dest.encode(),
+                                 flags | (PF_NEW if it.dest in self._missing else 0))
                     if data is not None:
                         self._w.send_raw(memoryview(data)[off:])
                         res.bytes_sent += size - off
@@ -669,7 +715,7 @@ class PspTransfer:
         if cancel is not None and cancel.is_set():
             self.closed = True
             try:
-                self._sock.close()
+                self._close_socks()
             except OSError:
                 pass
             raise Cancelled("The transfer was cancelled; finished files are kept, the partial one resumes next time.")
@@ -712,7 +758,7 @@ class PspTransfer:
                         progress(done, 0, k, len(pairs), src)
                     if cancel is not None and cancel.is_set():
                         self.closed = True
-                        self._sock.close()
+                        self._close_socks()
                         raise Cancelled()
             st, pcrc, _sent, _ms, _ = self._wait_result(seq)
             if st or pcrc != crc:

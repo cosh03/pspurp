@@ -304,6 +304,7 @@ class FakePsp:
             tmp.unlink(missing_ok=True)
         if not err and not flags & pt.PF_NOPART:
             if lp.exists():
+                assert not flags & pt.PF_NEW, "PF_NEW sent for an existing file"
                 lp.unlink()
             tmp.rename(lp)
         if not err and flags & pt.PF_MTIME and mtime:
