@@ -84,6 +84,7 @@ class FakeCore(QObject):
     progressChanged = Signal(str, float, str)
     syncFinished = Signal(object)
     itemProgress = Signal(str, float)
+    clockChanged = Signal()
 
     def __init__(self):
         super().__init__()
@@ -105,6 +106,18 @@ class FakeCore(QObject):
         {"items": self.itemsChanged.emit, "connection": self.connectionChanged.emit,
          "progress": lambda: self.progressChanged.emit("", 0.0, ""),
          "result": lambda: self.syncFinished.emit(self.last_outcome)}[what]()
+
+    _clock = None
+
+    def clock(self):
+        return self._clock
+
+    def fix_clock(self, zone=False):
+        self.calls.append(("fix", zone))
+        return self._conn.state == "link"
+
+    def answer_clock_zone(self, yes):
+        self.calls.append(("zone", yes))
 
     def items(self):
         return list(self._items)
@@ -248,3 +261,32 @@ def test_real_pending_model_fits(qapp, tmp_path, monkeypatch):
     flush(qapp)
     assert m.status.connection == "usb" and m.status.card_label
     pm.close()
+
+
+def test_clock_status_maps(setup, qapp):
+    from pspurp.core.psp_clock import ClockStatus
+    core, s, m, _ = setup
+    assert m.clock.line == ""
+    core._clock = ClockStatus(True, 0, -3 * 365 * 86400.0, 0, False, 120, False, can_fix=True, suggest_zone=True)
+    core.clockChanged.emit()
+    c = m.clock
+    assert c.off and c.can_fix and c.line.startswith("The PSP's clock is") and "time zone" in c.suggestion
+    m.answer_clock_zone(True)
+    assert core.calls[-1] == ("zone", True)
+    m.fix_clock()                                   # not on the link: a plain error
+    assert core.calls[-1] == ("fix", False) and "link" in m.error
+
+
+def test_settings_clock_toggle(qapp, qtbot, tmp_path, monkeypatch):
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    from pspurp.core import Library
+    from pspurp.ui.context import AppContext
+    from pspurp.ui.settings_page import SettingsPage
+    s = Settings()
+    s.library_dir = str(tmp_path / "lib")
+    ctx = AppContext(s, Library(tmp_path / "lib"))
+    page = SettingsPage(ctx)
+    qtbot.addWidget(page)
+    assert page.clock_cb.isChecked()
+    page.clock_cb.setChecked(False)
+    assert ctx.settings.psp_clock_sync is False and Settings.load().psp_clock_sync is False

@@ -188,3 +188,23 @@ def test_plugged_in_with_closed_stick(page_for):
     assert not visible(p.howto) and p.conn.text() == "PSP plugged in"
     assert visible(p.usb_btn) and p.usb_btn.text() == "Open memory stick" and not visible(p.pick_btn)
     assert "Open the PSP's memory stick" in p.lead.text()
+
+
+def test_clock_line_fix_notice_and_zone_question(page_for):
+    m = FakePspModel(linked(), [])
+    p = page_for(m)
+    assert not visible(p.clock_row) and not visible(p.zone_note)
+    m.set_clock(line="The PSP's clock is 3 years behind.", off=True, can_fix=False)
+    assert visible(p.clock_row) and not visible(p.clock_fix)           # in a game: no Fix…
+    m.set_clock(can_fix=True)
+    assert visible(p.clock_fix)
+    p.clock_fix.click()
+    assert ("fix_clock",) in m.calls and not visible(p.clock_fix) and p.clock_line.text() == "PSP clock right."
+    m.set_clock(notice="The PSP's clock was 3 years behind; it now has the PC's time.")
+    assert visible(p.clock_notice) and "now has the PC's time" in p.clock_notice.label.text()
+    m.set_clock(suggestion="The PSP is set to UTC, this PC to UTC+2. Use the PC's time zone on the PSP?")
+    assert visible(p.zone_note)
+    p.zone_no.click()
+    assert ("zone", False) in m.calls and not visible(p.zone_note)
+    m.disconnect()
+    assert not visible(p.clock_row) and not visible(p.clock_notice)

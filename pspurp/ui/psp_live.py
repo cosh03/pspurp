@@ -14,7 +14,7 @@ from typing import Callable, Optional
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
-from .psp_model import (DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HistoryEntry,
+from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HistoryEntry,
                         PspModel, PspStatus)
 
 HISTORY_KEY = "psp_history"
@@ -35,6 +35,8 @@ class LivePspModel(PspModel):
         core.itemsChanged.connect(lambda: self._on_core("items"))
         core.progressChanged.connect(lambda *_: self._on_core("progress"))
         core.syncFinished.connect(lambda *_: self._on_core("result"))
+        if hasattr(core, "clockChanged"):
+            core.clockChanged.connect(self._pull_clock)
         if hasattr(core, "itemProgress"):
             core.itemProgress.connect(self._on_item_progress)
         self.auto_sync = bool(getattr(settings, "auto_sync_on_connect", False))
@@ -47,6 +49,7 @@ class LivePspModel(PspModel):
         self._ever = seen_before     # a card was known before the live model (old snapshot / last card)
         self._pull_status()
         self._pull_changes()
+        self._pull_clock()
 
     # --- core -> model --------------------------------------------------------
     def _on_core(self, what: str) -> None:
@@ -130,6 +133,26 @@ class LivePspModel(PspModel):
         if phase == "verifying" or (phase == "idle" and self.status.busy):
             self._pull_status()
             self.status_changed.emit()
+
+    def _pull_clock(self) -> None:
+        """core.psp_clock.ClockStatus -> the page's clock line, notice and time-zone question."""
+        c = self.core.clock() if hasattr(self.core, "clock") else None
+        if c is None or not getattr(c, "known", False) and not getattr(c, "error", ""):
+            self.clock = ClockView()
+        else:
+            from pspurp.core.psp_clock import MAX_DRIFT_S
+            self.clock = ClockView(line=c.line, off=bool(c.error) or abs(c.drift_s) > MAX_DRIFT_S,
+                                   can_fix=bool(c.can_fix), notice=c.notice or "", suggestion=c.suggestion or "")
+        self.clock_changed.emit()
+
+    def fix_clock(self) -> None:
+        if hasattr(self.core, "fix_clock") and not self.core.fix_clock(False):
+            self.error = "The PSP's clock can only be set while it's connected over the link."
+            self.error_changed.emit()
+
+    def answer_clock_zone(self, yes: bool) -> None:
+        if hasattr(self.core, "answer_clock_zone"):
+            self.core.answer_clock_zone(yes)
 
     def _on_item_progress(self, key: str, fraction: float) -> None:
         """Exact per-row progress from the core while the sync writes ``key``."""

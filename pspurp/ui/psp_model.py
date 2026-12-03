@@ -65,6 +65,15 @@ class Change:
 
 
 @dataclass
+class ClockView:
+    line: str = ""                    # "PSP clock right." / "The PSP's clock is 3 years behind." ("" = unknown)
+    off: bool = False                 # wrong (or unreadable): the page offers Fix… when it can
+    can_fix: bool = False             # changes allowed now (the launcher home screen shows)
+    notice: str = ""                  # quiet note after an automatic correction
+    suggestion: str = ""              # one-time question: use the PC's time zone on the PSP?
+
+
+@dataclass
 class HistoryEntry:
     when: float                       # epoch seconds
     count: int                        # items synced
@@ -80,6 +89,7 @@ class PspModel(QObject):
     sync_changed = Signal()           # a sync started or ended
     history_changed = Signal()
     error_changed = Signal()
+    clock_changed = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -89,6 +99,7 @@ class PspModel(QObject):
         self.syncing = False
         self.auto_sync = False
         self.error = ""               # a problem the page shows with a Retry button
+        self.clock = ClockView()
 
     # --- reads ---
     def change(self, key: str) -> Optional[Change]:
@@ -120,6 +131,8 @@ class PspModel(QObject):
     def check_card(self) -> None: ...
     def choose_folder(self, path: str) -> None: ...
     def retry(self, key: str = "") -> None: ...
+    def fix_clock(self) -> None: ...
+    def answer_clock_zone(self, yes: bool) -> None: ...
 
 
 class FakePspModel(PspModel):
@@ -151,6 +164,18 @@ class FakePspModel(PspModel):
     def set_changes(self, changes: list[Change]) -> None:
         self.changes = list(changes)
         self.changes_changed.emit()
+
+    def set_clock(self, **kw) -> None:
+        self.clock = replace(self.clock, **kw)
+        self.clock_changed.emit()
+
+    def fix_clock(self) -> None:
+        self.calls.append(("fix_clock",))
+        self.set_clock(off=False, line="PSP clock right.")
+
+    def answer_clock_zone(self, yes: bool) -> None:
+        self.calls.append(("zone", yes))
+        self.set_clock(suggestion="")
 
     def set_error(self, text: str) -> None:
         self.error = text

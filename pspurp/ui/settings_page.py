@@ -235,13 +235,19 @@ class SettingsPage(QWidget):
 
         # --- PSPURP menu on HOME (CFW game plugin, core/menu_plugin.py) ---
         card = Card()
-        card.body.addWidget(section_label("PSP menu"))
+        card.body.addWidget(section_label("PSP"))
         self.home_menu_cb = QCheckBox("PSPURP menu on HOME")
         self.home_menu_cb.setChecked(s.home_menu)
         self.home_menu_cb.toggled.connect(self._home_menu_toggled)
         card.body.addWidget(self.home_menu_cb)
         card.body.addWidget(muted_label("In games, HOME opens the PSPURP menu (brightness, battery, back to PSPURP). "
                                         "Hold HOME for the system menu. Needs PRO or ARK custom firmware."))
+        self.clock_cb = QCheckBox("Keep the PSP's clock correct")
+        self.clock_cb.setChecked(getattr(s, "psp_clock_sync", True))
+        self.clock_cb.toggled.connect(self._clock_toggled)
+        card.body.addWidget(self.clock_cb)
+        card.body.addWidget(muted_label("When the PSP connects over the link and its clock is more than two minutes "
+                                        "off, it gets this PC's time (only on the PSPURP home screen, never in a game)."))
         lay.addWidget(card)
 
         # --- theme ---
@@ -391,6 +397,9 @@ class SettingsPage(QWidget):
         self.home_menu_cb.blockSignals(True)
         self.home_menu_cb.setChecked(s.home_menu)
         self.home_menu_cb.blockSignals(False)
+        self.clock_cb.blockSignals(True)
+        self.clock_cb.setChecked(getattr(s, "psp_clock_sync", True))
+        self.clock_cb.blockSignals(False)
         self.show_logo_cb.blockSignals(True)
         self.show_logo_cb.setChecked(s.show_logo)
         self.show_logo_cb.blockSignals(False)
@@ -521,6 +530,10 @@ class SettingsPage(QWidget):
         self.rtp_job.failed.connect(lambda m, d: (finish(), show_error(self, m, d)))
         self.rtp_job.cancelled.connect(finish)
         self.rtp_job.start()
+
+    def _clock_toggled(self, on: bool) -> None:
+        self.ctx.settings.psp_clock_sync = on
+        self.ctx.save_settings()
 
     def _home_menu_toggled(self, on: bool) -> None:
         self.ctx.settings.home_menu = on      # applied to the card at the next sync
