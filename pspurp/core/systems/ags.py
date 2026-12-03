@@ -644,7 +644,7 @@ class AgsSystem(GameSystem):
 
     def is_user_file(self, rel: str) -> bool:
         low = rel.lower()
-        return (low.startswith("saves/") or low in ("psp.cfg", "debuglog", "agsdebug.log", "lastrun.log", "screen.cfg",
+        return (low.startswith("saves/") or low in ("psp.cfg", "debuglog", "agsdebug.log", "lastrun.log", "screen.cfg", "display.cfg",
                                                     "lastrun.1.log", "lastrun.log.new", "playersettings.dat")
                 or low.startswith("agssave.")
                 or low.endswith(".log"))
