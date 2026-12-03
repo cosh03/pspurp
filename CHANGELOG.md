@@ -6,6 +6,30 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-03
+
+### Fixed
+- **PSP shutting down on wake from sleep** after quitting a game, after a sync or after an update restart while USB
+  auto connect was on. Auto connect now only watches the cable; the USB storage modules load only when the PSP
+  actually connects, and USB is stopped cleanly before every restart and around sleep.
+- The HOME-menu plugin recognises the launcher however it was started, so it no longer treats the launcher as a
+  game after a start from somewhere other than the XMB.
+- A remote command from the PC app (such as *Open memory stick*) that was already handled is no longer run again
+  by a launcher started later.
+- itch.io matching finds games the itch API search misses, and checks each engine signal on its own (a LÖVE game
+  with HTML5 and Windows uploads now matches on "Made with LÖVE").
+
+### Changed
+- Launcher updates are copied through `PSP/PSPURP/pending`; after a sync the launcher restarts only when PSPURP
+  itself changed (launcher, HOME-menu plugin or plugin lists), otherwise it just reads the library again. An
+  update identical to the running launcher is dropped without a restart.
+- Faster sync preparation: run logs are read only when they changed, and collected in the background.
+- The PSP item in the sidebar shows *Plugged in · not opened* while USB storage is on but the memory stick isn't
+  opened yet, and keeps the PSP icon when its storage is open.
+- Shared game lists pick up itch.io links added to your library later (including *Link to itch.io page…*).
+- Settings: the controls presets buttons sit in two rows, so the page fits the smallest window without scrolling
+  sideways.
+
 ## [0.4.0] — 2026-12-03
 
 ### Added

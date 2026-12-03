@@ -40,8 +40,8 @@ per engine, known limits and compatibility numbers: **[docs/ENGINES.md](docs/ENG
   owned games in one click.
 - **Memory stick sync:** two-way sync, free-space preview, repair of damaged files, card health check, safe eject.
 - **Saves:** never deleted by a sync; back up, restore and export them per game.
-- **Two PSP layouts:** one XMB icon per game (default), or the PSPURP cover launcher: one XMB icon with covers,
-  filters and sorting, and every game returns to it on quit.
+- **Two PSP layouts:** the PSPURP cover launcher (default): one XMB icon with covers, filters and sorting, and
+  every game returns to it on quit; or one XMB icon per game.
 - **HOME menu plugin** for PRO and ARK custom firmware.
 - **Your PSP / modding wizard:** detects the model and firmware and walks you through making custom firmware
   permanent with the projects' own tools ([docs/MODDING.md](docs/MODDING.md)).
