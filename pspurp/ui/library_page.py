@@ -15,8 +15,9 @@ from pspurp.core.lists import GameRef
 from . import icons, theme
 from .context import AppContext
 from .lists_ui import HEART, add_list_actions, paint_heart, refs_mime
-from .widgets import (EmptyState, ToolIconButton, button, paint_chip, pixmap_from_file, primary_button,
-                      status_chip_kind, subtitle_label, sync_chip, title_label)
+from .widgets import (EmptyState, FitGrid, ResponsiveRow, ToolIconButton, button, fit_control, fit_text_width,
+                      page_layout, paint_chip, pixmap_from_file, primary_button, status_chip_kind, subtitle_label,
+                      sync_chip, title_block)
 
 ROLE_ID = Qt.ItemDataRole.UserRole + 1
 ROLE_RECORD = Qt.ItemDataRole.UserRole + 2
@@ -171,17 +172,40 @@ def status_text(rec: GameRecord, busy: bool) -> tuple[str, str]:
 
 
 class GameDelegate(QStyledItemDelegate):
-    GRID = QSize(196, 178)
+    GRID = QSize(196, 178)   # the smallest cell (card + theme.GRID_GAP); FitGrid stretches it to fill the row
     ROW_H = 68
+    ICON = QSize(156, 80)    # the icon box at the smallest card: keeps this shape as cards widen
+    PAD = 14                 # card inner padding, left/right
 
     def __init__(self, model: LibraryModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.model = model
         self.grid = True
+        self.cell = QSize(self.GRID)
+
+    @classmethod
+    def card_min(cls) -> int:
+        return cls.GRID.width() - theme.GRID_GAP
+
+    @classmethod
+    def icon_h(cls, card_w: int) -> int:
+        return round((card_w - 2 * cls.PAD) * cls.ICON.height() / cls.ICON.width())
+
+    @classmethod
+    def card_height(cls, card_w: int) -> int:
+        return cls.GRID.height() - theme.GRID_GAP - cls.ICON.height() + cls.icon_h(card_w)
+
+    def card_rect(self, cell: QRect) -> QRect:
+        """The card inside its grid cell: flush with the cell's top-left (so the grid lines up with the page's
+        left edge) and the gap on the right / bottom, which gives equal gaps across and down."""
+        g = theme.GRID_GAP
+        if not self.grid:
+            return cell.adjusted(g // 2, g // 2, -g // 2, -g // 2)
+        return cell.adjusted(0, 0, -g, -g)
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:  # noqa: N802
         if self.grid:
-            return self.GRID
+            return self.cell
         return QSize(option.rect.width() or 400, self.ROW_H)
 
     def paint(self, p: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
@@ -190,7 +214,7 @@ class GameDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        r = option.rect.adjusted(6, 6, -6, -6)
+        r = self.card_rect(option.rect)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         theme.paint_frame(p, r, t.sel if selected else (t.surface_alt if hover else t.surface),
@@ -202,7 +226,7 @@ class GameDelegate(QStyledItemDelegate):
         icon = self.model.icon_for(rec)
         font = QFont(option.font)
         if self.grid:
-            ir = QRect(r.x() + 14, r.y() + 12, r.width() - 28, 80)
+            ir = QRect(r.x() + self.PAD, r.y() + 12, r.width() - 2 * self.PAD, self.icon_h(r.width()))
             files = storage.state_of(rec)
             self._draw_icon(p, icon, ir, files)
             if files in storage.STATE_CHIP:   # files freed: over the icon's bottom-left corner
@@ -304,9 +328,9 @@ class GameDelegate(QStyledItemDelegate):
 
     def heart_rect(self, item: QRect) -> QRect:
         """Where the ♥ sits in a card: right of the title (grid) / between the icon and the title (list)."""
-        r = item.adjusted(6, 6, -6, -6)
+        r = self.card_rect(item)
         if self.grid:
-            return QRect(r.right() - 14 - HEART + 4, r.y() + 12 + 80 + 7, HEART, HEART)
+            return QRect(r.right() - self.PAD - HEART + 4, r.y() + 12 + self.icon_h(r.width()) + 7, HEART, HEART)
         return QRect(r.x() + 10 + 72 + 12, r.y() + (r.height() - HEART) // 2, HEART, HEART)
 
     def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
@@ -351,45 +375,41 @@ class LibraryPage(QWidget):
         self.proxy = LibraryFilter()
         self.proxy.setSourceModel(self.model)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 20)
-        lay.setSpacing(14)
-
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(title_label("Library"))
+        lay = page_layout(self)
+        # row 1: the title; row 2: the toolbar (it compacts to icon buttons before anything is clipped)
         self.count_label = subtitle_label("")
-        col.addWidget(self.count_label)
-        head.addLayout(col)
-        head.addStretch(1)
+        lay.addLayout(title_block("Library", self.count_label))
+        bar = self.toolbar = ResponsiveRow()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search games")
         self.search.setClearButtonEnabled(True)
         self.search.addAction(icons.icon("search", 16, theme.tokens().text_muted), QLineEdit.ActionPosition.LeadingPosition)
-        self.search.setFixedWidth(240)
+        fit_text_width(self.search, "Search games", extra=2 * 16 + theme.sp(8))
+        self.search.setMaximumWidth(theme.sp(90))
         self.search.textChanged.connect(self.proxy.set_text)
-        head.addWidget(self.search)
+        bar.add(self.search, 1)
         self.system_combo = QComboBox()
         self.system_combo.setToolTip("Show only games for one system")
+        self.system_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.system_combo.currentIndexChanged.connect(
             lambda i: self.proxy.set_system(self.system_combo.itemData(i) or ""))
-        head.addWidget(self.system_combo)
+        bar.add(self.system_combo)
         self.grid_btn = ToolIconButton("grid", "Show as grid", checkable=True)
         self.list_btn = ToolIconButton("list", "Show as list", checkable=True)
         self.grid_btn.setChecked(True)
         self.grid_btn.clicked.connect(lambda: self.set_grid(True))
         self.list_btn.clicked.connect(lambda: self.set_grid(False))
-        head.addWidget(self.grid_btn)
-        head.addWidget(self.list_btn)
+        bar.add(self.grid_btn)
+        bar.add(self.list_btn)
+        bar.add_stretch(1)
         self.export_btn = button("Export for PSP…", "export")
         self.export_btn.clicked.connect(self.export_requested)
-        head.addWidget(self.export_btn)
+        bar.add(self.export_btn, compact=True)
         self.add_btn = primary_button("Add game", "plus")
         self.add_btn.clicked.connect(self.add_requested)
-        head.addWidget(self.add_btn)
-        lay.addLayout(head)
+        bar.add(self.add_btn, compact=True)
+        fit_control(self.search, self.system_combo, self.grid_btn, self.list_btn, self.export_btn, self.add_btn)
+        lay.addWidget(bar)
         # "Showing 1 of 12 games for “…”" while a search is on, with a way out (same pattern as Discover)
         self.search_status = QWidget()
         sl = QHBoxLayout(self.search_status)
@@ -409,6 +429,7 @@ class LibraryPage(QWidget):
         self.view.setModel(self.proxy)
         self.delegate = GameDelegate(self.model, self.view)
         self.view.setItemDelegate(self.delegate)
+        self.fit = FitGrid(self.view, self.delegate, GameDelegate.card_min(), GameDelegate.card_height)
         self.view.setMouseTracking(True)
         self.view.setSelectionMode(QListView.SelectionMode.SingleSelection)
         self.view.setUniformItemSizes(True)
@@ -453,8 +474,8 @@ class LibraryPage(QWidget):
             self.view.setResizeMode(QListView.ResizeMode.Adjust)
             self.view.setFlow(QListView.Flow.LeftToRight)
             self.view.setWrapping(True)
-            self.view.setGridSize(GameDelegate.GRID)
-            self.view.setSpacing(4)
+            self.view.setGridSize(self.delegate.cell)
+            self.view.setSpacing(0)
         else:
             self.view.setViewMode(QListView.ViewMode.ListMode)
             self.view.setFlow(QListView.Flow.TopToBottom)
@@ -465,6 +486,7 @@ class LibraryPage(QWidget):
         self.view.setDragEnabled(True)   # setMovement(Static) turns dragging off: games drag onto game lists
         self.view.setDragDropMode(QListView.DragDropMode.DragOnly)
         self.view.reset()
+        self.fit.refit()
 
     def _fill_systems(self, *_: object) -> None:
         """“All systems” + one entry per system present, in the order systems are listed."""
@@ -481,6 +503,7 @@ class LibraryPage(QWidget):
         self.system_combo.blockSignals(False)
         self.proxy.set_system(self.system_combo.currentData() or "")
         self.system_combo.setVisible(self.system_combo.count() > 2)
+        self.system_combo.setMinimumWidth(self.system_combo.sizeHint().width())
 
     def _clear_filters(self) -> None:
         self.search.clear()

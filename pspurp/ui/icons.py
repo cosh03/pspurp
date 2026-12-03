@@ -1,328 +1,706 @@
-"""Small vector icons painted at runtime (no image files needed; crisp at any DPI, recoloured per theme)."""
+"""Pixel-art icons, hand-drawn as 13x13 character grids and rendered with no smoothing at integer scales.
+
+Every icon is styled like the PSPURP wordmark: a light fill, a dark 1-pixel outline traced around it automatically,
+and a hard drop shadow 1 grid pixel down-right. Colours come from the theme (``theme.icon_colors``). The art
+sits in a 16x16 cell (13 + outline on both sides + shadow) and is drawn at 1x, 2x, 3x... of that cell, whichever
+integer scale fits the requested size on the screen's pixel ratio, so pixels never blur.
+
+Grid characters: ``#`` fill, ``x`` outline colour (interior detail), ``s`` shadow colour (interior detail),
+``.`` empty (becomes outline when it touches the art, so holes get a dark rim by themselves).
+
+API kept from the old vector icons: ``icon(name, size, color)`` / ``pixmap(name, size, color)``. ``color`` tints the
+fill (accent for a selected item, danger, a dimmed state ...); the plain text colours keep the standard lilac fill.
+"""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QIconEngine, QImage, QPainter, QPixmap
 
 from . import theme
 
+CELL = 16   # art grid incl. outline + shadow
+ART = 13    # the hand-drawn part
+
+_ART: dict[str, str] = {
+    "plus": """
+        .............
+        .....###.....
+        .....###.....
+        .....###.....
+        .....###.....
+        .###########.
+        .###########.
+        .###########.
+        .....###.....
+        .....###.....
+        .....###.....
+        .....###.....
+        .............""",
+    "cross": """
+        .............
+        .##.......##.
+        .###.....###.
+        ..###...###..
+        ...###.###...
+        ....#####....
+        .....###.....
+        ....#####....
+        ...###.###...
+        ..###...###..
+        .###.....###.
+        .##.......##.
+        .............""",
+    "check": """
+        .............
+        .............
+        ..........##.
+        .........###.
+        ........###..
+        .##....###...
+        .###..###....
+        ..######.....
+        ...####......
+        ....##.......
+        .............
+        .............
+        .............""",
+    "grid": """
+        .............
+        .#####.#####.
+        .#####.#####.
+        .#####.#####.
+        .#####.#####.
+        .#####.#####.
+        .............
+        .#####.#####.
+        .#####.#####.
+        .#####.#####.
+        .#####.#####.
+        .#####.#####.
+        .............""",
+    "list": """
+        .............
+        .##.########.
+        .##.########.
+        .............
+        .............
+        .##.########.
+        .##.########.
+        .............
+        .............
+        .##.########.
+        .##.########.
+        .............
+        .............""",
+    "search": """
+        ...#####.....
+        ..#######....
+        .###...###...
+        .##.....##...
+        .##.....##...
+        .##.....##...
+        .###...###...
+        ..########...
+        ...########..
+        .........###.
+        ..........###
+        ...........##
+        .............""",
+    "library": """
+        .....###.....
+        .###.###.....
+        .###.#x#.###.
+        .#x#.###.###.
+        .###.###.#x#.
+        .###.###.###.
+        .###.###.###.
+        .###.###.###.
+        .#x#.#x#.###.
+        .###.###.#x#.
+        .###.###.###.
+        .............
+        #############""",
+    "compass": """
+        ....#####....
+        ..#########..
+        .########x##.
+        .######xxx##.
+        ######xxxx###
+        #####xxxx####
+        #####x#s#####
+        ####ssss#####
+        ###ssss######
+        .##sss######.
+        .##s########.
+        ..#########..
+        ....#####....""",
+    "card": """
+        .....######..
+        ....#######..
+        ...########..
+        ..#########..
+        ..#sssssss#..
+        ..#sssssss#..
+        ..#sssssss#..
+        ..#########..
+        ..#########..
+        ..#########..
+        ..#x#x#x#x#..
+        ..#x#x#x#x#..
+        ..#########..""",
+    "save": """
+        ##########...
+        ##xxxxxx###..
+        ##xx##xx####.
+        ##xx##xx#####
+        ##xxxxxx#####
+        #############
+        #############
+        ##sssssssss##
+        ##sssssssss##
+        ##sssssssss##
+        ##sssssssss##
+        #############
+        .............""",
+    "gear": """
+        .....###.....
+        .##..###..##.
+        .###########.
+        ..#########..
+        .####xxx####.
+        ####xx.xx####
+        ####x...x####
+        ####xx.xx####
+        .####xxx####.
+        ..#########..
+        .###########.
+        .##..###..##.
+        .....###.....""",
+    "export": """
+        ......#......
+        .....###.....
+        ....#####....
+        ...#######...
+        .....###.....
+        .....###.....
+        .....###.....
+        .##..###..##.
+        .##.......##.
+        .##.......##.
+        .###########.
+        .###########.
+        .............""",
+    "download": """
+        .....###.....
+        .....###.....
+        .....###.....
+        ...#######...
+        ....#####....
+        .....###.....
+        ......#......
+        .##.......##.
+        .##.......##.
+        .##.......##.
+        .###########.
+        .###########.
+        .............""",
+    "sync": """
+        .............
+        ...######.#..
+        ..##.....###.
+        .##.....####.
+        .##..........
+        .##..........
+        .............
+        ..........##.
+        ..........##.
+        .####.....##.
+        .###.....##..
+        ..#.######...
+        .............""",
+    "warning": """
+        ......#......
+        .....###.....
+        .....###.....
+        ....##x##....
+        ....##x##....
+        ...###x###...
+        ...###x###...
+        ..####x####..
+        ..#########..
+        .#####x#####.
+        .###########.
+        #############
+        .............""",
+    "folder": """
+        .............
+        .####........
+        ######.......
+        #############
+        #xxxxxxxxxxx#
+        #############
+        #############
+        #############
+        #############
+        #############
+        #############
+        .............
+        .............""",
+    "file": """
+        ..######.....
+        ..######x....
+        ..######xx...
+        ..######xxx..
+        ..#########..
+        ..#xxxxx###..
+        ..#########..
+        ..#xxxxxxx#..
+        ..#########..
+        ..#xxxxxxx#..
+        ..#########..
+        ..#########..
+        .............""",
+    "back": """
+        .............
+        .............
+        ....#........
+        ...##........
+        ..###........
+        .############
+        #############
+        .############
+        ..###........
+        ...##........
+        ....#........
+        .............
+        .............""",
+    "psp": """
+        .............
+        .............
+        ..#########..
+        .###########.
+        ###sssssss###
+        ###sssssss###
+        #x#sssssss#x#
+        ###sssssss###
+        ###sssssss###
+        .###########.
+        ..#########..
+        .............
+        .............""",
+    "image": """
+        .............
+        #############
+        #sssssssssss#
+        #ssssssss##s#
+        #ssssssss##s#
+        #sssssssssss#
+        #sss#sssssss#
+        #ss###sss#ss#
+        #s#####s###s#
+        #############
+        #############
+        .............
+        .............""",
+    "trash": """
+        ....#####....
+        .###########.
+        .............
+        ..#########..
+        ..##x#x#x##..
+        ..##x#x#x##..
+        ..##x#x#x##..
+        ..##x#x#x##..
+        ..##x#x#x##..
+        ..##x#x#x##..
+        ..#########..
+        ...#######...
+        .............""",
+    "info": """
+        ....#####....
+        ..#########..
+        .###########.
+        .#####x#####.
+        #############
+        #####xx######
+        ######x######
+        ######x######
+        ######x######
+        .####xxx####.
+        .###########.
+        ..#########..
+        ....#####....""",
+    "help": """
+        ....#####....
+        ..#########..
+        .####xxx####.
+        .###x###x###.
+        ########x####
+        #######x#####
+        ######x######
+        ######x######
+        #############
+        .#####x#####.
+        .###########.
+        ..#########..
+        ....#####....""",
+    "external": """
+        .......######
+        ........#####
+        .........####
+        #####....####
+        ##......##.##
+        ##.....##...#
+        ##....##.....
+        ##...##......
+        ##..##...##..
+        ##.......##..
+        ##.......##..
+        ###########..
+        ###########..""",
+    "heart": """
+        .............
+        ..###...###..
+        .##.##.##.##.
+        ##...###...##
+        ##.........##
+        ##.........##
+        .##.......##.
+        ..##.....##..
+        ...##...##...
+        ....##.##....
+        .....###.....
+        ......#......
+        .............""",
+    "heart-fill": """
+        .............
+        ..###...###..
+        .#####.#####.
+        #############
+        #############
+        #############
+        .###########.
+        ..#########..
+        ...#######...
+        ....#####....
+        .....###.....
+        ......#......
+        .............""",
+    "lists": """
+        ...##########
+        ...##########
+        ...........##
+        ##########.##
+        ##########.##
+        #xxxxxxx##.##
+        ##########.##
+        #xxxxx####.##
+        ##########.##
+        #xxxxxxx##...
+        ##########...
+        ##########...
+        .............""",
+    "users": """
+        .........##..
+        ........####.
+        ...###..####.
+        ..#####..##..
+        ..#####......
+        ..#####.####.
+        ...###.######
+        ........#####
+        .#######.####
+        #########.###
+        #########.###
+        #########....
+        .............""",
+    "user": """
+        .............
+        .....###.....
+        ....#####....
+        ....#####....
+        ....#####....
+        .....###.....
+        .............
+        ...#######...
+        ..#########..
+        .###########.
+        .###########.
+        .###########.
+        .............""",
+    "logout": """
+        ######.......
+        ######.......
+        ##......#....
+        ##......##...
+        ##......###..
+        ##.#########.
+        ##.##########
+        ##.#########.
+        ##......###..
+        ##......##...
+        ##......#....
+        ######.......
+        ######.......""",
+    "eject": """
+        .............
+        ......#......
+        .....###.....
+        ....#####....
+        ...#######...
+        ..#########..
+        .###########.
+        .............
+        .###########.
+        .###########.
+        .............
+        .............
+        .............""",
+    "chat": """
+        .............
+        .###########.
+        #############
+        #############
+        ###x##x##x###
+        #############
+        #############
+        .###########.
+        ..###........
+        ..##.........
+        ..#..........
+        .............
+        .............""",
+    "forum": """
+        ....#########
+        ....#########
+        ..........###
+        #########.###
+        ##x#x#x##.###
+        #########.###
+        #########.##.
+        #########..#.
+        .#######.....
+        .##..........
+        .#...........
+        .............
+        .............""",
+    "send": """
+        #............
+        ###..........
+        #####........
+        .######......
+        .########....
+        ..##########.
+        ..xxxxx######
+        ..##########.
+        .########....
+        .######......
+        #####........
+        ###..........
+        #............""",
+    "pin": """
+        ...#######...
+        ....#####....
+        ....#####....
+        ....#####....
+        ...#######...
+        ..#########..
+        .###########.
+        ......#......
+        ......#......
+        ......#......
+        ......#......
+        ......#......
+        .............""",
+    "lock": """
+        ....#####....
+        ...##...##...
+        ..##.....##..
+        ..##.....##..
+        ..##.....##..
+        .###########.
+        .###########.
+        .####xxx####.
+        .####xxx####.
+        .#####x#####.
+        .#####x#####.
+        .###########.
+        .............""",
+    "edit": """
+        ..........##.
+        .........####
+        ........#ss##
+        .......#xx##.
+        ......####...
+        .....####....
+        ....####.....
+        ...####......
+        ..####.......
+        .####........
+        .x##.........
+        xx...........
+        .............""",
+}
+
+# (fill, outline, shadow) cells per icon: parsed + traced once
+_CELLS: dict[str, tuple[list, list, list, list]] = {}
 _cache: dict[tuple, QIcon] = {}
+_pm_cache: dict[tuple, QPixmap] = {}
 
 
-def _pen(color: QColor, w: float) -> QPen:
-    pen = QPen(color, w)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    return pen
+def names() -> list[str]:
+    return sorted(_ART)
 
 
-def _draw(name: str, p: QPainter, c: QColor, s: float) -> None:
-    """Draw ``name`` into a unit box of side ``s`` (coordinates 0..24 scaled)."""
-    p.scale(s / 24.0, s / 24.0)
-    p.setPen(_pen(c, 2.0))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    if name == "plus":
-        p.drawLine(QPointF(12, 5), QPointF(12, 19))
-        p.drawLine(QPointF(5, 12), QPointF(19, 12))
-    elif name == "grid":
-        for x in (4, 13):
-            for y in (4, 13):
-                p.drawRoundedRect(QRectF(x, y, 7, 7), 1.5, 1.5)
-    elif name == "list":
-        for y in (6, 12, 18):
-            p.drawLine(QPointF(9, y), QPointF(20, y))
-            p.setBrush(c)
-            p.drawEllipse(QPointF(4.5, y), 1.3, 1.3)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-    elif name == "search":
-        p.drawEllipse(QPointF(10.5, 10.5), 6, 6)
-        p.drawLine(QPointF(15, 15), QPointF(20, 20))
-    elif name == "library":
-        p.drawRoundedRect(QRectF(3, 5, 5, 15), 1.2, 1.2)
-        p.drawRoundedRect(QRectF(10, 5, 5, 15), 1.2, 1.2)
-        p.drawLine(QPointF(17, 6), QPointF(21, 19))
-    elif name == "card":  # memory stick
-        path = QPainterPath()
-        path.moveTo(7, 3)
-        path.lineTo(17, 3)
-        path.lineTo(17, 21)
-        path.lineTo(7, 21)
-        path.lineTo(7, 8)
-        path.closeSubpath()
-        p.drawPath(path)
-        # Memory Stick contacts along the bottom edge (a single line read as a phone's home button)
-        for x in (9.5, 12, 14.5):
-            p.drawLine(QPointF(x, 17), QPointF(x, 21))
-    elif name == "save":
-        p.drawRoundedRect(QRectF(4, 4, 16, 16), 2, 2)
-        p.drawRect(QRectF(8, 4, 8, 5))
-        p.drawLine(QPointF(8, 20), QPointF(8, 15))
-        p.drawLine(QPointF(8, 15), QPointF(16, 15))
-        p.drawLine(QPointF(16, 15), QPointF(16, 20))
-    elif name == "gear":
-        p.drawEllipse(QPointF(12, 12), 3.2, 3.2)
-        for i in range(8):
-            p.save()
-            p.translate(12, 12)
-            p.rotate(i * 45)
-            p.drawLine(QPointF(0, -6.5), QPointF(0, -9.5))
-            p.restore()
-    elif name == "export":
-        p.drawLine(QPointF(12, 15), QPointF(12, 4))
-        p.drawLine(QPointF(8, 8), QPointF(12, 4))
-        p.drawLine(QPointF(16, 8), QPointF(12, 4))
-        p.drawLine(QPointF(5, 14), QPointF(5, 20))
-        p.drawLine(QPointF(5, 20), QPointF(19, 20))
-        p.drawLine(QPointF(19, 20), QPointF(19, 14))
-    elif name == "sync":
-        path = QPainterPath()
-        path.arcMoveTo(QRectF(5, 5, 14, 14), 30)
-        path.arcTo(QRectF(5, 5, 14, 14), 30, 150)
-        p.drawPath(path)
-        path = QPainterPath()
-        path.arcMoveTo(QRectF(5, 5, 14, 14), 210)
-        path.arcTo(QRectF(5, 5, 14, 14), 210, 150)
-        p.drawPath(path)
-        p.drawLine(QPointF(17.5, 3.5), QPointF(17.5, 7.5))
-        p.drawLine(QPointF(17.5, 7.5), QPointF(13.5, 7.5))
-        p.drawLine(QPointF(6.5, 20.5), QPointF(6.5, 16.5))
-        p.drawLine(QPointF(6.5, 16.5), QPointF(10.5, 16.5))
-    elif name == "check":
-        p.setPen(_pen(c, 2.6))
-        p.drawLine(QPointF(5, 12.5), QPointF(10, 17.5))
-        p.drawLine(QPointF(10, 17.5), QPointF(19, 7))
-    elif name == "warning":
-        path = QPainterPath()
-        path.moveTo(12, 4)
-        path.lineTo(21, 20)
-        path.lineTo(3, 20)
-        path.closeSubpath()
-        p.drawPath(path)
-        p.drawLine(QPointF(12, 10), QPointF(12, 14.5))
-        p.setBrush(c)
-        p.drawEllipse(QPointF(12, 17.3), 1.1, 1.1)
-    elif name == "cross":
-        p.drawLine(QPointF(7, 7), QPointF(17, 17))
-        p.drawLine(QPointF(17, 7), QPointF(7, 17))
-    elif name == "folder":
-        path = QPainterPath()
-        path.moveTo(3, 7)
-        path.lineTo(9, 7)
-        path.lineTo(11, 9.5)
-        path.lineTo(21, 9.5)
-        path.lineTo(21, 19)
-        path.lineTo(3, 19)
-        path.closeSubpath()
-        p.drawPath(path)
-    elif name == "file":
-        path = QPainterPath()
-        path.moveTo(6, 3)
-        path.lineTo(14, 3)
-        path.lineTo(18, 7)
-        path.lineTo(18, 21)
-        path.lineTo(6, 21)
-        path.closeSubpath()
-        p.drawPath(path)
-        p.drawLine(QPointF(14, 3), QPointF(14, 7))
-        p.drawLine(QPointF(14, 7), QPointF(18, 7))
-    elif name == "back":
-        p.drawLine(QPointF(19, 12), QPointF(6, 12))
-        p.drawLine(QPointF(11, 6), QPointF(5, 12))
-        p.drawLine(QPointF(11, 18), QPointF(5, 12))
-    elif name == "psp":
-        p.drawRoundedRect(QRectF(2, 7, 20, 10), 3, 3)
-        p.drawRect(QRectF(8, 9, 8, 6))
-        p.drawEllipse(QPointF(19, 12), 1, 1)
-        p.drawEllipse(QPointF(5, 12), 1, 1)
-    elif name == "image":
-        p.drawRoundedRect(QRectF(3, 5, 18, 14), 2, 2)
-        p.drawLine(QPointF(5, 17), QPointF(10, 11))
-        p.drawLine(QPointF(10, 11), QPointF(14, 15))
-        p.drawLine(QPointF(14, 15), QPointF(16.5, 12.5))
-        p.drawLine(QPointF(16.5, 12.5), QPointF(19, 15))
-        p.setBrush(c)
-        p.drawEllipse(QPointF(16, 9), 1.3, 1.3)
-    elif name == "trash":
-        p.drawLine(QPointF(4, 7), QPointF(20, 7))
-        p.drawLine(QPointF(9, 7), QPointF(9, 4.5))
-        p.drawLine(QPointF(9, 4.5), QPointF(15, 4.5))
-        p.drawLine(QPointF(15, 4.5), QPointF(15, 7))
-        p.drawRoundedRect(QRectF(6, 7, 12, 13), 1.5, 1.5)
-        p.drawLine(QPointF(10, 10.5), QPointF(10, 17))
-        p.drawLine(QPointF(14, 10.5), QPointF(14, 17))
-    elif name == "info":
-        p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
-        p.drawLine(QPointF(12, 11), QPointF(12, 16.5))
-        p.setBrush(c)
-        p.drawEllipse(QPointF(12, 8), 1.1, 1.1)
-    elif name == "compass":  # Discover
-        p.drawEllipse(QPointF(12, 12), 9, 9)
-        path = QPainterPath()
-        path.moveTo(16.5, 7.5)
-        path.lineTo(14, 14)
-        path.lineTo(7.5, 16.5)
-        path.lineTo(10, 10)
-        path.closeSubpath()
-        p.drawPath(path)
-        p.setBrush(c)
-        p.drawEllipse(QPointF(12, 12), 1.3, 1.3)
-    elif name == "external":  # open in browser
-        path = QPainterPath()
-        path.moveTo(10, 5)
-        path.lineTo(5, 5)
-        path.lineTo(5, 19)
-        path.lineTo(19, 19)
-        path.lineTo(19, 14)
-        p.drawPath(path)
-        p.drawLine(QPointF(14, 4), QPointF(20, 4))
-        p.drawLine(QPointF(20, 4), QPointF(20, 10))
-        p.drawLine(QPointF(20, 4), QPointF(11, 13))
-    elif name in ("heart", "heart-fill"):
-        if name == "heart-fill":
-            p.setBrush(c)
-        path = QPainterPath()
-        path.moveTo(12, 20)
-        path.cubicTo(4, 14, 3, 9, 6.5, 6)
-        path.cubicTo(8.8, 4.2, 11, 5.2, 12, 7)
-        path.cubicTo(13, 5.2, 15.2, 4.2, 17.5, 6)
-        path.cubicTo(21, 9, 20, 14, 12, 20)
-        p.drawPath(path)
-    elif name == "lists":   # stacked cards: game lists
-        p.drawRect(QRectF(4, 9, 13, 11))
-        p.drawLine(QPointF(7, 6), QPointF(20, 6))
-        p.drawLine(QPointF(20, 6), QPointF(20, 16))
-        p.drawLine(QPointF(7.5, 13), QPointF(13.5, 13))
-        p.drawLine(QPointF(7.5, 16.5), QPointF(11.5, 16.5))
-    elif name == "users":   # two people: community
-        p.drawEllipse(QPointF(9, 8.5), 3.2, 3.2)
-        path = QPainterPath()
-        path.moveTo(3, 19.5)
-        path.cubicTo(3.5, 15, 6, 14, 9, 14)
-        path.cubicTo(12, 14, 14.5, 15, 15, 19.5)
-        p.drawPath(path)
-        p.drawEllipse(QPointF(16, 7.5), 2.6, 2.6)
-        p.drawLine(QPointF(17, 12.5), QPointF(17.5, 12.5))
-        path = QPainterPath()
-        path.moveTo(17.5, 12.5)
-        path.cubicTo(19.5, 12.8, 21, 14, 21.2, 17)
-        p.drawPath(path)
-    elif name == "help":   # lifebuoy-ish circle with a question mark: support
-        p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
-        path = QPainterPath()
-        path.moveTo(9.3, 9.6)
-        path.cubicTo(9.5, 7.4, 11, 6.8, 12.2, 6.8)
-        path.cubicTo(14, 6.8, 15, 8, 15, 9.4)
-        path.cubicTo(15, 11.4, 12.2, 11.6, 12.2, 13.8)
-        p.drawPath(path)
-        p.setBrush(c)
-        p.drawEllipse(QPointF(12.2, 17), 0.9, 0.9)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-    elif name == "user":
-        p.drawEllipse(QPointF(12, 8.5), 4, 4)
-        path = QPainterPath()
-        path.moveTo(4.5, 20)
-        path.cubicTo(5, 15, 8, 14, 12, 14)
-        path.cubicTo(16, 14, 19, 15, 19.5, 20)
-        p.drawPath(path)
-    elif name == "logout":
-        path = QPainterPath()
-        path.moveTo(10, 4)
-        path.lineTo(5, 4)
-        path.lineTo(5, 20)
-        path.lineTo(10, 20)
-        p.drawPath(path)
-        p.drawLine(QPointF(9, 12), QPointF(20, 12))
-        p.drawLine(QPointF(16, 8), QPointF(20, 12))
-        p.drawLine(QPointF(16, 16), QPointF(20, 12))
-    elif name == "eject":
-        tri = QPainterPath()
-        tri.moveTo(12, 5)
-        tri.lineTo(19, 13)
-        tri.lineTo(5, 13)
-        tri.closeSubpath()
-        p.drawPath(tri)
-        p.drawLine(QPointF(5, 18), QPointF(19, 18))
-    elif name == "download":
-        p.drawLine(QPointF(12, 4), QPointF(12, 15))
-        p.drawLine(QPointF(8, 11), QPointF(12, 15))
-        p.drawLine(QPointF(16, 11), QPointF(12, 15))
-        p.drawLine(QPointF(5, 14), QPointF(5, 20))
-        p.drawLine(QPointF(5, 20), QPointF(19, 20))
-        p.drawLine(QPointF(19, 20), QPointF(19, 14))
-    elif name == "chat":  # speech bubble
-        path = QPainterPath()
-        path.moveTo(5, 5)
-        path.lineTo(19, 5)
-        path.lineTo(19, 15)
-        path.lineTo(11, 15)
-        path.lineTo(7, 19)
-        path.lineTo(7, 15)
-        path.lineTo(5, 15)
-        path.closeSubpath()
-        p.drawPath(path)
-    elif name == "forum":  # two overlapping bubbles
-        p.drawRect(QRectF(3, 4, 12, 9))
-        p.drawLine(QPointF(6, 13), QPointF(6, 16))
-        p.drawLine(QPointF(6, 16), QPointF(9, 13))
-        path = QPainterPath()
-        path.moveTo(18, 8)
-        path.lineTo(21, 8)
-        path.lineTo(21, 17)
-        path.lineTo(19, 17)
-        path.lineTo(19, 20)
-        path.lineTo(16, 17)
-        path.lineTo(10, 17)
-        path.lineTo(10, 15)
-        p.drawPath(path)
-    elif name == "send":
-        path = QPainterPath()
-        path.moveTo(4, 5)
-        path.lineTo(20, 12)
-        path.lineTo(4, 19)
-        path.lineTo(7, 12)
-        path.closeSubpath()
-        p.drawPath(path)
-        p.drawLine(QPointF(7, 12), QPointF(13, 12))
-    elif name == "pin":
-        p.drawLine(QPointF(9, 4), QPointF(15, 4))
-        p.drawLine(QPointF(10, 4), QPointF(10, 10))
-        p.drawLine(QPointF(14, 4), QPointF(14, 10))
-        p.drawLine(QPointF(6, 14), QPointF(18, 14))
-        p.drawLine(QPointF(10, 10), QPointF(6, 14))
-        p.drawLine(QPointF(14, 10), QPointF(18, 14))
-        p.drawLine(QPointF(12, 14), QPointF(12, 21))
-    elif name == "lock":
-        p.drawRect(QRectF(5, 11, 14, 9))
-        path = QPainterPath()
-        path.moveTo(8, 11)
-        path.lineTo(8, 7.5)
-        path.arcTo(QRectF(8, 3.5, 8, 8), 180, -180)
-        path.lineTo(16, 11)
-        p.drawPath(path)
-    elif name == "edit":  # pencil
-        p.drawLine(QPointF(5, 19), QPointF(6, 15))
-        p.drawLine(QPointF(5, 19), QPointF(9, 18))
-        p.drawLine(QPointF(6, 15), QPointF(16, 5))
-        p.drawLine(QPointF(9, 18), QPointF(19, 8))
-        p.drawLine(QPointF(16, 5), QPointF(19, 8))
+def _parse(name: str) -> tuple[list, list, list, list]:
+    """(fill, dark, tone, drop) cell lists in 16x16 grid coordinates: dark = ``x`` details + the traced outline,
+    tone = ``s`` details, drop = the shadow cells."""
+    got = _CELLS.get(name)
+    if got is not None:
+        return got
+    rows = [r.strip() for r in _ART[name].strip("\n").splitlines() if r.strip()]
+    assert len(rows) == ART and all(len(r) == ART for r in rows), f"icon {name}: grid must be {ART}x{ART}"
+    marks = {(x, y): ch for y, r in enumerate(rows) for x, ch in enumerate(r) if ch != "."}
+    # centre the drawing in the 13x13 art area (whole pixels), then offset by 1 for the outline
+    xs, ys = [x for x, _ in marks], [y for _, y in marks]
+    dx = (ART - (max(xs) - min(xs) + 1)) // 2 - min(xs) + 1
+    dy = (ART - (max(ys) - min(ys) + 1)) // 2 - min(ys) + 1
+    marks = {(x + dx, y + dy): ch for (x, y), ch in marks.items()}
+    art = set(marks)
+    traced = {(x + i, y + j) for x, y in art for i in (-1, 0, 1) for j in (-1, 0, 1)} - art
+    body = art | traced
+    drop = {(x + 1, y + 1) for x, y in body} - body
+    fill = [c for c, ch in marks.items() if ch == "#"]
+    dark = [c for c, ch in marks.items() if ch == "x"] + sorted(traced)
+    tone = [c for c, ch in marks.items() if ch == "s"]
+    out = (fill, dark, tone, sorted(drop))
+    _CELLS[name] = out
+    return out
 
 
-def pixmap(name: str, size: int = 20, color: str | None = None) -> QPixmap:
-    col = QColor(color or theme.tokens().text)
-    pm = QPixmap(size * 2, size * 2)
-    pm.setDevicePixelRatio(2.0)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    _draw(name, p, col, size)
+def _fill_for(color: str | None, disabled: bool = False) -> str:
+    fill, _o, _s = theme.icon_colors()
+    t = theme.tokens()
+    if disabled:
+        return theme._mix(fill, t.window, 0.45)
+    if not color or QColor(color) in (QColor(t.text), QColor(t.text_muted), QColor(t.accent_text)):
+        return fill
+    return color
+
+
+def _image(name: str, scale: int, fill: str) -> QImage:
+    """The icon at ``scale`` device pixels per grid pixel, on a transparent (CELL*scale)^2 image."""
+    _f, outline, shadow = theme.icon_colors()
+    side = CELL * scale
+    img = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    if name not in _ART:
+        return img
+    cells_fill, cells_dark, cells_tone, cells_drop = _parse(name)
+    p = QPainter(img)
+    for cells, col in ((cells_drop, shadow), (cells_fill, fill), (cells_dark, outline), (cells_tone, shadow)):
+        c = QColor(col)
+        for x, y in cells:
+            p.fillRect(x * scale, y * scale, scale, scale, c)
     p.end()
+    return img
+
+
+def _screen_dpr() -> float:
+    s = QGuiApplication.primaryScreen() if QGuiApplication.instance() is not None else None
+    return s.devicePixelRatio() if s is not None else 1.0
+
+
+def _render(name: str, size: int, dpr: float, fill: str) -> QPixmap:
+    """A ``size`` x ``size`` (logical) pixmap: the art at the largest integer scale that fits, centred."""
+    key = (name, size, round(dpr * 100), fill, theme.icon_colors())
+    pm = _pm_cache.get(key)
+    if pm is not None:
+        return pm
+    phys = max(1, round(size * dpr))
+    scale = max(1, phys // CELL)
+    side = max(phys, CELL * scale)
+    canvas = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+    canvas.fill(Qt.GlobalColor.transparent)
+    p = QPainter(canvas)
+    off = (side - CELL * scale) // 2
+    p.drawImage(off, off, _image(name, scale, fill))
+    p.end()
+    pm = QPixmap.fromImage(canvas)
+    pm.setDevicePixelRatio(side / size)
+    if len(_pm_cache) > 600:
+        _pm_cache.clear()
+    _pm_cache[key] = pm
     return pm
 
 
+def pixmap(name: str, size: int = 20, color: str | None = None) -> QPixmap:
+    return _render(name, size, _screen_dpr(), _fill_for(color))
+
+
+class _PixelEngine(QIconEngine):
+    """Renders the icon at exactly the size and pixel ratio Qt asks for (a plain QIcon would smooth-scale one
+    pixmap); the disabled state dims the fill."""
+
+    def __init__(self, name: str, color: str | None) -> None:
+        super().__init__()
+        self.name, self.color = name, color
+
+    def _pm(self, size: QSize, mode, scale: float) -> QPixmap:
+        s = max(1, min(size.width(), size.height()))
+        return _render(self.name, s, scale, _fill_for(self.color, mode == QIcon.Mode.Disabled))
+
+    def pixmap(self, size: QSize, mode, state) -> QPixmap:  # noqa: N802
+        return self._pm(size, mode, 1.0)
+
+    def scaledPixmap(self, size: QSize, mode, state, scale: float) -> QPixmap:  # noqa: N802
+        return self._pm(size, mode, scale)
+
+    def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
+        dev = painter.device()
+        dpr = dev.devicePixelRatioF() if dev is not None else 1.0
+        s = min(rect.width(), rect.height())
+        pm = self._pm(QSize(s, s), mode, dpr)
+        painter.drawPixmap(rect.x() + (rect.width() - s) // 2, rect.y() + (rect.height() - s) // 2, pm)
+
+    def actualSize(self, size: QSize, mode, state) -> QSize:  # noqa: N802
+        s = min(size.width(), size.height())
+        return QSize(s, s)
+
+    def clone(self) -> "QIconEngine":
+        return _PixelEngine(self.name, self.color)
+
+
 def icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
-    key = (name, size, color or theme.tokens().text)
+    """An icon that renders crisply at whatever size the widget asks for (``size`` is kept for callers)."""
+    key = (name, color or "", theme.tokens().dark)
     ic = _cache.get(key)
     if ic is None:
-        ic = QIcon(pixmap(name, size, color))
+        ic = QIcon(_PixelEngine(name, color))
         _cache[key] = ic
     return ic
+
+
+def sheet(sizes: tuple = (16, 24, 48), dpr: float = 1.0) -> QImage:
+    """Every icon at the given sizes on the window colour, for reviewing the set (``tools`` / screenshots)."""
+    t = theme.tokens()
+    ns = names()
+    pad = 8
+    col_w = [max(s, 16) + pad * 2 for s in sizes]
+    label_w = 90
+    row_h = max(sizes) + pad
+    w, h = label_w + sum(col_w), row_h * len(ns) + pad
+    img = QImage(round(w * dpr), round(h * dpr), QImage.Format.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(dpr)
+    img.fill(QColor(t.window))
+    p = QPainter(img)
+    p.setPen(QColor(t.text))
+    for i, n in enumerate(ns):
+        y = pad + i * row_h
+        p.drawText(QRect(4, y, label_w - 8, max(sizes)), Qt.AlignmentFlag.AlignVCenter, n)
+        x = label_w
+        for s, cw in zip(sizes, col_w):
+            p.drawPixmap(x + pad, y + (max(sizes) - s) // 2, _render(n, s, dpr, _fill_for(None)))
+            x += cw
+    p.end()
+    return img

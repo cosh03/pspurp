@@ -10,8 +10,8 @@ from datetime import datetime
 from typing import Callable, Optional
 
 import shiboken6
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
+from PySide6.QtCore import QEvent, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
@@ -261,11 +261,11 @@ class CommunityPage(QWidget):
         self.view_buttons: list[tuple[QPushButton, QPushButton]] = []
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 20)
-        lay.setSpacing(12)
+        lay.setContentsMargins(*theme.PAGE_MARGINS)
+        lay.setSpacing(theme.PAGE_GAP)
         head = QHBoxLayout()
         col = QVBoxLayout()
-        col.setSpacing(2)
+        col.setSpacing(theme.TITLE_GAP)
         col.addWidget(title_label("Community"))
         self.who = subtitle_label(self.INTRO)
         col.addWidget(self.who)
@@ -1013,24 +1013,26 @@ class SupportPage(QWidget):
         self.bundle = ReportBundle()
         self._loaded = False
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 24, 28, 20)
-        outer.setSpacing(12)
+        outer.setContentsMargins(*theme.PAGE_MARGINS)
+        outer.setSpacing(theme.PAGE_GAP)
         outer.addWidget(title_label("Support"))
         self.notice = NoticeBar()
         self.notice.retry.clicked.connect(self.reload)
         outer.addWidget(self.notice)
         host = QWidget()
         lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 0, 6, 0)
-        lay.setSpacing(14)
+        lay.setContentsMargins(0, 0, theme.sp(2), 0)
+        lay.setSpacing(theme.PAGE_GAP)
         outer.addWidget(VScrollArea(host), 1)
 
-        cols = QHBoxLayout()
-        cols.setSpacing(14)
+        # two columns when there is room, one under the other in a narrow window (nothing gets squeezed)
+        cols = self._cols = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        cols.setSpacing(theme.PAGE_GAP)
         left = QVBoxLayout()
-        left.setSpacing(14)
+        left.setSpacing(theme.PAGE_GAP)
         right = QVBoxLayout()
-        right.setSpacing(14)
+        right.setSpacing(theme.PAGE_GAP)
+        host.installEventFilter(self)
         cols.addLayout(left, 3)
         cols.addLayout(right, 2)
         lay.addLayout(cols)
@@ -1104,6 +1106,16 @@ class SupportPage(QWidget):
 
         self._set_donate([])
         self._update_report_ui()
+
+    TWO_COLUMNS_FROM = theme.sp(200)   # content width for the two-column layout
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802
+        if e.type() == QEvent.Type.Resize:
+            want = (QBoxLayout.Direction.LeftToRight if obj.width() >= self.TWO_COLUMNS_FROM
+                    else QBoxLayout.Direction.TopToBottom)
+            if self._cols.direction() != want:
+                self._cols.setDirection(want)
+        return super().eventFilter(obj, e)
 
     def showEvent(self, e) -> None:  # noqa: N802
         super().showEvent(e)

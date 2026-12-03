@@ -18,13 +18,14 @@ from pspurp.core.sync import LayoutSource, card_status_with_layout, write_card_l
 from pspurp.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_dir, mount_drive,
                                   scan_drives)
 
+from . import theme
 from .context import AppContext
 from pspurp.core import card_health, systems
 from .jobs import Job
 from .manage_dialog import ManageDialog
 from .modding_dialog import YourPspPanel
 from .sync_dialog import SyncDialog
-from .widgets import (Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
+from .widgets import (fit_control, Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
                       primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
 
 POLL_MS = 3000
@@ -86,11 +87,11 @@ class PspPage(QWidget):
         self.remove_checks: dict[str, QCheckBox] = {}
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 20)
-        lay.setSpacing(14)
+        lay.setContentsMargins(*theme.PAGE_MARGINS)
+        lay.setSpacing(theme.PAGE_GAP)
         head = QHBoxLayout()
         col = QVBoxLayout()
-        col.setSpacing(2)
+        col.setSpacing(theme.TITLE_GAP)
         col.addWidget(title_label("PSP"))
         col.addWidget(subtitle_label("Connect the PSP with its USB cable (PSPURP's Connect to PC, or Settings › USB "
                                      "Connection) or put the memory stick in a card reader."))
@@ -98,7 +99,7 @@ class PspPage(QWidget):
         lay.addLayout(head)
 
         pick = QHBoxLayout()
-        pick.setSpacing(10)
+        pick.setSpacing(theme.BAR_GAP)
         pick.addWidget(QLabel("Memory stick:"))
         self.combo = QComboBox()
         self.combo.setMinimumWidth(260)
@@ -107,6 +108,7 @@ class PspPage(QWidget):
         choose = button("Choose location…", "folder")
         choose.clicked.connect(self._choose)
         pick.addWidget(choose)
+        fit_control(self.combo, choose)
         pick.addStretch(1)
         lay.addLayout(pick)
 
@@ -211,8 +213,8 @@ class PspPage(QWidget):
         self.list_layout.addWidget(self.health_banner)   # top of the scrolling list: fits small windows
         scroll = VScrollArea(self.list_host)
         bl.addWidget(scroll, 1)
-        self.stack.addWidget(body)
-        self.body = body
+        self.body = VScrollArea(body)   # a short window scrolls the panel instead of clipping it
+        self.stack.addWidget(self.body)
 
         self.timer = QTimer(self)
         self.timer.setInterval(POLL_MS)

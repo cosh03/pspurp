@@ -4,9 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+from PySide6.QtWidgets import (QAbstractButton, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from pspurp.core import GameStatus, SyncState, human_size
@@ -202,6 +202,188 @@ def hline() -> QFrame:
     f.setFrameShape(QFrame.Shape.HLine)
     f.setStyleSheet(f"color: {theme.tokens().border};")
     return f
+
+
+# ---------------------------------------------------------------- page layout (one spacing scale, theme.sp)
+def page_layout(page: QWidget) -> QVBoxLayout:
+    """The main layout of a sidebar page: the same margins and block spacing on every page."""
+    lay = QVBoxLayout(page)
+    lay.setContentsMargins(*theme.PAGE_MARGINS)
+    lay.setSpacing(theme.PAGE_GAP)
+    return lay
+
+
+def title_block(title: str | QLabel, subtitle: str | QLabel | None = None) -> QVBoxLayout:
+    """Page title with its subtitle under it, at the same distance on every page."""
+    col = QVBoxLayout()
+    col.setContentsMargins(0, 0, 0, 0)
+    col.setSpacing(theme.TITLE_GAP)
+    t = title_label(title) if isinstance(title, str) else title
+    t.setMinimumWidth(t.sizeHint().width())   # a page title is never clipped
+    col.addWidget(t)
+    if subtitle is not None:
+        col.addWidget(subtitle_label(subtitle) if isinstance(subtitle, str) else subtitle)
+    return col
+
+
+class _KeepHeight(QObject):
+    """Style-sheet polishing resets a widget's minimum height (QPushButton's min-height); this puts the shared
+    control height back whenever the widget is (re)polished and shown."""
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802
+        if e.type() in (QEvent.Type.Show, QEvent.Type.StyleChange, QEvent.Type.FontChange):
+            h = obj.property("control_h")
+            if h and (obj.minimumHeight() != h or obj.maximumHeight() != h):
+                obj.setFixedHeight(h)
+        return False
+
+
+_keep_height: _KeepHeight | None = None
+
+
+def fit_control(*widgets: QWidget) -> None:
+    """Toolbar controls share one height (theme.control_height): line edits, combos, buttons, chips."""
+    global _keep_height
+    if _keep_height is None:
+        _keep_height = _KeepHeight()
+    h = theme.control_height()
+    for w in widgets:
+        w.setFixedHeight(h)
+        if isinstance(w, QToolButton):
+            w.setFixedWidth(h)
+        if w.property("control_h") is None:
+            w.installEventFilter(_keep_height)
+        w.setProperty("control_h", h)
+
+
+def fit_text_width(w: QWidget, *texts: str, extra: int = 0) -> int:
+    """Minimum width from font metrics: the widest of ``texts`` plus ``extra`` (icons, padding, arrows)."""
+    fm = w.fontMetrics()
+    need = max((fm.horizontalAdvance(t) for t in texts), default=0) + extra
+    w.setMinimumWidth(need)
+    return need
+
+
+class ResponsiveRow(QWidget):
+    """A toolbar row that never clips: when the full labels don't fit, buttons added with ``compact=True`` turn
+    icon-only (their label moves to the tooltip). Widths come from font metrics, so the switch point is exact."""
+
+    def __init__(self, parent: QWidget | None = None, spacing: int | None = None) -> None:
+        super().__init__(parent)
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setSpacing(theme.BAR_GAP if spacing is None else spacing)
+        self._compactable: list[QAbstractButton] = []
+        self.compact = False
+
+    def add(self, w: QWidget, stretch: int = 0, compact: bool = False) -> QWidget:
+        self.lay.addWidget(w, stretch)
+        if compact and isinstance(w, QAbstractButton):
+            w.setProperty("full_text", w.text())
+            w.setProperty("tip", w.toolTip())
+            self._compactable.append(w)
+        return w
+
+    def add_stretch(self, n: int = 1) -> None:
+        self.lay.addStretch(n)
+
+    def set_text(self, b: QAbstractButton, text: str) -> None:
+        """Change a compactable button's label (kept for when there is room again)."""
+        b.setProperty("full_text", text)
+        b.setText("" if self.compact else text)
+        b.setToolTip(text if self.compact else (b.property("tip") or ""))
+        self._apply()
+
+    @staticmethod
+    def _full_width(w: QWidget) -> int:
+        if isinstance(w, QAbstractButton) and w.property("full_text") is not None:
+            fm = w.fontMetrics()
+            icon = w.iconSize().width() + theme.sp(2) if not w.icon().isNull() else 0
+            return fm.horizontalAdvance(w.property("full_text")) + icon + theme.sp(8)
+        return max(w.minimumSizeHint().width(), w.minimumWidth())
+
+    def needed(self, compact: bool) -> int:
+        total, n = 0, 0
+        for i in range(self.lay.count()):
+            w = self.lay.itemAt(i).widget()
+            if w is None or w.isHidden():
+                continue
+            n += 1
+            if compact and w in self._compactable:
+                total += theme.control_height() + theme.sp(1)
+            else:
+                total += self._full_width(w)
+        return total + max(0, n - 1) * self.lay.spacing()
+
+    def _apply(self) -> None:
+        compact = self.width() < self.needed(False)
+        if compact == self.compact and all((b.text() == "") == compact for b in self._compactable):
+            return
+        self.compact = compact
+        for b in self._compactable:
+            full = b.property("full_text") or ""
+            b.setText("" if compact else full)
+            b.setToolTip(full if compact else (b.property("tip") or ""))
+            if compact:
+                b.setMinimumWidth(theme.control_height() + theme.sp(1))
+            else:
+                b.setMinimumWidth(0)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.needed(True), super().minimumSizeHint().height())
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        self._apply()
+
+    def event(self, e) -> bool:
+        if e.type() == QEvent.Type.LayoutRequest:   # a button was shown / hidden
+            self._apply()
+        return super().event(e)
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        self._apply()
+
+
+class FitGrid(QObject):
+    """Card grids that fill their width exactly: as many columns as fit cards of at least ``min_card`` px, then the
+    cards stretch so the row ends at the scroll bar (equal gaps across and down, theme.GRID_GAP).
+
+    ``delegate.cell`` gets the cell size (card + gap) and ``card_height(width)`` gives a card's height for its width
+    (covers keep their shape). The scroll bar's room is always kept, so showing it never re-flows the grid."""
+
+    def __init__(self, view, delegate, min_card: int, card_height, gap: int | None = None) -> None:
+        super().__init__(view)
+        self.view, self.delegate, self.min_card, self.card_height = view, delegate, min_card, card_height
+        self.gap = theme.GRID_GAP if gap is None else gap
+        view.setSpacing(0)
+        view.installEventFilter(self)
+        self.refit()
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802
+        if e.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self.refit()
+        return False
+
+    def columns(self, avail: int) -> int:
+        return max(1, avail // (self.min_card + self.gap))
+
+    def refit(self) -> None:
+        v = self.view
+        if v.viewMode() != v.ViewMode.IconMode:
+            return
+        sb = v.verticalScrollBar()
+        avail = v.width() - 2 * v.frameWidth() - max(sb.sizeHint().width(), 0)
+        if avail <= 0:
+            return
+        cols = self.columns(avail)
+        cell_w = avail // cols
+        cell = QSize(cell_w, self.card_height(cell_w - self.gap) + self.gap)
+        if getattr(self.delegate, "cell", None) != cell or v.gridSize() != cell:
+            self.delegate.cell = cell
+            v.setGridSize(cell)
+            v.doItemsLayout()
 
 
 # ---------------------------------------------------------------- chips

@@ -4,8 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QPainter
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontMetrics, QIcon, QPainter
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QStyle, QStyleOptionToolButton,
+                               QSizePolicy, QStylePainter, QToolButton, QVBoxLayout, QWidget)
 
 from pspurp.core import APP_NAME, APP_VERSION, check_for_updates
 from pspurp.core.version import APP_FULL_NAME
@@ -36,9 +37,11 @@ class NavButton(QToolButton):
         self.icon_name = icon_name
         self.setCheckable(True)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.setIconSize(QSize(20, 20))
+        self.label = text
+        self.setIconSize(QSize(theme.NAV_ICON, theme.NAV_ICON))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumWidth(170)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)   # fills the sidebar's width
         self.refresh_icon()
         self.toggled.connect(lambda _c: self.refresh_icon())
 
@@ -47,7 +50,7 @@ class NavButton(QToolButton):
 
     def refresh_icon(self) -> None:
         t = theme.tokens()
-        self.setIcon(icons.icon(self.icon_name, 20, t.accent if self.isChecked() else t.text))
+        self.setIcon(icons.icon(self.icon_name, theme.NAV_ICON, t.accent if self.isChecked() else t.text))
 
     badge = ""
     sub = ""        # a small state line under the name (the PSP button: Connected · 60%, Storage open…)
@@ -74,6 +77,10 @@ class NavButton(QToolButton):
             return
         super().dropEvent(e)
 
+    def _badge_w(self) -> int:
+        fm = QFontMetrics(theme.pixel_font())
+        return max(fm.height() + 6, fm.horizontalAdvance(self.badge) + 10)
+
     def set_badge(self, text: str, tip: str = "") -> None:
         """A small count bubble at the right end (e.g. downloads running or waiting)."""
         self.badge = text
@@ -85,32 +92,79 @@ class NavButton(QToolButton):
         if icon_name and icon_name != self.icon_name:
             self.icon_name = icon_name
             self.refresh_icon()
-        self.setMinimumHeight(48 if text else 0)
+        self.updateGeometry()
         self.update()
 
+    # Layout of an item (theme spacing scale): | pad | icon | gap | name / sub-line | ... badge | pad |
+    PAD_X = theme.sp(3)
+    PAD_Y = theme.sp(1)
+    ICON_GAP = theme.sp(3)
+
+    def _fonts(self) -> tuple[QFont, QFont]:
+        name = QFont(self.font())
+        name.setBold(self.isChecked())
+        sub = QFont(self.font())
+        sub.setPointSizeF(max(7.0, sub.pointSizeF() * 0.8))
+        sub.setBold(False)
+        return name, sub
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        name, sub = self._fonts()
+        fm, sfm = QFontMetrics(name), QFontMetrics(sub)
+        text_h = fm.height() + (theme.sp(1) // 2 + sfm.height() if self.sub else 0)
+        h = max(self.iconSize().height(), text_h) + 2 * self.PAD_Y + 2 * theme.SP["border"]
+        w = 2 * self.PAD_X + self.iconSize().width() + self.ICON_GAP + fm.horizontalAdvance(self.label)
+        return QSize(max(w, self.minimumWidth()), h)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.sizeHint()
+
+    def text_x(self) -> int:
+        """Where the name (and the sub-line under it) starts: one column for both."""
+        return self.PAD_X + self.iconSize().width() + self.ICON_GAP
+
     def paintEvent(self, e) -> None:  # noqa: N802
-        super().paintEvent(e)
+        # the frame/background from the style sheet, then icon, name and sub-line placed on one grid
+        opt = QStyleOptionToolButton()
+        self.initStyleOption(opt)
+        opt.text = ""
+        opt.icon = QIcon()
+        sp = QStylePainter(self)
+        sp.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, opt)
+        sp.end()
+        t = theme.tokens()
+        p = QPainter(self)
+        isz = self.iconSize()
+        mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
+        self.icon().paint(p, QRect(self.PAD_X, (self.height() - isz.height()) // 2, isz.width(), isz.height()),
+                          Qt.AlignmentFlag.AlignCenter, mode)
+        name, sub = self._fonts()
+        fm, sfm = QFontMetrics(name), QFontMetrics(sub)
+        x = self.text_x()
+        right = self.width() - self.PAD_X - (self._badge_w() + theme.sp(2) if self.badge else 0)
+        gap = theme.sp(1) // 2 if self.sub else 0
+        block = fm.height() + (gap + sfm.height() if self.sub else 0)
+        y = (self.height() - block) // 2
+        p.setFont(name)
+        p.setPen(QColor(t.text))
+        p.drawText(QRect(x, y, right - x, fm.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   fm.elidedText(self.label, Qt.TextElideMode.ElideRight, right - x))
         if self.sub:
-            t = theme.tokens()
-            p = QPainter(self)
-            f = QFont(self.font())
-            f.setPointSizeF(max(7.0, f.pointSizeF() * 0.78))
-            f.setWeight(QFont.Weight.Normal)
-            p.setFont(f)
+            p.setFont(sub)
             p.setPen(QColor(t.text_muted))
-            r = self.rect().adjusted(self.iconSize().width() + 22, 0, -8, -5)
-            p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, self.sub)
-            p.end()
+            p.drawText(QRect(x, y + fm.height() + gap, right - x, sfm.height()),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       sfm.elidedText(self.sub, Qt.TextElideMode.ElideRight, right - x))
+        p.end()
         if not self.badge:
             return
-        t = theme.tokens()
         p = QPainter(self)
         f = theme.pixel_font()
         p.setFont(f)
         fm = p.fontMetrics()
         h = fm.height() + 6
         w = max(h, fm.horizontalAdvance(self.badge) + 10)
-        r = QRect(self.width() - w - 12, (self.height() - h) // 2, w, h)
+        r = QRect(self.width() - w - self.PAD_X, (self.height() - h) // 2, w, h)
         theme.paint_frame(p, r, t.accent, t.edge, theme.SP["border"])
         p.setPen(QColor(t.accent_text))
         p.drawText(r.adjusted(0, 1, 0, 1), Qt.AlignmentFlag.AlignCenter, self.badge)
@@ -137,8 +191,8 @@ class MainWindow(QMainWindow):
         side.setObjectName("Sidebar")
         side.setFixedWidth(210)
         sl = QVBoxLayout(side)
-        sl.setContentsMargins(14, 18, 14, 14)
-        sl.setSpacing(4)
+        sl.setContentsMargins(theme.sp(3), theme.sp(5), theme.sp(3), theme.sp(3))
+        sl.setSpacing(theme.sp(1))
         brand = QHBoxLayout()
         brand.setSpacing(6)   # phoenix / wordmark gap and heights as on the PSP launcher's top bar
         logo = QLabel()

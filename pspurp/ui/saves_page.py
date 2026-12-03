@@ -11,9 +11,10 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QL
 from pspurp.core import (PSPURPError, SaveBackup, backup_all, backup_saves, delete_backup, export_backup_zip,
                              list_backups, restore_backup, restore_conflicts, saves_on_card)
 
+from . import theme
 from .context import AppContext
 from .jobs import Job
-from .widgets import (Card, EmptyState, WrapLabel, button, confirm, muted_label, pixmap_from_file, primary_button, section_label,
+from .widgets import (fit_control, Card, EmptyState, WrapLabel, button, confirm, muted_label, pixmap_from_file, primary_button, section_label,
                       show_error, show_info, subtitle_label, title_label)
 
 
@@ -23,11 +24,11 @@ class SavesPage(QWidget):
         self.ctx = ctx
         self.current: Optional[str] = None
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 20)
-        lay.setSpacing(14)
+        lay.setContentsMargins(*theme.PAGE_MARGINS)
+        lay.setSpacing(theme.PAGE_GAP)
         head = QHBoxLayout()
         col = QVBoxLayout()
-        col.setSpacing(2)
+        col.setSpacing(theme.TITLE_GAP)
         col.addWidget(title_label("Saves"))
         col.addWidget(subtitle_label("Keep copies of your PSP save files in the library. Sync only moves saves when you "
                                      "tick it, and backs up the PSP copy first; a backup is also handy before swapping "
@@ -35,6 +36,7 @@ class SavesPage(QWidget):
         head.addLayout(col, 1)
         self.backup_all_btn = primary_button("Back up all from PSP", "save")
         self.backup_all_btn.clicked.connect(self._backup_all)
+        fit_control(self.backup_all_btn)
         head.addWidget(self.backup_all_btn, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(head)
         self.card_note = muted_label("")

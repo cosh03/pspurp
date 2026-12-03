@@ -69,6 +69,46 @@ PIXEL_FAMILY = TT.FONTS["pixel_display"]["family"]
 
 UI_FAMILY = TT.FONTS["pixel_ui"]["family"]   # Pixel Operator: native 16 px grid, so only 16/32 px are crisp
 
+# Pixel icon colours (icons.py), styled like the PSPURP wordmark: light lilac fill, near-black outline, hard purple
+# drop shadow. Kept here, next to the generated tokens, because only the PC app draws these icons.
+ICON_TOKENS = {
+    "dark": {"icon_fill": "#D8C6FF", "icon_outline": "#14081E", "icon_shadow": "#4A2A8A"},
+    "light": {"icon_fill": "#D8C6FF", "icon_outline": "#14081E", "icon_shadow": "#9C86DA"},
+}
+
+
+def icon_colors() -> tuple[str, str, str]:
+    """(fill, outline, shadow) for pixel icons in the current theme."""
+    c = ICON_TOKENS["dark" if _current.dark else "light"]
+    return c["icon_fill"], c["icon_outline"], c["icon_shadow"]
+
+
+# ---- one spacing scale for every page: multiples of the theme's 4 px gap ----------------------------------
+UNIT = SP["gap"]                 # 4 px
+
+
+def sp(n: int) -> int:
+    """``n`` steps of the spacing scale (4 px each)."""
+    return n * UNIT
+
+
+PAGE_MARGINS = (sp(6), sp(6), sp(6), sp(5))   # left, top, right, bottom of every main page
+PAGE_GAP = sp(3)        # between the blocks of a page (header, toolbar, content)
+TITLE_GAP = sp(1)       # page title -> its subtitle
+BAR_GAP = sp(2)         # between controls in a toolbar / filter row
+GRID_GAP = sp(3)        # between cards in a grid, both ways
+NAV_ICON = sp(6)        # sidebar icons (24 px: the 16 px pixel grid at 1x, 2x on HiDPI)
+
+
+def control_height() -> int:
+    """One height for every control in a toolbar (line edits, combos, buttons, chips): the UI font's line plus
+    the pad, rounded up to the spacing scale."""
+    from PySide6.QtWidgets import QApplication
+    fm = QFontMetrics(QApplication.font())
+    h = fm.height() + sp(3)
+    return -(-h // UNIT) * UNIT
+
+
 _current: Tokens = DARK
 _mode = "dark"          # "dark" (default) / "light" / "system"; see set_mode()
 _fonts_loaded = False
@@ -116,6 +156,8 @@ class _PixelFonts(QObject):
             spec = PIXEL_NAMES.get(obj.objectName())
             if spec:
                 obj.setFont(pixel_font(spec[1], spec[0], spec[2]))
+                if isinstance(obj, QLabel) and obj.indent() < 0:
+                    obj.setIndent(0)   # a styled label would indent by half an "x": headers line up with the page
         return False
 
 
@@ -231,12 +273,12 @@ def stylesheet(t: Tokens) -> str:
     QMainWindow, QDialog {{ background: {t.window}; }}
     QWidget#Sidebar {{ background: {t.surface}; border-right: {f}px solid {t.edge}; }}
     QToolButton#NavButton {{
-        background: transparent; border: {b}px solid transparent; padding: 8px 11px; text-align: left;
+        background: transparent; border: {b}px solid transparent; padding: 0; text-align: left;
         color: {t.text}; font-size: 10.5pt;
     }}
     QToolButton#NavButton:hover {{ background: {t.surface_alt}; }}
     QWidget#NavRule {{ background: {t.border}; }}
-    QToolButton#NavButton:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; font-weight: 600; }}
+    QToolButton#NavButton:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; }}
     QFrame#Card {{ background: {t.surface}; {raised} }}
     QFrame#DropZone {{ background: {t.surface}; border: {f}px dashed {t.border}; }}
     QFrame#DropZone[active="true"] {{ border: {f}px solid {t.edge}; background: {t.sel}; }}

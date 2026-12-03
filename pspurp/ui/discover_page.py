@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from PySide6.QtCore import (QAbstractListModel, QEvent, QModelIndex, QObject, QRect, QRunnable, QSize, QSortFilterProxyModel, Qt,
+from PySide6.QtCore import (QAbstractListModel, QEvent, QModelIndex, QObject, QPoint, QRect, QRunnable, QSize, QSortFilterProxyModel, Qt,
                             QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QMovie, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLayout,
@@ -35,8 +35,9 @@ from .discover_widgets import MiniCard, ScreenshotViewer, Thumb
 from .download_queue import DONE, FAILED, QUEUED
 from .jobs import Job
 from .lists_ui import MIME as LIST_MIME, LikeButton, add_list_actions, fill_add_menu, paint_heart, refs_mime
-from .widgets import (Card, Chip, CoverView, EmptyState, ProgressPanel, ResultBanner, VScrollArea, WrapLabel, button,
-                      chip_colors, muted_label, primary_button, show_error, show_info, subtitle_label, title_label)
+from .widgets import (Card, Chip, CoverView, EmptyState, FitGrid, ProgressPanel, ResultBanner, VScrollArea, WrapLabel,
+                      button, chip_colors, fit_control, fit_text_width, muted_label, page_layout, primary_button,
+                      show_error, show_info, subtitle_label, title_block, title_label)
 
 ROLE_GAME = Qt.ItemDataRole.UserRole + 1
 OWNED_KEY = "owned"
@@ -497,16 +498,37 @@ class CoverAnimator(QObject):
 
 
 class GameCardDelegate(QStyledItemDelegate):
-    GRID = QSize(206, 240)
-    COVER = QSize(182, 144)   # itch covers are 315x250
+    GRID = QSize(206, 240)    # the smallest cell (card + theme.GRID_GAP); FitGrid stretches it to fill the row
+    COVER = QSize(182, 144)   # the cover at the smallest card (itch covers are 315x250): keeps this shape
+    PAD = 12                  # card inner padding
 
     def __init__(self, model: GamesModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.model = model
         self.animator: Optional["CoverAnimator"] = None
+        self.cell = QSize(self.GRID)
+
+    @classmethod
+    def card_min(cls) -> int:
+        return cls.GRID.width() - theme.GRID_GAP
+
+    @classmethod
+    def cover_size(cls, card_w: int) -> QSize:
+        w = card_w - 2 * cls.PAD
+        return QSize(w, round(w * cls.COVER.height() / cls.COVER.width()))
+
+    @classmethod
+    def card_height(cls, card_w: int) -> int:
+        return cls.GRID.height() - theme.GRID_GAP - cls.COVER.height() + cls.cover_size(card_w).height()
+
+    def card_rect(self, cell: QRect) -> QRect:
+        """The card inside its grid cell: flush with the cell's top-left (so the grid lines up with the page's
+        left edge) and the gap on the right / bottom, which gives equal gaps across and down."""
+        g = theme.GRID_GAP
+        return cell.adjusted(0, 0, -g, -g)
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:  # noqa: N802
-        return self.GRID
+        return self.cell
 
     def paint(self, p: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         g: ItchGame = index.data(ROLE_GAME)
@@ -514,7 +536,7 @@ class GameCardDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        r = option.rect.adjusted(6, 6, -6, -6)
+        r = self.card_rect(option.rect)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         theme.paint_frame(p, r, t.sel if selected else (t.surface_alt if hover else t.surface),
@@ -524,7 +546,7 @@ class GameCardDelegate(QStyledItemDelegate):
         dim = bool(verdict) or not g.downloadable or bool(dimmed)
         if dim:
             p.setOpacity(0.55)
-        cr = QRect(r.x() + 12, r.y() + 12, self.COVER.width(), self.COVER.height())
+        cr = QRect(QPoint(r.x() + self.PAD, r.y() + self.PAD), self.cover_size(r.width()))
         dpr = option.widget.devicePixelRatioF() if option.widget is not None else 1.0
         frame = self.animator.frame_for(g.cover_url) if self.animator is not None else None
         pm = scale_cropped(frame, cr.size(), dpr) if frame is not None else \
@@ -583,8 +605,9 @@ class GameCardDelegate(QStyledItemDelegate):
 
     def heart_rect(self, item: QRect) -> QRect:
         """The ♥ in the cover's top-right corner."""
-        r = item.adjusted(6, 6, -6, -6)
-        return QRect(r.x() + 12 + self.COVER.width() - 6 - self.HEART, r.y() + 12 + 6, self.HEART, self.HEART)
+        r = self.card_rect(item)
+        cw = self.cover_size(r.width()).width()
+        return QRect(r.x() + self.PAD + cw - 6 - self.HEART, r.y() + self.PAD + 6, self.HEART, self.HEART)
 
     def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
         """A click on the ♥ likes / unlikes the game (without picking it)."""
@@ -1572,18 +1595,29 @@ class FlowLayout(QLayout):
         return s
 
     def _layout(self, r: QRect, dry: bool = False) -> int:
-        x, y, line_h = r.x(), r.y(), 0
+        """Fill lines left to right; items in a line are centred on the line's height (controls of one height
+        line up exactly, a taller one doesn't push the rest to its top)."""
+        lines: list[list] = [[]]
+        x, line_w = r.x(), 0
         for it in self._items:
             if it.isEmpty():   # hidden widget
                 continue
-            w = it.sizeHint().width()
-            if x + w > r.right() + 1 and line_h > 0:
-                x, y, line_h = r.x(), y + line_h + self.v_spacing, 0
+            sz = it.sizeHint()
+            if x + sz.width() > r.right() + 1 and lines[-1]:
+                lines.append([])
+                x = r.x()
+            lines[-1].append((it, x, sz))
+            x += sz.width() + self.h_spacing
+        y = r.y()
+        for line in lines:
+            if not line:
+                continue
+            line_h = max(sz.height() for _it, _x, sz in line)
             if not dry:
-                it.setGeometry(QRect(x, y, w, it.sizeHint().height()))
-            x += w + self.h_spacing
-            line_h = max(line_h, it.sizeHint().height())
-        return y + line_h - r.y()
+                for it, lx, sz in line:
+                    it.setGeometry(QRect(lx, y + (line_h - sz.height()) // 2, sz.width(), sz.height()))
+            y += line_h + self.v_spacing
+        return max(0, y - self.v_spacing - r.y())
 
 
 class EnginePicker(QWidget):
@@ -1693,25 +1727,19 @@ class DiscoverPage(QWidget):
         self._api_results: dict[str, itch.SearchResults] = {}   # per query, this session
         self._api_error = ""
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 20)
-        lay.setSpacing(14)
+        lay = page_layout(self)
 
         head = QHBoxLayout()
-        head.setSpacing(10)
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(title_label("Discover"))
-        col.addWidget(subtitle_label("Games on itch.io for every system PSPURP supports. Free games can be downloaded "
-                                     "straight into your library."))
-        head.addLayout(col, 1)
+        head.setSpacing(theme.BAR_GAP)
+        head.addLayout(title_block("Discover", "Games on itch.io for every system PSPURP supports. Free games can be "
+                                   "downloaded straight into your library."), 1)
         self.account = ItchAccountBar(ctx, compact=True)
         head.addWidget(self.account, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(head)
 
         # row 1: which view + the engines menu + search. Row 2 (wraps): ordering, price, genre, tags.
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(theme.BAR_GAP)
         self.segments: dict[str, SegmentButton] = {}
         self.browse_btn = SegmentButton("itch.io games")
         self.browse_btn.setToolTip("Games on itch.io for the engines you pick, in one list")
@@ -1721,7 +1749,6 @@ class DiscoverPage(QWidget):
         for k, b in ((ENGINES_VIEW, self.browse_btn), (OWNED_KEY, self.owned_btn)):
             row.addWidget(b)
             self.segments[k] = b
-        row.addSpacing(6)
         self.engines_btn = QPushButton()
         self.engines_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.engines_btn.setToolTip("Which kinds of games to show. Each one is an itch.io list; they're merged into one.")
@@ -1742,43 +1769,56 @@ class DiscoverPage(QWidget):
                                "more of every engine's list for you.")
         self.search.setClearButtonEnabled(True)
         self.search.addAction(icons.icon("search", 16, theme.tokens().text_muted), QLineEdit.ActionPosition.LeadingPosition)
-        self.search.setMinimumWidth(150)
-        self.search.setMaximumWidth(260)
+        fit_text_width(self.search, "Search games", extra=2 * 16 + theme.sp(8))
+        self.search.setMaximumWidth(theme.sp(80))
         self.search.textChanged.connect(self._search)
-        row.addWidget(self.search)
+        row.addWidget(self.search, 1)
+        fit_control(self.browse_btn, self.owned_btn, self.engines_btn, self.search)
         lay.addLayout(row)
 
         # --- filters (itch feed segments) + the order -------------------------------
+        # row A (wraps): order, price, genre, Windows only; "Clear filters" keeps the row's right end.
+        # row B (wraps): tag chips + "Other tag…". Every control is one height (fit_control), one gap (BAR_GAP).
         self.filters_box = QWidget()
-        self.tags_flow = FlowLayout(self.filters_box)
-        self.combos_box = QWidget()
-        cl = QHBoxLayout(self.combos_box)
-        cl.setContentsMargins(0, 0, 8, 0)
-        cl.setSpacing(8)
+        fb = QVBoxLayout(self.filters_box)
+        fb.setContentsMargins(0, 0, 0, 0)
+        fb.setSpacing(theme.BAR_GAP)
+        row_a = QHBoxLayout()
+        row_a.setSpacing(theme.BAR_GAP)
+        opts = QWidget()
+        self.opts_flow = FlowLayout(opts, theme.BAR_GAP, theme.BAR_GAP)
         self.sort_box = self._combo(itch.ORDERS, "Order of the list. Popular, Top rated and Top sellers take turns "
                                                  "between the engines, so no engine fills the top.")
         self.price_box = self._combo(itch.PRICES, "Price")
         self.genre_box = self._combo(itch.GENRES, "Genre, as the developer set it on itch.io")
         for w in (self.sort_box, self.price_box, self.genre_box):
-            cl.addWidget(w)
-        self.tags_flow.addWidget(self.combos_box)
+            self.opts_flow.addWidget(w)
+        self.windows_only = QCheckBox("Windows downloads only")
+        self.windows_only.setToolTip("Hide games that itch.io only has as a browser version or for other systems. "
+                                     "Browser versions made with EasyRPG can be downloaded too, so they show by default.")
+        self.windows_only.toggled.connect(self._filters_changed)
+        self.opts_flow.addWidget(self.windows_only)
+        row_a.addWidget(opts, 1)
+        self.clear_btn = button("Clear filters", "cross", kind="Flat")
+        self.clear_btn.clicked.connect(self.clear_filters)
+        keep = self.clear_btn.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)   # showing / hiding it never re-flows the row
+        self.clear_btn.setSizePolicy(keep)
+        row_a.addWidget(self.clear_btn, 0, Qt.AlignmentFlag.AlignTop)
+        fb.addLayout(row_a)
+        tags = QWidget()
+        self.tags_flow = FlowLayout(tags, theme.BAR_GAP, theme.BAR_GAP)
         self.tag_chips: dict[str, SegmentButton] = {}
         for slug in itch.POPULAR_TAGS:
             self._add_tag_chip(slug)
         self.other_tag = QLineEdit()
         self.other_tag.setPlaceholderText("Other tag…")
         self.other_tag.setToolTip("Any itch.io tag, e.g. “yume nikki” or “retro”. Press Enter to add it.")
-        self.other_tag.setFixedWidth(130)
+        self.other_tag.setFixedWidth(fit_text_width(self.other_tag, "Other tag…", extra=theme.sp(8)))
         self.other_tag.returnPressed.connect(self._add_other_tag)
         self.tags_flow.addWidget(self.other_tag)
-        self.windows_only = QCheckBox("Windows downloads only")
-        self.windows_only.setToolTip("Hide games that itch.io only has as a browser version or for other systems. "
-                                     "Browser versions made with EasyRPG can be downloaded too, so they show by default.")
-        self.windows_only.toggled.connect(self._filters_changed)
-        self.tags_flow.addWidget(self.windows_only)
-        self.clear_btn = button("Clear filters", "cross", kind="Flat")
-        self.clear_btn.clicked.connect(self.clear_filters)
-        self.tags_flow.addWidget(self.clear_btn)
+        fb.addWidget(tags)
+        fit_control(self.sort_box, self.price_box, self.genre_box, self.windows_only, self.clear_btn, self.other_tag)
         lay.addWidget(self.filters_box)
         self.filters_hint = muted_label("Filters and ordering apply to the itch.io lists; your own games are all shown here.")
         self.filters_hint.setVisible(False)
@@ -1814,6 +1854,7 @@ class DiscoverPage(QWidget):
         self.view.setModel(self.proxy)
         self.delegate = GameCardDelegate(self.model, self.view)
         self.view.setItemDelegate(self.delegate)
+        self.fit = FitGrid(self.view, self.delegate, GameCardDelegate.card_min(), GameCardDelegate.card_height)
         self.animator = self.delegate.animator = CoverAnimator(self.view, self.model)
         self.view.setMouseTracking(True)
         self.view.setViewMode(QListView.ViewMode.IconMode)
@@ -1821,8 +1862,7 @@ class DiscoverPage(QWidget):
         self.view.setMovement(QListView.Movement.Static)
         self.view.setWrapping(True)
         self.view.setUniformItemSizes(True)
-        self.view.setGridSize(GameCardDelegate.GRID)
-        self.view.setSpacing(4)
+        self.view.setGridSize(self.delegate.cell)
         self.view.setSelectionMode(QListView.SelectionMode.SingleSelection)
         self.view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.view.selectionModel().currentChanged.connect(self._current_changed)
@@ -2000,6 +2040,7 @@ class DiscoverPage(QWidget):
         if chip is None:
             chip = SegmentButton(slug.replace("-", " "), name="TagChip")
             chip.setToolTip(f"itch.io tag “{slug}”")
+            fit_control(chip)
             chip.toggled.connect(self._filters_changed)
             self.tag_chips[slug] = chip
             # tag chips come before the "Other tag…" field and the controls after it

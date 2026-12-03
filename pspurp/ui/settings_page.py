@@ -106,8 +106,8 @@ class SettingsPage(QWidget):
         self.ctx = ctx
         s = ctx.settings
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 24, 28, 20)
-        outer.setSpacing(14)
+        outer.setContentsMargins(*theme.PAGE_MARGINS)
+        outer.setSpacing(theme.PAGE_GAP)
         outer.addWidget(title_label("Settings"))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
