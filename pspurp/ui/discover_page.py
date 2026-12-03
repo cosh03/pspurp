@@ -2836,7 +2836,7 @@ class DiscoverPage(QWidget):
         if self._index_job is not None and not self.index.ready:
             text = "Index: loading…"
         else:
-            text = self.index.summary()
+            text = self.index.summary(self.engine_keys)
         self.index_note.setText(text)
         self.index_note.setVisible(self.view_key == ENGINES_VIEW)
 

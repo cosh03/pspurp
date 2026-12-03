@@ -36,6 +36,7 @@ class Server:
         self.delta_status = 200
         self.calls = []
         self.offline = False
+        self.complete = {}        # engine → bool (default: complete)
 
     def put(self, engine, body, etag):
         self.shards[engine], self.etags[engine] = body, etag
@@ -47,7 +48,8 @@ class Server:
         self.calls.append((path, dict(headers or {})))
         if path == "/index/status":
             body = {"version": 1, "day": self.day, "backfill": {},
-                    "engines": {e: {"count": 1, "etag": self.etags[e], "bytes": len(b)} for e, b in self.shards.items()}}
+                    "engines": {e: {"count": 1, "etag": self.etags[e], "bytes": len(b),
+                                     "complete": self.complete.get(e, True)} for e, b in self.shards.items()}}
             return itch.Response(200, json.dumps(body).encode(), {}, url)
         if path.startswith("/index/delta"):
             return itch.Response(self.delta_status, self.delta, {"x-index-day": str(self.day)}, url)
@@ -273,3 +275,21 @@ def test_covers_search_falls_back_to_the_index(env, monkeypatch, tmp_path):
             return []
 
     assert titles(covers._search(Client(), None, "moon walk")) == ["Moon Walk"]
+
+
+def test_only_complete_engines_serve_list_pages(env):
+    srv, clock, idx = env
+    srv.complete["rpg-maker"] = False                      # the server is still walking RPG Maker's lists
+    idx.sync(srv)
+    newest = FeedFilters(sort="newest")
+    assert idx.can_serve("easyrpg", newest)
+    assert not any(idx.can_serve(k, newest) for k in ("rm2000", "rm2003", "rpgmaker"))
+    assert titles(idx.search("old")) == ["Old 2k", "Old 2k3"]     # the search uses what is there
+    assert "still filling" in idx.summary(["easyrpg", "rm2003"]) and "filling" not in idx.summary(["easyrpg"])
+    srv.complete["rpg-maker"] = True                       # finished: same data, the flag alone counts as news
+    clock.t += gi.SYNC_EVERY
+    res = idx.sync(srv)
+    assert res.changed and res.downloaded == () and idx.can_serve("rm2003", newest)
+    again = gi.GameIndex(idx.root, URL, clock)
+    again.load()
+    assert again.can_serve("rpgmaker", newest)

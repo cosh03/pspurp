@@ -306,7 +306,10 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
 - Engines → Discover sources: `Row.source_key` (`ENGINE_SOURCES`; rpg-maker by `rpgm`: 2000 → rm2000,
   2003 → rm2003, xp/vx/vxace/mv/mz → "" (never offered), unknown → `rpgmaker`, an opt-in source missing from
   `itch.DEFAULT_SOURCES`); `HIDDEN_ENGINES` (renpy) are not downloaded.
-- Queries: `can_serve(source_key, filters)` (orders `INDEX_ORDERS` = newest / updated / price / title, no tags, not
+- `/index/status` gives `engines[e].complete`; it is kept in `state.json` (`complete(source_key)`), and only
+  complete engines serve list pages (an engine still filling would be a partial list); the search uses whatever
+  is there and the footer adds "· still filling" (`summary(source_keys)`).
+- Queries: `can_serve(source_key, filters)` (complete engines only; orders `INDEX_ORDERS` = newest / updated / price / title, no tags, not
   "On sale"), `query(source_keys, filters, text="", order=None, page=0) -> [ItchGame]` (`page` ≥ 1: `PAGE_SIZE`
   per page, like a feed), `page(source_key, filters, n)`, `search(text, limit)` (title + author + description,
   accents/case ignored, every word, title matches first), `summary()` for the Discover footer.

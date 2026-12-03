@@ -329,6 +329,11 @@ class GameIndex:
             etag = (g.headers or {}).get("etag") or engines[e].get("etag") or ""
             local[e] = {"etag": etag, "bytes": len(g.body)}
             downloaded.append(e)
+        flipped = False   # "complete": every list of the engine was walked to its end and nothing is pending
+        for e, info in engines.items():
+            if e in local and local[e].get("complete") != bool(info.get("complete")):
+                local[e]["complete"] = bool(info.get("complete"))
+                flipped = True
         if ok:
             self.state["day"] = server_day or today()
         self.state["checked"] = self.clock()
@@ -336,7 +341,7 @@ class GameIndex:
         if news or downloaded:
             self.load()
         return SyncResult(ok, self.ready, "" if ok else "Some of the index didn't download.", tuple(downloaded),
-                          news or bool(downloaded))
+                          news or bool(downloaded) or flipped)
 
     def _apply_delta(self, rows: list[Row], have: set) -> bool:
         """Append the delta's rows to the shards they belong to as one more gzip member each. A game that moved
@@ -363,10 +368,24 @@ class GameIndex:
         f = filters or FeedFilters()
         return not f.tags and f.price != "on-sale" and (not f.price or f.price in dict(PRICES))
 
+    @staticmethod
+    def engine_of(source_key: str) -> str:
+        """The server engine (shard) a Discover source's games come from."""
+        if source_key in RPGM_SOURCES.values() or source_key == RPGM_UNKNOWN:
+            return "rpg-maker"
+        return next((e for e, k in ENGINE_SOURCES.items() if k == source_key), "")
+
+    def complete(self, source_key: str) -> bool:
+        """The server finished walking every itch list of this source's engine: its shard is the whole list."""
+        info = (self.state.get("engines") or {}).get(self.engine_of(source_key)) or {}
+        return bool(info.get("complete"))
+
     def can_serve(self, source_key: str, filters: Optional[FeedFilters]) -> bool:
-        """The index can give this list in this order (ranked orders stay itch feeds)."""
+        """The index can give this list in this order (ranked orders stay itch feeds; an engine the server is
+        still filling stays an itch feed too, its shard would be a partial list)."""
         f = filters or FeedFilters()
-        return self.ready and self.serves(source_key) and f.sort in INDEX_ORDERS and self.can_filter(f)
+        return (self.ready and self.serves(source_key) and self.complete(source_key) and f.sort in INDEX_ORDERS
+                and self.can_filter(f))
 
     @staticmethod
     def _keep(r: Row, keys: frozenset, f: FeedFilters) -> bool:
@@ -439,14 +458,16 @@ class GameIndex:
         """Every offered game (all engines) matching ``text``; title matches first."""
         return self.query(SERVED_SOURCES, None, text)[:limit]
 
-    def summary(self) -> str:
-        """'Index: 45,210 games · updated today' (or why it isn't there)."""
+    def summary(self, source_keys: Iterable[str] = ()) -> str:
+        """'Index: 45,210 games · updated today' (or why it isn't there); "· still filling" when one of
+        ``source_keys`` is an engine the server hasn't finished."""
         if not self.ready:
             return "itch.io feeds (index unavailable)"
         age = today() - self.day if self.day else -1
         when = ("updated today" if age == 0 else "updated yesterday" if age == 1 else
                 f"updated {age} days ago" if age > 1 else "not updated yet")
-        return f"Index: {self.count:,} games · {when}"
+        filling = any(self.serves(k) and not self.complete(k) for k in source_keys)
+        return f"Index: {self.count:,} games · {when}" + (" · still filling" if filling else "")
 
 
 _default: Optional[GameIndex] = None
