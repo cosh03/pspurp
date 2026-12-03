@@ -319,9 +319,10 @@ class GameDetailDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(10)
         kind = "danger" if sm.failed else ("ok" if sm.state == runlog.STATE_OK else "neutral")
-        dot = Chip("●", kind)
-        dot.setStyleSheet(dot.styleSheet() + "QLabel { padding: 0 4px; }")
-        row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+        bar = QFrame()   # thin coloured edge, as in "Will it run well?"
+        bar.setFixedWidth(3)
+        bar.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
+        row.addWidget(bar)
         text = QLabel("Last run on PSP: " + (sm.text if sm.state != runlog.STATE_NONE else "only the player's own log"))
         text.setWordWrap(True)
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

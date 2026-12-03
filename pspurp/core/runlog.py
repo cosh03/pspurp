@@ -182,7 +182,10 @@ class RunSummary:
     @property
     def details(self) -> str:
         """Second line: player, start time, memory ("love · started 2026-11-29 12:01:44 · 23300 KB memory")."""
-        bits = [b for b in (self.player, f"started {self.start}" if self.start else "") if b]
+        start = self.start
+        if start[:4].isdigit() and int(start[:4]) < 2000:   # player had no real clock (epoch date): keep only the time
+            start = start.split(" ", 1)[1] if " " in start else ""
+        bits = [b for b in (self.player, f"started {start}" if start else "") if b]
         if self.mem_total_kb is not None:
             bits.append(f"{self.mem_total_kb} KB memory" + (f" ({self.mem_free_kb} KB free at start)"
                                                             if self.mem_free_kb is not None else ""))
