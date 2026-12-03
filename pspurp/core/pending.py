@@ -185,6 +185,7 @@ class PendingChanges:
         self._cancel: Optional[CancelToken] = None
         self._last_fp: tuple = ()
         self._working = False
+        self._hello_changed = False
         self._usb_clean = False
         self._want_verify_again = False
         self.last_outcome: Optional[SyncOutcome] = None
@@ -312,6 +313,11 @@ class PendingChanges:
             was = self._conn.running
             self._conn = replace(self._conn, hello=hello, last_seen=time.time())
             quit_game = bool(was.dir or was.eboot) and was != hello.running
+            old = self._conn.hello
+            if old is None or (old.launcher_version, old.journal_seq) != (hello.launcher_version, hello.journal_seq) \
+                    or (self._shadow is not None and self._shadow.meta.get("pending_check")):
+                self._hello_changed = True      # the launcher may have applied pending/ (and restarted)
+                self._cv.notify_all()
             if hello.free_bytes is not None and self._plan is not None:
                 self._plan.free_bytes = hello.free_bytes
             run_deferred = quit_game and bool(self._deferred) and not self.busy
@@ -401,7 +407,6 @@ class PendingChanges:
             try:
                 self.clock = fn()
             except Exception as e:  # noqa: BLE001
-                import sys
                 print(f"pending: clock: {e!r}", file=sys.stderr)
             self.on_change("clock")
         threading.Thread(target=run, name="pspurp-clock", daemon=True).start()
@@ -569,7 +574,7 @@ class PendingChanges:
         _lower_priority()
         while True:
             with self._lock:
-                while not self._stop and not (self._dirty or self._want_verify or self._journal or
+                while not self._stop and not (self._dirty or self._want_verify or self._journal or self._hello_changed or
                                               getattr(self, "_connect_pending", False)):
                     self._cv.wait(POLL_S)
                     if not self._stop and not self.busy:
@@ -591,7 +596,6 @@ class PendingChanges:
             try:
                 self._work(fs, connecting, usb_attach, journal, verify, full)
             except Exception as e:  # noqa: BLE001 - the worker must survive anything; the plan stays as it was
-                import sys
                 import traceback
                 print(f"pending: {e!r}", file=sys.stderr)
                 traceback.print_exc()
@@ -629,6 +633,15 @@ class PendingChanges:
                 if not sh.apply_journal(fs, j, hello.card_id if hello else ""):
                     verify = True          # history lost: read the whole card (the plan below stays usable)
                     break          # entries were lost: read the whole card (the plan below stays usable)
+        if fs is not None and (connecting or self._hello_changed) and not verify:
+            self._hello_changed = False
+            try:
+                sh.refresh_real(fs) if connecting else None
+                if sh.check_pending(fs):
+                    with self._lock:
+                        self._dirty = True
+            except (OSError, PSPURPError) as e:
+                print(f"pending: re-read after the launcher's update: {e}", file=sys.stderr)
         if fs is not None and connecting:
             # instant plan on connect: journal applied above, plan now; the full check follows in the background
             if hello is not None and hello.free_bytes is not None:
@@ -699,7 +712,6 @@ class PendingChanges:
             with plancache.planning_pass():
                 p = sync_core.plan(self.lib, sh, layout, free, total, sorted(self._remove_ids), home_menu=home)
         except (OSError, PSPURPError) as e:
-            import sys
             print(f"pending: plan failed: {e}", file=sys.stderr)
             self._set_progress(Progress(Phase.IDLE, 0.0, ""))
             return
@@ -839,6 +851,11 @@ class PendingChanges:
             out.cancelled = res.cancelled
             out.deferred = sorted(blocked_keys)
             out.written = len(res.replay.written)
+            for rel, msg in sorted(res.replay.failed.items()):
+                print(f"sync: not written: {rel}: {msg}", file=sys.stderr)
+            if res.replay.failed and not res.replay.error:
+                names = ", ".join(r.rsplit("/", 1)[-1] for r in sorted(res.replay.failed)[:3])
+                out.failed["PSP"] = out.failed.get("PSP", "") + f" ({names})"
             with self._lock:
                 self._deferred = set(blocked_keys)
                 self._overrides = {k: v for k, v in self._overrides.items() if k in blocked_keys}
@@ -848,6 +865,10 @@ class PendingChanges:
         except (OSError, PSPURPError) as e:
             out.failed["Sync"] = str(e) if isinstance(e, PSPURPError) else \
                 "Writing to the PSP failed. Is it still connected?"
+        except Exception as e:  # noqa: BLE001 - a bug must still end the sync (and be visible)
+            import traceback
+            traceback.print_exc()
+            out.failed["Sync"] = f"The sync stopped on an error ({e!r}). Sync again; if it keeps failing, tell us."
         out.finished_at = time.time()
         self.last_outcome = out
         hook = self.on_after_sync
@@ -855,7 +876,6 @@ class PendingChanges:
             try:
                 hook(out, out.written, running or Running())
             except Exception as e:  # noqa: BLE001 - glue problems never fail the sync
-                import sys
                 print(f"pending: after-sync hook: {e!r}", file=sys.stderr)
         with self._lock:
             self._dirty = True

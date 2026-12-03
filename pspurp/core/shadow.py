@@ -38,6 +38,7 @@ REAL_DIRS = ("psp/game/pspurp/library/",)   # the launcher's covers: index_up_to
 SMALL_HAND = 64 << 10                  # hand-copied games: files up to this size are fetched for detection
 PREFIXES = ("PSP", "SEPLUGINS")         # what the sync reads or writes on a stick
 SESSION_MARKER = "PSP/PSPURP/usb_session.txt"
+PENDING_DIR = "PSP/PSPURP/pending"
 FAT_TIME_S = 2.0
 _LOCAL = threading.local()
 
@@ -55,6 +56,8 @@ def wants_real(rel: str, size: int) -> bool:
         return False
     if any(low.startswith(d) for d in REAL_DIRS):
         return True
+    if low.endswith(".p8") or low.endswith(".p8.png"):
+        return True       # PICO-8 carts: their cartdata() keys say which shared cdata/ saves are the game's
     return os.path.splitext(low)[1] in REAL_EXT
 
 
@@ -202,6 +205,12 @@ def plan_writes(ops: "Ops", entries: dict, blocked, staging: bool) -> WritePlan:
         children.setdefault(d.rsplit("/", 1)[0], []).append(d)
 
     def consider(folder: str, replace: bool) -> None:
+        if not folder.lower().startswith("psp/game/") or folder.lower().count("/") < 2:
+            # only game / player folders: PSP/PSPURP holds the staging folder itself and the launcher's pending/
+            # (which the launcher watches and moves file by file)
+            for c in sorted(children.get(folder, [])):
+                consider(c, False)
+            return
         items = [o for o in writes if under(o.rel, folder)]
         if len(items) < STAGE_MIN_FILES or blocked(folder):
             return
@@ -448,6 +457,30 @@ class ShadowCard:
         if want:
             self._pull(fs, want)
 
+    def refresh_real(self, fs: CardFS) -> None:
+        """Files that the rules now want real (an older shadow, a new rule) and the saves they reveal: fetched."""
+        with self.lock:
+            want = [r for r, e in self.entries.items() if not e[3] and wants_real(r, e[0])]
+            if want:
+                self._pull(fs, want)
+            self._realize_saves(fs)
+            self._bump()
+            self.save()
+
+    def check_pending(self, fs: CardFS) -> bool:
+        """After the launcher applied PSP/PSPURP/pending (it moves files into PSP/GAME/PSPURP and restarts): read
+        that folder's own files and the pending folder back. True when it ran."""
+        if not self.meta.get("pending_check"):
+            return False
+        with self.lock:
+            tops = [r for r in self.entries if r.startswith("PSP/GAME/PSPURP/") and r.count("/") == 3]
+            names = {r.rsplit("/", 1)[1] for r in self.entries if r.startswith(PENDING_DIR + "/")}
+            tops += [f"PSP/GAME/PSPURP/{n}" for n in names]
+            self.verify(fs, [PENDING_DIR] + sorted(set(tops)), full=False)
+            self.meta["pending_check"] = any(r.startswith(PENDING_DIR + "/") for r in self.entries)
+            self.save()
+            return True
+
     def realize(self, fs: CardFS, rels: Iterable[str]) -> BatchResult:
         """Fetch the real content of placeholders (a game only on the PSP that is copied into the library)."""
         want = [card_rel(r) for r in rels if card_rel(r) in self.entries and not self.entries[card_rel(r)][3]]
@@ -469,9 +502,13 @@ class ShadowCard:
             self.card_root.mkdir(parents=True, exist_ok=True)
             listing: dict[str, FileInfo] = {}
             for s in scope:
-                listing.update(fs.manifest(s))
-                st = fs.stat(s) if s not in listing else None
-                if st is not None and st.is_dir:
+                try:
+                    listing.update(fs.manifest(s))
+                except PSPURPError:
+                    if fs.stat(s) is None:      # gone: the mirror drops it
+                        continue
+                st = fs.stat(s) if card_rel(s) not in listing else None
+                if st is not None:              # a folder itself, or a single file in the scope
                     listing[card_rel(s)] = st
             out = self._mirror(fs, listing, scope, progress, cancel)
             if full:
@@ -849,7 +886,14 @@ class ShadowCard:
                 if op.rel not in done:
                     continue
                 mt = res.mtimes.get(op.rel, op.mtime or time.time())
-                self.entries[op.rel] = [op.size, mt, op.sha, not op.placeholder]
+                real = not op.placeholder
+                if op.placeholder and op.kind == "push" and op.src is not None and wants_real(op.rel, op.size):
+                    try:            # a file the rules want real (a PICO-8 cart): its local source is right here
+                        shutil.copyfile(op.src, self.path(op.rel))
+                        real = True
+                    except OSError:
+                        pass
+                self.entries[op.rel] = [op.size, mt, op.sha, real]
                 if op.rel in res.mtimes:
                     try:
                         os.utime(self.path(op.rel), (mt, mt))
@@ -863,6 +907,8 @@ class ShadowCard:
                 # what the run left in the shadow there isn't on the card: forget it, the re-read brings the truth
                 self.entries.pop(rel, None)
                 self.path(rel).unlink(missing_ok=True) if self.path(rel).is_file() else None
+            if any(r.startswith(PENDING_DIR + "/") for r in done):
+                self.meta["pending_check"] = True   # the launcher moves these into place: read them back later
             self._shas_from_manifests()
             self._bump()
             self.save()

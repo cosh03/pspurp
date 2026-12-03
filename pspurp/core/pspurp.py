@@ -550,10 +550,21 @@ def plan_base(card_root: Path, systems_needed: Iterable[str], engine: Path, lib=
             plan.bytes_freed += v[0]
     for rel in plan.remove:
         del plan.all_files[rel]
+    # files the launcher's own folder gets while it runs wait in PSP/PSPURP/pending/ until the launcher moves them
+    # into place (USB session end / the link's "pending apply"): already there counts as written
+    waiting = Path(card_root).joinpath(*PENDING_REL)
     for rel, src in sources.items():
         sf = StagedFile(src, src.stat().st_size, _sha(src))
         plan.all_files[rel] = [sf.size, sf.sha]
         on = base / rel
+        w = waiting / rel
+        if "/" not in rel and w.is_file():
+            try:
+                if w.stat().st_size == sf.size and _sha(w) == sf.sha:
+                    plan.first_install = False
+                    continue
+            except OSError:
+                pass
         if on.is_file():
             k = known.get(rel)
             try:

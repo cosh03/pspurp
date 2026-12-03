@@ -385,3 +385,61 @@ def test_item_progress_reports_each_row(lib, card, world, model):
     b = world["b"]
     assert seen.get(f"game:{b.id}") == 1.0
     assert seen.get(f"save:{b.id}") == 1.0
+
+
+def test_link_sync_converges_pico8_shared_saves_2011_clock_and_launcher_pending(lib, card, tmp_path):
+    """Owner's first real link syncs: PICO-8 saves in the shared cdata/ kept being proposed (the cart was a
+    placeholder in the shadow, so cartdata() keys were unknown) and the launcher update written to pending/ came
+    back. Sync twice with nothing new in between: the second plan must be empty."""
+    import os
+    import shutil as sh_
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    from test_pspurp import P8
+    d = tmp_path / "src"
+    d.mkdir()
+    (d / "starhop.p8").write_text(P8 + "-- " + "x" * 3000 + "\n")        # big enough to be a placeholder before
+    rec = import_game(d / "starhop.p8", lib)
+    (card / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+    s = Settings()
+    s.layout = Layout.PSPURP
+    s.home_menu = None
+    m = PendingChanges(lib, s)
+    fake = FakePsp(card)
+    t = pt.PspTransfer.connect(fake.connector)
+    fs = cardfs.link_cardfs(t)
+    try:
+        m.link_connected(fs, hello(running="launcher"), journal=parse_journal(journal_text()))
+        assert m.wait_idle(60) and m.sync() and m.wait_idle(60)
+        assert not m.last_outcome.failed, m.last_outcome.failed
+        assert m.wait_idle(60)
+        pl = m.item("players")
+        assert pl is None or "launcher" not in pl.detail, pl.detail          # waiting in pending/ counts as written
+        # the PSP plays it: a save in the shared cdata/ with a 2011 clock time; the launcher applies pending/
+        cdata = card / "PSP/GAME/PSPURP/players/pico8/cdata"
+        cdata.mkdir(parents=True, exist_ok=True)
+        (cdata / "starhop_1.p8d.txt").write_text("1\n" * 260)
+        os.utime(cdata / "starhop_1.p8d.txt", (1293983088, 1293983088))
+        pend = card / "PSP/PSPURP/pending"
+        if pend.is_dir():
+            for f in pend.iterdir():
+                os.replace(f, card / "PSP/GAME/PSPURP" / f.name)
+            sh_.rmtree(pend)
+        j = journal_text(jline(1, "save", game=rec.id, path="ms0:/PSP/GAME/PSPURP/players/pico8/cdata/starhop_1.p8d.txt",
+                               change="new", size=520))
+        m.link_hello(hello(running="launcher", launcher="0.6", journal_seq=1))
+        m.link_journal(parse_journal(j))
+        assert m.wait_idle(60)
+        assert m.item(f"save:{rec.id}") is not None and m.item(f"save:{rec.id}").group == Group.SAVES_FROM_PSP
+        assert m.sync() and m.wait_idle(60)
+        assert not m.last_outcome.failed, m.last_outcome.failed
+        assert m.wait_idle(60)
+        left = [i for i in m.items() if i.selected]
+        assert left == [], left
+        # and once more, with nothing new: still nothing
+        m.library_changed()
+        assert m.wait_idle(60)
+        assert [i for i in m.items() if i.selected] == []
+    finally:
+        m.close()
+        t.close()
