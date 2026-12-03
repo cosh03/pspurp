@@ -1,0 +1,114 @@
+# PC sync core ("always connected", part C)
+
+Status: **API stable** (types below are frozen for D; additions only).
+
+## Architecture
+
+```
+library events ─┐                        ┌─ ui/pending_model.py  PendingChangesModel (Qt signals)  ← D's PSP page
+settings ───────┤                        │
+PSP hello ──────┼─► core/pending.py  PendingChanges (worker thread, low priority)
+PSP journal ────┤        │ plans with
+USB mount ──────┘        ▼
+                 core/sync_core.py  plan()/run()  =  twoway.plan_two_way / run_two_way  on the SHADOW CARD
+                         │
+                 core/shadow.py  ShadowCard: local mirror of the stick (lib/psp-shadow/<card-id>/card)
+                         │  real copies of small/read files + saves; sparse placeholders (size + SHA) for the rest
+                         │  run → diff before/after → ordered ops → replay
+                         ▼
+                 core/cardfs.py  CardFS ── MountedCardFS (USB storage)
+                                        └─ LinkCardFS(transport)  ← A's psplink_transfer
+```
+
+* One plan/run code path for both connections: the existing two-way sync (all layout, save, hand-copy, repair rules)
+  runs against the shadow; big copies are only recorded (`sync._COPY_REDIRECT`, per thread); the before/after
+  difference is replayed through the CardFS in a crash-safe order: card-side copies → moves (whole-folder renames
+  for hand-copy takeovers / layout moves) → provisional manifests (`build_hash: ""`) → deletes (incl. replaced game
+  files, freed first) → mkdirs → data files (one `push_batch`) → final manifests / `index.json` / `last_sync.json`
+  → empty folders. A game whose data failed keeps its provisional manifest (shows Outdated).
+* Background staging = planning: the worker re-plans whenever something changes (library event, 3-s stat
+  fingerprint of library/settings/engine/runtimes, journal, selection of a removal). Planning makes card copies,
+  covers, file lists and hashes, so Sync starts writing at once.
+* Instant plan on connect: hello + journal → `ShadowCard.apply_journal` (pulls only the changed small files) →
+  re-plan. Full verification (`ShadowCard.verify`, a card listing + pulling changed small files) only on first
+  contact, a journal gap, weekly, after an unclean USB-storage session, or `verify_now()`.
+* Running game: items whose card folder is under `hello.running.protected` (game folder + its player folder) are
+  `blocked` (+ `deferred` when ticked); the replay skips anything there and re-reads those folders. When the hello
+  says the game quit, the deferred items sync by themselves. While the launcher runs, top-level launcher files go
+  to `PSP/PSPURP/pending/` (existing launcher mechanism).
+* `Settings.auto_sync_on_connect` (default False): sync the proposed selection right after a link connect.
+* The classic USB-storage flow (`psp_page` + `sync_dialog`) is untouched and still works for explicit requests.
+
+## API for D (`pspurp/ui/pending_model.py`, types from `pspurp/core/pending.py`)
+
+```python
+model = ctx.pending                     # PendingChangesModel, made on first use
+
+# signals (always on the UI thread)
+model.itemsChanged()                    # groups()/totals()/summary() changed
+model.connectionChanged()               # connection() changed (state, hello: battery, free space, running game)
+model.progressChanged(phase: str, fraction: float, message: str)   # "idle"|"planning"|"verifying"|"syncing"
+model.syncFinished(outcome: SyncOutcome)
+
+# read
+model.connection() -> Connection        # .state ConnState(DISCONNECTED|LINK|USB_STORAGE), .label, .last_seen (unix),
+                                        # .hello: Hello|None (.battery %, .charging, .free_bytes, .total_bytes,
+                                        #   .launcher_version, .running: Running(kind, eboot, dir, title)), .card_root
+model.groups() -> list[GroupView]       # in GROUP_ORDER, only non-empty; GroupView(id: Group, title, items: tuple,
+                                        #   .selected_bytes, .selected_count)
+model.items() / model.item(key) -> PendingItem
+model.totals() -> Totals                # count, bytes_needed, free_bytes|None, fits, up_to_date
+model.summary() -> str                  # "Up to date" | "3 to sync" | "Not connected yet"
+model.progress() -> Progress            # phase, fraction, message
+model.known / model.busy / model.plan (twoway.TwoWayPlan, for extra detail) / model.last_outcome
+
+# select + act
+model.set_selected(key, on) ; model.set_group_selected(Group.X, on) ; model.reset_selection()
+model.sync(keys: set|None = None) -> bool      # False: busy / not connected
+model.cancel() ; model.verify_now()
+```
+
+`Group`: NEW "New games", UPDATES "Updates", SAVES_FROM_PSP "Saves from the PSP", SAVES_TO_PSP "Saves from the PC",
+REMOVED "Removed", FROM_PSP "Games only on the PSP", PLAYERS "Players & launcher" (titles in `GROUP_TITLES`).
+
+`PendingItem` (frozen): `key` (stable: `game:<id>`, `save:<id>`, `import:<card key>`, `drop:<id>`, `remove:<id>`,
+`players`), `group`, `title`, `detail` (plain words: "Copy to the PSP", "Update 2 files · 8 MB", save note), `subtitle`,
+`game_id`, `bytes`, `files`, `selected`, `can_toggle` (False for `players`), `blocked` (reason text, "" = can sync),
+`deferred`, `clash` (saves differ on both sides), `icon_path` (library ICON0) / `icon_png` (PSP-only games), `ready`.
+
+Removed group: `remove:<id>` = a game deleted from the library that is still on the PSP (unticked by default;
+ticking re-plans, then it is removed with saves kept; it is never re-imported unasked). `drop:<id>` = a "Keep on PC
+only" game that can be removed from the PSP.
+
+`SyncOutcome`: `done` (plain lines), `failed` {title: message}, `cancelled`, `deferred` (keys waiting for the running
+game), `finished_at`.
+
+## Events in (B's link manager / the USB card watcher)
+
+```python
+model.link_connected(fs: LinkCardFS, hello: Hello, journal: list[JournalEntry] | None)   # None = no journal
+model.link_hello(hello)            # whenever battery / free / running changes (quit → deferred items sync)
+model.link_journal(entries)        # new entries while connected
+model.link_disconnected()
+model.usb_connected(card_root, label) ; model.usb_ejecting() (before unmount) ; model.usb_disconnected()
+model.library_changed(game_id="", kind="")   # also wired to ctx.library_changed / settings_changed / engine_changed
+```
+
+Parsers: `link_state.parse_hello(dict|json)`, `link_state.parse_journal(jsonl|list)`; formats in the
+`link_state.py` docstring. Card identity: `hello.card_id` should be the content of `ms0:/PSP/PSPURP/card-id.txt`
+(the PC writes it on first contact, USB or link); without it the core reads that file itself. Journal entries
+written by the PC over the link should carry `"src": "link"` (or be left out).
+
+## What the core expects from A (`LinkCardFS(transport)`)
+
+Remote paths are `ms0:/…`. Results: `{"done": [paths], "failed": {path: msg}, "cancelled": bool}` (None = all done).
+
+| method | contract |
+|---|---|
+| `push_batch(items, on_bytes=None, cancelled=None)` | items = `(src: Path or bytes, dst, size, sha256, mtime or None)`; each written to `dst.pspurp-part`, verified, renamed; resumable; parents created; mtime set when given; `on_bytes(n)` progress; `cancelled()` checked between files |
+| `pull(paths, dest_dir)` | each file to `dest_dir/<card-relative path>` |
+| `delete_batch(paths)` | files only; missing = done |
+| `manifest(path)` | `{ms0 path: {"size", "mtime", "dir", "sha"?}}` for everything below `path` (recursive) |
+| `mkdirs(paths)`, `rmdirs(paths)` | rmdir of a non-empty folder is ignored |
+| `rename(old, new)` | files and folders |
+| optional `copy(src, dst)`, `stat(path)`, `free_bytes()`, `flush()` | fallbacks exist |

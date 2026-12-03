@@ -213,3 +213,23 @@ def test_removed_game_is_not_reimported(lib, card, world, model):
     assert model.sync() and model.wait_idle(60)
     assert not (card / "PSP/GAME/AlphaGame/RPG_RT.ldb").exists()
     assert (card / "PSP/GAME/AlphaGame/Save01.lsd").exists()           # saves stay
+
+
+def test_qt_model_relays_signals_on_the_ui_thread(lib, card, world, qapp, qtbot):
+    from pspurp.ui.pending_model import PendingChangesModel
+    s = Settings()
+    s.layout = PG
+    s.home_menu = None
+    m = PendingChangesModel(library=lib, settings=s)
+    try:
+        with qtbot.waitSignal(m.connectionChanged, timeout=5000):
+            m.link_connected(cardfs.LinkCardFS(FakeLink(card)), hello())
+        qtbot.waitUntil(lambda: m.known and bool(m.groups()), timeout=10000)
+        assert m.connection().hello.battery == 80
+        assert [g.id for g in m.groups()][0] == Group.NEW
+        with qtbot.waitSignal(m.syncFinished, timeout=30000) as sig:
+            assert m.sync()
+        assert not sig.args[0].failed
+        assert m.summary() in ("1 to sync", "2 to sync", "Up to date") or m.summary().endswith("to sync")
+    finally:
+        m.close()

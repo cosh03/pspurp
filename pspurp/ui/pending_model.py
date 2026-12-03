@@ -1,0 +1,150 @@
+"""Qt face of the live pending-changes model (core/pending.py) for the PSP page.
+
+    model = PendingChangesModel(ctx)            # one per app (ctx.pending); starts its background worker
+    model.itemsChanged.connect(page.refill)     # groups()/totals() changed
+    model.connectionChanged.connect(page.header)
+    model.progressChanged.connect(bar.set)      # (phase, fraction, message)
+    model.syncFinished.connect(page.done)       # SyncOutcome
+
+All signals arrive on the UI thread (queued from the worker threads). Methods are cheap and may be called from
+the UI thread at any time; the heavy work runs in the background.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import QObject, Signal
+
+from pspurp.core import pending as core
+from pspurp.core.cardfs import CardFS
+from pspurp.core.link_state import Hello
+from pspurp.core.pending import (ConnState, Connection, Group, GroupView, PendingItem, Phase, Progress,  # noqa: F401
+                                 SyncOutcome, Totals, GROUP_ORDER, GROUP_TITLES)
+
+
+class PendingChangesModel(QObject):
+    itemsChanged = Signal()                  # groups() / totals() / summary() may differ
+    connectionChanged = Signal()             # connection(): state, hello (battery, free space, running game)
+    progressChanged = Signal(str, float, str)   # phase ("idle" | "planning" | "verifying" | "syncing"), 0..1, message
+    syncFinished = Signal(object)            # core.SyncOutcome
+
+    _relay = Signal(str)                     # worker thread -> UI thread
+
+    def __init__(self, ctx=None, library=None, settings=None, start: bool = True, parent=None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        lib = library if library is not None else ctx.library
+        st = settings if settings is not None else ctx.settings
+        self._relay.connect(self._on_relay)
+        self.core = core.PendingChanges(lib, st, on_change=self._relay.emit, start=start)
+        if ctx is not None:
+            ctx.library_changed.connect(lambda: self.core.library_changed())
+            ctx.settings_changed.connect(lambda: self.core.settings_changed())
+            ctx.engine_changed.connect(lambda: self.core.library_changed(kind="engine"))
+            ctx.card_contents_changed.connect(self._card_contents_changed)
+
+    # ---- signals from the worker -------------------------------------------------------------------------
+    def _on_relay(self, what: str) -> None:
+        if what == "items":
+            self.itemsChanged.emit()
+        elif what == "connection":
+            self.connectionChanged.emit()
+            self.itemsChanged.emit()
+        elif what == "progress":
+            p = self.core.progress
+            self.progressChanged.emit(p.phase.value, p.fraction, p.message)
+        elif what == "result":
+            self.syncFinished.emit(self.core.last_outcome)
+
+    def _card_contents_changed(self) -> None:
+        # a USB-storage sync / restore through the classic dialog wrote to the stick: read it again
+        if self.core.connection.state == ConnState.USB_STORAGE:
+            self.core.verify_now()
+
+    # ---- read side ----------------------------------------------------------------------------------------
+    def connection(self) -> Connection:
+        return self.core.connection
+
+    def groups(self) -> list[GroupView]:
+        return self.core.groups()
+
+    def items(self) -> list[PendingItem]:
+        return self.core.items()
+
+    def item(self, key: str) -> Optional[PendingItem]:
+        return self.core.item(key)
+
+    def totals(self) -> Totals:
+        return self.core.totals()
+
+    def summary(self) -> str:
+        return self.core.summary()
+
+    def progress(self) -> Progress:
+        return self.core.progress
+
+    @property
+    def known(self) -> bool:
+        return self.core.known
+
+    @property
+    def busy(self) -> bool:
+        return self.core.busy
+
+    @property
+    def plan(self):
+        """The underlying twoway.TwoWayPlan (for details the item list doesn't carry); may be None."""
+        return self.core.plan
+
+    @property
+    def last_outcome(self) -> Optional[SyncOutcome]:
+        return self.core.last_outcome
+
+    # ---- selection ----------------------------------------------------------------------------------------
+    def set_selected(self, key: str, on: bool) -> None:
+        self.core.set_selected(key, on)
+
+    def set_group_selected(self, group: Group, on: bool) -> None:
+        self.core.set_group_selected(group, on)
+
+    def reset_selection(self) -> None:
+        self.core.reset_selection()
+
+    # ---- events in (connection side: agent B's link manager / the USB card watcher) ------------------------
+    def library_changed(self, game_id: str = "", kind: str = "") -> None:
+        self.core.library_changed(game_id, kind)
+
+    def link_connected(self, fs: CardFS, hello: Hello, journal=None) -> None:
+        self.core.link_connected(fs, hello, journal)
+
+    def link_hello(self, hello: Hello) -> None:
+        self.core.link_hello(hello)
+
+    def link_journal(self, entries) -> None:
+        self.core.link_journal(entries)
+
+    def link_disconnected(self) -> None:
+        self.core.link_disconnected()
+
+    def usb_connected(self, card_root: Path, label: str = "") -> None:
+        self.core.usb_connected(card_root, label)
+
+    def usb_ejecting(self) -> None:
+        self.core.usb_ejecting()
+
+    def usb_disconnected(self) -> None:
+        self.core.usb_disconnected()
+
+    def verify_now(self) -> None:
+        self.core.verify_now()
+
+    # ---- actions ------------------------------------------------------------------------------------------
+    def sync(self, keys: Optional[set] = None) -> bool:
+        return self.core.sync(keys)
+
+    def cancel(self) -> None:
+        self.core.cancel()
+
+    def close(self) -> None:
+        self.core.close()

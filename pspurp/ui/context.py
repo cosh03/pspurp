@@ -171,6 +171,14 @@ class AppContext(QObject):
             return self.card_layout
         return self.settings.layout
 
+    @property
+    def pending(self):
+        """The live pending-changes model (ui/pending_model.py), made on first use; its worker runs from then on."""
+        if getattr(self, "_pending", None) is None:
+            from .pending_model import PendingChangesModel
+            self._pending = PendingChangesModel(self)
+        return self._pending
+
     # --- card -------------------------------------------------------------
     def set_card(self, card: Optional[Card]) -> None:
         same = (card is None and self.card is None) or (
