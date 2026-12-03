@@ -991,6 +991,9 @@ def _remove_game_folder(folder: Path, files: dict, removed_manifest: dict) -> No
             d.rmdir()
         except OSError:
             pass
+    for p in list(folder.iterdir()):
+        if p.name.lower() == "controls-used.txt" and p.is_file():
+            p.unlink()        # written from the library at every sync: never a reason to keep the folder
     left = [p for p in folder.iterdir() if p.name != MANIFEST and not p.name.endswith(PART_SUFFIX)]
     if left and all(p.name.lower() in ("controls.cfg", "controls-seen.txt", "controls-auto.cfg", "controls-rmp.txt",
                                          "controls.cfg.new") and p.is_file() for p in left):
