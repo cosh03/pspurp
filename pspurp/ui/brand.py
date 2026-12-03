@@ -64,6 +64,24 @@ def lockup(scale: int = 1) -> QPixmap:
     return pm
 
 
+WORDMARK_SIZE = (61, 14)   # wordmark-1x.png (packaging/make_wordmark.py)
+
+
+def wordmark(scale: int = 2) -> QPixmap:
+    """The pixel "PSPURP" wordmark at ``scale`` x its 61x14 art (logical px), integer-scaled for the screen:
+    wordmark-2x.png when the physical scale is even, else wordmark-1x.png, nearest-neighbour only."""
+    k = max(1, round(scale * _dpr()))
+    base = 2 if k % 2 == 0 else 1
+    img = QImage(_asset(f"wordmark-{base}x.png"))
+    if k > base:
+        f = k // base
+        img = img.scaled(img.width() * f, img.height() * f, Qt.AspectRatioMode.IgnoreAspectRatio,
+                         Qt.TransformationMode.FastTransformation)
+    pm = QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(k / scale)
+    return pm
+
+
 def app_icon() -> QIcon:
     icon = QIcon()
     for n in ICON_SIZES:

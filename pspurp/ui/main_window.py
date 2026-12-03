@@ -144,8 +144,11 @@ class MainWindow(QMainWindow):
         logo = QLabel()
         logo.setPixmap(brandmark.phoenix(32))   # pixel phoenix; looks the same in every theme
         brand.addWidget(logo)
-        name = QLabel(APP_NAME)
-        name.setObjectName("AppTitle")   # pixel wordmark (theme.PIXEL_NAMES)
+        name = QLabel()
+        name.setObjectName("AppTitle")
+        name.setPixmap(brandmark.wordmark(2))   # brand pixel wordmark (own colours + outline: reads in both themes)
+        name.setAccessibleName(APP_NAME)
+        name.setToolTip(APP_FULL_NAME)
         brand.addWidget(name)
         brand.addStretch(1)
         sl.addLayout(brand)
