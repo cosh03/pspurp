@@ -216,7 +216,7 @@ class MainWindow(QMainWindow):
         name = QLabel()
         name.setObjectName("AppTitle")
         name.setPixmap(brandmark.wordmark(1))   # brand pixel wordmark (own colours + outline: reads in both themes)
-        name.setContentsMargins(0, 6, 0, 0)    # its 17 px letters centred on the phoenix, like the launcher
+        name.setContentsMargins(0, 3, 0, 0)    # its 17 px letters (+ shadow) centred on the phoenix, like the launcher
         name.setMinimumHeight(32)              # header keeps the phoenix's height when the phoenix is hidden
         name.setAccessibleName(APP_NAME)
         name.setToolTip(APP_FULL_NAME)
