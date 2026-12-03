@@ -259,11 +259,9 @@ def test_discover_infinite_scroll_and_filters(ctx, qtbot):
     from pspurp.ui.discover_page import DiscoverPage
     fix = Path(__file__).parent / "fixtures"
     easy = itch.SOURCES[0]
-    free_adv = itch.FeedFilters(price="free", genre="adventure", tags=("horror",))
     http = FakeHttp({
         ("GET", easy.url(1, True)): paged({1: (fix / "itch_easyrpg_windows.xml").read_bytes(),
                                      2: (fix / "itch_rm2003_all.xml").read_bytes()}),   # page 2: 36 items, 3 known
-        ("GET", easy.url(1, filters=free_adv)): (200, EMPTY_FEED),
     })
     ctx.itch_http = http
     ctx.settings.extra["discover_engines"] = ["easyrpg"]
@@ -288,11 +286,13 @@ def test_discover_infinite_scroll_and_filters(ctx, qtbot):
     # filters build a new feed URL, reset paging and show the empty state when nothing matches
     page.price_box.setCurrentIndex(page.price_box.findData("free"))
     page.genre_box.setCurrentIndex(page.genre_box.findData("adventure"))
+    qtbot.waitUntil(lambda: not page.busy(), timeout=10000)
+    n = len(http.calls)
     page.other_tag.setText("Horror!")
     page.other_tag.returnPressed.emit()
     assert page.tag_chips["horror"].isChecked() and page.clear_btn.isVisible()
     qtbot.waitUntil(lambda: page.stack.currentWidget() is page.no_match, timeout=10000)
-    assert [c[1] for c in http.calls[-len(easy.paths):]] == easy.urls(1, filters=free_adv)   # made-with first, then tags
+    assert len(http.calls) == n          # tags never fetch itch's tag lists (no index here: nothing to match)
     assert ctx.settings.extra["discover_filters"]["tags"] == ["horror"]
     page.no_match.button.click()
     assert not page.clear_btn.isVisible() and page.model.rowCount() == 69   # the unfiltered list is kept
@@ -867,6 +867,56 @@ def test_discover_tags_filter_locally_from_the_index_and_details_warn(ctx, qtbot
     assert page.details.odd_note.isVisible()
     assert page.details.odd_note.text() == "itch lists this as made with AGS, but its tags say Unity."
     assert page.details.tags_box.isVisibleTo(page.details) and len(page.details.tag_chips) == 2
+
+
+def test_discover_tags_never_ask_itch(ctx, qtbot, monkeypatch):
+    """Picking tags filters the index copy (even an engine still filling); engines without one show nothing and
+    a note. No itch list is fetched for tags, whatever the order."""
+    from test_game_index import HEAD, HEAD2, URL, Server, row2, tsv
+    import gzip
+    from pspurp.core import game_index
+    from pspurp.ui.discover_page import DiscoverPage
+    monkeypatch.setenv("PSPURP_INDEX", URL)
+    srv = Server()
+    srv.version = 2
+    srv.complete["easyrpg"] = False
+    body = tsv(row2(1, "easyrpg", "Fog", "horror,short", created=3), row2(2, "easyrpg", "Sun", "cute", created=2),
+               row2(3, "easyrpg", "Bare", "", created=1)).replace(HEAD.encode(), HEAD2.encode())
+    srv.put("easyrpg", gzip.compress(body), '"e1"')
+    ctx.index_http = srv
+    game_index.default_index().sync(srv)
+    ctx.settings.extra["discover_engines"] = ["easyrpg", "gba", "pico8"]
+    ctx.settings.extra["discover_filters"] = {"sort": "newest"}
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.waitUntil(lambda: page.index.ready and not page.busy() and page._index_job is None, timeout=10000)
+    n = len(ctx.itch_http.calls)
+    page._add_tag_chip("horror", checked=True)
+    qtbot.waitUntil(lambda: page.model.rowCount() == 1 and not page.busy(), timeout=5000)
+    assert page.model.games[0].title == "Fog"
+    note = page.index_note.text()
+    assert "Tags still loading for 1 game" in note and "Tags work once the index has GBA, PICO-8" in note
+    page.sort_box.setCurrentIndex(page.sort_box.findData("top-rated"))        # an itch-only order: still local
+    page._add_tag_chip("short", checked=True)
+    page.tag_chips["horror"].setChecked(False)
+    qtbot.waitUntil(lambda: not page.busy(), timeout=5000)
+    assert [g.title for g in page.model.games] == ["Fog"]
+    assert len(ctx.itch_http.calls) == n                                       # no request at all for tags
+
+
+def test_discover_tags_without_any_index_ask_nothing(ctx, qtbot):
+    from pspurp.ui.discover_page import DiscoverPage
+    ctx.settings.extra["discover_engines"] = ["easyrpg", "bitsy"]
+    ctx.settings.extra["discover_filters"] = {"sort": "newest", "tags": ["horror"]}
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.waitUntil(lambda: not page.busy() and page._index_job is None, timeout=10000)
+    page._add_tag_chip("cute", checked=True)
+    qtbot.waitUntil(lambda: not page.busy(), timeout=5000)
+    assert ctx.itch_http.calls == [] and page.model.rowCount() == 0
+    assert "Tags work once the index has EasyRPG, Bitsy" in page.index_note.text()
 
 
 def _png(w=40, h=30, color="#3366cc") -> bytes:

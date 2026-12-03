@@ -564,6 +564,20 @@ class GameIndex:
         info = (self.state.get("engines") or {}).get(self.engine_of(source_key)) or {}
         return bool(info.get("complete"))
 
+    def has_data(self, source_key: str) -> bool:
+        """There is a local copy of this source's engine (complete or still filling)."""
+        return self.ready and self.serves(source_key) and self.engine_of(source_key) in (self.state.get("engines") or {})
+
+    @staticmethod
+    def tag_filters(f: FeedFilters) -> FeedFilters:
+        """What the index can do with a tag filter: itch-only orders fall back to Popular, "On sale" to paid."""
+        return replace(f, sort=f.sort if f.sort in INDEX_ORDERS else "", price="store" if f.price == "on-sale" else f.price)
+
+    def untagged(self, source_keys: Iterable[str]) -> int:
+        """Games of these sources the server hasn't read the tags of yet."""
+        keys = frozenset(source_keys)
+        return sum(1 for r in self.rows.values() if not r.gone and not r.tags and r.source_key in keys)
+
     def can_serve(self, source_key: str, filters: Optional[FeedFilters]) -> bool:
         """The index can give this list in this order (ranked orders stay itch feeds; an engine the server is
         still filling stays an itch feed too, its shard would be a partial list)."""

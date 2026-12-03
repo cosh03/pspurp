@@ -42,6 +42,10 @@ bundled; their own histories live in their repositories. Engine-only updates are
   no longer on itch.io" otherwise).
 - Matching your games to itch.io no longer reads itch.io's search page; it uses itch's API and the game index.
 
+### Fixed
+- Picking a tag in Discover no longer loads a dozen itch.io lists: tags are matched in the game index only (a
+  note says when tags are still loading or an engine isn't in the index yet).
+
 ## [0.4.1] — 2026-12-03
 
 ### Fixed

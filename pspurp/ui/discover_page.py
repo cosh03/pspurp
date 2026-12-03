@@ -2673,6 +2673,13 @@ class DiscoverPage(QWidget):
         page = st.merge.next_page(src.key)
         url = src.url(page, filters=key[1])
         self._set_loading_text(st)
+        if key[1].tags:   # tags are always filtered here: never a burst of itch tag lists, one per engine
+            if self._index_job is not None and not self.index.loaded:
+                return    # _index_synced restarts the list once the index is read
+            games = (self.index.page(src.key, self.index.tag_filters(key[1]), page)
+                     if self.index.has_data(src.key) else [])   # no index copy yet: nothing to match tags on
+            self._engine_answered(key, src, games, "")
+            return
         if self.index.can_serve(src.key, key[1]):   # from PSPURP's index: no request to itch.io
             self._engine_answered(key, src, self.index.page(src.key, key[1], page), "")
             return
@@ -3089,17 +3096,32 @@ class DiscoverPage(QWidget):
     def _index_lists_changed(self) -> None:
         """Lists the index can serve start over from it (a request still on its way lands nowhere)."""
         for key in [k for k in self.states if k[0] == ENGINES_VIEW and
-                    any(self.index.can_serve(e, k[1]) for e in k[2])]:
+                    (k[1].tags or any(self.index.can_serve(e, k[1]) for e in k[2]))]:
             del self.states[key]
         if self.started and self.view_key == ENGINES_VIEW and (
-                self._index_searching() or any(self.index.can_serve(e, self._filters()) for e in self.engine_keys)):
+                self._index_searching() or self._filters().tags
+                or any(self.index.can_serve(e, self._filters()) for e in self.engine_keys)):
             self._activate()
+
+    def _tags_note(self) -> str:
+        """Why a tag filter may miss games: tags not read yet, or engines the index doesn't have yet."""
+        missing = [itch.SOURCES_BY_KEY[k].chip for k in self.engine_keys
+                   if k in itch.SOURCES_BY_KEY and not self.index.has_data(k)]
+        bits = []
+        n = self.index.untagged([k for k in self.engine_keys if self.index.has_data(k)])
+        if n:
+            bits.append(f"Tags still loading for {n:,} game{'s' if n != 1 else ''}")
+        if missing:
+            bits.append("Tags work once the index has " + ", ".join(missing))
+        return "".join(" · " + b for b in bits)
 
     def _update_index_note(self) -> None:
         if self._index_job is not None and not self.index.ready:
             text = "Index: loading…"
         else:
             text = self.index.summary(self.engine_keys)
+            if self._filters().tags and self.view_key == ENGINES_VIEW:
+                text += self._tags_note()
         self.index_note.setText(text)
         self.index_note.setVisible(self.view_key == ENGINES_VIEW)
         self.more_tags.setVisible(self.index.ready and any(self.index.serves(k) for k in self.engine_keys))
