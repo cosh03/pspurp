@@ -1,0 +1,789 @@
+"""Live pending-changes model: what the next sync with the PSP will do, always prepared (no Qt; see
+``ui/pending_model.py`` for the Qt wrapper the PSP page uses).
+
+The model keeps a two-way plan (``sync_core.plan`` on the shadow card) up to date in a low-priority worker thread:
+library events (``library_changed``), settings, bundled players / launcher / menu versions and the PSP's own changes
+(change journal over pspurp-link, or the mounted stick) mark it dirty and it is re-planned. Planning *is* the
+staging: it makes the card copies (AGS packs, LÖVE pictures), covers, file lists and hashes, so pressing Sync starts
+writing at once. ``sync()`` runs the selection in its own thread through the connection's CardFS.
+
+Thread rule: every public method may be called from the UI thread; ``on_change`` is called from worker threads
+(the Qt wrapper turns it into a queued signal).
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field, replace
+from enum import Enum
+from pathlib import Path
+from typing import Callable, Optional
+
+from . import plancache, sync_core, twoway
+from .cardfs import CardFS, MountedCardFS
+from .errors import Cancelled, PSPURPError
+from .jobs import CancelToken
+from .link_state import Hello, JournalEntry, Running
+from .settings import Layout
+from .twoway import Direction, Selection
+
+VERIFY_EVERY_S = 7 * 24 * 3600
+POLL_S = 3.0
+CARD_ID_REL = "PSP/PSPURP/card-id.txt"
+
+
+class ConnState(str, Enum):
+    DISCONNECTED = "disconnected"
+    LINK = "link"                    # pspurp-link (the default connection)
+    USB_STORAGE = "usb-storage"      # the stick mounted on this computer
+
+
+class Group(str, Enum):
+    NEW = "new"
+    UPDATES = "updates"
+    SAVES_FROM_PSP = "saves-from-psp"
+    SAVES_TO_PSP = "saves-to-psp"
+    FROM_PSP = "games-from-psp"
+    REMOVED = "removed"
+    PLAYERS = "players"
+
+
+GROUP_TITLES = {
+    Group.NEW: "New games", Group.UPDATES: "Updates", Group.SAVES_FROM_PSP: "Saves from the PSP",
+    Group.SAVES_TO_PSP: "Saves from the PC", Group.FROM_PSP: "Games only on the PSP", Group.REMOVED: "Removed",
+    Group.PLAYERS: "Players & launcher",
+}
+GROUP_ORDER = (Group.NEW, Group.UPDATES, Group.SAVES_FROM_PSP, Group.SAVES_TO_PSP, Group.REMOVED, Group.FROM_PSP,
+               Group.PLAYERS)
+
+
+class Phase(str, Enum):
+    IDLE = "idle"
+    PLANNING = "planning"        # staging in the background (the last plan stays visible meanwhile)
+    VERIFYING = "verifying"      # reading the whole card (first connect, weekly, after USB storage, on demand)
+    SYNCING = "syncing"
+
+
+@dataclass(frozen=True)
+class Connection:
+    state: ConnState = ConnState.DISCONNECTED
+    label: str = ""                       # "PSP (link)" / the stick's name
+    last_seen: float = 0.0                # unix time the PSP / stick was last connected (0 = never)
+    hello: Optional[Hello] = None         # link only
+    card_root: Optional[Path] = None      # USB storage only
+
+    @property
+    def connected(self) -> bool:
+        return self.state != ConnState.DISCONNECTED
+
+    @property
+    def running(self) -> Running:
+        return self.hello.running if self.hello is not None else Running()
+
+
+@dataclass(frozen=True)
+class PendingItem:
+    key: str                     # stable across re-plans ("game:<id>", "save:<id>", "drop:<id>", "remove:<id>", "players")
+    group: Group
+    title: str
+    detail: str = ""             # "Copy to the PSP", "Update 2 files · 8 MB", "PSP saves are newer…"
+    subtitle: str = ""           # "RPG Maker 2003 · 112 MB"
+    game_id: str = ""
+    bytes: int = 0
+    files: int = 0
+    selected: bool = False
+    can_toggle: bool = True
+    blocked: str = ""            # why it can't sync now ("" = it can)
+    deferred: bool = False       # selected but blocked by the running game: syncs by itself after it quits
+    clash: bool = False          # saves differ on both sides (the newer side is proposed)
+    icon_path: Optional[Path] = None
+    icon_png: bytes = b""
+    ready: bool = True           # its payload is staged (always true for items of a finished plan)
+
+
+@dataclass(frozen=True)
+class GroupView:
+    id: Group
+    title: str
+    items: tuple = ()
+
+    @property
+    def selected_bytes(self) -> int:
+        return sum(i.bytes for i in self.items if i.selected and not i.blocked)
+
+    @property
+    def selected_count(self) -> int:
+        return sum(1 for i in self.items if i.selected and not i.blocked)
+
+
+@dataclass(frozen=True)
+class Totals:
+    count: int = 0               # selected, not blocked
+    bytes_needed: int = 0        # free space the selection needs on the card
+    free_bytes: Optional[int] = None
+    fits: bool = True
+    up_to_date: bool = False
+
+
+@dataclass(frozen=True)
+class Progress:
+    phase: Phase = Phase.IDLE
+    fraction: float = 0.0
+    message: str = ""
+
+
+@dataclass
+class SyncOutcome:
+    done: list = field(default_factory=list)
+    failed: dict = field(default_factory=dict)
+    cancelled: bool = False
+    deferred: list = field(default_factory=list)     # keys waiting for the running game to quit
+    finished_at: float = 0.0
+
+
+def _lower_priority() -> None:
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)   # Linux: per thread
+    except (AttributeError, OSError):
+        pass
+
+
+class PendingChanges:
+    def __init__(self, lib, settings, on_change: Optional[Callable[[str], None]] = None,
+                 start: bool = True) -> None:
+        """``settings``: the app's Settings (read for layout, home_menu, auto_sync_on_connect). ``on_change(what)`` is
+        called with "items" | "connection" | "progress" | "result" from worker threads."""
+        self.lib = lib
+        self.settings = settings
+        self.on_change = on_change or (lambda what: None)
+        self._lock = threading.RLock()
+        self._cv = threading.Condition(self._lock)
+        self._conn = Connection()
+        self._fs: Optional[CardFS] = None
+        self._shadow = None
+        self._plan: Optional[twoway.TwoWayPlan] = None
+        self._plan_key: tuple = ()
+        self._overrides: dict[str, bool] = {}
+        self._remove_ids: set[str] = set()
+        self._deferred: set[str] = set()
+        self._progress = Progress()
+        self._dirty = True
+        self._want_verify = False
+        self._verify_full = True
+        self._journal: list[JournalEntry] = []
+        self._stop = False
+        self._sync_thread: Optional[threading.Thread] = None
+        self._cancel: Optional[CancelToken] = None
+        self._last_fp: tuple = ()
+        self._working = False
+        self.last_outcome: Optional[SyncOutcome] = None
+        self.plan_seconds = 0.0           # how long the last re-plan took (connect → plan should stay under 1 s)
+        self._open_last_shadow()
+        self._worker = threading.Thread(target=self._run_worker, name="pspurp-pending", daemon=True)
+        if start:
+            self._worker.start()
+
+    # ================================================================== read side (UI thread)
+    @property
+    def connection(self) -> Connection:
+        return self._conn
+
+    @property
+    def progress(self) -> Progress:
+        return self._progress
+
+    @property
+    def busy(self) -> bool:
+        return self._sync_thread is not None and self._sync_thread.is_alive()
+
+    @property
+    def known(self) -> bool:
+        """The model knows the card (a verified shadow exists): False before the first connect."""
+        return self._shadow is not None and bool(self._shadow.verified_ts)
+
+    @property
+    def plan(self) -> Optional[twoway.TwoWayPlan]:
+        return self._plan
+
+    def groups(self) -> list[GroupView]:
+        items = self.items()
+        return [GroupView(g, GROUP_TITLES[g], tuple(i for i in items if i.group == g))
+                for g in GROUP_ORDER if any(i.group == g for i in items)]
+
+    def items(self) -> list[PendingItem]:
+        with self._lock:
+            p = self._plan
+            if p is None:
+                return []
+            return self._items(p, self._selection(p))
+
+    def item(self, key: str) -> Optional[PendingItem]:
+        return next((i for i in self.items() if i.key == key), None)
+
+    def totals(self) -> Totals:
+        with self._lock:
+            p = self._plan
+            if p is None:
+                return Totals(up_to_date=False)
+            sel = self._runnable(p, self._selection(p))
+            need = twoway.selected_bytes(p, sel)
+            items = [i for i in self._items(p, self._selection(p)) if i.selected and not i.blocked]
+            free = p.free_bytes if self._known_free() else None
+            return Totals(len(items), need, free, free is None or need == 0 or need + (1 << 20) <= free,
+                          up_to_date=not items and self.known)
+
+    def summary(self) -> str:
+        """One line for the sidebar / header: "Up to date", "3 to sync", "Not connected yet"."""
+        if not self.known:
+            return "Not connected yet"
+        n = self.totals().count
+        return "Up to date" if n == 0 else (f"{n} to sync" if n != 1 else "1 to sync")
+
+    # ================================================================== selection
+    def set_selected(self, key: str, on: bool) -> None:
+        with self._lock:
+            if key.startswith("remove:"):
+                gid = key.split(":", 1)[1]
+                (self._remove_ids.add if on else self._remove_ids.discard)(gid)
+                self._dirty = True            # removals change the plan itself
+                self._cv.notify_all()
+            self._overrides[key] = bool(on)
+        self.on_change("items")
+
+    def set_group_selected(self, group: Group, on: bool) -> None:
+        for it in self.items():
+            if it.group == group and it.can_toggle:
+                self.set_selected(it.key, on)
+
+    def reset_selection(self) -> None:
+        with self._lock:
+            self._overrides.clear()
+            if self._remove_ids:
+                self._remove_ids.clear()
+                self._dirty = True
+                self._cv.notify_all()
+        self.on_change("items")
+
+    # ================================================================== events in
+    def library_changed(self, game_id: str = "", kind: str = "") -> None:
+        """A game was imported / updated / removed, its controls / translation / cover changed, a setting or a
+        bundled player changed. Cheap: marks the plan dirty; the worker re-plans in the background."""
+        with self._lock:
+            self._dirty = True
+            self._cv.notify_all()
+
+    settings_changed = library_changed
+
+    def link_connected(self, fs: CardFS, hello: Hello, journal: Optional[list] = None) -> None:
+        """pspurp-link is up: ``fs`` = LinkCardFS, ``hello`` = the PSP's status, ``journal`` = changes since the
+        last connect (None when the link has no journal yet: the card is verified instead)."""
+        with self._lock:
+            self._fs = fs
+            self._conn = Connection(ConnState.LINK, fs.label, time.time(), hello)
+            self._journal = list(journal or [])
+            if hello.card_id:
+                self._attach(hello.card_id)
+            self._want_verify = self._shadow is None or not self._shadow.verified or journal is None or \
+                time.time() - self._shadow.verified_ts > VERIFY_EVERY_S
+            self._verify_full = True
+            self._dirty = True
+            self._connect_pending = True
+            self._cv.notify_all()
+        self.on_change("connection")
+
+    def link_hello(self, hello: Hello) -> None:
+        """A new hello (battery, free space, the running game changed)."""
+        with self._lock:
+            if self._conn.state != ConnState.LINK:
+                return
+            was = self._conn.running
+            self._conn = replace(self._conn, hello=hello, last_seen=time.time())
+            quit_game = bool(was.dir or was.eboot) and was != hello.running
+            if hello.free_bytes is not None and self._plan is not None:
+                self._plan.free_bytes = hello.free_bytes
+            run_deferred = quit_game and bool(self._deferred) and not self.busy
+        self.on_change("connection")
+        self.on_change("items")
+        if run_deferred:
+            self.sync(keys=set(self._deferred))
+
+    def link_journal(self, entries: list) -> None:
+        """More journal entries while connected (a save written, a game started / quit)."""
+        with self._lock:
+            self._journal += list(entries)
+            self._dirty = True
+            self._cv.notify_all()
+
+    def link_disconnected(self) -> None:
+        with self._lock:
+            if self._conn.state == ConnState.LINK:
+                self._conn = Connection(ConnState.DISCONNECTED, self._conn.label, time.time())
+                self._fs = None
+        self.on_change("connection")
+        self.on_change("items")
+
+    def usb_connected(self, card_root: Path, label: str = "") -> None:
+        """The stick is mounted (USB storage): the shadow is read from it in the background."""
+        with self._lock:
+            fs = MountedCardFS(Path(card_root), label)
+            self._fs = fs
+            self._conn = Connection(ConnState.USB_STORAGE, fs.label, time.time(), None, Path(card_root))
+            self._usb_attach = True
+            self._want_verify = True
+            self._verify_full = True
+            self._dirty = True
+            self._cv.notify_all()
+        self.on_change("connection")
+
+    def usb_ejecting(self) -> None:
+        """Called before the stick is unmounted: one last read keeps the shadow true (no link verify needed)."""
+        with self._lock:
+            fs, sh = self._fs, self._shadow
+        if isinstance(fs, MountedCardFS) and sh is not None:
+            try:
+                sh.verify(fs)
+                self._usb_clean = True
+            except (OSError, PSPURPError):
+                pass
+
+    def usb_disconnected(self) -> None:
+        with self._lock:
+            if self._conn.state == ConnState.USB_STORAGE:
+                if self._shadow is not None and not getattr(self, "_usb_clean", False):
+                    self._shadow.mark_needs_verify()      # the stick may have changed after our last read
+                self._usb_clean = False
+                self._conn = Connection(ConnState.DISCONNECTED, self._conn.label, time.time())
+                self._fs = None
+        self.on_change("connection")
+
+    def verify_now(self) -> None:
+        """Read the whole card again (Settings / the PSP page's "Check the memory stick")."""
+        with self._lock:
+            self._want_verify = True
+            self._verify_full = True
+            self._cv.notify_all()
+
+    # ================================================================== sync
+    def sync(self, keys: Optional[set] = None) -> bool:
+        """Start syncing the selected items (``keys``: only these). False when it can't start now."""
+        with self._lock:
+            if self.busy or self._fs is None or self._shadow is None:
+                return False
+            self._cancel = CancelToken()
+            self._sync_thread = threading.Thread(target=self._run_sync, args=(keys, self._cancel),
+                                                 name="pspurp-sync", daemon=True)
+            self._set_progress(Progress(Phase.SYNCING, 0.0, "Starting…"))
+            self._sync_thread.start()
+            return True
+
+    def cancel(self) -> None:
+        if self._cancel is not None:
+            self._cancel.cancel()
+
+    def close(self) -> None:
+        with self._lock:
+            self._stop = True
+            self._cv.notify_all()
+        self.cancel()
+
+    def wait_idle(self, timeout: float = 30.0) -> bool:
+        """Tests: block until the worker has planned everything it was asked to."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self._lock:
+                idle = not self._dirty and not self._want_verify and not self._working and not self._journal and \
+                    not getattr(self, "_connect_pending", False) and self._progress.phase in (Phase.IDLE,) and \
+                    not self.busy
+            if idle:
+                return True
+            time.sleep(0.02)
+        return False
+
+    # ================================================================== internals
+    def _set_progress(self, p: Progress) -> None:
+        self._progress = p
+        self.on_change("progress")
+
+    def _layout(self) -> Layout:
+        from . import sync
+        default = getattr(self.settings, "layout", Layout.PSPURP)
+        if self._shadow is None:
+            return default
+        try:
+            return sync.resolve_card_layout(self._shadow.card_root, default)[0]
+        except (OSError, PSPURPError):
+            return default
+
+    def _known_free(self) -> bool:
+        if self._conn.state == ConnState.USB_STORAGE:
+            return True
+        if self._conn.hello is not None and self._conn.hello.free_bytes is not None:
+            return True
+        return self._shadow is not None and self._shadow.meta.get("free") is not None
+
+    def _open_last_shadow(self) -> None:
+        try:
+            root = Path(self.lib.root) / "psp-shadow"
+            last = (root / "last.txt").read_text(encoding="utf-8").strip()
+        except OSError:
+            return
+        if last:
+            self._shadow = sync_core.shadow_for(self.lib, last)
+
+    def _attach(self, card_id: str) -> None:
+        """Use the shadow of this card (``card_id`` from the hello or the card's id file)."""
+        if not card_id:
+            return
+        if self._shadow is None or self._shadow.root.name != sync_core.shadow_for(self.lib, card_id).root.name:
+            self._shadow = sync_core.shadow_for(self.lib, card_id)
+            self._plan = None
+        try:
+            root = Path(self.lib.root) / "psp-shadow"
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "last.txt").write_text(self._shadow.root.name, encoding="utf-8")
+        except OSError:
+            pass
+
+    def _card_id(self, fs: CardFS) -> str:
+        """The card's id file (PSP/PSPURP/card-id.txt); made on first contact."""
+        try:
+            cid = fs.read_bytes(CARD_ID_REL).decode("utf-8", "replace").strip()
+            if cid:
+                return cid
+        except (OSError, PSPURPError):
+            pass
+        from .cardfs import PushItem
+        cid = uuid.uuid4().hex[:16]
+        try:
+            if fs.push_batch([PushItem(CARD_ID_REL, (cid + "\n").encode())]).ok:
+                return cid
+        except (OSError, PSPURPError):
+            pass
+        return ""
+
+    def _fingerprint(self) -> tuple:
+        """Cheap stat-only fingerprint of everything a plan depends on (polled every few seconds)."""
+        from . import paths
+        out = []
+
+        def st(p) -> tuple:
+            try:
+                s = os.stat(p)
+                return (s.st_size, s.st_mtime_ns)
+            except OSError:
+                return ()
+        root = Path(self.lib.root)
+        out.append(st(root / "library.json"))
+        try:
+            for e in os.scandir(root / "games"):
+                out.append((e.name, st(e.path)))
+        except OSError:
+            pass
+        for p in (root / "controls", paths.settings_file()):
+            out.append(st(p))
+        try:
+            out.append(st(paths.engine_eboot()))
+            rt = Path(__file__).resolve().parent.parent / "runtimes"
+            out += [st(e.path) for e in os.scandir(rt)] if rt.is_dir() else []
+        except OSError:
+            pass
+        out.append((getattr(self.settings, "layout", None), getattr(self.settings, "home_menu", None)))
+        return tuple(out)
+
+    def _run_worker(self) -> None:
+        _lower_priority()
+        while True:
+            with self._lock:
+                while not self._stop and not (self._dirty or self._want_verify or self._journal or
+                                              getattr(self, "_connect_pending", False)):
+                    self._cv.wait(POLL_S)
+                    if not self._stop and not self.busy:
+                        fp = self._fingerprint()
+                        if fp != self._last_fp:
+                            self._last_fp = fp
+                            self._dirty = True
+                if self._stop:
+                    return
+                if self.busy:
+                    self._cv.wait(0.2)
+                    continue
+                fs = self._fs
+                connecting = getattr(self, "_connect_pending", False)
+                usb_attach = getattr(self, "_usb_attach", False)
+                journal, self._journal = self._journal, []
+                verify, full = self._want_verify, self._verify_full
+                self._working = True
+            try:
+                self._work(fs, connecting, usb_attach, journal, verify, full)
+            except Exception as e:  # noqa: BLE001 - the worker must survive anything; the plan stays as it was
+                import sys
+                import traceback
+                print(f"pending: {e!r}", file=sys.stderr)
+                traceback.print_exc()
+                with self._lock:
+                    self._dirty = False
+                    self._want_verify = False
+                    self._connect_pending = False
+                self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+            finally:
+                self._working = False
+
+    def _work(self, fs, connecting: bool, usb_attach: bool, journal: list, verify: bool, full: bool) -> None:
+        if usb_attach and fs is not None:
+            cid = self._card_id(fs)
+            with self._lock:
+                self._attach(cid or "usb")
+                self._usb_attach = False
+        hello = self._conn.hello
+        if connecting and fs is not None and not (hello is not None and hello.card_id):
+            cid = self._card_id(fs)            # no id in the hello: the card's id file says which shadow is ours
+            with self._lock:
+                self._attach(cid or "default")
+        sh = self._shadow
+        if sh is None:
+            with self._lock:
+                self._dirty = False
+                self._connect_pending = False
+                self._want_verify = False
+            return
+        if fs is not None and (connecting or usb_attach) and \
+                (not sh.verified or time.time() - sh.verified_ts > VERIFY_EVERY_S):
+            verify = True
+        if fs is not None and journal and not verify:
+            if not sh.apply_journal(fs, journal, hello.card_id if hello else ""):
+                verify = True          # entries were lost: read the whole card (the plan below stays usable)
+        if fs is not None and connecting:
+            # instant plan on connect: journal applied above, plan now; the full check follows in the background
+            if hello is not None and hello.free_bytes is not None:
+                sh.meta["free"], sh.meta["total"] = hello.free_bytes, hello.total_bytes
+            with self._lock:
+                self._connect_pending = False
+            if sh.verified:
+                self._replan(force=True)
+        if fs is not None and verify:
+            self._set_progress(Progress(Phase.VERIFYING, 0.0, "Checking the memory stick…"))
+            try:
+                sh.verify(fs, full=full)
+                if hello is not None and hello.journal_seq:
+                    sh.set_journal_seq(hello.journal_seq, hello.card_id)
+                if fs.kind == "usb-storage":
+                    free = fs.free_bytes()
+                    if free is not None:
+                        sh.meta["free"] = free
+            except Cancelled:
+                pass
+            with self._lock:
+                self._want_verify = False
+                self._dirty = True
+            self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+        with self._lock:
+            dirty = self._dirty
+        if dirty:
+            self._replan()
+        if connecting and fs is not None and getattr(self.settings, "auto_sync_on_connect", False) \
+                and fs.kind == "link" and self._plan is not None:
+            self.sync()
+
+    def _replan(self, force: bool = False) -> None:
+        sh = self._shadow
+        if sh is None or not sh.verified_ts:
+            with self._lock:
+                self._dirty = False
+            return
+        layout = self._layout()
+        home = getattr(self.settings, "home_menu", None)
+        key = (sh.generation, layout, home, tuple(sorted(self._remove_ids)), self._fingerprint())
+        with self._lock:
+            self._dirty = False
+            if not force and key == self._plan_key and self._plan is not None:
+                return
+        if self._plan is None:
+            self._set_progress(Progress(Phase.PLANNING, 0.0, "Getting the sync ready…"))
+        t0 = time.monotonic()
+        free = total = None
+        h = self._conn.hello
+        if h is not None and h.free_bytes is not None:
+            free, total = h.free_bytes, h.total_bytes
+        elif self._conn.state == ConnState.USB_STORAGE and self._fs is not None:
+            free = self._fs.free_bytes()
+        elif sh.meta.get("free") is not None:
+            free, total = sh.meta.get("free"), sh.meta.get("total")
+        try:
+            with plancache.planning_pass():
+                p = sync_core.plan(self.lib, sh, layout, free, total, sorted(self._remove_ids), home_menu=home)
+        except (OSError, PSPURPError) as e:
+            import sys
+            print(f"pending: plan failed: {e}", file=sys.stderr)
+            self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+            return
+        self.plan_seconds = time.monotonic() - t0
+        with self._lock:
+            self._plan, self._plan_key = p, key
+            self._last_fp = key[-1]
+        self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+        self.on_change("items")
+
+    # ---- plan -> items -------------------------------------------------------------------------------------
+    def _base_selection(self, p: twoway.TwoWayPlan) -> Selection:
+        sel = Selection.proposed(p)
+        for it in p.items:
+            if self._is_removed_game(it):
+                sel.games[it.key] = False      # a game deleted from the library is never re-imported unasked
+        return sel
+
+    @staticmethod
+    def _is_removed_game(it: twoway.SyncItem) -> bool:
+        cg = it.card_game
+        return it.game_id == "" and cg is not None and cg.managed and it.game_action == Direction.TO_PC
+
+    def _selection(self, p: twoway.TwoWayPlan) -> Selection:
+        sel = self._base_selection(p)
+        for k, on in self._overrides.items():
+            kind, _, key = k.partition(":")
+            if kind == "game" or kind == "import":
+                sel.games[key] = on
+            elif kind == "save":
+                it = next((i for i in p.items if i.key == key), None)
+                if it is not None:
+                    sel.saves[key] = it.save_action if on else None
+            elif kind == "drop":
+                sel.remove[key] = on
+        return sel
+
+    def _protected(self) -> tuple:
+        return self._conn.running.protected if self._conn.state == ConnState.LINK else ()
+
+    def _blocked(self, it: twoway.SyncItem) -> str:
+        prot = self._protected()
+        if prot and self._shadow is not None and sync_core.touches(self._shadow, it, prot):
+            return "Running on the PSP now: it syncs after you quit the game."
+        return ""
+
+    def _runnable(self, p: twoway.TwoWayPlan, sel: Selection) -> Selection:
+        """The selection minus what the running game blocks."""
+        out = Selection(dict(sel.games), dict(sel.saves), dict(sel.remove))
+        for it in p.items:
+            if self._blocked(it):
+                out.games[it.key] = False
+                out.saves[it.key] = None
+                out.remove[it.key] = False
+        return out
+
+    def _items(self, p: twoway.TwoWayPlan, sel: Selection) -> list[PendingItem]:
+        out: list[PendingItem] = []
+        for it in p.items:
+            blocked = self._blocked(it)
+            base = dict(title=it.title, subtitle=it.subtitle, game_id=it.game_id, icon_path=it.icon_path,
+                        icon_png=it.icon_png, blocked=blocked)
+            if it.game_action == Direction.TO_PSP:
+                cg = it.card_game
+                group = Group.NEW if (cg is None or cg.removed) else Group.UPDATES
+                on = sel.game_on(it)
+                out.append(PendingItem(f"game:{it.key}", group, detail=it.game_detail() or it.game_label,
+                                       bytes=it.game_bytes, files=it.game_files, selected=on,
+                                       deferred=bool(blocked) and on, **base))
+            elif it.game_action == Direction.TO_PC:
+                if self._is_removed_game(it):
+                    gid = str(it.card_game.game_id)
+                    out.append(PendingItem(f"remove:{gid}", Group.REMOVED, detail="Removed from the library: "
+                                           "tick to remove it from the PSP too (saves stay)",
+                                           bytes=it.game_bytes, selected=False, **base))
+                else:
+                    on = sel.game_on(it)
+                    out.append(PendingItem(f"import:{it.key}", Group.FROM_PSP, detail=it.game_label,
+                                           bytes=it.game_bytes, selected=on, deferred=bool(blocked) and on, **base))
+            if it.save_action is not None and not it.saves_with_game:
+                d = sel.save_dir(it)
+                group = Group.SAVES_FROM_PSP if it.save_action == Direction.TO_PC else Group.SAVES_TO_PSP
+                side = it.psp_saves if it.save_action == Direction.TO_PC else it.pc_saves
+                size = 0
+                try:
+                    size = sum(f.stat().st_size for f in side.files) if side is not None else 0
+                except OSError:
+                    pass
+                on = d == it.save_action
+                out.append(PendingItem(f"save:{it.key}", group, detail=it.save_note(), bytes=size,
+                                       files=side.count if side is not None else 0, selected=on,
+                                       deferred=bool(blocked) and on, clash=it.save_clash, **base))
+            if it.can_remove:
+                on = sel.remove_on(it)
+                out.append(PendingItem(f"drop:{it.key}", Group.REMOVED, detail="Kept on the PC only: tick to remove "
+                                       "it from the PSP (saves stay)", bytes=it.remove_bytes, selected=on,
+                                       deferred=bool(blocked) and on, **base))
+        for cg in p.remove:
+            out.append(PendingItem(f"remove:{cg.game_id}", Group.REMOVED, cg.title,
+                                   detail="Removed from the PSP at this sync (saves stay)", game_id="",
+                                   selected=True))
+        if p.runtime_label:
+            out.append(PendingItem("players", Group.PLAYERS, "Players & launcher", detail=p.runtime_label,
+                                   bytes=p.runtime_bytes, selected=True, can_toggle=False))
+        return out
+
+    # ---- running -------------------------------------------------------------------------------------------
+    def _run_sync(self, keys: Optional[set], cancel: CancelToken) -> None:
+        out = SyncOutcome()
+        try:
+            with self._lock:
+                fs, sh = self._fs, self._shadow
+                running = self._conn.running if self._conn.state == ConnState.LINK else None
+            if fs is None or sh is None:
+                raise PSPURPError("The PSP isn't connected.")
+            if not sh.verified:
+                self._set_progress(Progress(Phase.SYNCING, 0.0, "Checking the memory stick…"))
+                sh.verify(fs)
+                with self._lock:
+                    self._want_verify = False
+            self._replan()           # no-op when nothing changed since the last background plan
+            with self._lock:
+                p = self._plan
+                if p is None:
+                    raise PSPURPError("Nothing to sync yet.")
+                sel = self._runnable(p, self._selection(p))
+                blocked_keys = {i.key for i in self._items(p, self._selection(p)) if i.deferred}
+                if keys is not None:
+                    sel = _only(p, sel, keys)
+            res = sync_core.run(self.lib, sh, fs, p, sel, running, self._progress_fn, cancel,
+                                home_menu=getattr(self.settings, "home_menu", None), layout=self._layout(),
+                                label=fs.label)
+            out.done = list(res.two_way.done)
+            out.failed = res.failed
+            out.cancelled = res.cancelled
+            out.deferred = sorted(blocked_keys)
+            with self._lock:
+                self._deferred = set(blocked_keys)
+                self._overrides = {k: v for k, v in self._overrides.items() if k in blocked_keys}
+                self._remove_ids.clear()
+        except Cancelled:
+            out.cancelled = True
+        except (OSError, PSPURPError) as e:
+            out.failed["Sync"] = str(e) if isinstance(e, PSPURPError) else \
+                "Writing to the PSP failed. Is it still connected?"
+        out.finished_at = time.time()
+        self.last_outcome = out
+        with self._lock:
+            self._dirty = True
+            self._plan_key = ()
+            self._cv.notify_all()
+        self._set_progress(Progress(Phase.IDLE, 1.0, "Sync cancelled." if out.cancelled else "Sync finished."))
+        self.on_change("result")
+        self.on_change("items")
+
+    def _progress_fn(self, fraction: float, message: str) -> None:
+        if fraction < 0:
+            fraction = self._progress.fraction
+        self._set_progress(Progress(Phase.SYNCING, max(0.0, min(1.0, fraction)), message or self._progress.message))
+
+
+def _only(p: twoway.TwoWayPlan, sel: Selection, keys: set) -> Selection:
+    """``sel`` limited to the item keys in ``keys`` ("game:<k>", "save:<k>", …)."""
+    out = Selection({}, {}, {})
+    for it in p.items:
+        if f"game:{it.key}" in keys or f"import:{it.key}" in keys:
+            out.games[it.key] = sel.games.get(it.key, False)
+        if f"save:{it.key}" in keys:
+            out.saves[it.key] = sel.saves.get(it.key)
+        if f"drop:{it.key}" in keys:
+            out.remove[it.key] = sel.remove.get(it.key, False)
+    return out
