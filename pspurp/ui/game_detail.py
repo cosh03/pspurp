@@ -10,15 +10,15 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, human_size, rtp_install, storage,
-                             runlog, translate)
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, game_updates, human_size, rtp_install,
+                             storage, runlog, translate)
 
 from .context import AppContext
 from .image_tools import CropWidget, PspPreview, pil_to_pixmap
 from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
-from .widgets import (Card, Chip, button, chip_colors, confirm, hline, muted_label, primary_button, section_label, show_error,
+from .widgets import (Card, Chip, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, title_label)
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
@@ -168,6 +168,18 @@ class GameDetailDialog(QDialog):
         rl.addWidget(section_label("Will it run well?"))
         self.compat_card = Card(margin=14, spacing=8)
         rl.addWidget(self.compat_card)
+        # a newer version on itch.io (games downloaded from itch through PSPURP)
+        self.update_section = section_label("Updates")
+        self.update_card = Card(margin=14, spacing=8)
+        rl.addWidget(self.update_section)
+        rl.addWidget(self.update_card)
+        gu = ctx.game_updates
+        conns = []
+        if gu is not None:
+            conns.append((gu.changed, gu.changed.connect(self._update_changed)))   # new size, notes after an update
+            conns.append((gu.busy_changed, gu.busy_changed.connect(self._update_busy)))
+        conns.append((ctx.busy_changed, ctx.busy_changed.connect(self._game_busy)))
+        self.finished.connect(lambda *_: [sig.disconnect(c) for sig, c in conns])
         hints = [h for h in (self.rec.sys.controls_hint, self.rec.sys.saves_hint, self.rec.sys.settings_hint) if h]
         ctl = self._controls_line()
         if ctl:
@@ -255,6 +267,7 @@ class GameDetailDialog(QDialog):
                              if storage.state_of(self.rec) in storage.STATE_CHIP else ""))
         self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
         self._fill_compat()
+        self._fill_update()
         self._fill_languages()
 
     def _meta_link(self, href: str) -> None:
@@ -441,6 +454,73 @@ class GameDetailDialog(QDialog):
         if v is None:
             return None
         return ("ok" if v.level == "ok" else "warn", v.text, "")
+
+    def _update_changed(self) -> None:
+        if self.gid in self.lib:
+            self._refresh()
+
+    def _update_busy(self, _busy: bool) -> None:
+        self._fill_update()
+
+    def _game_busy(self, gid: str, _busy: bool) -> None:
+        if gid == self.gid:
+            self._fill_update()
+
+    def _fill_update(self) -> None:
+        """"Updates": the newer version on itch.io with what changed and an Update button, or when it was checked."""
+        if self.gid not in self.lib:
+            return
+        rec = self.lib.get(self.gid)
+        show = game_updates.is_itch_download(rec)
+        self.update_section.setVisible(show)
+        self.update_card.setVisible(show)
+        lay = self.update_card.body
+        while lay.count():
+            it = lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+            elif it.layout():
+                while it.layout().count():
+                    w = it.layout().takeAt(0).widget()
+                    if w:
+                        w.deleteLater()
+        if not show:
+            return
+        gu = self.ctx.game_updates
+        info = game_updates.available(rec)
+        st = rec.itch_update or {}
+        busy = self.gid in self.ctx.busy
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        if info:
+            lay.addWidget(edge_note("accent", game_updates.describe(info)))
+            lay.addWidget(muted_label("Updating keeps your saves, controls, notes, cover and lists. The next sync puts "
+                                      "the new version on the PSP."))
+            btn = primary_button("Updating…" if busy else "Update", "download")
+            btn.setEnabled(not busy and gu is not None and gu.update_job is None)
+            btn.clicked.connect(lambda: gu.update([self.gid], self) if gu is not None else None)
+            row.addWidget(btn)
+        else:
+            done = st.get("done") or {}
+            checked = game_updates.nice_date(st.get("checked", ""))
+            if done and done.get("at", "")[:10] == (st.get("checked", "") or "")[:10]:
+                lay.addWidget(edge_note("ok", f"Updated on {game_updates.nice_date(done.get('at', ''))} to "
+                                              f"“{done.get('to', '')}”" + (f" ({game_updates.nice_date(done.get('to_date', ''))})"
+                                                                         if done.get("to_date") else "") + "."))
+            elif checked:
+                lay.addWidget(edge_note("ok", f"You have the newest version from itch.io (checked {checked})."))
+            else:
+                lay.addWidget(edge_note("neutral", "Not checked for a newer version yet. PSPURP looks once a day "
+                                                   "while you're signed in to itch.io.", muted=True))
+            checking = gu is not None and gu.check_job is not None
+            chk = button("Checking…" if checking else "Check now", "sync")
+            chk.setEnabled(gu is not None and not gu.busy and not busy)
+            chk.clicked.connect(lambda: gu.check_one(self.gid, self) if gu is not None else None)
+            row.addWidget(chk)
+        row.addStretch(1)
+        holder = QWidget()
+        holder.setLayout(row)
+        lay.addWidget(holder)
 
     def _fill_compat(self) -> None:
         lay = self.compat_card.body

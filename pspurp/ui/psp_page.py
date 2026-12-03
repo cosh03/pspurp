@@ -20,12 +20,12 @@ from pspurp.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_di
 
 from . import theme
 from .context import AppContext
-from pspurp.core import card_health, systems
+from pspurp.core import card_health, psp_snapshot, systems
 from .jobs import Job
 from .manage_dialog import ManageDialog
 from .modding_dialog import YourPspPanel
 from .sync_dialog import SyncDialog
-from .widgets import (fit_control, Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
+from .widgets import (edge_note, fit_control, Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
                       primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
 
 POLL_MS = 3000
@@ -64,8 +64,62 @@ class GameRow(QWidget):
         lay.addWidget(Chip(state_text, state_kind), 0, Qt.AlignmentFlag.AlignVCenter)
 
 
+class OfflineStatus(CardFrame):
+    """While no memory stick is open: does the library match what was on the card at the last sync, or what the
+    next sync will bring (core/psp_snapshot.py)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(margin=14, spacing=8, parent=parent)
+        self.body.addWidget(section_label("Your PSP"))
+        self.headline = WrapLabel("")
+        self.headline.setStyleSheet("font-weight: 600;")
+        self.body.addWidget(self.headline)
+        self.notes = QWidget()
+        self.notes_lay = QVBoxLayout(self.notes)
+        self.notes_lay.setContentsMargins(0, 0, 0, 0)
+        self.notes_lay.setSpacing(6)
+        self.body.addWidget(self.notes)
+        self.foot = muted_label("")
+        self.body.addWidget(self.foot)
+
+    @staticmethod
+    def _names(titles: list, limit: int = 4) -> str:
+        shown = ", ".join(titles[:limit])
+        return shown + (f" and {len(titles) - limit} more" if len(titles) > limit else "")
+
+    def show_pending(self, p) -> None:
+        while self.notes_lay.count():
+            it = self.notes_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self.headline.setText(p.headline())
+        rows = []
+        if p.up_to_date:
+            rows.append(("ok", "Every game in your library is on the PSP as it is here, with the same players"
+                               + (f" (memory stick “{p.card}”)." if p.card else ".")))
+        if p.new:
+            rows.append(("accent", f"Goes onto the PSP: {self._names(p.new)}."))
+        if p.updates:
+            rows.append(("warn", f"Gets updated on the PSP: {self._names(p.updates)}."))
+        if p.shared:
+            rows.append(("info", "Also updated: " + ", ".join(p.shared) + " (shared by your games)."))
+        if p.saves_to_psp:
+            rows.append(("info", f"Newer saves on this PC go to the PSP: {self._names(p.saves_to_psp)}."))
+        if p.removed:
+            rows.append(("neutral", f"Still on the PSP but no longer in your library: {self._names(p.removed)}. "
+                                    "The sync lets you remove it there or add it back."))
+        for kind, text in rows:
+            self.notes_lay.addWidget(edge_note(kind, text))
+        self.notes.setVisible(bool(rows))
+        when = p.date_text
+        self.foot.setText(("Saves you made on the PSP since " + (f"the last sync ({when})" if when else "then")
+                           + " are backed up when you plug it in.") if p.known else "")
+        self.foot.setVisible(p.known)
+
+
 class PspPage(QWidget):
     states_changed = Signal(object)   # dict[id, SyncState] | None
+    offline_changed = Signal(object)  # psp_snapshot.Pending while no card is open, None while one is
     eject_begun = Signal()
     eject_done = Signal(bool)          # True: ejected
     open_storage_requested = Signal()  # "Open storage" (the PSP over PSPLink, developer mode)
@@ -124,6 +178,18 @@ class PspPage(QWidget):
         self.mount_banner.body.addLayout(mrow)
         self.mount_banner.hide()
         lay.addWidget(self.mount_banner)
+
+        # no card open: what the next sync brings, from the last card snapshot
+        self.offline = OfflineStatus()
+        self.offline.hide()
+        lay.addWidget(self.offline)
+        self.offline_job: Job | None = None
+        self.offline_pending = None
+        self._offline_again = False
+        self.offline_timer = QTimer(self)
+        self.offline_timer.setSingleShot(True)
+        self.offline_timer.setInterval(700)
+        self.offline_timer.timeout.connect(self.refresh_offline)
 
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
@@ -224,6 +290,11 @@ class PspPage(QWidget):
         ctx.card_contents_changed.connect(self.refresh_status)
         ctx.settings_changed.connect(self.refresh_status)
         ctx.engine_changed.connect(self.refresh_status)
+        for sig in (ctx.library_changed, ctx.settings_changed, ctx.engine_changed, ctx.card_changed):
+            sig.connect(lambda *_: self.offline_timer.start())
+        if ctx.game_updates is not None:
+            ctx.game_updates.changed.connect(lambda: self.offline_timer.start())
+        self.offline_timer.start()
         if ctx.settings.last_card:
             try:
                 self.manual = card_from_path(Path(ctx.settings.last_card))
@@ -334,7 +405,9 @@ class PspPage(QWidget):
         self.timer.stop()
         self.eject_begun.emit()
         busy = [j for j in (self.poll_job, self.status_job, self.psp_job) if j is not None]
-        self.eject_job = Job(_eject_after, busy, card, with_progress=False)
+        snap = (self.ctx.library, self.ctx.card_layout or self.ctx.layout, self.status, self.ctx.settings.home_menu) \
+            if self.status is not None else None
+        self.eject_job = Job(_eject_after, busy, card, snap, with_progress=False)
         self.eject_job.finished_ok.connect(self._ejected)
         self.eject_job.failed.connect(self._eject_failed)
         self.eject_job.start()
@@ -514,11 +587,45 @@ class PspPage(QWidget):
             return
         self._status_root, self._status_at = card.root, now
         # a card was found / re-read: copy its new run logs too (read only), unless a sync is writing to it
-        self.status_job = Job(card_status_with_layout, self.ctx.library, card.root, self.ctx.settings.layout,
-                              not getattr(self.ctx, "sync_active", False), with_progress=False)
+        syncing = bool(getattr(self.ctx, "sync_active", False))
+        self.status_job = Job(_status_and_snapshot, self.ctx.library, card.root, self.ctx.settings.layout,
+                              not syncing, card.label, self.ctx.settings.home_menu, not syncing, with_progress=False)
         self.status_job.finished_ok.connect(self._status_ready)
         self.status_job.failed.connect(self._status_failed)
         self.status_job.start()
+
+    # --- no card: the last snapshot vs the library --------------------------
+    def refresh_offline(self) -> None:
+        if self.ctx.card is not None:
+            self.offline.hide()
+            if self.offline_pending is not None:
+                self.offline_pending = None
+                self.offline_changed.emit(None)
+            return
+        if self.offline_job is not None:
+            self._offline_again = True
+            return
+        self.offline_job = Job(psp_snapshot.pending, self.ctx.library, home_menu=self.ctx.settings.home_menu,
+                               with_progress=False)
+        self.offline_job.finished_ok.connect(self._offline_ready)
+        self.offline_job.failed.connect(self._offline_failed)
+        self.offline_job.start()
+
+    def _offline_failed(self, msg: str, details: str) -> None:
+        self.offline_job = None
+        print(f"psp offline status: {msg} {details}", file=sys.stderr, flush=True)
+
+    def _offline_ready(self, pending) -> None:
+        self.offline_job = None
+        if self._offline_again:
+            self._offline_again = False
+            self.offline_timer.start()
+        if self.ctx.card is not None:
+            return
+        self.offline_pending = pending
+        self.offline.show_pending(pending)
+        self.offline.setVisible(pending.known)
+        self.offline_changed.emit(pending)
 
     # --- your PSP ---------------------------------------------------------
     def refresh_psp(self) -> None:
@@ -802,10 +909,30 @@ def _repair_worker(busy, device: str, root: Path):
     return card_health.repair_linux(device, Path(root))
 
 
-def _eject_after(busy, card) -> None:
-    """Worker thread: let any card scan that is still running finish, then eject (step times go to the log)."""
+def _status_and_snapshot(library, root: Path, default: Layout, collect_logs: bool, label: str,
+                         home_menu: bool, record: bool):
+    """Worker thread: the card's status (``card_status_with_layout``), then the snapshot of it the PSP page shows
+    while the card is away (not while a sync is writing: the read after the sync records it)."""
+    layout, source, status = card_status_with_layout(library, root, default, collect_logs)
+    if record:
+        try:
+            psp_snapshot.record(library, root, layout, status, label=label, home_menu=home_menu)
+        except (OSError, PSPURPError, ValueError) as e:
+            print(f"psp snapshot: {e}", file=sys.stderr, flush=True)
+    return layout, source, status
+
+
+def _eject_after(busy, card, snap=None) -> None:
+    """Worker thread: let any card scan that is still running finish, record the card's last state, then eject
+    (step times go to the log)."""
     t0 = time.monotonic()
     for job in busy:
         job.wait()
+    if snap is not None:
+        lib, layout, status, home_menu = snap
+        try:
+            psp_snapshot.record(lib, card.root, layout, status, label=card.label, home_menu=home_menu)
+        except (OSError, PSPURPError, ValueError) as e:
+            print(f"psp snapshot: {e}", file=sys.stderr, flush=True)
     print(f"eject: waited {time.monotonic() - t0:.1f}s for {len(busy)} card scan(s)", file=sys.stderr, flush=True)
     eject_card(card)

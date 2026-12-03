@@ -950,6 +950,7 @@ class Upload:
     engines: list = field(default_factory=list)     # what itch found inside (launch_targets): "love", "pico8" …
     flavors: list = field(default_factory=list)     # "windows", "love", "pico8-cart", "app-macos" …
     direct_url: str = ""            # a file of the game's embedded browser version (not an itch upload)
+    build_id: int = 0               # the butler build behind the upload (0 = a plain file upload)
 
     @property
     def label(self) -> str:
@@ -1026,7 +1027,7 @@ def parse_upload(d: dict) -> Upload:
         display_name=str(d.get("display_name") or ""), platforms=_platforms_of(d),
         storage=str(d.get("storage") or "hosted"), demo=bool(d.get("demo")),
         created_at=str(d.get("created_at") or ""), updated_at=str(d.get("updated_at") or ""),
-        engines=engines, flavors=flavors,
+        engines=engines, flavors=flavors, build_id=int(d.get("build_id") or 0),
     )
 
 
@@ -1895,6 +1896,10 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
         # enough to download the same files again after "Free up space on PC" (core/storage.py)
         rec.origin.update(itch_url=game.url, upload_id=upload.id, filename=upload.filename,
                           version=upload.updated_at or upload.created_at, upload_size=upload.size)
+        if upload.build_id:
+            rec.origin["build_id"] = upload.build_id
+        if game.download_key_id:
+            rec.origin["download_key_id"] = int(game.download_key_id)   # a bought game: its updates need the key
         if not rec.icon_source or getattr(rec.sys, "prefers_store_cover", False):
             if not _apply_cover(client, game, rec, library):
                 rec.cover_pending = True     # offline / no cover in the feed: tried again at the next sync

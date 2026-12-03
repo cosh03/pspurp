@@ -290,6 +290,13 @@ class SettingsPage(QWidget):
         chk = button("Check now")
         chk.clicked.connect(self.check_updates_requested)
         card.body.addWidget(chk, 0, Qt.AlignmentFlag.AlignLeft)
+        self.game_updates_cb = QCheckBox("Look for new versions of my itch.io games once a day")
+        self.game_updates_cb.setChecked(s.game_updates)
+        self.game_updates_cb.toggled.connect(self._game_updates_toggled)
+        card.body.addWidget(self.game_updates_cb)
+        card.body.addWidget(muted_label("Quiet: games with a newer version on itch.io get an “Update available” mark in "
+                                        "the library. Updating keeps your saves, controls, notes and cover. Needs the "
+                                        "itch.io sign-in; Library › More › “Check for game updates” checks now."))
         lay.addWidget(card)
 
         # --- itch.io ---
@@ -539,6 +546,10 @@ class SettingsPage(QWidget):
 
     def _updates_toggled(self, on: bool) -> None:
         self.ctx.settings.check_updates = on
+        self.ctx.save_settings()
+
+    def _game_updates_toggled(self, on: bool) -> None:
+        self.ctx.settings.game_updates = on
         self.ctx.save_settings()
 
 

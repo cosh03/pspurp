@@ -7,6 +7,14 @@ bundled; their own histories live in their repositories. Engine-only updates are
 ## [Unreleased]
 
 ### Added
+- **Game updates**: games you downloaded from itch.io get an “Update available” mark when the developer puts up a
+  newer version. The game's details say what changed (file, date, size) and have an Update button; the Library's
+  More menu checks all your itch.io games and updates them all. Updating keeps your saves, controls, notes, cover,
+  lists and translations, and the next sync puts the new version on the PSP. PSPURP looks quietly once a day (Settings
+  › Updates), asking itch.io only about games whose page changed since; bought games use your download keys.
+- **PSP sync status without the PSP**: with nothing plugged in, the PSP page and the sidebar say whether the PSP
+  matches your library since the last sync (“Up to date with your PSP”) or what the next sync brings (new games,
+  updates, the launcher and players, newer saves from the PC).
 - **Game controls view** in the controls editor: every control the game expects (named on its itch.io page,
   found in its code, or asked for while you played on the PSP) with the PSP button sending it now, and a warning
   for the ones no button sends. Double-click one to give it a button (or the whole d-pad). The game's details say

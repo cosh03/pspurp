@@ -287,7 +287,7 @@ def _adopt_import(lib: Library, game_id: str, new: GameRecord) -> None:
                   "ext_checked", "import_notes", "kind"):
             setattr(rec, f, getattr(new, f))
         origin = dict(rec.origin or {})
-        for k in ("filename", "size", "sha256", "upload_id", "version", "upload_size"):
+        for k in ("filename", "size", "sha256", "upload_id", "version", "upload_size", "build_id", "download_key_id"):
             if k in (new.origin or {}):
                 origin[k] = new.origin[k]
         rec.origin = origin
@@ -357,7 +357,8 @@ def redownload(client, lib: Library, game_id: str, progress: Optional[ProgressFn
     if not rec.itch_url:
         raise PSPURPError(f"“{rec.title}” wasn't downloaded from itch.io.")
     itch_id = rec.itch_game_id or itch.resolve_game_id(rec.itch_url, client.http)
-    ups = client.uploads(itch_id)
+    key = (rec.origin or {}).get("download_key_id") or None    # a bought game: its files need the player's key
+    ups = client.uploads(itch_id, key)
     want = (rec.origin or {}).get("upload_id")
     up = next((u for u in ups if want and u.id == want), None)
     note = ""
@@ -372,7 +373,7 @@ def redownload(client, lib: Library, game_id: str, progress: Optional[ProgressFn
         now = up.updated_at or up.created_at
         if was and now and was != now:
             note = f"“{rec.title}” changed on itch.io since you added it: the newer version was downloaded."
-    game = itch.ItchGame(url=rec.itch_url, title=rec.title, game_id=itch_id)
+    game = itch.ItchGame(url=rec.itch_url, title=rec.title, game_id=itch_id, download_key_id=key, owned=bool(key))
     new = None
     try:
         new = itch.download_and_import(client, game, up, lib, rtp_dir=rtp_dir, progress=progress, cancel=cancel)

@@ -214,6 +214,8 @@ class MainWindow(QMainWindow):
         sl.addSpacing(16)
         self.nav: list[NavButton] = []
         self.stack = QStackedWidget()
+        from .game_updates_ui import GameUpdates
+        self.game_updates = GameUpdates(ctx, self)      # before the pages: the library and details use it
         self.library = LibraryPage(ctx)
         self.discover = DiscoverPage(ctx)
         self.psp = PspPage(ctx)
@@ -275,7 +277,9 @@ class MainWindow(QMainWindow):
         self.psp.states_changed.connect(self.library.set_sync_states)
         from .psp_link_ui import PspLinkController
         self.psp_link = PspLinkController(ctx, self.psp, self)
-        self.psp_link.changed.connect(lambda _s, label, icon: self.nav[2].set_sub(label, icon))
+        self._link = ("", "Not connected", "psp")
+        self.psp_link.changed.connect(self._link_changed)
+        self.psp.offline_changed.connect(lambda _p: self._psp_nav())
         self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
@@ -284,6 +288,24 @@ class MainWindow(QMainWindow):
         ctx.downloads.changed.connect(self._downloads_badge)
         self._downloads_badge()
         self.show_page(0)
+
+    def _link_changed(self, state: str, label: str, icon: str) -> None:
+        self._link = (state, label, icon)
+        self._psp_nav()
+
+    def _psp_nav(self) -> None:
+        """The sidebar's PSP entry: the link state; with nothing plugged in, how the PSP compares with the library
+        since the last sync ("Up to date" / "3 to sync" + a count bubble)."""
+        from pspurp.core import psp_link
+        state, label, icon = self._link
+        p = self.psp.offline_pending
+        b = self.nav[2]
+        if self.ctx.card is None and state in ("", psp_link.NOT_CONNECTED) and p is not None and p.known:
+            b.set_sub(p.short(), icon)
+            b.set_badge(str(p.count) if p.count else "", p.headline())
+        else:
+            b.set_sub(label, icon)
+            b.set_badge("", "")
 
     def _downloads_badge(self) -> None:
         """The Discover entry shows how many itch.io downloads are running or waiting, from any page."""
@@ -307,6 +329,7 @@ class MainWindow(QMainWindow):
             return
         self.ctx.downloads.stop_for_quit()
         self.automatch.stop()
+        self.game_updates.stop()
         super().closeEvent(e)
 
     # --- first-run guide ----------------------------------------------------

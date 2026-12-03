@@ -31,6 +31,7 @@ class AppContext(QObject):
         self.card_layout = None          # Layout used on the connected stick (None until it has been read)
         self.card_layout_source = None   # LayoutSource: chosen / detected / default
         self.busy: set[str] = set()
+        self.game_updates = None          # ui/game_updates_ui.GameUpdates (set by the main window)
         self.sync_active = False          # a sync writes to the card: card reads leave the run logs alone
         self.itch_http = itch.Http()                     # tests swap in a fake
         self.index_http = itch.Http(timeout=60.0)        # PSPURP's game index (its own server, bigger files)

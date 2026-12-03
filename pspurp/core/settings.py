@@ -28,6 +28,8 @@ class Settings:
     rtp_dir: str = ""              # empty = no RTP folder picked yet
     auto_rtp: bool = True          # download the official RTP packs when a game needs them
     check_updates: bool = True
+    game_updates: bool = True      # look for newer versions of itch.io games once a day, quietly (core/game_updates.py)
+    game_updates_at: float = 0.0   # unix time of the last automatic game-update check
     home_menu: bool = True         # PSPURP menu on HOME: install the CFW game plugin at sync (core/menu_plugin.py)
     experimental_engines: bool = False   # Ren'Py import + Discover (off until the player is released)
     show_logo: bool = True         # phoenix next to the wordmark in the sidebar header (the PSP launcher has its own toggle)

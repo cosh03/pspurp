@@ -8,8 +8,8 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, human_size, runlog, storage, systems,
-                             translate)
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, game_updates, human_size, runlog, storage,
+                             systems, translate)
 from pspurp.core.lists import GameRef
 
 from . import icons, theme
@@ -22,6 +22,7 @@ from .widgets import (EmptyState, FitGrid, ResponsiveRow, ToolIconButton, button
 ROLE_ID = Qt.ItemDataRole.UserRole + 1
 ROLE_RECORD = Qt.ItemDataRole.UserRole + 2
 PC_ONLY_CHIP = "PC only"
+UPDATE_CHIP = "Update available"     # a newer version is on itch.io (core/game_updates.py)
 KEEP_PC_ONLY_TEXT = "Keep on PC only (don't put it on the PSP)"
 
 
@@ -128,8 +129,10 @@ class LibraryModel(QAbstractListModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             freed = (rec.origin or {}).get("freed_bytes")
             files = storage.STATE_CHIP.get(storage.state_of(rec))
+            upd = game_updates.available(rec)
             return f"{rec.title}\n{rec.kind} · {human_size(rec.size_bytes)}" + \
-                (f"\n{files}" + (f" · {human_size(freed)} freed" if freed else "") if files else "")
+                (f"\n{files}" + (f" · {human_size(freed)} freed" if freed else "") if files else "") + \
+                (f"\n{game_updates.describe(upd)}" if upd else "")
         return None
 
 
@@ -238,6 +241,9 @@ class GameDelegate(QStyledItemDelegate):
                            "danger", option.font)
             if not rec.psp_sync:   # "Keep on PC only": over the icon's top-left corner
                 paint_chip(p, ir.x() + 4, ir.y() + 4, PC_ONLY_CHIP, "neutral", option.font)
+            if game_updates.available(rec):   # a newer version on itch.io: over the icon's bottom-right corner
+                paint_chip(p, ir.right() - theme.badge_width(UPDATE_CHIP) - 4,
+                           ir.bottom() - QFontMetrics(theme.pixel_font()).height() - 10, UPDATE_CHIP, "accent", option.font)
             font.setPointSizeF(option.font.pointSizeF() + 0.5)
             font.setBold(True)
             p.setFont(font)
@@ -311,6 +317,10 @@ class GameDelegate(QStyledItemDelegate):
                 fw = theme.badge_width(storage.STATE_CHIP[files])
                 paint_chip(p, cx - fw, cy, storage.STATE_CHIP[files], "neutral", option.font)
                 cx -= fw + 8
+            if game_updates.available(rec):
+                uw = theme.badge_width(UPDATE_CHIP)
+                paint_chip(p, cx - uw, cy, UPDATE_CHIP, "accent", option.font)
+                cx -= uw + 8
             if not rec.psp_sync:
                 pw = theme.badge_width(PC_ONLY_CHIP)
                 paint_chip(p, cx - pw, cy, PC_ONLY_CHIP, "neutral", option.font)
@@ -402,13 +412,29 @@ class LibraryPage(QWidget):
         bar.add(self.grid_btn)
         bar.add(self.list_btn)
         bar.add_stretch(1)
+        self.update_btn = primary_button("Update", "download")   # "Update 2 games": newer versions on itch.io
+        self.update_btn.setToolTip("Download the newer versions from itch.io. Saves, controls, notes and covers stay.")
+        self.update_btn.clicked.connect(self._update_all)
+        self.update_btn.setVisible(False)
+        bar.add(self.update_btn)
+        self.more_btn = button("More", "")
+        self.more_btn.setToolTip("More library actions")
+        self.more_menu = QMenu(self.more_btn)
+        self.check_action = self.more_menu.addAction("Check for game updates")
+        self.check_action.setToolTip("Ask itch.io whether the games you downloaded there have newer versions")
+        self.check_action.triggered.connect(self._check_updates)
+        self.update_all_action = self.more_menu.addAction("Update all games")
+        self.update_all_action.triggered.connect(self._update_all)
+        self.more_btn.setMenu(self.more_menu)
+        bar.add(self.more_btn)
         self.export_btn = button("Export for PSP…", "export")
         self.export_btn.clicked.connect(self.export_requested)
         bar.add(self.export_btn, compact=True)
         self.add_btn = primary_button("Add game", "plus")
         self.add_btn.clicked.connect(self.add_requested)
         bar.add(self.add_btn, compact=True)
-        fit_control(self.search, self.system_combo, self.grid_btn, self.list_btn, self.export_btn, self.add_btn)
+        fit_control(self.search, self.system_combo, self.grid_btn, self.list_btn, self.more_btn, self.export_btn,
+                    self.add_btn)
         lay.addWidget(bar)
         # "Showing 1 of 12 games for “…”" while a search is on, with a way out (same pattern as Discover)
         self.search_status = QWidget()
@@ -464,6 +490,46 @@ class LibraryPage(QWidget):
         self.proxy.modelReset.connect(self._update_state)
         self.proxy.layoutChanged.connect(self._update_state)
         self._update_state()
+        ctx.library_changed.connect(self._update_updates)
+        if ctx.game_updates is not None:
+            ctx.game_updates.changed.connect(self._update_updates)
+            ctx.game_updates.busy_changed.connect(lambda _b: self._update_updates())
+        self._update_updates()
+
+    # --- itch.io updates ----------------------------------------------------
+    def _update_updates(self) -> None:
+        gu = self.ctx.game_updates
+        try:
+            pend = [r for r in game_updates.pending_updates(self.ctx.library) if r.id not in self.ctx.busy]
+        except RuntimeError:
+            return
+        busy = gu is not None and gu.busy
+        n = len(pend)
+        self.update_btn.setText(f"Update {n} game{'s' if n != 1 else ''}")
+        self.update_btn.setVisible(bool(n) and not busy)
+        self.update_all_action.setText(f"Update all games ({n})" if n else "Update all games")
+        self.update_all_action.setEnabled(bool(n) and not busy)
+        checking = gu is not None and gu.check_job is not None
+        self.check_action.setText("Checking for game updates…" if checking else "Check for game updates")
+        self.check_action.setEnabled(gu is not None and not busy)
+        self.more_btn.setVisible(self.model.rowCount() > 0)
+        self.view.viewport().update()
+
+    def _check_updates(self) -> None:
+        if self.ctx.game_updates is not None:
+            self.ctx.game_updates.check_now(self)
+
+    def _update_all(self) -> None:
+        gu = self.ctx.game_updates
+        if gu is None:
+            return
+        pend = gu.pending()
+        if pend:
+            gu.update([r.id for r in pend], self)
+
+    def update_game(self, game_id: str) -> None:
+        if self.ctx.game_updates is not None:
+            self.ctx.game_updates.update([game_id], self)
 
     def set_grid(self, grid: bool) -> None:
         self.delegate.grid = grid
@@ -561,6 +627,10 @@ class LibraryPage(QWidget):
         keep.setChecked(not rec.psp_sync)
         keep.toggled.connect(lambda on: self.set_pc_only(gid, on))
         menu.addAction("Change cover…").triggered.connect(lambda: self.change_cover(gid))
+        if game_updates.available(rec):
+            act = menu.addAction("Update to the new version from itch.io")
+            act.triggered.connect(lambda: self.update_game(gid))
+            act.setEnabled(gid not in self.ctx.busy)
         if not rec.itch_url:
             menu.addAction("Link to itch.io page…").triggered.connect(lambda: self.link_itch(gid))
         st = storage.state_of(rec)

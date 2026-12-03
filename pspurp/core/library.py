@@ -79,6 +79,7 @@ class GameRecord:
     itch_auto: dict = field(default_factory=dict)      # itch auto-match (core/itch_automatch.py): tried / off / undo
     files_state: str = "full"   # game files on this PC (core/storage.py): full / psp_only (only the card copy) / none
     origin: dict = field(default_factory=dict)  # where the files came from + checksums to get them back (core/storage.py)
+    itch_update: dict = field(default_factory=dict)  # newer version on itch.io (core/game_updates.py): checked / available / done
 
     @property
     def sys(self):

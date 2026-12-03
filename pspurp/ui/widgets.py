@@ -399,6 +399,23 @@ def chip_colors(kind: str) -> tuple[str, str]:
     }.get(kind, (t.text_muted, t.surface_alt))
 
 
+def edge_note(kind: str, text: str, muted: bool = False) -> QWidget:
+    """One note with a thin coloured edge on its left (ok / warn / info / accent / danger), as in a game's
+    "Will it run well?" list."""
+    holder = QWidget()
+    row = QHBoxLayout(holder)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(10)
+    bar = QFrame()
+    bar.setFixedWidth(3)
+    bar.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
+    row.addWidget(bar)
+    lb = WrapLabel(text, name="Muted" if muted else "")
+    holder.label = lb
+    row.addWidget(lb, 1)
+    return holder
+
+
 def status_chip_kind(status: GameStatus) -> str:
     return {GameStatus.READY: "ok", GameStatus.NEEDS_RTP: "warn", GameStatus.WARNINGS: "warn"}.get(status, "neutral")
 

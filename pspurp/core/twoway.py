@@ -624,6 +624,12 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
     # "finished" means it is really on the card and Eject is quick afterwards (it took 20+ s after a big sync).
     rep(-1, "Finishing writing to the memory stick…")
     cardmod._sync_card(plan.card_root, 'end of sync')
+    if not (res.cancelled and not res.done and not res.failed):
+        try:   # "last synced" for the PSP page while the card is away (the card read after this fills in the rest)
+            from . import psp_snapshot
+            psp_snapshot.mark_synced(lib)
+        except OSError:
+            pass
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
 
