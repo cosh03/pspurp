@@ -764,10 +764,11 @@ def test_discover_engine_selection_is_remembered(ctx, qtbot):
     from pspurp.ui.discover_page import DiscoverPage
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
-    assert page.engine_keys == itch.DEFAULT_SOURCES        # first run: every engine but RPG Maker (version unknown)
+    # first run: every engine but RPG Maker (version unknown); Ren'Py (on by default) is selected too
+    assert page.engine_keys == itch.DEFAULT_SOURCES + ("renpy",)
     assert "rpgmaker" not in page.engine_keys
     assert page.engines_btn.text() == f"Engines: {len(itch.SOURCES) - 1} of {len(itch.SOURCES)}"
-    assert page.engine_picker.selected() == list(itch.DEFAULT_SOURCES)
+    assert page.engine_picker.selected() == list(itch.DEFAULT_SOURCES) + ["renpy"]
     page.show()
     page.engine_picker.none_btn.click()
     page._engines_menu_closed()                                           # closing the menu applies at once
@@ -1018,3 +1019,26 @@ def test_sync_dialog_kept_on_pc_only_section(ctx, qtbot, tmp_path):
     assert a.id in dlg.remove_checks
     dlg.remove_checks[a.id].setChecked(True)
     assert dlg.sel.remove_on(plan.get(a.id)) and dlg.start_btn.isEnabled()
+
+
+def test_discover_adds_renpy_once_after_the_upgrade(ctx, qtbot):
+    import json
+    from pspurp.core import itch, paths
+    from pspurp.core.settings import RENPY_UPGRADE, Settings
+    from pspurp.ui.discover_page import DiscoverPage
+    f = paths.settings_file()
+    d = json.loads(f.read_text())
+    d.pop("renpy_games")                                   # a settings file from before Ren'Py was a default engine
+    d["extra"] = {"discover_engines": ["pico8"]}
+    f.write_text(json.dumps(d))
+    ctx.settings = Settings.load()
+    assert ctx.settings.extra[RENPY_UPGRADE] is True and ctx.settings.renpy_games
+    ctx.apply_experimental()
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    assert page.engine_keys == ("pico8", "renpy") and RENPY_UPGRADE not in ctx.settings.extra
+    assert ctx.settings.extra["discover_engines"] == ["pico8", "renpy"]
+    ctx.settings.extra["discover_engines"] = ["pico8"]     # unticked afterwards: stays unticked
+    again = DiscoverPage(ctx)
+    qtbot.addWidget(again)
+    assert again.engine_keys == ("pico8",) and "renpy" in {s.key for s in itch.SOURCES}

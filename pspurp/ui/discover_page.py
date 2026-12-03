@@ -25,6 +25,7 @@ from pspurp.core import game_index, game_info
 from pspurp.core import upload_sizes
 from pspurp.core.discover_merge import MergedFeed
 from pspurp.core.lists import GameRef
+from pspurp.core.settings import RENPY_UPGRADE
 from pspurp.core.library_match import TITLE as TITLE_MATCH, link_to_itch, match_game
 from pspurp.core.version import APP_NAME
 
@@ -2231,8 +2232,8 @@ class DiscoverPage(QWidget):
 
     # --- engines ----------------------------------------------------------------
     def _experimental_changed(self) -> None:
-        """Settings › Experimental engines switched: its lists (Ren'Py) appear, selected, or go away."""
-        on = bool(self.ctx.settings.experimental_engines)
+        """Settings › Ren'Py visual novels switched: the Ren'Py list appears, selected, or goes away."""
+        on = bool(self.ctx.settings.renpy_games)
         if on == getattr(self, "_exp_shown", None):
             return
         self._exp_shown = on
@@ -2249,6 +2250,15 @@ class DiscoverPage(QWidget):
             keys = tuple(k for k in known if k in {str(x) for x in saved})
         else:
             keys = itch.DEFAULT_SOURCES   # first run: every engine but the opt-in ones
+        exp = tuple(s.key for s in itch.EXPERIMENTAL_SOURCES) if itch.experimental_on() else ()
+        extra = self.ctx.settings.extra if isinstance(self.ctx.settings.extra, dict) else {}
+        if not isinstance(saved, list):
+            keys = tuple(k for k in known if k in set(keys) | set(exp))     # Ren'Py is a default engine now
+        elif exp and extra.pop(RENPY_UPGRADE, None):
+            # first start after the update that made Ren'Py a normal engine: its list joins the saved selection
+            # once (unticking it afterwards sticks)
+            keys = tuple(k for k in known if k in set(keys) | set(exp))
+            extra[self.ENGINES_SETTING] = list(keys)
         self.engine_keys = keys
         self.engine_picker.set_selected(keys)
         self._update_engines_button()

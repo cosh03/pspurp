@@ -1,4 +1,4 @@
-"""Ren'Py (experimental): detection, the compatibility check's plain reasons, refusal, conversion through the pinned
+"""Ren'Py (experimental, on by default): detection, the compatibility check's plain reasons, refusal, conversion through the pinned
 converter, the PSPURP launcher / per-game card layouts, the itch.io list and the experimental switch."""
 import json
 import zipfile
@@ -75,29 +75,83 @@ def test_switched_off_explains_the_setting(tmp_path):
         make_novel(tmp_path / "n")
         with pytest.raises(UnsupportedGameError) as e:
             R.RENPY.detect(tmp_path / "n")
-        assert "Experimental engines" in str(e.value)
+        assert "Ren'Py visual novels" in str(e.value)
         assert not R.RENPY.detect_names(["x/game/script.rpyc"])
     finally:
         R.set_enabled(None)
 
 
 # ---- the check's verdicts in plain language ------------------------------------------------------------------
-def test_check_result_no_and_mostly_in_plain_words():
-    no = RC.CheckResult.from_analysis({"verdict": "NO", "reasons": [
+def _analysis(reasons, verdict="MOSTLY", **extra):
+    r = {"gamedir": "/g/game", "verdict": verdict, "reasons": reasons, "renpy_version": "8.3.4",
+         "decompiled": [3, 3], "assets": {"game_mb": 12, "live2d_files": 0},
+         "scan": {"resolution": [1920, 1080], "script_lines": 900, "counts": {}, "custom_screens": [],
+                  "call_screen_targets": {}}}
+    for k, v in extra.items():
+        (r["scan"] if k in ("counts", "custom_screens", "call_screen_targets") else r)[k] = v
+    return r
+
+
+def test_check_result_no_only_for_certain_blockers():
+    # the survey's NO rules (custom-screen gameplay, heavy Python) are suspicions: MOSTLY, flagged risky
+    sus = RC.CheckResult.from_analysis(_analysis([
         "custom-screen driven gameplay (31 call screen, 34 interactive custom screens)",
-        "heavy Python (16 classes, 1214 py lines)", "shader/blur/matrixcolor (360)"],
-        "scan": {"resolution": [1920, 1080], "script_lines": 900}, "assets": {"game_mb": 12}})
-    assert not no.ok and len(no.blockers) == 2
-    assert "31 calls, 34 screens" in no.blockers[0] and "16 classes, 1214 lines" in no.blockers[1]
-    msg = no.refusal("Big Game")
-    assert msg.startswith("“Big Game” can't run on the PSP") and "custom" in msg
-    mostly = RC.CheckResult.from_analysis({"verdict": "MOSTLY", "reasons": [
-        "movies (2 files, 0 MB; needs PSP AVC re-encode)", "fancy ATL (27)", "libs: Kinetic Text Tags (text effects)"]})
-    assert mostly.ok and mostly.blockers == []
-    assert mostly.degraded == ["Movies (2 files) are shown as still pictures.",
-                               "Complex animations (27) jump straight to where they end.",
+        "heavy Python (16 classes, 1214 py lines)", "shader/blur/matrixcolor (360)"], "NO"))
+    assert sus.ok and sus.verdict == "MOSTLY" and sus.risky and sus.blockers == []
+    assert sus.codes == ["screen_gameplay", "heavy_python", "shaders"] and sus.survey_verdict == "NO"
+    assert "31 calls, 34 screens" in sus.degraded[0] and "may not be fully playable" in sus.summary()
+    assert sus.analyzer.startswith("renpy-" + RC.RULES_VERSION + "-")
+    # certain: Live2D in the script, a called drag screen, compiled modules imported, 3D models shown
+    live = RC.CheckResult.from_analysis(_analysis(["Live2D"], "NO", counts={"live2d": 4}))
+    assert not live.ok and live.codes == ["live2d"] and "Live2D models (4" in live.blockers[0]
+    msg = live.refusal("Big Game")
+    assert msg.startswith("“Big Game” can't run on the PSP") and "Live2D" in msg
+    drag = RC.CheckResult.from_analysis(_analysis(
+        ["drag&drop (5)"], "NO", counts={"drag": 5}, call_screen_targets={"puzzle": 2, "phone": 1},
+        custom_screens=[{"name": "puzzle", "interactive": True, "drag": True},
+                        {"name": "phone", "interactive": True, "drag": True},      # a draggable viewport only
+                        {"name": "toy", "interactive": True, "drag": True}],
+        certain={"drag_screens": ["puzzle", "toy"]}))
+    assert drag.verdict == "NO" and drag.codes == ["drag_called"] and "puzzle" in drag.blockers[0]
+    assert "phone" not in drag.blockers[0]
+    shown = RC.CheckResult.from_analysis(_analysis(["drag&drop (5)"], "NO", counts={"drag": 5},
+                                                   custom_screens=[{"name": "toy", "drag": True}]))
+    assert shown.verdict == "MOSTLY" and shown.codes == ["drag"]
+    mods = RC.CheckResult.from_analysis(_analysis([], certain={"native_imported": ["fastmath"],
+                                                               "models_named": ["ship.glb"]}))
+    assert mods.verdict == "NO" and mods.codes == ["model3d", "python_modules"]
+    # unreadable scripts: certain; an old Ren'Py whose scripts were read is only "untested"
+    none = RC.CheckResult.from_analysis({"verdict": "UNKNOWN", "reasons": ["no script could be read"],
+                                         "gamedir": "/g/game", "decompiled": [4, 0], "scan": {}})
+    assert none.verdict == "NO" and none.codes == ["no_script"]
+    old = _analysis([], renpy_version="6.15.7", decompiled=[0, 0], has_rpy_source=True)
+    assert RC.CheckResult.from_analysis(old).codes == ["untested_version"]
+    old["scan"]["script_lines"] = 0
+    old["has_rpy_source"], old["decompiled"] = False, [5, 0]
+    assert RC.CheckResult.from_analysis(old).codes == ["renpy_version"]
+    assert RC.CheckResult.from_analysis({"verdict": "UNKNOWN", "reasons": ["no game folder"]}).codes == ["no_game"]
+    # MOSTLY / FULL in plain words
+    mostly = RC.CheckResult.from_analysis(_analysis([
+        "movies (2 files, 0 MB; needs PSP AVC re-encode)", "fancy ATL (27)", "libs: Kinetic Text Tags (text effects)"]))
+    assert mostly.ok and not mostly.risky and mostly.blockers == []
+    assert mostly.degraded == ["Movies (2 files) are converted to PSP video.",
+                               "Complex animations (27) are simplified.",
                                "Add-on libraries (Kinetic Text Tags (text effects)) don't run; their effects are left out."]
-    assert mostly.resolution == ""
+    assert RC.CheckResult.from_analysis(_analysis([], "FULL")).verdict == "FULL"
+
+
+SURVEY = Path.home() / "renpy-study" / "survey" / "results"
+
+
+@pytest.mark.skipif(not (SURVEY / "syrup.json").is_file(), reason="renpy-study survey results not present")
+def test_survey_games_strict_verdicts():
+    got = {n: RC.CheckResult.from_analysis(json.loads((SURVEY / f"{n}.json").read_text()))
+           for n in ("syrup", "hotsprings", "stp", "tinybunny", "sc2vn")}
+    assert got["syrup"].verdict == got["hotsprings"].verdict == "FULL"
+    assert got["stp"].verdict == "MOSTLY" and not got["stp"].risky
+    # custom-screen gameplay / heavy Python are suspicions: MOSTLY, flagged risky (never NO)
+    assert got["tinybunny"].verdict == got["sc2vn"].verdict == "MOSTLY"
+    assert got["tinybunny"].risky and got["sc2vn"].risky
 
 
 def test_parse_report():
@@ -172,7 +226,7 @@ def test_import_converts_and_syncs_to_both_layouts(tmp_path, lib, card, on, nove
 
 
 def test_no_games_are_refused_with_the_reason(tmp_path, lib, on, novel_zip, monkeypatch):
-    no = RC.CheckResult.from_analysis({"verdict": "NO", "reasons": ["Live2D"]})
+    no = RC.CheckResult.from_analysis(_analysis(["Live2D"], "NO", counts={"live2d": 2}))
     monkeypatch.setattr(RC, "check", lambda *a, **k: no)
     converted = []
     monkeypatch.setattr(RC, "convert", lambda *a, **k: converted.append(a))
@@ -206,12 +260,13 @@ def test_settings_switch_reaches_core(qtbot):
     try:
         page = SettingsPage(ctx)
         qtbot.addWidget(page)
-        assert not page.experimental_cb.isChecked() and not R.enabled() and not itch.experimental_on()
-        page.experimental_cb.setChecked(True)
-        assert ctx.settings.experimental_engines and R.enabled() and itch.experimental_on()
-        assert Settings.load().experimental_engines
+        # on by default (labelled experimental), the setting hides it
+        assert page.experimental_cb.isChecked() and R.enabled() and itch.experimental_on()
         page.experimental_cb.setChecked(False)
-        assert not R.enabled() and not itch.experimental_on()
+        assert not ctx.settings.renpy_games and not R.enabled() and not itch.experimental_on()
+        assert not Settings.load().renpy_games
+        page.experimental_cb.setChecked(True)
+        assert R.enabled() and itch.experimental_on() and Settings.load().renpy_games
     finally:
         R.set_enabled(None)
         itch.set_experimental(False)

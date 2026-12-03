@@ -70,7 +70,8 @@ class AddGameDialog(QDialog):
         pl.setSpacing(12)
         pl.addWidget(title_label("Add a game"))
         pl.addWidget(subtitle_label("PSPURP takes an RPG Maker 2000/2003 game, a Game Boy, Game Boy Color, Game Boy "
-                                    "Advance or NES ROM, a PICO-8 cart, a Bitsy game or (experimentally) a LÖVE game, "
+                                    "Advance or NES ROM, a PICO-8 cart, a Bitsy or AGS game, or (experimentally) a LÖVE game or a "
+                                    "Ren'Py visual novel, "
                                     "prepares it for the PSP and adds it to your library. The original is never changed."))
         self.zone = DropZone()
         self.zone.dropped.connect(self.start)

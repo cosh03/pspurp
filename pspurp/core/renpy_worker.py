@@ -98,6 +98,57 @@ def _decompile(sdir: str) -> tuple[int, int]:
     return len(rpyc), sum(1 for p in rpyc if os.path.exists(p[:-1]))
 
 
+NATIVE_EXT = (".pyd", ".so")
+MODEL_EXT = (".glb", ".gltf", ".obj", ".fbx", ".dae")
+
+
+def certain_signals(files, sdir: str) -> dict:
+    """Facts the app's strict verdict needs beyond the analyzer's counts (``renpy_convert.strict_verdict``):
+    compiled Python extension modules the scripts import, 3D model files the scripts name. Only the game's own
+    files (not ``renpy/``)."""
+    texts = []
+    for d, _, fs in os.walk(sdir):
+        for f in fs:
+            if f.endswith(".rpy"):
+                rel = os.path.relpath(os.path.join(d, f), sdir).replace(os.sep, "/")
+                if rel.startswith("renpy/") or "/renpy/common/" in rel:
+                    continue
+                try:
+                    texts.append(open(os.path.join(d, f), encoding="utf-8", errors="replace").read())
+                except OSError:
+                    pass
+    text = "\n".join(texts)
+    import re
+    native, models = set(), set()
+    for rel, _size, _src in files:
+        low = rel.lower()
+        if low.startswith(("renpy/", "x-renpy/")):
+            continue
+        base = os.path.basename(low)
+        if base.startswith("x-"):
+            base = base[2:]
+        if low.endswith(NATIVE_EXT):
+            native.add(base.split(".", 1)[0])
+        elif low.endswith(MODEL_EXT):
+            models.add(base)
+    # screens with a real drag-and-drop statement (``drag`` / ``draggroup`` / ``Drag(``), not a viewport's
+    # ``draggable`` scrolling (the analyzer's per-screen drag flag counts both)
+    drag_screens = set()
+    for t in texts:
+        for m in re.finditer(r"^(\s*)screen\s+(\w+)", t, re.M):
+            ind, body = len(m.group(1)), []
+            for ln in t[m.end():].splitlines()[1:]:
+                if ln.strip() and (len(ln) - len(ln.lstrip())) <= ind:
+                    break
+                body.append(ln)
+            if re.search(r"^\s*drag(?:group)?\b(?!gable)|\bDrag(?:Group)?\(", "\n".join(body), re.M):
+                drag_screens.add(m.group(2))
+    imported = sorted(m for m in native if m and re.search(r"^\s*(?:import|from)\s+%s\b" % re.escape(m), text, re.M))
+    named = sorted(m for m in models if m in text.lower())
+    return {"native_modules": sorted(native), "native_imported": imported,
+            "model_files": len(models), "models_named": named, "drag_screens": sorted(drag_screens)}
+
+
 def check(vendor: Path, root: str, work: str, out: str, gamedir: str = "") -> dict:
     """analyze.py's main() with the in-process decompile: the survey verdict FULL / MOSTLY / NO + reasons.
     ``gamedir``: the game folder the app picked (else the analyzer's own pick)."""
@@ -132,6 +183,7 @@ def check(vendor: Path, root: str, work: str, out: str, gamedir: str = "") -> di
             "live2d_files": sum(exts[e] for e in A.L2D) + sum(1 for f in files if "model3.json" in f[0]),
         }
         r["scan"] = A.scan_scripts(sdir)
+        r["certain"] = certain_signals(files, sdir)
         if not r["scan"]["resolution"] and dims:
             r["scan"]["resolution_guess"] = Counter("%dx%d" % (x[1], x[2]) for x in dims).most_common(1)[0][0]
         r["verdict"], r["reasons"] = A.classify(r)

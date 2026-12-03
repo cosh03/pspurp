@@ -1,5 +1,5 @@
-"""Ren'Py visual novels through PSPURP's Ren'Py subset player (EXPERIMENTAL, off until Settings › Experimental
-engines is on).
+"""Ren'Py visual novels through PSPURP's Ren'Py subset player (EXPERIMENTAL: on by default, labelled experimental;
+Settings › Ren'Py visual novels hides it).
 
 Nothing of Ren'Py or Python runs on the PSP: at import the game is checked (:func:`renpy_convert.check`, the
 survey analyzer's FULL / MOSTLY / NO rules) and, unless it is NO, converted on the PC
@@ -29,8 +29,8 @@ from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bun
 EXPERIMENTAL_NOTE = ("Ren'Py support is experimental: PSPURP converts the visual novel for its own PSP player "
                      "(dialogue, pictures, music, sounds, choices, saves). Custom screens, Python code and fancy "
                      "effects are left out, and the text box is laid out for the PSP screen.")
-DISABLED_MSG = ("This is a Ren'Py visual novel. Ren'Py support is experimental and switched off: turn on "
-                "Settings › Experimental engines to convert Ren'Py games for the PSP.")
+DISABLED_MSG = ("This is a Ren'Py visual novel. Ren'Py games are switched off: turn on "
+                "Settings › Ren'Py visual novels to convert Ren'Py games for the PSP.")
 _FORCE: Optional[bool] = None      # tests / the settings page: overrides the saved setting
 
 
@@ -47,7 +47,7 @@ def enabled() -> bool:
     if env in ("1", "on", "yes", "renpy"):
         return True
     from ..settings import Settings
-    return bool(Settings.load().experimental_engines)
+    return bool(Settings.load().renpy_games)
 
 
 def read_info(gdir: Path) -> dict:
@@ -151,7 +151,9 @@ class RenpySystem(GameSystem):
         root = Path(det.extra.get("download_root") or det.root.parent)
         chk = RC.check(root, cancel, rep.sub(0.0, 0.15))
         if not chk.ok:
-            raise UnsupportedGameError(chk.refusal(det.title), "Ren'Py")
+            err = UnsupportedGameError(chk.refusal(det.title), "Ren'Py")
+            err.check = chk          # the itch.io download reports it to the shared verdict cache
+            raise err
         rep(0.15, "Converting the visual novel for the PSP…")
         conv = RC.convert(det.root, gdir, None, rep.sub(0.15, 1.0), cancel, expected_files=chk.images + chk.audio)
         title, title_auto = det.title, det.title_auto

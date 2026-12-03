@@ -212,54 +212,140 @@ def _prune_cache(keep: int = CACHE_KEEP, entries: int = CACHE_ENTRIES) -> None:
 
 
 # ---------------------------------------------------------------------------------------------- check
-NO_TEXT = [   # analyze.classify reasons that make a game NO → plain language
-    (r"^Live2D", "It uses Live2D animated characters, which the PSP player can't draw."),
-    (r"^drag&drop \((\d+)\)", "It has drag-and-drop parts ({0}), which need a mouse."),
-    (r"^custom-screen driven gameplay \((\d+) call screen, (\d+) interactive",
-     "Its gameplay runs on its own interactive screens ({0} calls, {1} screens). The PSP player has only "
-     "the standard Ren'Py screens."),
-    (r"^heavy Python \((\d+) classes, (\d+) py lines\)",
-     "It runs a lot of its own Python code ({0} classes, {1} lines), which the PSP player can't run."),
-    (r"^heavy Python \((\d+) py lines\)", "It runs a lot of its own Python code ({0} lines), which the PSP player "
-                                         "can't run."),
-    (r"^custom Displayables \((\d+)\)", "It draws parts of the screen with its own Python code ({0} displayables)."),
-    (r"^no script could be read", "Its scripts couldn't be read (they may be protected or obfuscated)."),
-    (r"^no game folder", "No Ren'Py game folder was found."),
-]
-DEGRADED_TEXT = [   # MOSTLY reasons → what will be left out or simplified
-    (r"^script-driven custom screens \((\d+): ([^)]*)\)",
-     "Custom screens the story opens ({1}) are skipped."),
-    (r"^shader/blur/matrixcolor \((\d+)\)", "Shader, blur and colour effects ({0}) are left out; plain pictures "
-                                            "are shown."),
-    (r"^fancy ATL \((\d+)\)", "Complex animations ({0}) jump straight to where they end."),
-    (r"^movies \((\d+) files", "Movies ({0} files) are shown as still pictures."),
-    (r"^3D stage/camera \((\d+)\)", "3D camera moves ({0}) are left out."),
-    (r"^libs: (.*)", "Add-on libraries ({0}) don't run; their effects are left out."),
-    (r"^renpy\.input \((\d+)\)", "Typing text ({0} places) is skipped: the default answer is used."),
-    (r"^timers \((\d+)\)", "Timed parts ({0}) don't time out."),
-    (r"^layeredimage \((\d+)\)", "Layered character pictures ({0}) work, without their conditions."),
-    (r"^custom text tags (.*)", "Custom text effects ({0}) show as plain text."),
-    (r"^file/os access \((\d+)\)", "Python file access ({0} places) is skipped."),
-    (r"^moderate Python \((\d+) lines\)", "It has some Python code of its own ({0} lines); only simple "
-                                          "assignments run."),
-    (r"^DynamicDisplayable \((\d+)\)", "Pictures that change by code ({0}) show their first state."),
-]
+# The verdict is strict about certainty: NO only for blockers that make the game impossible to present on the PSP
+# player for sure; anything the analyzer only suspects (big custom screens, lots of Python, custom Displayables) is
+# MOSTLY with a warning. The analyzer's own FULL / MOSTLY / NO (survey rules, kept raw in ``reasons``) is an input.
+RULES_VERSION = "r1"                 # bump when strict_verdict's rules change
+RENPY_READABLE = ((6, 18), (9, 0))   # unrpyc reads .rpyc from Ren'Py 6.18 up to 8.x; .rpy sources always work
+RISKY = frozenset({"screen_gameplay", "heavy_python", "displayables", "drag"})   # MOSTLY, but may not be playable
 
 
-def _plain(reason: str, table) -> str:
-    for rx, text in table:
-        m = re.match(rx, reason)
-        if m:
-            return text.format(*m.groups())
-    return reason
+def analyzer_version() -> str:
+    """Identifies the rules + the pinned analyzer (``survey/analyze.py`` content): the shared verdict cache only
+    trusts a NO made by the same version."""
+    try:
+        h = hashlib.sha256((vendor_dir() / "survey" / "analyze.py").read_bytes()).hexdigest()[:8]
+    except OSError:
+        h = "none"
+    return f"renpy-{RULES_VERSION}-{h}"
+
+
+WARN_TEXT = [   # analyzer reasons → (code, what will be left out / may not work)
+    (r"^custom-screen driven gameplay \((\d+) call screen, (\d+) interactive", "screen_gameplay",
+     "Its gameplay leans on its own interactive screens ({0} calls, {1} screens). PSPURP's player runs simple "
+     "button screens; others are skipped, so parts of the game may not be playable."),
+    (r"^heavy Python \((\d+) classes, (\d+) py lines\)", "heavy_python",
+     "It runs a lot of its own Python code ({0} classes, {1} lines). The PSP player runs only simple assignments, "
+     "so minigames or systems built on it won't work."),
+    (r"^heavy Python \((\d+) py lines\)", "heavy_python",
+     "It runs a lot of its own Python code ({0} lines). The PSP player runs only simple assignments, so minigames "
+     "or systems built on it won't work."),
+    (r"^custom Displayables \((\d+)\)", "displayables",
+     "Parts of the screen are drawn by its own Python code ({0} displayables); they are left out."),
+    (r"^drag&drop \((\d+)\)", "drag", "It has drag-and-drop parts ({0}); the PSP has no mouse, so they are skipped."),
+    (r"^Live2D", "live2d_files", "It ships Live2D files; Live2D characters can't be drawn on the PSP."),
+    (r"^script-driven custom screens \((\d+): ([^)]*)\)", "custom_screens",
+     "Custom screens the story opens ({1}) are skipped unless they are simple button screens."),
+    (r"^shader/blur/matrixcolor \((\d+)\)", "shaders",
+     "Shader, blur and colour effects ({0}) are left out; plain pictures are shown."),
+    (r"^fancy ATL \((\d+)\)", "atl", "Complex animations ({0}) are simplified."),
+    (r"^movies \((\d+) files", "movies", "Movies ({0} files) are converted to PSP video."),
+    (r"^3D stage/camera \((\d+)\)", "camera3d", "3D camera moves ({0}) are approximated in 2D."),
+    (r"^libs: (.*)", "libs", "Add-on libraries ({0}) don't run; their effects are left out."),
+    (r"^renpy\.input \((\d+)\)", "input", "Typing text ({0} places) is skipped: the default answer is used."),
+    (r"^timers \((\d+)\)", "timers", "Timed parts ({0}) may not time out."),
+    (r"^layeredimage \((\d+)\)", "layeredimage", "Layered character pictures ({0}) work, without their conditions."),
+    (r"^custom text tags (.*)", "text_tags", "Custom text effects ({0}) may show as plain text."),
+    (r"^file/os access \((\d+)\)", "file_access", "Python file access ({0} places) is skipped."),
+    (r"^moderate Python \((\d+) lines\)", "python",
+     "It has some Python code of its own ({0} lines); only simple assignments run."),
+    (r"^DynamicDisplayable \((\d+)\)", "dynamic_disp", "Pictures that change by code ({0}) show their first state."),
+]
+BLOCK_TEXT = {
+    "no_game": "No Ren'Py game folder was found.",
+    "no_script": "Its scripts couldn't be read (they may be protected or obfuscated), so there is nothing to convert.",
+    "renpy_version": "It was made with Ren'Py {0}; scripts compiled by that version can't be read and the game ships "
+                     "no source scripts.",
+    "live2d": "Its characters are Live2D models ({0} in the script), which the PSP player can't draw.",
+    "drag_called": "The story waits on drag-and-drop screens ({0}), which can't be used without a mouse.",
+    "model3d": "It shows 3D models ({0}), which the PSP player can't draw.",
+    "python_modules": "Its scripts import compiled Python modules ({0}), which can't run on the PSP.",
+}
+UNTESTED_TEXT = "It was made with Ren'Py {0}, which PSPURP hasn't been tested with."
+
+
+def _version_tuple(v: str) -> Optional[tuple]:
+    m = re.match(r"(\d+)\.(\d+)", v or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def strict_verdict(r: dict) -> tuple[str, list, list]:
+    """``(verdict, blockers, warnings)`` from an analysis (``renpy_worker.check``); blockers / warnings are
+    ``(code, plain text)``. NO only with a certain blocker; FULL only without any warning."""
+    blockers: list = []
+    warnings: list = []
+    raw = list(r.get("reasons") or [])
+    scan, a = r.get("scan") or {}, r.get("assets") or {}
+    counts = scan.get("counts") or {}
+    cert = r.get("certain") or {}
+    if not r.get("gamedir") and r.get("verdict") == "UNKNOWN":
+        return "NO", [("no_game", BLOCK_TEXT["no_game"])], []
+    ver = str(r.get("renpy_version") or "").split(" ")[0]
+    vt = _version_tuple(ver)
+    out_of_range = vt is not None and not (RENPY_READABLE[0] <= vt < RENPY_READABLE[1])
+    rpyc, ok = (list(r.get("decompiled") or [0, 0]) + [0, 0])[:2]
+    if not scan.get("script_lines"):
+        if out_of_range and not r.get("has_rpy_source"):
+            blockers.append(("renpy_version", BLOCK_TEXT["renpy_version"].format(ver)))
+        else:
+            blockers.append(("no_script", BLOCK_TEXT["no_script"]))
+    elif out_of_range:
+        warnings.append(("untested_version", UNTESTED_TEXT.format(ver)))
+    if rpyc and ok < rpyc and scan.get("script_lines"):
+        warnings.append(("decompile_partial", f"{rpyc - ok} of its {rpyc} compiled scripts couldn't be read; "
+                                              "those parts are missing."))
+    if counts.get("live2d"):
+        blockers.append(("live2d", BLOCK_TEXT["live2d"].format(counts["live2d"])))
+    called = set((scan.get("call_screen_targets") or {}).keys())
+    # only the worker's exact list of screens with drag statements counts (the analyzer's per-screen flag also
+    # matches a viewport's ``draggable`` scrolling)
+    real_drag = set(cert.get("drag_screens") or ())
+    drag_called = sorted(x["name"] for x in scan.get("custom_screens") or [] if x["name"] in called
+                         and x["name"] in real_drag)
+    if drag_called:
+        blockers.append(("drag_called", BLOCK_TEXT["drag_called"].format(", ".join(drag_called[:4]))))
+    if cert.get("models_named"):
+        blockers.append(("model3d", BLOCK_TEXT["model3d"].format(", ".join(cert["models_named"][:4]))))
+    if cert.get("native_imported"):
+        blockers.append(("python_modules", BLOCK_TEXT["python_modules"].format(", ".join(cert["native_imported"][:4]))))
+    have = {c for c, _ in blockers}
+    for reason in raw:
+        for rx, code, text in WARN_TEXT:
+            m = re.match(rx, reason)
+            if not m:
+                continue
+            if code == "live2d_files" and "live2d" in have:
+                break
+            if code == "drag" and "drag_called" in have:
+                break
+            if code == "live2d_files" and not a.get("live2d_files"):
+                break       # the analyzer's Live2D reason came from the script calls: a blocker above
+            warnings.append((code, text.format(*m.groups())))
+            break
+        else:
+            if not reason.startswith("no script could be read"):
+                warnings.append(("other", reason))
+    if blockers:
+        return "NO", blockers, warnings
+    return ("MOSTLY" if warnings else "FULL"), [], warnings
 
 
 @dataclass
 class CheckResult:
-    verdict: str = "UNKNOWN"            # FULL / MOSTLY / NO / UNKNOWN
+    verdict: str = "UNKNOWN"            # FULL / MOSTLY / NO / UNKNOWN (strict: NO = certain, see strict_verdict)
     reasons: list = field(default_factory=list)       # analyzer's reasons (raw)
     blockers: list = field(default_factory=list)      # plain: why it can't run (NO)
-    degraded: list = field(default_factory=list)      # plain: what is left out / simplified (MOSTLY)
+    degraded: list = field(default_factory=list)      # plain: what is left out / simplified / may not work
     renpy_version: str = ""
     resolution: str = ""
     game_mb: float = 0.0
@@ -268,14 +354,25 @@ class CheckResult:
     movies: int = 0
     script_lines: int = 0
     converter: str = ""
+    codes: list = field(default_factory=list)         # reason codes (blockers first), shared with the verdict cache
+    analyzer: str = ""                                # analyzer_version() that made this verdict
+    survey_verdict: str = ""                          # the analyzer's own (survey) verdict, for reference
 
     @property
     def ok(self) -> bool:
         return self.verdict in ("FULL", "MOSTLY")
 
+    @property
+    def risky(self) -> bool:
+        """MOSTLY, but the analyzer suspects parts of the gameplay need what the player lacks."""
+        return self.verdict == "MOSTLY" and bool(RISKY & set(self.codes))
+
     def summary(self) -> str:
         if self.verdict == "FULL":
             return "Everything this game uses is supported by the PSP's Ren'Py player."
+        if self.risky:
+            return ("Should start on the PSP's Ren'Py player, but parts of its gameplay rely on things the player "
+                    "can't do, so it may not be fully playable.")
         if self.verdict == "MOSTLY":
             return "Runs on the PSP's Ren'Py player with some parts left out or simplified."
         return "Can't run on the PSP's Ren'Py player."
@@ -294,18 +391,16 @@ class CheckResult:
 
     @classmethod
     def from_analysis(cls, r: dict) -> "CheckResult":
-        verdict = r.get("verdict", "UNKNOWN")
-        reasons = list(r.get("reasons") or [])
-        no_rx = [rx for rx, _ in NO_TEXT]
-        blockers = [_plain(x, NO_TEXT) for x in reasons if any(re.match(rx, x) for rx in no_rx)]
-        degraded = [_plain(x, DEGRADED_TEXT) for x in reasons if not any(re.match(rx, x) for rx in no_rx)]
+        verdict, blockers, warnings = strict_verdict(r)
         scan, a = r.get("scan") or {}, r.get("assets") or {}
         res = scan.get("resolution")
-        return cls(verdict, reasons, blockers if verdict in ("NO", "UNKNOWN") else [], degraded,
+        return cls(verdict, list(r.get("reasons") or []), [t for _, t in blockers], [t for _, t in warnings],
                    str(r.get("renpy_version") or ""),
                    f"{res[0]}x{res[1]}" if res else str(scan.get("resolution_guess") or ""),
                    float(a.get("game_mb") or 0), int(a.get("images") or 0), int(a.get("audio") or 0),
-                   int(a.get("movie_files") or 0), int(scan.get("script_lines") or 0), converter_version())
+                   int(a.get("movie_files") or 0), int(scan.get("script_lines") or 0), converter_version(),
+                   list(dict.fromkeys([c for c, _ in blockers] + [c for c, _ in warnings])), analyzer_version(),
+                   str(r.get("verdict") or ""))
 
 
 def check(root: Path, cancel: Optional[CancelToken] = None, progress: Optional[ProgressFn] = None) -> CheckResult:
@@ -421,7 +516,7 @@ def convert(src: Path, dst: Path, options: Optional[dict] = None, progress: Opti
 
         def tick():
             n = 0
-            for d in ("img", "aud"):
+            for d in ("img", "aud", "vid"):
                 try:
                     n += sum(1 for _ in (out / d).iterdir())
                 except OSError:

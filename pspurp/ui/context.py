@@ -153,9 +153,9 @@ class AppContext(QObject):
 
     # --- settings ---------------------------------------------------------
     def apply_experimental(self) -> None:
-        """Settings › Experimental engines: Ren'Py import + its Discover list follow the setting."""
+        """Settings › Ren'Py visual novels (on by default): Ren'Py import + its Discover list follow the setting."""
         from pspurp.core.systems import renpy
-        on = bool(self.settings.experimental_engines)
+        on = bool(self.settings.renpy_games)
         renpy.set_enabled(on or None)       # off: None, so PSPURP_EXPERIMENTAL=1 still switches it on
         on = renpy.enabled()
         itch.set_experimental(on)

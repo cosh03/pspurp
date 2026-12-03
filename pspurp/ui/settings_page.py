@@ -44,7 +44,7 @@ SYSTEM_HOW = {
     "bitsy": "with our Bitsy player.",
     "love": "experimental — may need fixes.",
     "ags": "with our Adventure Game Studio player (AGS 2.5 – 3.6 games).",
-    "renpy": "experimental — converted for our own Ren'Py player (classic visual novels).",
+    "renpy": "experimental — converted for our own Ren'Py player (classic visual novels; games that can't work are refused).",
 }
 
 
@@ -272,16 +272,16 @@ class SettingsPage(QWidget):
                                         "its own switch in its Settings."))
         lay.addWidget(card)
 
-        # --- experimental engines ---
+        # --- Ren'Py (experimental engine, on by default) ---
         card = Card()
-        card.body.addWidget(section_label("Experimental engines"))
-        self.experimental_cb = QCheckBox("Ren'Py visual novels")
-        self.experimental_cb.setChecked(s.experimental_engines)
+        card.body.addWidget(section_label("Ren'Py visual novels (experimental)"))
+        self.experimental_cb = QCheckBox("Show and import Ren'Py visual novels")
+        self.experimental_cb.setChecked(s.renpy_games)
         self.experimental_cb.toggled.connect(self._experimental_toggled)
         card.body.addWidget(self.experimental_cb)
-        card.body.addWidget(muted_label("Adds Ren'Py games: PSPURP checks each game, converts the story (dialogue, "
-                                        "pictures, music, choices) for its own PSP player and refuses games built on "
-                                        "custom screens or Python. Discover gets a Ren'Py list. Still being tested."))
+        card.body.addWidget(muted_label("PSPURP checks each Ren'Py game, converts the story (dialogue, pictures, music, "
+                                        "choices) for its own PSP player and refuses games that can't work. Discover "
+                                        "gets a Ren'Py list. Switch it off to hide Ren'Py games."))
         lay.addWidget(card)
 
         # --- updates ---
@@ -404,7 +404,7 @@ class SettingsPage(QWidget):
         self.show_logo_cb.setChecked(s.show_logo)
         self.show_logo_cb.blockSignals(False)
         self.experimental_cb.blockSignals(True)
-        self.experimental_cb.setChecked(s.experimental_engines)
+        self.experimental_cb.setChecked(s.renpy_games)
         self.experimental_cb.blockSignals(False)
         downloading = self.ctx.rtp_job is not None
         for key, row in self.pack_rows.items():
@@ -552,7 +552,7 @@ class SettingsPage(QWidget):
         self.ctx.save_settings()
 
     def _experimental_toggled(self, on: bool) -> None:
-        self.ctx.settings.experimental_engines = on
+        self.ctx.settings.renpy_games = on
         self.ctx.settings.save()      # first: switched off, the core reads the saved setting again
         self.ctx.apply_experimental()
         self.ctx.save_settings()      # Discover shows / hides its Ren'Py list on settings_changed

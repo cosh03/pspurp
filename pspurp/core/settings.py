@@ -21,6 +21,11 @@ class Layout(str, Enum):
 DEFAULT_LAYOUT = Layout.PSPURP
 
 
+# extra flag set when a settings file from before Ren'Py became a default engine is loaded: Discover adds the
+# Ren'Py list to the saved engine selection once (ui/discover_page.py)
+RENPY_UPGRADE = "discover_add_renpy"
+
+
 @dataclass
 class Settings:
     layout: Layout = DEFAULT_LAYOUT
@@ -31,7 +36,7 @@ class Settings:
     game_updates: bool = True      # look for newer versions of itch.io games once a day, quietly (core/game_updates.py)
     game_updates_at: float = 0.0   # unix time of the last automatic game-update check
     home_menu: bool = True         # PSPURP menu on HOME: install the CFW game plugin at sync (core/menu_plugin.py)
-    experimental_engines: bool = False   # Ren'Py import + Discover (off until the player is released)
+    renpy_games: bool = True       # Ren'Py import + its Discover list (experimental engine, on by default; can be hidden)
     psp_clock_sync: bool = True    # "Keep the PSP's clock correct": set the PSP's clock over the link (core/psp_clock.py)
     auto_sync_on_connect: bool = False   # sync as soon as the PSP connects over pspurp-link (core/pending.py)
     show_logo: bool = True         # phoenix next to the wordmark in the sidebar header (the PSP launcher has its own toggle)
@@ -62,6 +67,8 @@ class Settings:
                     pass
             elif hasattr(s, k):
                 setattr(s, k, v)
+        if "renpy_games" not in data:      # saved by a version before Ren'Py was a default engine
+            s.extra = dict(s.extra if isinstance(s.extra, dict) else {}, **{RENPY_UPGRADE: True})
         return s
 
     def save(self, file: Optional[Path] = None) -> None:
