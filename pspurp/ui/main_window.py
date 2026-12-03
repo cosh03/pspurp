@@ -233,6 +233,7 @@ class MainWindow(QMainWindow):
         # the old memory-stick page now only watches for cards (detect, open, eject, repair, manage); the PSP
         # entry shows the combined live page over ctx.pending
         self.psp = PspPage(ctx, self)
+        self.psp.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)   # never drawn, even if shown
         self.psp.hide()
         self.psp_model = self._make_psp_model()
         self.psp_hub = PspHubPage(self.psp_model)

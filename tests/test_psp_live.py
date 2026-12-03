@@ -108,6 +108,7 @@ class FakeCore(QObject):
          "result": lambda: self.syncFinished.emit(self.last_outcome)}[what]()
 
     _clock = None
+    plan = None
 
     def clock(self):
         return self._clock
@@ -321,3 +322,24 @@ def test_usb_without_link_shows_hint(qapp, tmp_path, monkeypatch):
     clock[0] += 100
     conn("usb-storage")
     assert not m.status.no_link
+
+
+def test_new_plan_clears_done_and_failed_rows(setup, qapp):
+    core, s, m, _ = setup
+    core._conn = Conn("usb-storage", "STICK", 5.0, None, Path("/nonexistent"))
+    core.on_change("connection")
+    core.plan = object()
+    m.sync()
+    flush(qapp)
+    core.itemProgress.emit("game:a", 1.0)
+    core.last_outcome = Outcome(done=["x"], failed={"Beta": "no"})
+    core.on_change("result")
+    flush(qapp)
+    assert m.change("game:a").state == DONE and m.change("game:b").state == FAILED
+    core.on_change("items")                      # the same plan again: the row states stay
+    flush(qapp)
+    assert m.change("game:a").state == DONE
+    core.plan = object()                         # a new plan (e.g. players still pending): every row starts clean
+    core.on_change("items")
+    flush(qapp)
+    assert {c.state for c in m.changes} == {""}

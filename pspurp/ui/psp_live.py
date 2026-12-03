@@ -7,6 +7,7 @@ reports each row's progress (``itemProgress``); a row at 1.0 is Done, and the ou
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 import time
 
 from PySide6.QtCore import QTimer
@@ -48,6 +49,7 @@ class LivePspModel(PspModel):
         self._run_titles: dict[str, str] = {}
         self._progress = (0.0, "")
         self._item_frac: dict[str, float] = {}
+        self._result_plan = None          # the core's plan when the last sync finished (row states belong to it)
         self._dev_link = False
         self._link_at = 0.0           # monotonic time of the last link hello this session (0 = none yet)
         self._usb_asked = False       # the owner pressed Connect as USB drive (a deliberate switch: no hint)
@@ -115,11 +117,11 @@ class LivePspModel(PspModel):
                 key=it.key, group=getattr(it.group, "value", it.group), title=it.title, size_bytes=it.bytes,
                 reason=it.detail or it.subtitle, selected=it.selected, cover=it.icon_png or (it.icon_path or b""),
                 blocked=it.blocked, can_toggle=it.can_toggle, deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg))
-        # rows the finished sync copied stay as Done until the next plan drops them
-        if not self.syncing:
-            live = {c.key for c in out}
-            for k in [k for k, v in self._run.items() if v == DONE and k not in live]:
-                self._run.pop(k, None)
+        # rows the finished sync copied show Done until a new plan arrives; a new plan starts every row clean
+        if not self.syncing and self._run and getattr(self.core, "plan", None) is not self._result_plan:
+            self._run.clear()
+            self._item_frac.clear()
+            out = [replace(c, state=IDLE, progress=0.0, message="") for c in out]
         self.changes = out
 
     def _on_progress(self) -> None:
@@ -218,6 +220,7 @@ class LivePspModel(PspModel):
             self.settings.extra[HISTORY_KEY] = [[h.when, h.count, h.failed, h.stopped] for h in self.history]
             self.save_settings()
         self.syncing = False
+        self._result_plan = getattr(self.core, "plan", None)
         self._pull_changes()
         self.sync_changed.emit()
         self.changes_changed.emit()

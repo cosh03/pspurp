@@ -195,8 +195,12 @@ class ChangeRow(QWidget):
         self.check.blockSignals(True)
         self.check.setChecked(c.selected and not c.blocked)
         self.check.blockSignals(False)
-        self.check.setEnabled(not c.blocked and c.can_toggle)
-        self.check.setVisible(not syncing)   # (keeps its room) a ticked box can't change mid-sync
+        self.check.setEnabled(not c.blocked)
+        # (keeps its room) no box mid-sync, nor for rows that always sync (players & launcher): a disabled ticked
+        # box reads as unticked
+        self.check.setVisible(not syncing and c.can_toggle)
+        if not c.can_toggle:
+            self.setToolTip("Always part of the sync")
         self.check.setAccessibleName(f"Sync {c.title}")
         self.size.setText(human_size(c.size_bytes) if c.size_bytes else "")
         reason, reason_kind = c.reason, ""
@@ -226,7 +230,8 @@ class ChangeRow(QWidget):
         self.chip.setVisible(bool(chip))
         self.bar.setVisible(bar)
         self.retry.setVisible(retry)
-        self.setToolTip(c.blocked)
+        if c.can_toggle:
+            self.setToolTip(c.blocked)
 
     def retheme(self) -> None:
         if self.change is not None:
@@ -479,6 +484,11 @@ class PspHubPage(QWidget):
         self.zone_text.label.setText(c.suggestion)
         self.zone_note.setVisible(bool(c.suggestion) and connected)
 
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        for c in (self.howto, self.status_card, self.changes_card, self.recent_card):
+            c.update()
+
     def retheme(self) -> None:
         self.dot.update()
         self.render()
@@ -543,7 +553,7 @@ class PspHubPage(QWidget):
             for i, c in enumerate(mine):
                 row = self.rows.get(c.key)
                 if row is None:
-                    row = ChangeRow(c)
+                    row = ChangeRow(c, g)          # parented at once: never a stray top-level window
                     row.toggled.connect(m.set_selected)
                     row.retry_requested.connect(m.retry)
                     self.rows[c.key] = row
@@ -600,6 +610,7 @@ class PspHubPage(QWidget):
         else:
             self.sync_btn.setText("Sync")
         self.sync_btn.setAccessibleName(self.sync_btn.text())
+        self.changes_card.update()   # a full repaint: rows come and go, the card's old frame must not linger
         self.changes_card.setVisible(bool(changes) or connected or bool(m.error)
                                      or s.ever_connected)
         if s.total_bytes and connected:

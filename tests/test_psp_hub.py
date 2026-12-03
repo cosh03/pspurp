@@ -217,3 +217,13 @@ def test_no_link_hint_on_usb(page_for):
     assert visible(p.sync_btn) and p.sync_btn.isEnabled()                 # USB sync still works
     m.set_status(connection=LINK, no_link=False)
     assert not visible(p.no_link_note)
+
+
+def test_always_synced_row_has_no_misleading_box(page_for):
+    from pspurp.ui.psp_model import Change
+    m = FakePspModel(linked(), [Change("players", "players", "Players & launcher", 1 << 20, can_toggle=False)])
+    p = page_for(m)
+    row = p.rows["players"]
+    assert not visible(row.check) and row.toolTip() == "Always part of the sync"
+    assert row.parent() is not None and row.window() is p.window()
+    assert p.sync_btn.text().startswith("Sync 1 item")
