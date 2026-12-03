@@ -18,7 +18,7 @@ from .image_tools import CropWidget, PspPreview, pil_to_pixmap
 from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
-from .widgets import (Card, Chip, button, confirm, hline, muted_label, primary_button, section_label, show_error,
+from .widgets import (Card, Chip, button, chip_colors, confirm, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, title_label)
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
@@ -480,9 +480,10 @@ class GameDetailDialog(QDialog):
         for kind, text, details in rows:
             row = QHBoxLayout()
             row.setSpacing(10)
-            dot = Chip("●", kind)
-            dot.setStyleSheet(dot.styleSheet() + "QLabel { padding: 0 4px; }")
-            row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+            bar = QFrame()   # a thin coloured edge per note (warn / info / ok) instead of a boxed dot
+            bar.setFixedWidth(3)
+            bar.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
+            row.addWidget(bar)
             col = QVBoxLayout()
             col.setSpacing(2)
             lb = QLabel(text)
