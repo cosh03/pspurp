@@ -110,3 +110,22 @@ def test_shadow_placeholders_and_seeded_hashes(lib, card, world, tmp_path):
     b = {it.key: (it.game_action, it.save_action, it.hand_copied or it.game_bytes)
          for it in sync_core.plan(lib, sh, PG).items}
     assert {k: v for k, v in a.items() if k in b} == {k: v for k, v in b.items() if k in a}
+
+
+def test_shadow_sync_over_psplink_transfer_fake_psp(lib, card, world, tmp_path):
+    """The same sync, written through psplink_transfer to its fake PSP engine: same card as the classic sync."""
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    lib2, card2 = clone(lib, card, tmp_path)
+    plan = twoway.plan_two_way(lib, card, LA)
+    assert not twoway.run_two_way(plan, Selection.proposed(plan), lib=lib).failed
+    fake = FakePsp(card2)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.link_cardfs(t)
+        sh = sync_core.shadow_for(lib2, "fake")
+        sh.verify(fs)
+        p = sync_core.plan(lib2, sh, LA, free=1 << 30, total=2 << 30)
+        out = sync_core.run(lib2, sh, fs, p, Selection.proposed(p))
+    assert not out.failed, (out.failed, out.replay.failed)
+    t1, t2 = tree(card), tree(card2)
+    assert {k for k in t1 if t1[k] != t2.get(k)} | {k for k in t2 if k not in t1} == set()

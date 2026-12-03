@@ -420,3 +420,88 @@ class LinkCardFS:
         f = getattr(self.t, "flush", None)
         if f is not None:
             f()
+
+
+class PspTransferLink:
+    """:class:`LinkTransport` over ``psplink_transfer.PspTransfer`` (pspurp-link's batch transfer engine)."""
+    ENOENT = 0x80010002
+
+    def __init__(self, transfer, compare: str = "mtime+hash", reconnect_wait: float = 20.0) -> None:
+        self.t = transfer
+        self.compare = compare
+        self.reconnect_wait = reconnect_wait
+
+    @staticmethod
+    def _files(results, missing_ok: bool = False) -> dict:
+        out = {"done": [], "failed": {}}
+        for f in results:
+            if f.status != "error" or (missing_ok and (f.code & 0xFFFFFFFF) == PspTransferLink.ENOENT):
+                out["done"].append(f.dest)
+            else:
+                out["failed"][f.dest] = f.message or "failed"
+        return out
+
+    def push_batch(self, items, on_bytes=None, cancelled=None) -> dict:
+        import threading
+        from . import psplink_transfer as pt
+        ev = threading.Event()
+        last = [0]
+
+        def progress(done, _total, _fd, _ft, _cur) -> None:
+            if on_bytes is not None and done > last[0]:
+                on_bytes(done - last[0])
+                last[0] = done
+            if cancelled is not None and cancelled():
+                ev.set()
+
+        batch = [pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), dst,
+                             int(mtime) if mtime is not None else None) for src, dst, _n, _sha, mtime in items]
+        try:
+            r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare,
+                                  reconnect_wait=self.reconnect_wait)
+        except Cancelled:
+            return {"done": [], "failed": {}, "cancelled": True}
+        out = self._files(r.files)
+        out["cancelled"] = ev.is_set()
+        return out
+
+    def pull(self, paths, dest_dir: Path) -> dict:
+        pairs = [(p, Path(dest_dir) / card_rel(p)) for p in paths]
+        r = self.t.pull(pairs)
+        return self._files(r.files)
+
+    def delete_batch(self, paths) -> dict:
+        return self._files(self.t.delete_batch(list(paths)), missing_ok=True)
+
+    def manifest(self, path: str) -> dict:
+        base = path.rstrip("/")
+        return {f"{base}/{rel}": {"size": e.size, "mtime": e.mtime, "dir": e.is_dir}
+                for rel, e in self.t.manifest(base).items()}
+
+    def stat(self, path: str):
+        e = self.t.stat([path]).get(path)
+        return None if e is None else {"size": e.size, "mtime": e.mtime, "dir": e.is_dir}
+
+    def mkdirs(self, paths) -> None:
+        self.t.mkdirs(list(paths))
+
+    def rmdirs(self, paths) -> None:
+        for p in paths:                       # only empty folders go (the PSP may have written there since)
+            try:
+                if not self.t.manifest(p.rstrip("/"), recursive=False):
+                    self.t.delete_batch([p], recursive=True)
+            except PSPURPError:
+                pass
+
+    def rename(self, old: str, new: str) -> None:
+        r = self.t.rename_batch([(old, new)])
+        if r and r[0].status == "error":
+            raise CardFSError(f"“{card_rel(old)}” couldn't be moved on the PSP ({r[0].message}).")
+
+    def flush(self) -> None:
+        self.t.sync()
+
+
+def link_cardfs(transfer, label: str = "PSP (link)", free=None) -> "LinkCardFS":
+    """A CardFS for a connected ``psplink_transfer.PspTransfer``."""
+    return LinkCardFS(PspTransferLink(transfer), label, free)
