@@ -120,6 +120,24 @@ def test_shadow_sync_over_psplink_transfer_fake_psp(lib, card, world, tmp_path):
     plan = twoway.plan_two_way(lib, card, LA)
     assert not twoway.run_two_way(plan, Selection.proposed(plan), lib=lib).failed
     fake = FakePsp(card2)
+    installs = []
+    real = cardfs.PspTransferLink.install_folder
+
+    def counting(self, dest, stage, items, **kw):
+        installs.append((dest, len(items)))
+        return real(self, dest, stage, items, **kw)
+    cardfs.PspTransferLink.install_folder = counting
+    try:
+        _fake_sync(lib2, card2, fake, pt)
+    finally:
+        cardfs.PspTransferLink.install_folder = real
+    t1, t2 = tree(card), tree(card2)
+    assert {k for k in t1 if t1[k] != t2.get(k)} | {k for k in t2 if k not in t1} == set()
+    assert installs and all(d.startswith("ms0:/PSP/GAME/PSPURP/") for d, _n in installs)   # new games: one rename
+    assert not (card2 / "PSP/PSPURP/staging").exists()
+
+
+def _fake_sync(lib2, card2, fake, pt):
     with pt.PspTransfer.connect(fake.connector) as t:
         fs = cardfs.link_cardfs(t)
         sh = sync_core.shadow_for(lib2, "fake")
@@ -127,8 +145,6 @@ def test_shadow_sync_over_psplink_transfer_fake_psp(lib, card, world, tmp_path):
         p = sync_core.plan(lib2, sh, LA, free=1 << 30, total=2 << 30)
         out = sync_core.run(lib2, sh, fs, p, Selection.proposed(p))
     assert not out.failed, (out.failed, out.replay.failed)
-    t1, t2 = tree(card), tree(card2)
-    assert {k for k in t1 if t1[k] != t2.get(k)} | {k for k in t2 if k not in t1} == set()
 
 
 def test_cancelled_replay_leaves_a_consistent_shadow(lib, card, world, tmp_path):
@@ -159,3 +175,34 @@ def test_cancelled_replay_leaves_a_consistent_shadow(lib, card, world, tmp_path)
     # and a second sync finishes the job
     out2 = sync_core.run(lib, sh, fs, p2, Selection.proposed(p2))
     assert not out2.failed and not out2.cancelled
+
+
+@pytest.mark.parametrize("backend", ["mounted", "link"])
+def test_install_folder_swaps_whole_folders(tmp_path, backend):
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    card = tmp_path / "card"
+    old = card / "PSP/GAME/PSPURP/games/g"
+    old.mkdir(parents=True)
+    (old / "a.bin").write_bytes(b"old-a")
+    (old / "gone.bin").write_bytes(b"old")
+    items = [cardfs.PushItem("PSP/GAME/PSPURP/games/g/a.bin", b"new-a"),
+             cardfs.PushItem("PSP/GAME/PSPURP/games/g/sub/b.bin", b"new-b")]
+    t = None
+    if backend == "mounted":
+        fs = cardfs.MountedCardFS(card)
+    else:
+        t = pt.PspTransfer.connect(FakePsp(card).connector)
+        fs = cardfs.link_cardfs(t)
+    try:
+        r = fs.install_folder("PSP/GAME/PSPURP/games/g", items, replace=True)
+        assert r.ok and sorted(r.done) == sorted(i.rel for i in items)
+        assert (old / "a.bin").read_bytes() == b"new-a" and (old / "sub/b.bin").read_bytes() == b"new-b"
+        assert not (old / "gone.bin").exists()
+        assert not any((card / "PSP/PSPURP/staging").glob("*"))
+        # a new folder next to it
+        r = fs.install_folder("PSP/GAME/PSPURP/games/h", [cardfs.PushItem("PSP/GAME/PSPURP/games/h/x", b"x")])
+        assert r.ok and (card / "PSP/GAME/PSPURP/games/h/x").read_bytes() == b"x"
+    finally:
+        if t is not None:
+            t.close()

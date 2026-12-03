@@ -23,6 +23,12 @@ from typing import Callable, Iterable, Optional, Protocol, Union, runtime_checka
 from .errors import Cancelled, PSPURPError
 
 PART_SUFFIX = ".pspurp-part"
+STAGING_DIR = "PSP/PSPURP/staging"      # same FAT volume as the games: a finished folder is renamed into place
+
+
+def staging_name(dest: str) -> str:
+    import uuid
+    return f"{STAGING_DIR}/{card_rel(dest).rsplit('/', 1)[-1]}-{uuid.uuid4().hex[:6]}"
 
 
 class CardFSError(PSPURPError):
@@ -244,6 +250,35 @@ class MountedCardFS:
             raise CardFSError(f"“{dst.name}” didn't copy correctly to the memory stick. "
                               "The memory stick may be full or damaged.")
 
+    def install_folder(self, dest: str, items: list[PushItem], replace: bool = False,
+                       on_bytes: Optional[ProgressBytes] = None, cancelled: Optional[CancelCheck] = None) -> BatchResult:
+        """A whole folder: written into a staging folder, then renamed into place in one step (``replace``: the old
+        folder is renamed aside first and deleted after). Nothing of it is left behind on failure."""
+        dest = card_rel(dest)
+        stage = staging_name(dest)
+        moved = [PushItem(f"{stage}/{it.rel[len(dest) + 1:]}", it.src, it.size, it.sha, it.mtime) for it in items]
+        r = self.push_batch(moved, on_bytes, cancelled)
+        res = BatchResult(cancelled=r.cancelled)
+        if not r.ok:
+            shutil.rmtree(self._path(stage), ignore_errors=True)
+            res.failed = {it.rel: r.failed.get(m.rel, "not written") for it, m in zip(items, moved)
+                          if m.rel not in r.done or m.rel in r.failed}
+            return res
+        try:
+            old = None
+            if replace and self._path(dest).exists():
+                old = stage + ".old"
+                os.rename(self._path(dest), self._path(old, create_parents=True))
+            os.rename(self._path(stage), self._path(dest, create_parents=True))
+            if old:
+                shutil.rmtree(self._path(old), ignore_errors=True)
+        except OSError as e:
+            shutil.rmtree(self._path(stage), ignore_errors=True)
+            res.failed = {it.rel: f"couldn't be moved into place ({e})" for it in items}
+            return res
+        res.done = [it.rel for it in items]
+        return res
+
     def delete_batch(self, rels: Iterable[str]) -> BatchResult:
         res = BatchResult()
         for rel in rels:
@@ -307,7 +342,7 @@ class LinkTransport(Protocol):
 
 
 _LINK_IO = {"manifest", "stat", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs", "rename",
-            "copy", "free_bytes", "flush"}
+            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock"}
 
 
 class LinkCardFS:
@@ -401,6 +436,21 @@ class LinkCardFS:
             return BatchResult()
         return self._result(self.t.delete_batch([ms0(r) for r in rels]), rels)
 
+    def install_folder(self, dest: str, items: list[PushItem], replace: bool = False,
+                       on_bytes: Optional[ProgressBytes] = None, cancelled: Optional[CancelCheck] = None) -> BatchResult:
+        """A whole folder via a staging folder + one rename (pspurp-link: no .part / CRC rename / mtime per file,
+        about twice as fast for many small files). Falls back to file-by-file writes on transports without it."""
+        items = [it.resolved() for it in items]
+        inst = getattr(self.t, "install_folder", None)
+        if inst is None:
+            return self.push_batch(items, on_bytes, cancelled)
+        dest = card_rel(dest)
+        stage = staging_name(dest)
+        raw = inst(ms0(dest), ms0(stage), [(it.src, ms0(it.rel), ms0(f"{stage}/{it.rel[len(dest) + 1:]}"), it.size,
+                                            it.sha, it.mtime) for it in items],
+                   replace=replace, on_bytes=on_bytes, cancelled=cancelled)
+        return self._result(raw, [it.rel for it in items])
+
     def mkdirs(self, rels: Iterable[str]) -> None:
         rels = sorted({card_rel(r) for r in rels}, key=lambda r: r.count("/"))
         if rels:
@@ -423,6 +473,14 @@ class LinkCardFS:
         r = self.push_batch([PushItem(dst, data)])
         if not r.ok:
             raise CardFSError(f"“{dst}” couldn't be written on the PSP.")
+
+    def get_clock(self):
+        """The PSP's clock (psplink_transfer.Clock: utc, tz_offset_min, dst); None when the transport can't."""
+        f = getattr(self.t, "get_clock", None)
+        return f() if f is not None else None
+
+    def set_clock(self, **kw):
+        return self.t.set_clock(**kw)
 
     def free_bytes(self) -> Optional[int]:
         f = getattr(self.t, "free_bytes", None)
@@ -481,6 +539,74 @@ class PspTransferLink:
         out = self._files(r.files)
         out["cancelled"] = ev.is_set()
         return out
+
+    def install_folder(self, dest: str, stage: str, items, replace: bool = False, on_bytes=None,
+                       cancelled=None) -> dict:
+        """items = (src, final ms0 path, staging ms0 path, size, sha, mtime). Pushed straight into the staging folder
+        (direct, no mtimes: the fast path), then renamed into place; old folder aside and deleted after."""
+        import threading
+        from . import psplink_transfer as pt
+        ev = threading.Event()
+        last = [0]
+
+        def progress(done, _total, _fd, _ft, _cur) -> None:
+            if on_bytes is not None and done > last[0]:
+                on_bytes(done - last[0])
+                last[0] = done
+            if cancelled is not None and cancelled():
+                ev.set()
+
+        finals = [f for _s, f, _st, *_ in items]
+
+        def drop_stage() -> None:
+            try:
+                self.t.delete_batch([stage], recursive=True)
+            except PSPURPError:
+                pass
+        try:
+            r = self.t.push_batch([pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), st)
+                                   for src, _f, st, *_ in items], progress=progress, cancel=ev, compare="none",
+                                  resume=False, set_mtime=False, direct=True, reconnect_wait=self.reconnect_wait)
+        except Cancelled:
+            drop_stage()
+            return {"done": [], "failed": {}, "cancelled": True}
+        if not r.ok or ev.is_set():
+            drop_stage()
+            bad = {f.dest: f.message for f in r.errors}
+            return {"done": [], "cancelled": ev.is_set(),
+                    "failed": {fin: bad.get(st, "not written") for _s, fin, st, *_ in items if not ev.is_set()}}
+        old = stage + ".old"
+        try:
+            if replace and self.t.stat([dest]).get(dest) is not None:
+                self._rename_or_fail(dest, old)
+            else:
+                old = ""
+            self._rename_or_fail(stage, dest)
+        except PSPURPError as e:
+            if old:
+                try:
+                    self._rename_or_fail(old, dest)       # put the old folder back
+                except PSPURPError:
+                    pass
+            drop_stage()
+            return {"done": [], "failed": {f: str(e) for f in finals}}
+        if old:
+            try:
+                self.t.delete_batch([old], recursive=True)
+            except PSPURPError:
+                pass
+        return {"done": finals, "failed": {}}
+
+    def _rename_or_fail(self, a: str, b: str) -> None:
+        r = self.t.rename_batch([(a, b)])
+        if r and r[0].status == "error":
+            raise CardFSError(f"“{card_rel(a)}” couldn't be moved on the PSP ({r[0].message}).")
+
+    def get_clock(self):
+        return self.t.get_clock()
+
+    def set_clock(self, **kw):
+        return self.t.set_clock(**kw)
 
     def pull(self, paths, dest_dir: Path) -> dict:
         pairs = [(p, Path(dest_dir) / card_rel(p)) for p in paths]

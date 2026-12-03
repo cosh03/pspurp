@@ -113,7 +113,7 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         out.ops = shadow.diff(before, after, rec)
         total = max(out.ops.bytes_to_write, 1)
         done = [0]
-        track = _ItemTracker(shadow, out.ops, prot, on_item)
+        track = _ItemTracker(shadow, out.ops, prot, on_item, hasattr(fs, "install_folder"))
 
         def on_bytes(n: int) -> None:
             done[0] += n
@@ -172,19 +172,21 @@ def item_key(shadow: ShadowCard, rel: str) -> str:
 
 
 class _ItemTracker:
-    def __init__(self, shadow: ShadowCard, ops: Ops, protected, cb) -> None:
+    def __init__(self, shadow: ShadowCard, ops: Ops, protected, cb, staging: bool = False) -> None:
         self.cb = cb
         self.order: list[tuple[int, int, str]] = []      # (start byte, size, key) in write order
         self.sizes: dict[str, int] = {}
         self.sent: dict[str, float] = {}
         if cb is None:
             return
+        from .shadow import plan_writes
         prot = [p.lower() for p in protected]
+
+        def blocked(rel: str) -> bool:
+            r = rel.lower()
+            return any(r == p or r.startswith(p + "/") for p in prot)
         pos = 0
-        for o in ops.pushes + ops.finals:
-            r = o.rel.lower()
-            if any(r == p or r.startswith(p + "/") for p in prot):
-                continue
+        for o in plan_writes(ops, shadow.entries, blocked, staging).order():
             k = item_key(shadow, o.rel)
             self.order.append((pos, o.size, k))
             self.sizes[k] = self.sizes.get(k, 0) + o.size

@@ -145,6 +145,7 @@ class Ops:
 
 @dataclass
 class ReplayResult:
+    mtimes: dict = field(default_factory=dict)       # rel -> card mtime read back after a folder install
     written: list = field(default_factory=list)
     failed: dict = field(default_factory=dict)
     skipped: list = field(default_factory=list)      # rels left alone: inside the running game's folders
@@ -152,6 +153,72 @@ class ReplayResult:
 
 
 FINAL_NAMES = {"pspurp.json", "index.json", "last_sync.json"}
+STAGE_MIN_FILES = 2         # a folder written whole goes through a staging folder + one rename (fast on FAT)
+
+
+@dataclass
+class WritePlan:
+    installs: list = field(default_factory=list)     # (folder, [Op], replace_old) written whole via staging
+    pushes: list = field(default_factory=list)
+    finals: list = field(default_factory=list)
+    deletes: list = field(default_factory=list)
+    mkdirs: list = field(default_factory=list)
+
+    def order(self) -> list:
+        """Ops in the order their bytes are written."""
+        return [o for _f, items, _r in self.installs for o in items] + self.pushes + self.finals
+
+
+def plan_writes(ops: "Ops", entries: dict, blocked, staging: bool) -> WritePlan:
+    """Split the replay's writes: whole folders (new ones, or ones rewritten completely: nothing of the old folder
+    stays) go through staging when the backend can; the rest file by file."""
+    wp = WritePlan(pushes=[o for o in ops.pushes if not blocked(o.rel)],
+                   finals=[o for o in ops.finals if not blocked(o.rel)],
+                   deletes=[o for o in ops.deletes if not blocked(o.rel)],
+                   mkdirs=[o for o in ops.mkdirs if not blocked(o.rel)])
+    if not staging:
+        return wp
+    writes = wp.pushes + wp.finals
+
+    def under(r: str, d: str) -> bool:
+        return r.startswith(d + "/")
+
+    new_dirs = {o.rel for o in wp.mkdirs}
+    folders = [(d, False) for d in sorted(new_dirs) if d.rsplit("/", 1)[0] not in new_dirs]
+    for o in wp.finals:
+        folder, _, name = o.rel.rpartition("/")
+        if name.lower() != "pspurp.json" or folder in new_dirs or not folder:
+            continue
+        before = [r for r in entries if under(r, folder)]
+        gone = {x.rel for x in wp.deletes if under(x.rel, folder)} | {x.rel for x in writes if under(x.rel, folder)}
+        if before and all(r in gone for r in before):
+            folders.append((folder, True))
+    elsewhere = [o.rel for o in ops.moves + ops.copies]     # written before the installs: never inside one
+    children: dict[str, list] = {}
+    for d in new_dirs:
+        children.setdefault(d.rsplit("/", 1)[0], []).append(d)
+
+    def consider(folder: str, replace: bool) -> None:
+        items = [o for o in writes if under(o.rel, folder)]
+        if len(items) < STAGE_MIN_FILES or blocked(folder):
+            return
+        if any(r == folder or under(r, folder) for r in elsewhere) or any(blocked(o.rel) for o in items):
+            if not replace:          # a new folder that can't go whole: its new sub-folders may
+                for c in sorted(children.get(folder, [])):
+                    consider(c, False)
+            return
+        wp.installs.append((folder, items, replace))
+
+    for folder, replace in folders:
+        consider(folder, replace)
+    taken = {id(o) for _f, items, _r in wp.installs for o in items}
+    inst = [f for f, _i, _r in wp.installs]
+    wp.pushes = [o for o in wp.pushes if id(o) not in taken]
+    wp.finals = [o for o in wp.finals if id(o) not in taken]
+    wp.mkdirs = [o for o in wp.mkdirs if not any(o.rel == f or under(o.rel, f) for f in inst)]
+    replaced = [f for f, _i, r in wp.installs if r]
+    wp.deletes = [o for o in wp.deletes if not any(under(o.rel, f) for f in replaced)]
+    return wp
 
 
 class _Recorder:
@@ -652,9 +719,10 @@ class ShadowCard:
                 res.written.append(op.rel)
             except (OSError, PSPURPError) as e:
                 fail(op.rel, str(e))
-        pushes = [o for o in ops.pushes if keep(o)]
-        finals = [o for o in ops.finals if keep(o)]
-        deletes = [o for o in ops.deletes if keep(o)]
+        for o in ops.pushes + ops.finals + ops.deletes + ops.mkdirs:
+            keep(o)                       # records the skipped ones
+        wp = plan_writes(ops, self.entries, lambda r: blocked(r), hasattr(fs, "install_folder"))
+        pushes, finals, deletes = wp.pushes, wp.finals, wp.deletes
         # provisional manifests: a folder that gets new data is marked "ours, not complete" first, so a stop
         # half-way shows as Outdated (never as a complete game with old files)
         data_dirs = {o.rel.rsplit("/", 1)[0] for o in pushes}
@@ -690,11 +758,30 @@ class ShadowCard:
                 r = fs.delete_batch([o.rel for o in deletes] + free_first)
                 res.failed.update(r.failed)
                 res.written += [o.rel for o in deletes if o.rel not in r.failed]
-            if ops.mkdirs:
+            if wp.mkdirs:
                 try:
-                    fs.mkdirs([o.rel for o in ops.mkdirs if keep(o)])
+                    fs.mkdirs([o.rel for o in wp.mkdirs])
                 except (OSError, PSPURPError) as e:
                     fail("folders", str(e))
+        for folder, items, replace in wp.installs:
+            if res.cancelled or stop():
+                res.cancelled = True
+                break
+            r = fs.install_folder(folder, [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in items],
+                                  replace=replace, on_bytes=on_bytes, cancelled=cancelled)
+            res.written += r.done
+            res.failed.update(r.failed)
+            if r.cancelled:
+                res.cancelled = True
+            if r.ok:
+                if replace:
+                    res.written += [o.rel for o in ops.deletes if o.rel.startswith(folder + "/")]
+                try:          # FAT stamps the PSP's own clock on files written without a time: remember those
+                    for rel, fi in fs.manifest(folder).items():
+                        if not fi.is_dir:
+                            res.mtimes[rel] = fi.mtime
+                except (OSError, PSPURPError):
+                    pass
         for stage in ("data", "final"):
             if res.cancelled or stop():
                 res.cancelled = True
@@ -709,6 +796,11 @@ class ShadowCard:
             if stage == "data" and r.failed:
                 # a game whose data didn't arrive keeps its provisional manifest (Outdated), never the final one
                 finals = [o for o in finals if not any(f.startswith(o.rel.rsplit("/", 1)[0] + "/") for f in r.failed)]
+        if wp.installs:
+            try:
+                fs.rmdirs([cfs.STAGING_DIR])          # only when empty
+            except (OSError, PSPURPError):
+                pass
         if not res.cancelled and ops.rmdirs:
             try:
                 fs.rmdirs([o.rel for o in ops.rmdirs if keep(o)])
@@ -734,7 +826,13 @@ class ShadowCard:
             for op in ops.copies + ops.pushes + ops.finals:
                 if op.rel not in done:
                     continue
-                self.entries[op.rel] = [op.size, op.mtime or time.time(), op.sha, not op.placeholder]
+                mt = res.mtimes.get(op.rel, op.mtime or time.time())
+                self.entries[op.rel] = [op.size, mt, op.sha, not op.placeholder]
+                if op.rel in res.mtimes:
+                    try:
+                        os.utime(self.path(op.rel), (mt, mt))
+                    except OSError:
+                        pass
             # files the run wrote but the replay didn't confirm: read them back from the card
             redo = set(res.skipped) | set(res.failed)
             if res.cancelled:
