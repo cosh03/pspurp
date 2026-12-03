@@ -212,6 +212,8 @@ class ItchGame:
     can_be_bought: bool = True
     author_name: str = ""           # the display name, when known (PSPURP's game index)
     from_index: bool = False        # found in PSPURP's game index: check the page still exists before downloading
+    index_tags: list = field(default_factory=list)   # itch tag slugs from PSPURP's game index
+    odd: str = ""                   # index flags when itch's engine label looks wrong ("tags:unity", "web-only")
 
     @property
     def author(self) -> str:

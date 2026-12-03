@@ -37,6 +37,7 @@ class Server:
         self.calls = []
         self.offline = False
         self.complete = {}        # engine → bool (default: complete)
+        self.version = 1
 
     def put(self, engine, body, etag):
         self.shards[engine], self.etags[engine] = body, etag
@@ -47,7 +48,7 @@ class Server:
         path = url[len(URL):]
         self.calls.append((path, dict(headers or {})))
         if path == "/index/status":
-            body = {"version": 1, "day": self.day, "backfill": {},
+            body = {"version": self.version, "day": self.day, "backfill": {},
                     "engines": {e: {"count": 1, "etag": self.etags[e], "bytes": len(b),
                                      "complete": self.complete.get(e, True)} for e, b in self.shards.items()}}
             return itch.Response(200, json.dumps(body).encode(), {}, url)
@@ -241,7 +242,6 @@ def test_query_orders_filters_pages_and_search(env):
     assert idx.can_serve("easyrpg", FeedFilters(sort="newest"))
     assert not idx.can_serve("easyrpg", FeedFilters())                      # popular: itch's order
     assert not idx.can_serve("easyrpg", FeedFilters(sort="newest", price="on-sale"))
-    assert not idx.can_serve("easyrpg", FeedFilters(sort="newest", tags=("horror",)))
     assert not idx.can_serve("gba", FeedFilters(sort="newest"))
     # search: accents and case ignored, every word, title matches before author / description ones
     assert titles(idx.search("cafe")) == ["Café Nocturne"]
@@ -301,3 +301,67 @@ def test_only_complete_engines_serve_list_pages(env):
     again = gi.GameIndex(idx.root, URL, clock)
     again.load()
     assert again.can_serve("rpgmaker", newest)
+
+
+HEAD2 = ("#v2\tid\tengine\tpath\ttitle\tauthor\tgenre\tprice\tplat\tcover\ttext\tcreated\tupdated\trpgm\tgone"
+         "\ttags\tshots\todd")
+
+
+def row2(gid, engine, title, tags="", *, author="", shots="", odd="", created=0, text="", path=None):
+    path = path or f"dev{gid or title}/g-{gid or title}".replace(" ", "")
+    return "\t".join(map(str, [gid or "", engine, path, title, author, "Adventure", "$0.00", "wh", "", text,
+                               created, 0, "", 0, tags, shots, odd]))
+
+
+def test_v2_rows_fill_id_author_tags_shots_odd_and_old_rows_still_read():
+    rows = gi.parse_tsv(tsv(row2(42, "adventure-game-studio", "Winter", "horror,pixel-art", author="Ann, Bo",
+                                 shots=5, odd="tags:godot+unity web-only")).decode().replace(HEAD, HEAD2)
+                        + "#v1\tid\tengine\tpath\n\tbitsy\ta/b\n")
+    new, old = rows
+    assert (new.id, new.author, new.tags, new.shots, new.odd) == (42, "Ann, Bo", ("horror", "pixel-art"), 5,
+                                                                    "tags:godot+unity web-only")
+    assert (old.tags, old.shots, old.odd) == ((), -1, "")
+    g = new.game()
+    assert g.game_id == 42 and g.author == "Ann, Bo" and g.index_tags == ["horror", "pixel-art"]
+    assert g.odd == "tags:godot+unity web-only" and g.engines == ["ags"]
+    assert gi.odd_notes(g.odd, "AGS") == ["itch lists this as made with AGS, but its tags say Godot and Unity.",
+                                          "Only a browser version — PSPURP may not be able to use it."]
+    assert gi.odd_notes("tags:rpgm-new", "RPG Maker") == [
+        "itch lists this as made with RPG Maker, but its tags say a newer RPG Maker (MV/MZ)."]
+    assert gi.odd_notes("") == []
+    # a delta written back into a shard keeps the v2 columns
+    again = gi.parse_tsv(gi._row_tsv([new]).decode())[0]
+    assert again == new
+
+
+def test_new_server_version_downloads_every_shard_once(env):
+    srv, clock, idx = env
+    idx.sync(srv)
+    srv.version = 2                                         # same etags: the rows changed in bulk anyway
+    srv.put("easyrpg", gzip.compress(tsv(row2(1, "easyrpg", "Yume Trip", "dream")).replace(HEAD.encode(),
+                                                                                          HEAD2.encode())), '"e1"')
+    clock.t += gi.SYNC_EVERY
+    n = len(srv.calls)
+    res = idx.sync(srv)
+    assert set(res.downloaded) == {"easyrpg", "rpg-maker", "renpy"} and res.changed
+    assert all("If-None-Match" not in h for p, h in srv.calls[n:] if p.startswith("/index/") and "status" not in p)
+    assert idx.state["version"] == 2 and titles(idx.search("dream")) == ["Yume Trip"]
+    clock.t += gi.SYNC_EVERY
+    assert idx.sync(srv).downloaded == ()                    # once
+
+
+def test_tags_count_filter_all_and_search(tmp_path):
+    rows = gi.parse_tsv(tsv(row2(1, "bitsy", "Fog", "horror,short", created=3),
+                            row2(2, "bitsy", "Sun", "cute,short", created=2),
+                            row2(3, "bitsy", "Deep", "horror,pixel-art,short", created=1),
+                            row2(4, "pico-8", "Zap", "horror")).decode().replace(HEAD, HEAD2))
+    idx = gi.GameIndex(tmp_path, URL)
+    idx._swap({r.key: r for r in rows})
+    assert idx.tag_counts(["bitsy"]) == [("short", 3), ("horror", 2), ("cute", 1), ("pixel-art", 1)]
+    assert idx.tag_counts(["bitsy"], FeedFilters(tags=("horror",))) == [("horror", 2), ("short", 2), ("pixel-art", 1)]
+    assert titles(idx.query(["bitsy"], FeedFilters(sort="newest", tags=("horror", "short")))) == ["Fog", "Deep"]
+    assert titles(idx.query(["bitsy"], FeedFilters(sort="newest", tags=("horror", "cute")))) == []
+    idx.state = {"engines": {"bitsy": {"complete": True}}}
+    assert idx.can_serve("bitsy", FeedFilters(sort="newest", tags=("horror",)))    # tags no longer force feeds
+    assert titles(idx.search("pixel art")) == ["Deep"] and titles(idx.search("pixelart")) == ["Deep"]
+    assert titles(idx.search("horror", 10)) == ["Fog", "Deep", "Zap"]

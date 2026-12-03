@@ -309,6 +309,12 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
 - `/index/status` gives `engines[e].complete`; it is kept in `state.json` (`complete(source_key)`), and only
   complete engines serve list pages (an engine still filling would be a partial list); the search uses whatever
   is there and the footer adds "· still filling" (`summary(source_keys)`).
+- Format v2 (`/index/status` "version": 2, header `#v2…`): `id` and `author` filled once the server enriched a
+  game, plus `tags` (slugs, comma-joined), `shots`, `odd` ("tags:unity", "tags:godot+unity", "web-only";
+  `odd_notes(odd, listed_as)` words them for Game details). A server version other than the stored one downloads
+  every shard again once. Shards come from `shard_url(base, engine)` (one place to move them).
+  Tags: `FeedFilters.tags` are matched locally (every tag), `tag_counts(source_keys, filters)` feeds Discover's
+  "More tags" menu, and the search reads tags too (`tag_words`).
 - Queries: `can_serve(source_key, filters)` (complete engines only; orders `INDEX_ORDERS` = newest / updated / price / title, no tags, not
   "On sale"), `query(source_keys, filters, text="", order=None, page=0) -> [ItchGame]` (`page` ≥ 1: `PAGE_SIZE`
   per page, like a feed), `page(source_key, filters, n)`, `search(text, limit)` (title + author + description,

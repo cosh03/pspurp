@@ -427,7 +427,7 @@ class GamesFilter(QSortFilterProxyModel):
         if not self.text:
             return True
         g: ItchGame = self.sourceModel().index(row, 0, parent).data(ROLE_GAME)
-        hay = game_index.fold(f"{g.title} {g.author} {g.description}")
+        hay = game_index.fold(f"{g.title} {g.author} {g.description} {game_index.tag_words(g.index_tags)}")
         return all(w in hay for w in game_index.fold(self.text).split())
 
 
@@ -996,6 +996,9 @@ class GameDetails(QWidget):
         lay.addWidget(self.dates)
         self.sale = muted_label("")
         lay.addWidget(self.sale)
+        self.odd_note = muted_label("")   # the index thinks itch's engine label may be wrong (game still shown)
+        self.odd_note.setVisible(False)
+        lay.addWidget(self.odd_note)
         # screenshots (data.json), lazily: thumbnails wrap, never scroll sideways
         self.shots_box = QWidget()
         self.shots_flow = FlowLayout(self.shots_box, h_spacing=6, v_spacing=6)
@@ -1122,6 +1125,10 @@ class GameDetails(QWidget):
         else:
             self.sale.setText("")
         self.sale.setVisible(bool(self.sale.text()))
+        listed = next((itch.SOURCES_BY_KEY[k].chip for k in game.engines or [] if k in itch.SOURCES_BY_KEY), "")
+        odd = game_index.odd_notes(game.odd, listed, APP_NAME)
+        self.odd_note.setText(" ".join(odd))
+        self.odd_note.setVisible(bool(odd))
         self.desc.setText(game.description or "No description on itch.io.")
         self._show_info(self.infos.get(_url_key(game.url)))
         self._show_more(self.more_by.get(_url_key(game.url)))
@@ -1138,7 +1145,8 @@ class GameDetails(QWidget):
     def _set_authors(self, game: ItchGame, info) -> None:
         authors = [(a.name, a.url) for a in info.authors] if info is not None and info.authors else []
         if not authors and game.author:
-            authors = [(game.author, f"https://{game.author}.itch.io")]
+            host = QUrl(game.url).host() if game.url else ""
+            authors = [(game.author, f"https://{host}" if host.endswith(".itch.io") else f"https://{game.author}.itch.io")]
         if not authors:
             self.author.setText("")
             self.author.setVisible(False)
@@ -1193,7 +1201,7 @@ class GameDetails(QWidget):
         g = self.game
         if info is None or g is None:
             self.shots_box.setVisible(False)
-            self.tags_box.setVisible(False)
+            self._show_tags(g.index_tags if g is not None else [])
             return
         self._set_authors(g, info)
         for i, url in enumerate(info.screenshots[:self.MAX_SHOTS]):
@@ -1204,12 +1212,15 @@ class GameDetails(QWidget):
             self.shots_flow.addWidget(t)
             self.thumbs.append(t)
         self.shots_box.setVisible(bool(self.thumbs))
-        for tag in info.tags[:self.MAX_TAGS]:
+        self._show_tags(info.tags or g.index_tags)
+        self.shots_flow.invalidate()
+
+    def _show_tags(self, tags) -> None:
+        for tag in list(tags)[:self.MAX_TAGS]:
             c = Chip(tag.replace("-", " "), "neutral")
             self.tags_flow.addWidget(c)
             self.tag_chips.append(c)
         self.tags_box.setVisible(bool(self.tag_chips))
-        self.shots_flow.invalidate()
         self.tags_flow.invalidate()
 
     def _load_more_by(self, g: ItchGame, info) -> None:
@@ -1620,6 +1631,55 @@ class FlowLayout(QLayout):
         return max(0, y - self.v_spacing - r.y())
 
 
+class TagPicker(QWidget):
+    """Every tag of the indexed games of the selected engines, most used first, with a search box (menu body)."""
+    toggled = Signal(str, bool)
+    SHOWN = 400   # tags listed at most (the search box finds the rest)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(6)
+        self.find = QLineEdit()
+        self.find.setPlaceholderText("Find a tag")
+        self.find.setClearButtonEnabled(True)
+        self.find.textChanged.connect(self._refill)
+        lay.addWidget(self.find)
+        self.list = QListWidget()
+        self.list.setMinimumSize(theme.sp(60), theme.sp(80))
+        self.list.itemChanged.connect(self._item_changed)
+        lay.addWidget(self.list)
+        self.hint = muted_label("All the tags you tick must be on a game.")
+        lay.addWidget(self.hint)
+        self.counts: list[tuple[str, int]] = []
+        self.selected: set[str] = set()
+
+    def fill(self, counts: list[tuple[str, int]], selected) -> None:
+        self.counts, self.selected = list(counts), set(selected)
+        self._refill()
+
+    def _refill(self, *_: object) -> None:
+        q = game_index.fold(self.find.text()).replace(" ", "-")
+        rows = [(t, n) for t, n in self.counts if not q or q in t]
+        known = {t for t, _ in rows}
+        rows = [(t, 0) for t in sorted(self.selected) if t not in known and (not q or q in t)] + rows
+        self.list.blockSignals(True)
+        self.list.clear()
+        for t, n in rows[:self.SHOWN]:
+            it = QListWidgetItem(f"{t.replace('-', ' ')}  ({n:,})" if n else t.replace("-", " "))
+            it.setData(Qt.ItemDataRole.UserRole, t)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if t in self.selected else Qt.CheckState.Unchecked)
+            self.list.addItem(it)
+        self.list.blockSignals(False)
+
+    def _item_changed(self, it: QListWidgetItem) -> None:
+        t, on = it.data(Qt.ItemDataRole.UserRole), it.checkState() == Qt.CheckState.Checked
+        (self.selected.add if on else self.selected.discard)(t)
+        self.toggled.emit(t, on)
+
+
 class EnginePicker(QWidget):
     """The Engines menu: one checkbox per itch.io list, grouped, with "Select all" / "None"."""
 
@@ -1834,8 +1894,22 @@ class DiscoverPage(QWidget):
         self.other_tag.setFixedWidth(fit_text_width(self.other_tag, "Other tag…", extra=theme.sp(8)))
         self.other_tag.returnPressed.connect(self._add_other_tag)
         self.tags_flow.addWidget(self.other_tag)
+        self.more_tags = QPushButton("More tags")
+        self.more_tags.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_tags.setToolTip("Every tag of the games in PSPURP's index for these engines, most used first")
+        self.tag_picker = TagPicker()
+        self.tag_picker.toggled.connect(self._tag_picked)
+        tmenu = QMenu(self.more_tags)
+        twa = QWidgetAction(tmenu)
+        twa.setDefaultWidget(self.tag_picker)
+        tmenu.addAction(twa)
+        tmenu.aboutToShow.connect(self._fill_tag_picker)
+        self.more_tags.setMenu(tmenu)
+        self.more_tags.setVisible(False)   # only while the index can filter the list's tags
+        self.tags_flow.addWidget(self.more_tags)
         fb.addWidget(tags)
-        fit_control(self.sort_box, self.price_box, self.genre_box, self.windows_only, self.clear_btn, self.other_tag)
+        fit_control(self.sort_box, self.price_box, self.genre_box, self.windows_only, self.clear_btn, self.other_tag,
+                    self.more_tags)
         lay.addWidget(self.filters_box)
         self.filters_hint = muted_label("Filters and ordering apply to the itch.io lists; your own games are all shown here.")
         self.filters_hint.setVisible(False)
@@ -2079,6 +2153,20 @@ class DiscoverPage(QWidget):
         if checked and not chip.isChecked():
             chip.setChecked(True)   # emits toggled → _filters_changed
         return chip
+
+    def _fill_tag_picker(self) -> None:
+        f = self._filters()
+        keys = [k for k in self.engine_keys if self.index.serves(k)]
+        base = itch.FeedFilters(windows_only=f.windows_only, price=f.price, genre=f.genre, tags=f.tags)
+        self.tag_picker.fill(self.index.tag_counts(keys, base) if self.index.ready else [], f.tags)
+
+    def _tag_picked(self, slug: str, on: bool) -> None:
+        """A tag ticked in "More tags": it becomes (or un-ticks) one of the tag chips."""
+        chip = self.tag_chips.get(slug)
+        if on:
+            self._add_tag_chip(slug, checked=True)
+        elif chip is not None and chip.isChecked():
+            chip.setChecked(False)
 
     def _add_other_tag(self) -> None:
         slug = itch.slugify_tag(self.other_tag.text())
@@ -2865,6 +2953,7 @@ class DiscoverPage(QWidget):
             text = self.index.summary(self.engine_keys)
         self.index_note.setText(text)
         self.index_note.setVisible(self.view_key == ENGINES_VIEW)
+        self.more_tags.setVisible(self.index.ready and any(self.index.serves(k) for k in self.engine_keys))
 
     def _index_searching(self) -> bool:
         """The search runs in the index (every game of the selected engines at once), not "load more and look"."""
@@ -2878,7 +2967,8 @@ class DiscoverPage(QWidget):
         st = self._state()
         f = self._filters()
         found = self.index.query([k for k in self.engine_keys if self.index.serves(k)],
-                                 itch.FeedFilters(windows_only=f.windows_only, price=f.price, genre=f.genre), q)
+                                 itch.FeedFilters(windows_only=f.windows_only, price=f.price, genre=f.genre,
+                                                  tags=f.tags), q)
         self._index_search_total = len(found)
         found = found[:self.INDEX_SEARCH_MAX]
         seen = {g.url.rstrip("/").lower() for g in found}

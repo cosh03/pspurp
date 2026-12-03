@@ -821,6 +821,47 @@ def test_discover_serves_newest_and_search_from_the_game_index(ctx, qtbot, monke
     qtbot.waitUntil(lambda: any("made-with-easyrpg" in c[1] for c in ctx.itch_http.calls), timeout=10000)
 
 
+def test_discover_tags_filter_locally_from_the_index_and_details_warn(ctx, qtbot, monkeypatch):
+    from test_game_index import HEAD, HEAD2, URL, Server, row2, tsv
+    import gzip
+    from pspurp.core import game_index
+    from pspurp.ui.discover_page import DiscoverPage
+    monkeypatch.setenv("PSPURP_INDEX", URL)
+    srv = Server()
+    srv.version = 2
+    body = tsv(row2(1, "adventure-game-studio", "Winter", "horror,short", created=3, odd="tags:unity"),
+               row2(2, "adventure-game-studio", "Summer", "cute,short", created=2),
+               row2(3, "adventure-game-studio", "Night", "horror", created=1)).replace(HEAD.encode(), HEAD2.encode())
+    srv.put("adventure-game-studio", gzip.compress(body), '"a1"')
+    ctx.index_http = srv
+    game_index.default_index().sync(srv)
+    ctx.settings.extra["discover_engines"] = ["ags"]
+    ctx.settings.extra["discover_filters"] = {"sort": "newest", "tags": ["horror", "short"]}
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.waitUntil(lambda: page.index.ready and page.model.rowCount() == 1 and not page.busy(), timeout=10000)
+    assert page.model.games[0].title == "Winter" and ctx.itch_http.calls == []   # tags filtered here, AND
+    assert page.more_tags.isVisible()
+    page.tag_chips["short"].setChecked(False)                                      # horror only
+    qtbot.waitUntil(lambda: page.model.rowCount() == 2, timeout=5000)
+    page._fill_tag_picker()
+    picked = {page.tag_picker.list.item(i).data(Qt.ItemDataRole.UserRole): page.tag_picker.list.item(i).checkState()
+              for i in range(page.tag_picker.list.count())}
+    assert picked["horror"] == Qt.CheckState.Checked and picked["short"] == Qt.CheckState.Unchecked
+    page.search.setText("cute")                                                    # the search reads tags too
+    assert page.proxy.rowCount() == 0                                              # (Summer isn't "horror")
+    page.tag_chips["horror"].setChecked(False)
+    qtbot.waitUntil(lambda: page.proxy.rowCount() == 1, timeout=5000)
+    assert page.proxy.index(0, 0).data(Qt.ItemDataRole.DisplayRole) == "Summer"
+    page.search.setText("")
+    qtbot.waitUntil(lambda: page.proxy.rowCount() == 3, timeout=5000)
+    page.view.setCurrentIndex(page.proxy.index(0, 0))
+    assert page.details.odd_note.isVisible()
+    assert page.details.odd_note.text() == "itch lists this as made with AGS, but its tags say Unity."
+    assert page.details.tags_box.isVisibleTo(page.details) and len(page.details.tag_chips) == 2
+
+
 def _png(w=40, h=30, color="#3366cc") -> bytes:
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice
     from PySide6.QtGui import QColor, QImage

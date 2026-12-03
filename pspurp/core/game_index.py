@@ -47,7 +47,33 @@ GENRE_LABELS = {"action": "action", "adventure": "adventure", "platformer": "pla
                 "rpg": "role playing", "shooter": "shooter", "simulation": "simulation", "sports": "sports",
                 "strategy": "strategy", "visual-novel": "visual novel", "other": "other"}
 COLUMNS = ("id", "engine", "path", "title", "author", "genre", "price", "plat", "cover", "text", "created",
-           "updated", "rpgm", "gone")
+           "updated", "rpgm", "gone", "tags", "shots", "odd")   # v2 added tags, shots, odd (older rows lack them)
+FORMAT_VERSION = 2   # the TSV format this app writes into its own shard files
+# the engine families an "odd" flag names ("tags:unity", "tags:godot+unity") → how a person says them
+ODD_FAMILIES = {"unity": "Unity", "godot": "Godot", "gamemaker": "GameMaker", "renpy": "Ren'Py",
+                "rpgm-new": "a newer RPG Maker (MV/MZ)", "rpgm": "RPG Maker", "unreal": "Unreal", "construct": "Construct",
+                "pico-8": "PICO-8", "love2d": "LÖVE", "bitsy": "Bitsy", "ags": "AGS", "twine": "Twine",
+                "gb-studio": "GB Studio", "tic-80": "TIC-80", "easyrpg": "EasyRPG", "pygame": "Pygame"}
+
+
+def shard_url(base: str, engine: str) -> str:
+    """Where an engine's full shard is downloaded from (one place, so the shards can move to other hosting)."""
+    return f"{base}/index/{engine}"
+
+
+def odd_notes(odd: str, listed_as: str = "", app_name: str = "PSPURP") -> list[str]:
+    """Plain warnings for a row's ``odd`` flags: the engine itch lists may be wrong, or there's only a browser build."""
+    out = []
+    for flag in (odd or "").split():
+        if flag.startswith("tags:"):
+            fams = [ODD_FAMILIES.get(x, x.replace("-", " ").title()) for x in flag[5:].split("+") if x]
+            if fams:
+                said = " and ".join(fams)
+                where = f"itch lists this as made with {listed_as}" if listed_as else "itch lists the engine above"
+                out.append(f"{where}, but its tags say {said}.")
+        elif flag == "web-only":
+            out.append(f"Only a browser version — {app_name} may not be able to use it.")
+    return out
 
 
 def base_url() -> str:
@@ -83,6 +109,9 @@ class Row:
     updated: int = 0
     rpgm: str = ""
     gone: bool = False
+    tags: tuple = ()         # itch tag slugs (v2; empty until the server enriched the game)
+    shots: int = -1          # screenshots on the page; -1 = unknown
+    odd: str = ""            # space-separated flags: "tags:unity", "web-only"
 
     @property
     def key(self) -> str:
@@ -119,7 +148,7 @@ class Row:
             created=email.utils.formatdate(self.created, usegmt=True) if self.created else "",
             updated=email.utils.formatdate(self.updated, usegmt=True) if self.updated else "",
             engines=[self.source_key] if self.source_key else [], game_id=self.id or None, author_name=self.author,
-            from_index=True)
+            tags=list(self.tags), index_tags=list(self.tags), odd=self.odd, from_index=True)
 
 
 def _int(s: str) -> int:
@@ -150,7 +179,10 @@ def parse_tsv(text: str) -> list[Row]:
                        genre=f.get("genre", ""), price=f.get("price", ""), plat=f.get("plat", ""),
                        cover=f.get("cover", ""), text=f.get("text", ""), created=_int(f.get("created", "")),
                        updated=_int(f.get("updated", "")), rpgm=f.get("rpgm", "").strip(),
-                       gone=f.get("gone", "").strip() not in ("", "0")))
+                       gone=f.get("gone", "").strip() not in ("", "0"),
+                       tags=tuple(t for t in f.get("tags", "").strip().lower().split(",") if t),
+                       shots=_int(f.get("shots", "").strip()) if f.get("shots", "").strip() else -1,
+                       odd=f.get("odd", "").strip()))
     return out
 
 
@@ -162,10 +194,11 @@ def unpack(body: bytes) -> str:
 
 
 def _row_tsv(rows: Iterable[Row]) -> bytes:
-    lines = ["#v1\t" + "\t".join(COLUMNS)]
+    lines = [f"#v{FORMAT_VERSION}\t" + "\t".join(COLUMNS)]
     for r in rows:
         lines.append("\t".join([str(r.id or ""), r.engine, r.path, r.title, r.author, r.genre, r.price, r.plat,
-                                r.cover, r.text, str(r.created), str(r.updated), r.rpgm, "1" if r.gone else "0"]))
+                                r.cover, r.text, str(r.created), str(r.updated), r.rpgm, "1" if r.gone else "0",
+                                ",".join(r.tags), "" if r.shots < 0 else str(r.shots), r.odd]))
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -174,6 +207,11 @@ def fold(text: str) -> str:
     """Lower case without accents: "Löve Ñame" → "love name"."""
     t = unicodedata.normalize("NFKD", (text or "").casefold())
     return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def tag_words(tags: Iterable[str]) -> str:
+    """Tags as search text: "pixel-art" can be found as "pixel-art", "pixel art" or "pixelart"."""
+    return " ".join(f"{t} {t.replace('-', ' ')} {t.replace('-', '')}" for t in tags)
 
 
 def _words(text: str) -> list[str]:
@@ -239,7 +277,8 @@ class GameIndex:
         return self.ready
 
     def _swap(self, rows: dict[str, Row]) -> None:
-        folded = {i: (fold(r.title), fold(f"{r.title} {r.author} {r.text}")) for i, r in rows.items() if not r.gone}
+        folded = {i: (fold(r.title), fold(f"{r.title} {r.author} {r.text} {tag_words(r.tags)}"))
+                  for i, r in rows.items() if not r.gone}
         with self._lock:
             self.rows = rows
             self._folded = folded
@@ -291,6 +330,10 @@ class GameIndex:
         local: dict = self.state.setdefault("engines", {})
         have = {e for e in local if self._shard_file(e).exists()}
         full = {e for e in engines if e not in have}
+        version = int(status.get("version") or 1)
+        reformat = bool(have) and int(self.state.get("version") or 1) != version
+        if reformat:   # a new row format: bulk changes aren't in deltas, every shard comes again (once)
+            full = set(engines)
         changed = {e for e in engines if e in have
                    and engines[e].get("etag") != (local[e].get("etag_seen") or local[e].get("etag"))}
         ok = True
@@ -314,9 +357,9 @@ class GameIndex:
         downloaded = []
         for e in sorted(full):
             hdr = {"Accept": "application/gzip"}
-            if e in have and local.get(e, {}).get("etag"):
+            if e in have and local.get(e, {}).get("etag") and not reformat:
                 hdr["If-None-Match"] = local[e]["etag"]
-            g = self._get(http, "/index/" + e, hdr)
+            g = http.get(shard_url(self.url, e), headers={"Accept": "*/*", **hdr})
             if g.status == 304:
                 continue
             if g.status != 200 or not g.body:
@@ -342,6 +385,7 @@ class GameIndex:
                 flipped = True
         if ok:
             self.state["day"] = server_day or today()
+            self.state["version"] = version
         self.state["checked"] = self.clock()
         self._save_state()
         if news or downloaded:
@@ -370,9 +414,9 @@ class GameIndex:
 
     @staticmethod
     def can_filter(filters: Optional[FeedFilters]) -> bool:
-        """Every filter set is one the index has data for (no tags, no "On sale")."""
+        """Every filter set is one the index has data for (not "On sale"; tags are matched locally)."""
         f = filters or FeedFilters()
-        return not f.tags and f.price != "on-sale" and (not f.price or f.price in dict(PRICES))
+        return f.price != "on-sale" and (not f.price or f.price in dict(PRICES))
 
     @staticmethod
     def engine_of(source_key: str) -> str:
@@ -405,6 +449,8 @@ class GameIndex:
             return False
         if f.genre and fold(r.genre) != GENRE_LABELS.get(f.genre, f.genre):
             return False
+        if f.tags and not all(t in r.tags for t in f.tags):   # every tag, like itch's tag filter
+            return False
         return True
 
     @staticmethod
@@ -420,7 +466,7 @@ class GameIndex:
     def _rows(self, source_keys: Iterable[str], filters: Optional[FeedFilters], order: str) -> list[Row]:
         f = filters or FeedFilters()
         keys = frozenset(source_keys)
-        ck = (keys, f.windows_only, f.price, f.genre, order)
+        ck = (keys, f.windows_only, f.price, f.genre, tuple(sorted(f.tags)), order)
         with self._lock:
             got = self._sorted.get(ck)
             rows = self.rows
@@ -459,6 +505,14 @@ class GameIndex:
             if all(w in hay for w in words):
                 (title_hits if all(w in title for w in words) else other).append(r)
         return title_hits + other
+
+    def tag_counts(self, source_keys: Iterable[str], filters: Optional[FeedFilters] = None) -> list[tuple[str, int]]:
+        """(tag, games) over these sources' games (and ``filters``, its tags included), most used first."""
+        counts: dict[str, int] = {}
+        for r in self._rows(source_keys, filters, "title"):
+            for t in r.tags:
+                counts[t] = counts.get(t, 0) + 1
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
 
     def search(self, text: str, limit: int = 50) -> list[ItchGame]:
         """Every offered game (all engines) matching ``text``; title matches first."""

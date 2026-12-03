@@ -7,6 +7,10 @@ bundled; their own histories live in their repositories. Engine-only updates are
 ## [Unreleased]
 
 ### Added
+- **Tags from the game index**: Discover's tag chips filter locally when the index serves the list (every tag
+  must match), a "More tags" menu lists every tag of the chosen engines' games, most used first, with a search
+  box, and the search box finds games by tag. Game details show the tags straight away, plus a short note when
+  itch's engine label looks wrong (e.g. its tags say Unity) or there's only a browser version.
 - **Game updates**: games you downloaded from itch.io get an “Update available” mark when the developer puts up a
   newer version. The game's details say what changed (file, date, size) and have an Update button; the Library's
   More menu checks all your itch.io games and updates them all. Updating keeps your saves, controls, notes, cover,
