@@ -30,7 +30,7 @@ def mk(tmp: Path, n: int = 20, size: int = 3000) -> list:
 def test_hello_and_ping(tmp_path: Path) -> None:
     fake = FakePsp(tmp_path / "card")
     with pt.PspTransfer.connect(fake.connector) as t:
-        assert t.hello.version == 1 and t.hello.in_launcher and t.hello.busy_path == ""
+        assert t.hello.version == 2 and t.hello.in_launcher and t.hello.busy_path == ""
         assert t.ping() < 1
 
 
@@ -75,31 +75,74 @@ def test_bytes_items_and_zero_size(tmp_path: Path) -> None:
     assert fake.local(f"{G}/z/h.txt").read_bytes() == b"hello"
 
 
-def test_unplug_leaves_only_part_then_resumes(tmp_path: Path) -> None:
+def test_unplug_deletes_the_half_file_by_default(tmp_path: Path) -> None:
     fake = FakePsp(tmp_path / "card")
     big = tmp_path / "big.bin"
     big.write_bytes(os.urandom(300_000))
     items = mk(tmp_path, 3) + [pt.PushItem(big, f"{G}/g1/big.bin")]
-    fake.drop_after = 9000 + 3 + 100_000   # the 3 small files, then 100 KB into big.bin
+    fake.drop_after = 9000 + 3 + 100_000
     with pytest.raises(pt.LinkLost):
         with pt.PspTransfer.connect(fake.connector) as t:
             t.push_batch(items)
     card = tmp_path / "card"
-    part = fake.local(f"{G}/g1/big.bin.part")
-    assert part.exists() and not fake.local(f"{G}/g1/big.bin").exists()
-    assert 0 < part.stat().st_size < 300_000
+    assert not list(card.rglob("*.part")) and not fake.local(f"{G}/g1/big.bin").exists()
+    for it in items[:3]:
+        assert fake.local(it.dest).read_bytes() == it.src.read_bytes()
     fake.drop_after = None
     with pt.PspTransfer.connect(fake.connector) as t:
         r = t.push_batch(items)
+    assert r.ok and fake.local(f"{G}/g1/big.bin").read_bytes() == big.read_bytes()
+
+
+def test_resume_keeps_part_and_continues(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    big = tmp_path / "big.bin"
+    big.write_bytes(os.urandom(300_000))
+    items = mk(tmp_path, 3) + [pt.PushItem(big, f"{G}/g1/big.bin")]
+    fake.drop_after = 9000 + 3 + 100_000
+    with pytest.raises(pt.LinkLost):
+        with pt.PspTransfer.connect(fake.connector) as t:
+            t.push_batch(items, resume=True)
+    part = fake.local(f"{G}/g1/big.bin.part")
+    assert part.exists() and 0 < part.stat().st_size < 300_000
+    fake.drop_after = None
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items, resume=True)
     assert r.ok
-    by = {f.dest: f for f in r.files}
-    assert by[f"{G}/g1/big.bin"].resumed_from == part_size_or(card, 100_000)
+    assert {f.dest: f for f in r.files}[f"{G}/g1/big.bin"].resumed_from == 100_000
     assert fake.local(f"{G}/g1/big.bin").read_bytes() == big.read_bytes()
-    assert not list(card.rglob("*.part"))
+    assert not list((tmp_path / "card").rglob("*.part"))
 
 
-def part_size_or(card: Path, n: int) -> int:
-    return n   # the fake wrote exactly 100 000 bytes of big.bin before the drop
+def test_stale_parts_in_touched_folders_are_cleaned(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 6)
+    for sub in ("sub0", "sub1"):
+        d = fake.local(f"{G}/g1/{sub}")
+        d.mkdir(parents=True)
+        (d / "old-leftover.dat.part").write_bytes(b"x" * 5000)
+    other = fake.local(f"{G}/untouched/keep.part")
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"y")
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.push_batch(items).ok
+    assert not list(fake.local(f"{G}/g1").rglob("*.part"))
+    assert other.exists()   # only the folders this batch touches
+
+
+def test_space_check_refuses_before_sending(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 4, 100_000)
+    fake.free_bytes = (1 << 20) + 400_000   # 4 x 100 KB = 4 x 128 KB clusters + 1 MiB margin does not fit
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.hello.card_free == fake.free_bytes and t.hello.cluster == 32768
+        assert t.statfs()[0] == fake.free_bytes
+        with pytest.raises(pt.TransferError) as e:
+            t.push_batch(items)
+        assert e.value.code == pt.XE_SPACE and "MB are free" in str(e.value)
+        assert not any(typ == pt.T_PUT for typ, _ in fake.log)
+        fake.free_bytes = 64 << 20
+        assert t.push_batch(items).ok
 
 
 def test_reconnect_wait_continues_after_drop(tmp_path: Path) -> None:
@@ -251,7 +294,7 @@ def test_complete_part_is_only_renamed(tmp_path: Path) -> None:
     part.parent.mkdir(parents=True)
     part.write_bytes(src.read_bytes())
     with pt.PspTransfer.connect(fake.connector) as t:
-        r = t.push_batch([pt.PushItem(src, dest)])
+        r = t.push_batch([pt.PushItem(src, dest)], resume=True)
     assert r.ok and r.files[0].resumed_from == 10_000 and r.bytes_sent == 0
     assert fake.local(dest).read_bytes() == src.read_bytes() and not part.exists()
 

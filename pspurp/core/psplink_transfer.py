@@ -4,7 +4,10 @@ How it works: pspurp-link (the PSP's kernel module) runs a transfer engine. usbh
 ~/psp-easyrpg/pspurp-link/host) relays a TCP port (127.0.0.1:10008) to it. We speak a small framed protocol
 (see pspurp-link/XFER.md): the PC streams many files in one go, the PSP writes each one to ``<path>.part``,
 checks its CRC32, renames it over ``<path>`` and reports per file. An unplug, sleep or cancel leaves only
-``.part`` files; the next ``push_batch`` resumes them by offset (the PSP re-checks the whole file's CRC).
+partial files: the PSP deletes the cut-off file (or, with ``resume=True``, keeps ``.part`` for an
+offset resume; the PSP re-checks the whole file's CRC). A crash or power loss DURING a write can still leave
+lost clusters (the PSP's FAT driver never frees them): only a check of the card (fsck in USB storage mode)
+gets that space back.
 
 Typical use::
 
@@ -38,10 +41,10 @@ VERSION = 1
 HDR = struct.Struct("<IHHII")  # magic, type, flags, seq, payload length
 MAX_PAYLOAD = 4096
 
-T_HELLO, T_PUT, T_DELETE, T_MKDIR, T_RENAME, T_MANIFEST, T_STAT, T_GET, T_SYNC, T_CLEAN, T_BYE, T_PING, T_CLOCK = range(1, 14)
-R_HELLO, R_RESULT, R_ENTRY, R_DONE, R_DATA, R_CLOCK = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86
+T_HELLO, T_PUT, T_DELETE, T_MKDIR, T_RENAME, T_MANIFEST, T_STAT, T_GET, T_SYNC, T_CLEAN, T_BYE, T_PING, T_CLOCK, T_STATFS = range(1, 15)
+R_HELLO, R_RESULT, R_ENTRY, R_DONE, R_DATA, R_CLOCK, R_STATFS = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
 
-PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC, PF_NEW = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC, PF_NEW, PF_KEEP = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
 DF_RECURSIVE = 0x01
 MF_RECURSIVE, MF_HASH = 0x01, 0x02
 RF_OVERWRITE = 0x01
@@ -49,6 +52,8 @@ RF_OVERWRITE = 0x01
 _RESULT = struct.Struct("<iIQI")    # status, crc, bytes, ms (+ path)
 _ENTRY = struct.Struct("<iIQII")    # status, mode(1=dir), size, mtime(unix), crc (+ name)
 _HELLO = struct.Struct("<IIII")     # version, chunk, nbufs, flags(1 = launcher) (+ busy path)
+_HELLO2 = struct.Struct("<IIIIQQI") # v2: + card free bytes, total bytes, cluster size (+ busy path)
+_STATFS = struct.Struct("<iQQI")    # status, free bytes, total bytes, cluster size
 _DONE = struct.Struct("<iI")        # status, count
 _DATA = struct.Struct("<iQQ")       # status, total size, n raw bytes that follow
 _PUT = struct.Struct("<QQII")       # size, offset, crc, mtime (+ path)
@@ -58,7 +63,8 @@ _CLOCK = struct.Struct("<iQii")     # status, unix utc, tz minutes, dst
 CLOCK_KEEP = -100000
 
 # status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
-XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF = (0x8F580001 + i for i in range(10))
+XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF, XE_SPACE = (
+    0x8F580001 + i for i in range(11))
 _MESSAGES = {
     XE_PATH: "path not allowed on the PSP (must be ms0:/..., no '..')",
     XE_BUSY: "that folder belongs to the game running on the PSP right now",
@@ -69,6 +75,7 @@ _MESSAGES = {
     XE_ABORT: "the transfer stopped part-way (the partial file is kept for resuming)",
     XE_ROOT: "refusing to delete a top-level folder",
     XE_RANGE: "value out of range",
+    XE_SPACE: "not enough free space on the memory stick",
     XE_OFF: "clock sync is turned off on the PSP (launcher setting); use the manual fix",
     0x80010002: "not found", 0x80010011: "already exists", 0x80010014: "not a folder", 0x80010015: "is a folder",
     0x8001001C: "the memory stick is full", 0x8001000D: "permission denied", 0x8001005A: "folder not empty",
@@ -116,6 +123,9 @@ class Hello:
     nbufs: int
     in_launcher: bool
     busy_path: str          # writes under it are refused ("" = none)
+    card_free: Optional[int] = None    # bytes free on ms0: at connect (engine v2+)
+    card_total: Optional[int] = None
+    cluster: Optional[int] = None      # allocation unit: every file takes whole clusters
 
 
 @dataclass
@@ -311,6 +321,7 @@ class PspTransfer:
         self._connector = connector
         self.closed = False
         self._missing: set = set()
+        self._parts_seen: set = set()
 
     # -- connect / close --
     @classmethod
@@ -334,7 +345,12 @@ class PspTransfer:
             sock.close()
             raise LinkUnavailable("Unexpected answer from the PSP link.")
         v, chunk, nb, fl = _HELLO.unpack_from(pl)
-        return cls(sock, Hello(v, chunk, nb, bool(fl & 1), pl[_HELLO.size:].decode("utf-8", "replace")), w, connector)
+        if v >= 2 and len(pl) >= _HELLO2.size:
+            _v, _c, _n, _f, fr, tot, cl = _HELLO2.unpack_from(pl)
+            h = Hello(v, chunk, nb, bool(fl & 1), pl[_HELLO2.size:].decode("utf-8", "replace"), fr, tot, cl)
+        else:
+            h = Hello(v, chunk, nb, bool(fl & 1), pl[_HELLO.size:].decode("utf-8", "replace"))
+        return cls(sock, h, w, connector)
 
     def close(self, sync: bool = True) -> None:
         """End the session (BYE also syncs the memory stick)."""
@@ -420,6 +436,21 @@ class PspTransfer:
         self._wait_result(seq)
         return time.monotonic() - t
 
+    def statfs(self) -> tuple:
+        """(free bytes, total bytes, cluster size) of ms0: right now. Engine v2+."""
+        seq = self._next()
+        self._w.send(T_STATFS, seq)
+        while True:
+            typ, _, sq, p = self._w.recv(-1)
+            if sq == seq and typ == R_STATFS:
+                st, fr, tot, cl = _STATFS.unpack_from(p)
+                st &= 0xFFFFFFFF
+                if st:
+                    raise TransferError(f"free space: {status_text(st)}", st)
+                return fr, tot, cl
+            if sq == seq and typ == R_RESULT:
+                raise TransferError("free space: link too old", _result(p)[0])
+
     def get_clock(self) -> "Clock":
         """The PSP's clock: UTC unix seconds + the XMB's time zone offset (minutes) and summer time flag."""
         return self._clock(b"", 0)
@@ -488,11 +519,13 @@ class PspTransfer:
             by_dir.setdefault(d, []).append((p, name))
         out: dict = {}
         single = []
+        self._parts_seen = set()
         for d, lst in by_dir.items():
             if len(lst) < 4:
                 single += [p for p, _ in lst]
                 continue
             m = self.manifest(d, recursive=False)
+            self._parts_seen |= {f"{d}/{k}" for k, e in m.items() if not e.is_dir and k.lower().endswith(".part")}
             low = {k.lower(): e for k, e in m.items()}   # FAT: case-insensitive
             for p, name in lst:
                 e = low.get(name.lower())
@@ -500,7 +533,9 @@ class PspTransfer:
                     e.path = p
                 out[p] = e
         if single:
-            out.update(self.stat(single))
+            st = self.stat(single)
+            out.update(st)
+            self._parts_seen |= {p for p, e in st.items() if e is not None and p.lower().endswith(".part")}
         return out
 
     def manifest(self, folder: str, recursive: bool = True, hashes: bool = False) -> dict:
@@ -572,18 +607,21 @@ class PspTransfer:
 
     # -- push --
     def push_batch(self, items: Sequence[PushItem], progress: Optional[Progress] = None,
-                   cancel: Optional[threading.Event] = None, compare: str = "mtime+hash", resume: bool = True,
+                   cancel: Optional[threading.Event] = None, compare: str = "mtime+hash", resume: bool = False,
                    set_mtime: bool = True, readback: bool = False, direct: bool = False,
                    reconnect_wait: float = 0.0) -> BatchResult:
         """Send many files in one stream.
 
         compare: "none" (always send), "mtime" (skip when size + mtime match), "hash" (skip when size + CRC
         match; the PSP reads the file), "mtime+hash" (mtime first, CRC for same-size files whose mtime differs).
-        resume: continue <dest>.part files by offset. direct: no .part (for a staging folder you rename
-        yourself; a failed file is deleted, an interrupted one stays half-written under its own name).
+        resume=False (default): a file cut off mid-way (cancel, link lost, sleep) is deleted by the PSP, and
+        stale *.part files in the folders this batch touches are deleted first, so no half file keeps card
+        space. resume=True: the PSP keeps the partial <dest>.part and the next push continues it by offset.
+        direct: no .part (for a staging folder you rename yourself).
+        Before sending, the card's free space is checked (cluster-rounded sizes + 1 MiB): TransferError
+        XE_SPACE if the batch does not fit, nothing is sent.
         reconnect_wait > 0: on LinkLost wait that long for the PSP to come back and continue (e.g. after sleep).
-        Cancel: set the event; the current file stays as .part, LinkError subclasses are not raised for it:
-        Cancelled is."""
+        Cancel: set the event; Cancelled is raised (finished files stay)."""
         t0 = time.monotonic()
         res = BatchResult()
         prep = []
@@ -608,7 +646,9 @@ class PspTransfer:
                 break
             try:
                 plan = self._plan(prep, todo, results, compare, resume, direct)
-                self._stream(prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct, res)
+                self._check_space(prep, plan)
+                self._stream(prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct,
+                             res, resume)
                 # CRC failures: one more try from scratch
                 retry = [i for i in plan if results[i] and results[i].code in (XE_CRC, XE_RESUME, XE_SIZE)]
                 if retry and attempts < 2:
@@ -627,6 +667,19 @@ class PspTransfer:
         res.files = [results[i] for i in range(len(prep))]
         res.seconds = time.monotonic() - t0
         return res
+
+    SPACE_MARGIN = 1 << 20
+
+    def _check_space(self, prep, plan) -> None:
+        if not plan or (self.hello.version or 0) < 2:
+            return
+        free, _tot, cl = self.statfs()
+        cl = cl or 32768
+        need = sum(-(-(prep[i][1] - off) // cl) * cl for i, off in plan.items()) + self.SPACE_MARGIN
+        if need > free:
+            mb = 1024 * 1024
+            raise TransferError(f"Not enough free space on the memory stick: this needs {need / mb:.1f} MB, "
+                                f"{free / mb:.1f} MB are free.", XE_SPACE)
 
     def _plan(self, prep, todo, results, compare, resume, direct) -> dict:
         """{index: offset} to send; fills results with skips."""
@@ -657,6 +710,11 @@ class PspTransfer:
                     results[i] = FileResult(it.dest, "skipped", crc=e.crc)
                 else:
                     plan[i] = 0
+        if not resume:
+            # no half files: stale .part files in the touched folders go before anything is sent
+            stale = sorted(self._parts_seen)
+            if stale:
+                self.delete_batch(stale)
         if resume and not direct:
             for i in plan:
                 p = st.get(prep[i][0].dest + ".part")
@@ -664,10 +722,12 @@ class PspTransfer:
                     plan[i] = p.size
         return dict(sorted(plan.items()))
 
-    def _stream(self, prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct, res):
+    def _stream(self, prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct, res,
+                keep=False):
         seqmap: dict = {}
         err: list = []
-        flags = PF_CRC | (PF_MTIME if set_mtime else 0) | (PF_READBACK if readback else 0) | (PF_NOPART if direct else 0)
+        flags = PF_CRC | (PF_MTIME if set_mtime else 0) | (PF_READBACK if readback else 0) | (PF_NOPART if direct else 0) \
+            | (PF_KEEP if keep else 0)
         files_total = len(prep)
         files_done = [sum(1 for r in results.values() if r is not None)]
         current = [""]
@@ -765,7 +825,7 @@ class PspTransfer:
                 self._close_socks()
             except OSError:
                 pass
-            raise Cancelled("The transfer was cancelled; finished files are kept, the partial one resumes next time.")
+            raise Cancelled("The transfer was cancelled; finished files are kept.")
 
     # -- pull --
     def pull(self, pairs: Sequence[tuple], progress: Optional[Progress] = None,

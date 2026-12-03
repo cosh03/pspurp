@@ -28,6 +28,8 @@ class FakePsp:
         self.drop_after: Optional[int] = None
         self.clock = [1_700_000_000, 0, 0]   # utc, tz minutes, dst
         self.clock_sync = True                # launcher setting (state.txt clock_sync)
+        self.free_bytes = 8 << 30             # what HELLO / STATFS report
+        self.cluster = 32768
         self.slow = 0.0               # seconds of sleep per 64 KB of PUT data (a slow memory stick)
         self.log: list = []          # (type, path) of every command seen
         self.sessions = 0
@@ -123,7 +125,10 @@ class FakePsp:
     def _cmd(self, typ, flags, seq, pl):
         if typ == pt.T_HELLO:
             b = self.busy_path or ("" if self.in_launcher else "ms0:/PSP/GAME/PSPURP/games")
-            self._msg(pt.R_HELLO, seq, pt._HELLO.pack(1, 256 * 1024, 3, 1 if self.in_launcher else 0) + b.encode())
+            self._msg(pt.R_HELLO, seq, pt._HELLO2.pack(2, 256 * 1024, 3, 1 if self.in_launcher else 0, self.free_bytes,
+                                                       16 << 30, self.cluster) + b.encode())
+        elif typ == pt.T_STATFS:
+            self._msg(pt.R_STATFS, seq, pt._STATFS.pack(0, self.free_bytes, 16 << 30, self.cluster))
         elif typ == pt.T_PING:
             self._result(seq, 0)
         elif typ == pt.T_CLOCK:
@@ -265,6 +270,10 @@ class FakePsp:
             return "stop"
         return None
 
+    @staticmethod
+    def _abort(f, tmp, flags) -> None:
+        _abort_impl(f, tmp, flags)
+
     def _put(self, flags, seq, pl):
         size, off, want, mtime = pt._PUT.unpack_from(pl)
         p = pl[pt._PUT.size:].decode()
@@ -297,15 +306,13 @@ class FakePsp:
             if self.drop_after is not None:
                 k = min(k, self.drop_after)
                 if k == 0:
-                    if f:
-                        f.close()
+                    self._abort(f, tmp, flags)
                     raise _Dropped()
             if self.slow:
                 time.sleep(self.slow)
             d = self._read(k)
-            if d is None:   # EOF mid-file: keep the .part
-                if f:
-                    f.close()
+            if d is None:   # EOF mid-file
+                self._abort(f, tmp, flags)
                 return "stop"
             if self.drop_after is not None:
                 self.drop_after -= len(d)
@@ -320,7 +327,7 @@ class FakePsp:
             err = pt.XE_SIZE
         if not err and flags & pt.PF_CRC and crc != want:
             err = pt.XE_CRC
-        if err in (pt.XE_CRC, pt.XE_SIZE) and tmp is not None:
+        if err and err not in (pt.XE_PATH, pt.XE_BUSY, pt.XE_RESUME) and tmp is not None:
             tmp.unlink(missing_ok=True)
         if not err and not flags & pt.PF_NOPART:
             if lp.exists():
@@ -331,6 +338,14 @@ class FakePsp:
             os.utime(lp, (mtime, mtime))
         self._result(seq, err, crc, done, p)
         return None
+
+
+def _abort_impl(f, tmp, flags) -> None:
+    """Session ended mid-file: close; delete unless the PC asked to keep it (PF_KEEP)."""
+    if f:
+        f.close()
+    if tmp is not None and not flags & pt.PF_KEEP:
+        tmp.unlink(missing_ok=True)
 
 
 class _Dropped(Exception):
