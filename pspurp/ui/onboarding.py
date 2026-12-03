@@ -206,9 +206,9 @@ class OnboardingDialog(QDialog):
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
         full = muted_label(APP_FULL_NAME)
         full.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        s = subtitle_label("PSPURP puts RPG Maker 2000/2003 games on your PSP — and Game Boy, Game Boy Color, Game Boy "
-                           "Advance and NES ROMs, PICO-8 carts, Bitsy games and (experimentally) LÖVE games. Add a game, "
-                           "plug in the memory stick, sync.")
+        s = subtitle_label("Play itch.io games on your PSP. PSPURP puts games made with RPG Maker 2000/2003, PICO-8 "
+                           "and Bitsy on your PSP — and (experimentally) TIC-80, LÖVE and AGS games, plus Game Boy, "
+                           "Game Boy Color, Game Boy Advance and NES ROMs. Add a game, plug in the memory stick, sync.")
         s.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cfw = WrapLabel("You need a PSP with custom firmware (one that can run homebrew). Most PSPs can get it in a "
                         "few minutes; if yours doesn't have it yet, follow a guide first.", name="Muted")
