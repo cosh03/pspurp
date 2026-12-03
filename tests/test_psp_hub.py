@@ -33,7 +33,8 @@ def page_for(request, qapp, qtbot):
         p.resize(900, 700)
         p.show()
         return p
-    return make
+    yield make
+    theme.apply(qapp, dark=False)   # later test files expect the light theme
 
 
 def visible(w):

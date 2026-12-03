@@ -216,7 +216,7 @@ class ChangeRow(QWidget):
             reason, reason_kind = c.message or "Something went wrong while copying.", "danger"
             retry = not syncing
         elif c.blocked:
-            chip, chip_kind = "In use on the PSP", "warn"
+            chip, chip_kind = ("Syncs when it quits" if c.deferred else "In use on the PSP"), "warn"
             reason, reason_kind = c.blocked, "warn"
         elif syncing:
             chip = "Not this time"

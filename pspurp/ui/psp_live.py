@@ -100,7 +100,7 @@ class LivePspModel(PspModel):
             out.append(Change(
                 key=it.key, group=getattr(it.group, "value", it.group), title=it.title, size_bytes=it.bytes,
                 reason=it.detail or it.subtitle, selected=it.selected, cover=it.icon_png or (it.icon_path or b""),
-                blocked=it.blocked, can_toggle=it.can_toggle, state=state, progress=frac, message=msg))
+                blocked=it.blocked, can_toggle=it.can_toggle, deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg))
         # rows the finished sync copied stay as Done until the next plan drops them
         if not self.syncing:
             live = {c.key for c in out}

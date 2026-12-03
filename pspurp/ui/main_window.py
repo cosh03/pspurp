@@ -300,7 +300,6 @@ class MainWindow(QMainWindow):
         for sig in (self.psp_model.status_changed, self.psp_model.changes_changed, self.psp_model.sync_changed,
                     self.psp_model.error_changed, self.psp_model.item_changed):
             sig.connect(lambda *_: self._psp_nav())
-        ctx.card_changed.connect(self._usb_card_changed)
         self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
@@ -329,14 +328,6 @@ class MainWindow(QMainWindow):
             "disconnect": self.psp._eject,
             "choose_folder": lambda path: self.psp.use_folder(Path(path)),
         }, parent=self)
-
-    def _usb_card_changed(self, card) -> None:
-        """The card watcher opened / lost a memory stick: tell the live model (it reads the stick in the background)."""
-        pending = self.ctx.pending
-        if card is not None:
-            pending.usb_connected(Path(card.root), card.label)
-        else:
-            pending.usb_disconnected()
 
     def _psp_nav(self) -> None:
         """The sidebar's PSP entry: a connection dot, the state line and "3 to sync" (live from the PSP page's
