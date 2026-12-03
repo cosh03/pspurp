@@ -175,6 +175,15 @@ def test_delta_upserts_hides_gone_and_moves_engines(env, tmp_path):
     n = len(srv.calls)
     idx.sync(srv)
     assert srv.paths()[n:] == ["/index/status"]
+    srv.etags["easyrpg"] = '"e3"'                                  # another change the same day: waits for tomorrow
+    clock.t += gi.SYNC_EVERY
+    n = len(srv.calls)
+    idx.sync(srv)
+    assert srv.paths()[n:] == ["/index/status"]
+    clock.t += gi.DELTA_EVERY
+    n = len(srv.calls)
+    idx.sync(srv)
+    assert srv.paths()[n:][:2] == ["/index/status", "/index/delta?since=20000"]
 
 
 def test_410_downloads_full_shards_with_if_none_match(env):

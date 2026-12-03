@@ -27,7 +27,8 @@ from . import paths
 from .itch import PAGE_SIZE, PRICES, FeedFilters, ItchGame
 
 INDEX_ENV = "PSPURP_INDEX"          # "off": never sync (tests); a URL: another server
-SYNC_EVERY = 30 * 60                # seconds between two server checks (unless forced)
+SYNC_EVERY = 4 * 3600              # seconds between two /index/status checks (unless forced)
+DELTA_EVERY = 24 * 3600            # a delta at most once a day (new games show up within a day)
 INDEX_ORDERS = ("newest", "updated", "price", "title")   # orders the index can sort; the rest stay itch feeds
 
 # server engine → app source key. rpg-maker is split by its version tag (see ``source_key``).
@@ -294,8 +295,11 @@ class GameIndex:
                    and engines[e].get("etag") != (local[e].get("etag_seen") or local[e].get("etag"))}
         ok = True
         news = False
+        if changed and self.day and self.clock() - float(self.state.get("delta_at") or 0) < DELTA_EVERY:
+            changed = set()   # catch up with tomorrow's delta (the server is asked sparingly)
         if changed:
             if self.day:
+                self.state["delta_at"] = self.clock()
                 d = self._get(http, f"/index/delta?since={max(0, self.day - 1)}")
                 if d.status == 200:
                     news = self._apply_delta(parse_tsv(unpack(d.body)), have)
