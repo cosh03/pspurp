@@ -140,6 +140,7 @@ class SyncOutcome:
     failed: dict = field(default_factory=dict)
     cancelled: bool = False
     deferred: list = field(default_factory=list)     # keys waiting for the running game to quit
+    written: int = 0                                  # files written / moved / deleted on the card
     finished_at: float = 0.0
 
 
@@ -172,7 +173,10 @@ class PendingChanges:
         self._dirty = True
         self._want_verify = False
         self._verify_full = True
-        self._journal: list[JournalEntry] = []
+        self._journal: list = []          # link_state.Journal copies not applied yet
+        self.item_progress: dict[str, float] = {}     # key -> 0..1 for the sync in flight
+        self.on_after_sync: Optional[Callable] = None          # (outcome, wrote: int, running: Running) — link glue
+        self.on_disconnect_request: Optional[Callable] = None  # the link watcher closes the link
         self._stop = False
         self._sync_thread: Optional[threading.Thread] = None
         self._cancel: Optional[CancelToken] = None
@@ -284,10 +288,12 @@ class PendingChanges:
         with self._lock:
             self._fs = fs
             self._conn = Connection(ConnState.LINK, fs.label, time.time(), hello)
-            self._journal = list(journal or [])
+            self._journal = [_as_journal(journal)] if journal is not None else []
             if hello.card_id:
                 self._attach(hello.card_id)
+            jid = self._shadow.meta.get("journal_id") if self._shadow is not None else ""
             self._want_verify = self._shadow is None or not self._shadow.verified or journal is None or \
+                bool(hello.journal_id and jid and hello.journal_id != jid) or \
                 time.time() - self._shadow.verified_ts > VERIFY_EVERY_S
             self._verify_full = True
             self._dirty = True
@@ -311,10 +317,10 @@ class PendingChanges:
         if run_deferred:
             self.sync(keys=set(self._deferred))
 
-    def link_journal(self, entries: list) -> None:
-        """More journal entries while connected (a save written, a game started / quit)."""
+    def link_journal(self, journal) -> None:
+        """A newer copy of the journal while connected (a save written, a game played): link_state.Journal."""
         with self._lock:
-            self._journal += list(entries)
+            self._journal.append(_as_journal(journal))
             self._dirty = True
             self._cv.notify_all()
 
@@ -369,6 +375,20 @@ class PendingChanges:
                 self._conn = Connection(ConnState.DISCONNECTED, self._conn.label, time.time())
                 self._fs = None
         self.on_change("connection")
+
+    def journal_applied(self) -> tuple[str, int]:
+        """(journal id, seq) the shadow has taken in: the link glue acks up to there."""
+        sh = self._shadow
+        if sh is None:
+            return "", 0
+        return str(sh.meta.get("journal_id") or ""), int(sh.meta.get("journal_seq") or 0)
+
+    def disconnect_link(self) -> None:
+        """The owner pressed Disconnect on the PSP page: the link glue closes the link (until the PSP reconnects)."""
+        fn = self.on_disconnect_request
+        if fn is not None:
+            fn()
+        self.link_disconnected()
 
     def verify_now(self) -> None:
         """Read the whole card again (Settings / the PSP page's "Check the memory stick"; after a classic
@@ -570,8 +590,10 @@ class PendingChanges:
                 (not sh.verified or time.time() - sh.verified_ts > VERIFY_EVERY_S):
             verify = True
         if fs is not None and journal and not verify:
-            if not sh.apply_journal(fs, journal, hello.card_id if hello else ""):
-                verify = True          # entries were lost: read the whole card (the plan below stays usable)
+            for j in journal:
+                if not sh.apply_journal(fs, j, hello.card_id if hello else ""):
+                    verify = True          # history lost: read the whole card (the plan below stays usable)
+                    break          # entries were lost: read the whole card (the plan below stays usable)
         if fs is not None and connecting:
             # instant plan on connect: journal applied above, plan now; the full check follows in the background
             if hello is not None and hello.free_bytes is not None:
@@ -584,8 +606,8 @@ class PendingChanges:
             self._set_progress(Progress(Phase.VERIFYING, 0.0, "Checking the memory stick…"))
             try:
                 sh.verify(fs, full=full)
-                if hello is not None and hello.journal_seq:
-                    sh.set_journal_seq(hello.journal_seq, hello.card_id)
+                if hello is not None and (hello.journal_seq or hello.journal_id):
+                    sh.set_journal_seq(hello.journal_seq, hello.card_id, hello.journal_id)
                 if fs.kind == "usb-storage":
                     free = fs.free_bytes()
                     if free is not None:
@@ -745,6 +767,7 @@ class PendingChanges:
     # ---- running -------------------------------------------------------------------------------------------
     def _run_sync(self, keys: Optional[set], cancel: CancelToken) -> None:
         out = SyncOutcome()
+        fs, running = None, None
         try:
             with self._lock:
                 fs, sh = self._fs, self._shadow
@@ -765,13 +788,15 @@ class PendingChanges:
                 blocked_keys = {i.key for i in self._items(p, self._selection(p)) if i.deferred}
                 if keys is not None:
                     sel = _only(p, sel, keys)
+            self.item_progress = {}
             res = sync_core.run(self.lib, sh, fs, p, sel, running, self._progress_fn, cancel,
                                 home_menu=getattr(self.settings, "home_menu", None), layout=self._layout(),
-                                label=fs.label)
+                                label=fs.label, on_item=self._item_fn)
             out.done = list(res.two_way.done)
             out.failed = res.failed
             out.cancelled = res.cancelled
             out.deferred = sorted(blocked_keys)
+            out.written = len(res.replay.written)
             with self._lock:
                 self._deferred = set(blocked_keys)
                 self._overrides = {k: v for k, v in self._overrides.items() if k in blocked_keys}
@@ -783,6 +808,13 @@ class PendingChanges:
                 "Writing to the PSP failed. Is it still connected?"
         out.finished_at = time.time()
         self.last_outcome = out
+        hook = self.on_after_sync
+        if hook is not None and fs is not None and fs.kind == "link":
+            try:
+                hook(out, out.written, running or Running())
+            except Exception as e:  # noqa: BLE001 - glue problems never fail the sync
+                import sys
+                print(f"pending: after-sync hook: {e!r}", file=sys.stderr)
         with self._lock:
             self._dirty = True
             self._plan_key = ()
@@ -791,10 +823,26 @@ class PendingChanges:
         self.on_change("result")
         self.on_change("items")
 
+    def _item_fn(self, key: str, fraction: float) -> None:
+        self.item_progress[key] = fraction
+        self.on_change("item:" + key)
+
     def _progress_fn(self, fraction: float, message: str) -> None:
         if fraction < 0:
             fraction = self._progress.fraction
         self._set_progress(Progress(Phase.SYNCING, max(0.0, min(1.0, fraction)), message or self._progress.message))
+
+
+def _as_journal(j):
+    from .link_state import Journal, parse_journal
+    if isinstance(j, Journal):
+        return j
+    if isinstance(j, (str, bytes)):
+        return parse_journal(j)
+    j = list(j or [])
+    if j and isinstance(j[0], dict):
+        return parse_journal(j)
+    return Journal(entries=j, seqs=[e.seq for e in j], head=max((e.seq for e in j), default=0))
 
 
 def _only(p: twoway.TwoWayPlan, sel: Selection, keys: set) -> Selection:

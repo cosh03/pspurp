@@ -59,10 +59,41 @@ class FakeLink:
         return 4 << 30
 
 
-def hello(**kw):
-    d = {"v": 1, "card_id": "card1", "battery": 80, "free": 4 << 30, "total": 8 << 30, "journal_seq": 0}
+def hello_text(**kw) -> str:
+    """host0:/pspurp-hello as the launcher writes it (DESIGN.md §8)."""
+    d = {"pspurp-hello": 1, "card_id": "card1", "launcher": "0.5", "link": "1.0", "link_mode": "user",
+         "running": "launcher", "game": "-", "card_free_mb": 4096, "card_total_mb": 8192, "battery": 80,
+         "charging": 0, "ac": 0, "journal_id": "1700000000", "journal_head": 0, "journal_base": 0,
+         "psp_time": 1300000000, "dev": 0}
+    r = kw.pop("running", None)
+    if isinstance(r, str):
+        d["running"] = r
+    if isinstance(r, dict):
+        d["running"] = r["kind"]
+        if r.get("dir"):
+            d["game_dir"] = r["dir"]
+            d["game"] = r["dir"].rsplit("/", 1)[-1]
+        if r.get("eboot"):
+            d["eboot"] = r["eboot"]
+    if "journal_seq" in kw:
+        d["journal_head"] = kw.pop("journal_seq")
     d.update(kw)
-    return parse_hello(d)
+    return "\n".join(f"{k}={v}" for k, v in d.items()) + "\n"
+
+
+def hello(**kw):
+    return parse_hello(hello_text(**kw))
+
+
+def jline(seq: int, typ: str, **kv) -> str:
+    from pspurp.core.link_state import fnv1a32
+    body = f"{seq} 1300000000 {typ}" + "".join(f" {k}={v}" for k, v in kv.items())
+    return f"{body} *{fnv1a32(body.encode()):08x}"
+
+
+def journal_text(*lines: str, id: str = "1700000000", base: int = 0, lost: int = 0) -> str:
+    head = f"#PSPURP-JOURNAL 1 id={id} base={base}" + (f" lost={lost}" if lost else "")
+    return "\n".join([head, *lines]) + "\n"
 
 
 @pytest.fixture
@@ -88,13 +119,30 @@ def keys(model, group):
 
 
 def test_parse_hello_and_journal():
-    h = parse_hello('{"card_id": "x", "battery": "55", "free": 10, "running": {"kind": "game", '
-                    '"eboot": "ms0:/PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP", "dir": "ms0:/PSP/GAME/PSPURP/games/a"}}')
-    assert h.battery == 55 and h.free_bytes == 10
-    assert h.running.protected == ("PSP/GAME/PSPURP/games/a", "PSP/GAME/PSPURP/players/easyrpg")
-    j = parse_journal('{"seq": 2, "op": "delete", "path": "ms0:/PSP/x"}\nnot json\n'
-                      '{"seq": 1, "op": "write", "path": "ms0:/PSP/y", "size": 3}\n{"seq": 3, "op": "bogus"}')
-    assert [(e.seq, e.op, e.path) for e in j] == [(1, "write", "PSP/y"), (2, "delete", "PSP/x")]
+    h = parse_hello(hello_text(card_id="-", battery=-1, card_free_mb=10, running="game", game="a",
+                               game_dir="ms0:/PSP/GAME/PSPURP/games/a",
+                               eboot="ms0:/PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP", journal_head=7),
+                    now=1300000100)
+    assert h.card_id == "" and h.battery is None and h.free_bytes == 10 << 20 and h.journal_seq == 7
+    assert h.running.kind == "game" and h.running.game == "a" and h.clock_skew == 100
+    assert h.running.protected[:2] == ("PSP/GAME/PSPURP/games/a", "PSP/GAME/PSPURP/players/easyrpg")
+    assert "PSP/RETROARCH/SAVEFILES" in h.running.protected
+    assert hello().running.protected == ()
+    torn = jline(4, "save", game="a", path="ms0:/PSP/q", change="new")[:-3] + "zzz"
+    text = journal_text(jline(1, "save", game="a", path="ms0:/PSP/GAME/X/Save%2001.lsd", change="new", size=3,
+                              mtime="20110101120000"),
+                        jline(2, "save", game="a", path="ms0:/PSP/x", change="deleted"),
+                        jline(3, "state", sort="title"), torn,
+                        jline(5, "controls", game="a", file="ms0:/PSP/GAME/PSPURP/games/a/controls.cfg", by="menu"),
+                        jline(6, "play", game="a", start=1, end=2, secs=1, how="back"),
+                        base=0, lost=0)
+    j = parse_journal(text)
+    assert j.id == "1700000000" and j.seqs == [1, 2, 3, 5, 6] and j.head == 6
+    assert [(e.seq, e.op, e.path) for e in j.entries] == [
+        (1, "write", "PSP/GAME/X/Save 01.lsd"), (2, "delete", "PSP/x"),
+        (5, "write", "PSP/GAME/PSPURP/games/a/controls.cfg"), (6, "play", "PSP/GAME/PSPURP/games/a")]
+    assert j.entries[0].size == 3
+    assert parse_journal(journal_text(lost=9)).lost == 9
 
 
 def test_link_connect_plans_groups_and_syncs(lib, card, world, model):
@@ -134,7 +182,8 @@ def test_journal_save_on_psp_replans_fast_without_full_check(lib, card, world, m
     # the PSP saves Alpha while away; it comes back with one journal entry
     (card / "PSP/GAME/AlphaGame/Save01.lsd").write_bytes(b"alpha-newest")
     link.calls.clear()
-    j = parse_journal([{"seq": 1, "op": "write", "path": "ms0:/PSP/GAME/AlphaGame/Save01.lsd", "size": 12}])
+    j = parse_journal(journal_text(jline(1, "save", game="x", path="ms0:/PSP/GAME/AlphaGame/Save01.lsd",
+                                         change="changed", size=12, mtime="20110101120000")))
     t0 = time.monotonic()
     model.link_connected(fs, hello(journal_seq=1), journal=j)
     assert model.wait_idle()
@@ -150,7 +199,7 @@ def test_journal_gap_reads_the_whole_card(lib, card, world, model):
     model._shadow.set_journal_seq(5, "card1")
     model.link_disconnected()
     link.calls.clear()
-    model.link_connected(fs, hello(journal_seq=9), journal=parse_journal([{"seq": 9, "op": "mkdir", "path": "PSP/Z"}]))
+    model.link_connected(fs, hello(journal_seq=9), journal=parse_journal(journal_text(jline(9, "state", a=1), base=8)))
     assert model.wait_idle()
     assert link.calls.get("manifest", 0) >= 1
 
@@ -168,7 +217,7 @@ def test_running_game_is_left_alone_then_synced_after_quit(lib, card, world, mod
     assert not (card / "PSP/GAME/AlphaGame/Extra.txt").exists()       # never touched while it runs
     assert (card / "PSP/GAME/BetaGame/RPG_RT.ldb").is_file()          # the rest went
     assert f"game:{a.id}" in model.last_outcome.deferred
-    model.link_hello(hello(running={"kind": "launcher"}))              # the game quit
+    model.link_hello(hello(running="launcher"))              # the game quit
     deadline = time.monotonic() + 30
     while not (card / "PSP/GAME/AlphaGame/Extra.txt").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -233,3 +282,106 @@ def test_qt_model_relays_signals_on_the_ui_thread(lib, card, world, qapp, qtbot)
         assert m.summary() in ("1 to sync", "2 to sync", "Up to date") or m.summary().endswith("to sync")
     finally:
         m.close()
+
+
+# ---- the link glue: host0: hello / journal → model, acks + pending apply → launcher ----------------------
+class Clock:
+    def __init__(self):
+        self.t = time.time()
+
+    def __call__(self):
+        return self.t
+
+
+def make_watcher(model, card, host0, clock, bus=lambda: "link"):
+    from pspurp.core.link_watch import LinkWatcher
+    links = []
+
+    def factory(h):
+        link = FakeLink(card)
+        links.append(link)
+        return cardfs.LinkCardFS(link)
+    return LinkWatcher(model, find_host0=lambda: host0, usb_mode=bus, fs_factory=factory, clock=clock), links
+
+
+def put(host0: Path, name: str, text: str, clock) -> None:
+    import os
+    (host0 / name).write_text(text)
+    os.utime(host0 / name, (clock.t, clock.t))
+
+
+def settle(w, model, clock, n=4):
+    for _ in range(n):
+        assert model.wait_idle(60)
+        clock.t += 0.6
+        w.tick()
+
+
+def test_link_watcher_connects_acks_follows_and_drops(lib, card, world, model, tmp_path):
+    host0 = tmp_path / "host0"
+    host0.mkdir()
+    clock = Clock()
+    w, links = make_watcher(model, card, host0, clock)
+    w.tick()
+    assert not w.connected                                       # no hello yet
+    put(host0, "pspurp-hello", hello_text(journal_seq=3, journal_base=0), clock)
+    put(host0, "pspurp-journal", journal_text(jline(1, "state", a=1), jline(2, "state", a=2),
+                                              jline(3, "state", a=3)), clock)
+    w.tick()
+    assert w.connected and model.connection.state == ConnState.LINK
+    settle(w, model, clock)
+    assert model.known and model.journal_applied() == ("1700000000", 3)
+    assert (host0 / "pspurp-input").read_text().split()[1:] == ["journal", "ack", "3"]
+    # the PSP saves a game: a new journal copy + hello
+    (card / "PSP/GAME/AlphaGame/Save01.lsd").write_bytes(b"from-the-psp")
+    clock.t += 2
+    put(host0, "pspurp-journal", journal_text(jline(4, "save", game="x", path="ms0:/PSP/GAME/AlphaGame/Save01.lsd",
+                                                    change="changed", size=12), base=3), clock)
+    put(host0, "pspurp-hello", hello_text(journal_seq=4, journal_base=3, battery=50), clock)
+    settle(w, model, clock)
+    assert model.connection.hello.battery == 50
+    assert model._shadow.path("PSP/GAME/AlphaGame/Save01.lsd").read_bytes() == b"from-the-psp"
+    assert (host0 / "pspurp-input").read_text().split()[1:] == ["journal", "ack", "4"]
+    # a sync while the launcher runs → "pending apply"
+    assert model.sync() and model.wait_idle(60)
+    settle(w, model, clock, 2)
+    assert (host0 / "pspurp-input").read_text().split()[1:] == ["pending", "apply"]
+    # the hello stops (cable out, PSP asleep): disconnected after 25 s
+    clock.t += 30
+    w.tick()
+    assert not w.connected and model.connection.state == ConnState.DISCONNECTED
+
+
+def test_link_watcher_disconnect_waits_for_the_next_session(lib, card, world, model, tmp_path):
+    host0 = tmp_path / "host0"
+    host0.mkdir()
+    clock = Clock()
+    bus = {"mode": "link"}
+    w, _ = make_watcher(model, card, host0, clock, bus=lambda: bus["mode"])
+    put(host0, "pspurp-hello", hello_text(), clock)
+    w.tick()
+    assert w.connected
+    model.disconnect_link()
+    assert not w.connected and model.connection.state == ConnState.DISCONNECTED
+    clock.t += 1
+    put(host0, "pspurp-hello", hello_text(battery=70), clock)
+    w.tick()
+    assert not w.connected                                       # the owner said disconnect
+    bus["mode"] = "none"
+    w.tick()                                                      # cable out
+    bus["mode"] = "link"
+    clock.t += 6                                                  # host0: is looked for every 5 s
+    put(host0, "pspurp-hello", hello_text(battery=71), clock)
+    w.tick()
+    assert w.connected                                            # plugged in again
+
+
+def test_item_progress_reports_each_row(lib, card, world, model):
+    connect(model, card)
+    seen = {}
+    model.on_change = (lambda what: what.startswith("item:") and seen.__setitem__(
+        what[5:], model.item_progress[what[5:]]))
+    assert model.sync() and model.wait_idle(60)
+    b = world["b"]
+    assert seen.get(f"game:{b.id}") == 1.0
+    assert seen.get(f"save:{b.id}") == 1.0

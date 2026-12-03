@@ -107,6 +107,7 @@ def make_fake_engine(path: Path) -> Path:
 def _never_touch_real_home(tmp_path_factory, monkeypatch):
     """Every test gets its own app home: no test may read or write the owner's real settings or library
     (a UI test once saved its fake card and library into the real settings.json)."""
+    monkeypatch.setenv("PSPURP_NO_LINK_WATCH", "1")   # never talk to a real PSP on this machine's bus
     if not os.environ.get("PSPURP_HOME", "").startswith(str(tmp_path_factory.getbasetemp())):
         monkeypatch.setenv("PSPURP_HOME", str(tmp_path_factory.mktemp("isolated-home")))
 

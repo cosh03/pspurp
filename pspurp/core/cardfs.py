@@ -306,15 +306,32 @@ class LinkTransport(Protocol):
     def manifest(self, path: str) -> dict: ...
 
 
+_LINK_IO = {"manifest", "stat", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs", "rename",
+            "copy", "free_bytes", "flush"}
+
+
 class LinkCardFS:
     """The card through pspurp-link. ``transport`` is ``psplink_transfer``'s connection object (or a fake in tests);
     ``hello`` gives free space when the transport can't."""
     kind = "link"
 
     def __init__(self, transport, label: str = "PSP (link)", free: Optional[Callable[[], Optional[int]]] = None) -> None:
+        import threading
         self.t = transport
         self.label = label
         self._free = free
+        self._io = threading.RLock()       # one link session: one caller at a time (worker vs. sync thread)
+
+    def __getattribute__(self, name):
+        attr = object.__getattribute__(self, name)
+        if name in _LINK_IO and callable(attr):
+            lock = object.__getattribute__(self, "_io")
+
+            def locked(*a, **kw):
+                with lock:
+                    return attr(*a, **kw)
+            return locked
+        return attr
 
     @staticmethod
     def _result(raw, rels: list[str]) -> BatchResult:

@@ -11,6 +11,7 @@ the UI thread at any time; the heavy work runs in the background.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +29,7 @@ class PendingChangesModel(QObject):
     connectionChanged = Signal()             # connection(): state, hello (battery, free space, running game)
     progressChanged = Signal(str, float, str)   # phase ("idle" | "planning" | "verifying" | "syncing"), 0..1, message
     syncFinished = Signal(object)            # core.SyncOutcome
+    itemProgress = Signal(str, float)        # item key, 0..1 while the sync writes it
 
     _relay = Signal(str)                     # worker thread -> UI thread
 
@@ -38,6 +40,11 @@ class PendingChangesModel(QObject):
         st = settings if settings is not None else ctx.settings
         self._relay.connect(self._on_relay)
         self.core = core.PendingChanges(lib, st, on_change=self._relay.emit, start=start)
+        self.watcher = None
+        if ctx is not None and start and not os.environ.get("PSPURP_NO_LINK_WATCH"):
+            from pspurp.core.link_watch import LinkWatcher
+            self.watcher = LinkWatcher(self.core)       # pspurp-link: hello / journal on host0: → this model
+            self.watcher.start()
         if ctx is not None:
             ctx.library_changed.connect(lambda: self.core.library_changed())
             ctx.settings_changed.connect(lambda: self.core.settings_changed())
@@ -57,6 +64,9 @@ class PendingChangesModel(QObject):
         elif what == "progress":
             p = self.core.progress
             self.progressChanged.emit(p.phase.value, p.fraction, p.message)
+        elif what.startswith("item:"):
+            key = what[5:]
+            self.itemProgress.emit(key, self.core.item_progress.get(key, 0.0))
         elif what == "result":
             self.syncFinished.emit(self.core.last_outcome)
 
@@ -156,5 +166,14 @@ class PendingChangesModel(QObject):
     def cancel(self) -> None:
         self.core.cancel()
 
+    def item_progress(self, key: str) -> float:
+        return self.core.item_progress.get(key, 0.0)
+
+    def disconnect_link(self) -> None:
+        """Close the pspurp-link connection (the PSP page's Disconnect); it comes back when the PSP reconnects."""
+        self.core.disconnect_link()
+
     def close(self) -> None:
+        if self.watcher is not None:
+            self.watcher.stop()
         self.core.close()

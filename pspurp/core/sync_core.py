@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from . import plancache, twoway
 from .cardfs import CardFS
@@ -89,7 +89,10 @@ class CoreResult:
 def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel: twoway.Selection,
         running: Optional[Running] = None, progress: Optional[ProgressFn] = None,
         cancel: Optional[CancelToken] = None, home_menu: Optional[bool] = None,
-        layout: Optional[Layout] = None, label: str = "") -> CoreResult:
+        layout: Optional[Layout] = None, label: str = "",
+        on_item: Optional[Callable[[str, float], None]] = None) -> CoreResult:
+    """``on_item(key, fraction)``: progress per pending item ("game:<id>", "save:<id>", "players") while the
+    replay writes (files are written in the order of the ops, so the running byte count tells the file)."""
     rep = Reporter(progress)
     out = CoreResult()
     prot = protected_dirs(running)
@@ -110,14 +113,17 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         out.ops = shadow.diff(before, after, rec)
         total = max(out.ops.bytes_to_write, 1)
         done = [0]
+        track = _ItemTracker(shadow, out.ops, prot, on_item)
 
         def on_bytes(n: int) -> None:
             done[0] += n
             rep(0.08 + 0.9 * min(1.0, done[0] / total), "Copying to the PSP…")
+            track.at(done[0])
 
         rep(0.08, "Copying to the PSP…")
         out.replay = shadow.replay(fs, out.ops, prot, on_bytes,
                                    cancelled=(lambda: bool(cancel and cancel.cancelled)))
+        track.finish(out.replay)
         out.reread = shadow.commit(out.ops, out.replay)
         if out.reread:
             try:
@@ -142,3 +148,66 @@ def record_snapshot(lib: Library, shadow: ShadowCard, layout: Layout, home_menu:
                                 synced=synced)
     except (OSError, PSPURPError):
         pass
+
+
+def item_key(shadow: ShadowCard, rel: str) -> str:
+    """The pending item a card file belongs to: "game:<id>" / "save:<id>" for files in a game folder of ours,
+    "players" for the rest (launcher, players, RetroArch, the game list)."""
+    import json
+    from . import sync
+    parts = rel.split("/")
+    folder = None
+    if len(parts) > 5 and [p.lower() for p in parts[:4]] == ["psp", "game", "pspurp", "games"]:
+        folder = "/".join(parts[:5])
+    elif len(parts) > 3 and parts[0].lower() == "psp" and parts[1].lower() == "game" and parts[2].lower() != "pspurp":
+        folder = "/".join(parts[:3])
+    if folder:
+        try:
+            gid = json.loads(shadow.path(folder + "/" + sync.MANIFEST).read_text(encoding="utf-8")).get("game_id", "")
+        except (OSError, ValueError, AttributeError):
+            gid = ""
+        if gid:
+            return f"{'save' if sync.is_save(rel) else 'game'}:{gid}"
+    return "players"
+
+
+class _ItemTracker:
+    def __init__(self, shadow: ShadowCard, ops: Ops, protected, cb) -> None:
+        self.cb = cb
+        self.order: list[tuple[int, int, str]] = []      # (start byte, size, key) in write order
+        self.sizes: dict[str, int] = {}
+        self.sent: dict[str, float] = {}
+        if cb is None:
+            return
+        prot = [p.lower() for p in protected]
+        pos = 0
+        for o in ops.pushes + ops.finals:
+            r = o.rel.lower()
+            if any(r == p or r.startswith(p + "/") for p in prot):
+                continue
+            k = item_key(shadow, o.rel)
+            self.order.append((pos, o.size, k))
+            self.sizes[k] = self.sizes.get(k, 0) + o.size
+            pos += o.size
+
+    def at(self, done: int) -> None:
+        if self.cb is None:
+            return
+        got: dict[str, int] = {}
+        for start, size, k in self.order:
+            if start >= done:
+                break
+            got[k] = got.get(k, 0) + min(size, done - start)
+        for k, n in got.items():
+            f = n / max(1, self.sizes[k])
+            if f - self.sent.get(k, -1.0) >= 0.01 or (f >= 1.0 and self.sent.get(k) != 1.0):
+                self.sent[k] = min(1.0, f)
+                self.cb(k, min(1.0, f))
+
+    def finish(self, res: ReplayResult) -> None:
+        if self.cb is None:
+            return
+        for k in self.sizes:
+            if self.sent.get(k) != 1.0 and not res.cancelled:
+                self.sent[k] = 1.0
+                self.cb(k, 1.0)

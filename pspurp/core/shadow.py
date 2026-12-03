@@ -408,24 +408,41 @@ class ShadowCard:
             return out
 
     # ---- the PSP's change journal ----------------------------------------------------------------------------
-    def apply_journal(self, fs: CardFS, entries: list, card_id: str = "") -> bool:
-        """Apply what the PSP changed since the last connect. False: entries were lost (a seq gap) or the card is
-        another one; the caller verifies the whole card instead."""
+    def apply_journal(self, fs: CardFS, journal, card_id: str = "") -> bool:
+        """Apply what the PSP changed since the last connect (``journal``: link_state.Journal, or a list of
+        entries). False: history was lost (new journal id, ``lost=``, a seq gap) or the card is another one; the
+        caller verifies the whole card instead."""
+        from .link_state import Journal, parse_journal
+        if not isinstance(journal, Journal):
+            journal = parse_journal(list(journal)) if journal and isinstance(journal[0], dict) else \
+                Journal(entries=list(journal), seqs=[e.seq for e in journal],
+                        head=max((e.seq for e in journal), default=0))
         with self.lock:
             if card_id and self.meta.get("card_id") and card_id != self.meta["card_id"]:
                 return False
-            last = int(self.meta.get("journal_seq") or 0)
-            entries = [e for e in entries if e.seq > last]
-            if not entries:
-                return True
-            if last and entries[0].seq != last + 1:
+            if journal.id and self.meta.get("journal_id") and journal.id != self.meta["journal_id"]:
                 return False
+            last = int(self.meta.get("journal_seq") or 0)
+            if journal.lost and journal.lost > last:
+                return False
+            if last and journal.base > last:
+                return False
+            newer = sorted(s for s in journal.seqs if s > last)
+            if not newer:
+                return True
+            if last and newer != list(range(last + 1, last + 1 + len(newer))):
+                return False            # a torn or missing line: not every change is known
+            entries = [e for e in journal.entries if e.seq > last]
+            replay_dirs: list[str] = []
             pull: list[str] = []
             for e in entries:
                 if e.src == "link":
                     continue
                 rel = e.path
                 if not rel or not any(rel == p or rel.startswith(p + "/") for p in PREFIXES):
+                    continue
+                if e.op == "play":
+                    replay_dirs.append(rel)      # a finished session: its run log (and anything else) re-read
                     continue
                 if e.op == "write":
                     if e.size <= REAL_MAX or wants_real(rel, e.size):
@@ -459,15 +476,22 @@ class ShadowCard:
                     self.entries.pop(rel, None)
             self._shas_from_manifests()
             self._realize_saves(fs)
-            self.meta["journal_seq"] = entries[-1].seq
+            for d in dict.fromkeys(replay_dirs):
+                if fs.stat(d) is not None:
+                    self.verify(fs, [d], full=False)
+            self.meta["journal_seq"] = max(newer)
+            if journal.id:
+                self.meta["journal_id"] = journal.id
             if card_id:
                 self.meta["card_id"] = card_id
             self._bump()
             self.save()
             return True
 
-    def set_journal_seq(self, seq: int, card_id: str = "") -> None:
+    def set_journal_seq(self, seq: int, card_id: str = "", journal_id: str = "") -> None:
         self.meta["journal_seq"] = int(seq)
+        if journal_id:
+            self.meta["journal_id"] = journal_id
         if card_id:
             self.meta["card_id"] = card_id
         self.save()

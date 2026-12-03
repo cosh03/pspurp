@@ -83,7 +83,22 @@ only" game that can be removed from the PSP.
 `SyncOutcome`: `done` (plain lines), `failed` {title: message}, `cancelled`, `deferred` (keys waiting for the running
 game), `finished_at`.
 
-## Events in (B's link manager / the USB card watcher)
+## Link glue (`core/link_watch.py`, started by `ctx.pending` unless `PSPURP_NO_LINK_WATCH` is set)
+
+`LinkWatcher` polls host0: about once a second (formats: pspurp-launcher DESIGN.md §8, parsed in `link_state.py`):
+first fresh `pspurp-hello` (≤ 25 s old, PSP on the bus as 054c:01c9) → opens a `psplink_transfer` session →
+`link_connected(fs, hello, journal)`; newer hello / `pspurp-journal` → `link_hello` / `link_journal`; stale hello or
+link gone from the bus → `link_disconnected`. Commands to the launcher go to host0:/pspurp-input (`<seq> <text>`,
+at least 0.5 s apart): `journal ack <n>` once the model took entries up to n in; `pending apply` after a link sync
+that wrote something while running=launcher. `model.disconnect_link()` closes the session until the next one.
+While running=game the game's folder, its player's folder and the shared save folders (RetroArch SAVEFILES /
+SAVESTATES, PICO-8 cdata) are never written. A new journal id, `lost=`, a base past what we applied, or a gap in
+the seqs (a torn line) ⇒ full card read. PSP times are years off on the owner's PSP: `Hello.clock_skew` /
+`Hello.pc_time()` convert; the core never relies on PSP absolute times.
+
+Per-row progress: `itemProgress(key, fraction)` signal / `model.item_progress(key)` while a sync writes.
+
+## Events in (the link glue / the USB card watcher)
 
 ```python
 model.link_connected(fs: LinkCardFS, hello: Hello, journal: list[JournalEntry] | None)   # None = no journal
@@ -94,10 +109,9 @@ model.usb_connected(card_root, label) ; model.usb_ejecting() (before unmount) ; 
 model.library_changed(game_id="", kind="")   # also wired to ctx.library_changed / settings_changed / engine_changed
 ```
 
-Parsers: `link_state.parse_hello(dict|json)`, `link_state.parse_journal(jsonl|list)`; formats in the
-`link_state.py` docstring. Card identity: `hello.card_id` should be the content of `ms0:/PSP/PSPURP/card-id.txt`
-(the PC writes it on first contact, USB or link); without it the core reads that file itself. Journal entries
-written by the PC over the link should carry `"src": "link"` (or be left out).
+Parsers: `link_state.parse_hello(text)`, `link_state.parse_journal(text) -> Journal(id, base, lost, entries, head)`.
+Card identity: `hello.card_id` = first word of `ms0:/PSP/PSPURP/card-id.txt` ("-" = none; the PC writes the file on
+first contact, USB or link, and otherwise reads it itself).
 
 ## What the core expects from A (`LinkCardFS(transport)`)
 
