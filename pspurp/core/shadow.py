@@ -244,7 +244,12 @@ class _Recorder:
         if cancel is not None and getattr(cancel, "cancelled", False):
             raise Cancelled()
         rel = self.shadow.rel_of(dst)
-        write_placeholder(dst, rel, sf.size, sf.sha)
+        if wants_real(rel, sf.size):
+            # a file the sync reads back in the same run (a PICO-8 cart: the game list's save hint): real bytes
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(sf.src, dst)
+        else:
+            write_placeholder(dst, rel, sf.size, sf.sha)
         self.pushes[rel] = sf
         if on_bytes:
             on_bytes(sf.size)

@@ -448,3 +448,40 @@ def test_link_sync_converges_pico8_shared_saves_2011_clock_and_launcher_pending(
     finally:
         m.close()
         t.close()
+
+
+def test_unticked_new_game_leaves_no_game_list_item(lib, card, tmp_path):
+    """Launcher layout: a new game left unticked must not keep a 0-byte "Update the PSPURP game list" item, and a
+    game copied in a sync gets its save hint in the game list at once (no second sync for the list)."""
+    from test_pspurp import P8
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    d = tmp_path / "src"
+    d.mkdir()
+    (d / "starhop.p8").write_text(P8)
+    import_game(d / "starhop.p8", lib)
+    (card / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+    s = Settings()
+    s.layout = Layout.PSPURP
+    s.home_menu = None
+    m = PendingChanges(lib, s)
+    fake = FakePsp(card)
+    t = pt.PspTransfer.connect(fake.connector)
+    try:
+        m.link_connected(cardfs.link_cardfs(t), hello(running="xmb"), journal=parse_journal(journal_text()))
+        assert m.wait_idle(60) and m.sync() and m.wait_idle(60)
+        (d / "later.p8").write_text(P8.replace("star hop", "later game").replace("starhop_1", "later_1"))
+        other = import_game(d / "later.p8", lib)                      # same player: nothing shared to write
+        m.library_changed()
+        assert m.wait_idle(60)
+        m.set_selected(f"game:{other.id}", False)
+        assert m.item("players") is None                               # unticked: nothing shared to do
+        for _ in range(2):
+            assert m.sync() and m.wait_idle(60)
+            assert not m.last_outcome.failed, m.last_outcome.failed
+            assert m.wait_idle(60)
+        assert [i for i in m.items() if i.selected] == [], [i for i in m.items() if i.selected]
+        assert m.item("players") is None
+    finally:
+        m.close()
+        t.close()

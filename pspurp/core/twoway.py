@@ -357,6 +357,10 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
             shared.append(ra)
     if layout == Layout.PSPURP:
         ta = next((a for a in acts if a.kind == ActionKind.PSPURP), None)
+        if ta is not None and ta.pspurp_plan is not None and not ta.pspurp_plan.needed:
+            # planned only because new games could come (they bring their own game-list update when ticked):
+            # with nothing to write it isn't a shared item of its own (it kept a 0-byte "Update the game list")
+            ta = None
         if ta is None and status.runtime_needed:
             ta = sync._pspurp_action(lib, card_root, set(), engine)
         if ta is not None:
