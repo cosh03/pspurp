@@ -3,4 +3,4 @@ pspurp_menu.prx: the PSPURP menu, a CFW game plugin (kernel PRX) that replaces t
 Source: https://github.com/cosh03/pspurp-menu Installed at sync to SEPLUGINS/pspurp_menu.prx and registered in
 SEPLUGINS/game.txt (PRO / ME) or SEPLUGINS/PLUGINS.TXT (ARK-4 / ARK-5) by pspurp/core/menu_plugin.py.
 After dropping in a new build, run: python packaging/refresh_runtimes.py pspurp-menu
-Built from commit 5e6cab2 (developer mode: once PSPLink ran in a power cycle, the power switch and the Sleep item power the PSP off instead of a sleep that never wakes), laptop pspdev, 2026-12-03.
+Built from commit 47e029a (developer mode: dev.txt link=pspurp-link loads pspurp-link instead of PSPLink; PSPLink devpower fallback kept for PSPLink), moonfall pspdev, 2026-12-03.
