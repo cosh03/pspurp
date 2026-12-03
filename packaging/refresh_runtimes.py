@@ -49,7 +49,9 @@ def refresh(runtimes_dir: Path, names: list[str] = ()) -> dict:
         entry["files"] = runtime_files(folder)
         eb = folder / "EBOOT.PBP"
         prx = sorted(folder.glob("*.prx"))
-        if name != "retroarch" and not eb.is_file() and prx:
+        if name == "pspurp-link" and prx:
+            entry["version"] = sha256(prx[0])[:12]      # its EBOOT is only the bootstrap: the link PRX decides
+        elif name != "retroarch" and not eb.is_file() and prx:
             entry["version"] = sha256(prx[0])[:12]      # a plugin-only runtime (pspurp-menu): the PRX's hash
         elif name != "retroarch":
             try:
