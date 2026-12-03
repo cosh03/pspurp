@@ -568,7 +568,7 @@ class PspTransfer:
         if resume and not direct:
             for i in plan:
                 p = st.get(prep[i][0].dest + ".part")
-                if p is not None and 0 < p.size < prep[i][1]:
+                if p is not None and 0 < p.size <= prep[i][1]:   # == size: only the final rename was missing
                     plan[i] = p.size
         return dict(sorted(plan.items()))
 

@@ -240,3 +240,17 @@ def test_unavailable_messages(tmp_path: Path) -> None:
     with pytest.raises(pt.LinkUnavailable):
         pt.PspTransfer.connect(silent, hello_timeout=0.3)
     assert time.monotonic() - t0 < 2
+
+
+def test_complete_part_is_only_renamed(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    src = tmp_path / "a.bin"
+    src.write_bytes(os.urandom(10_000))
+    dest = f"{G}/c/a.bin"
+    part = fake.local(dest + ".part")
+    part.parent.mkdir(parents=True)
+    part.write_bytes(src.read_bytes())
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch([pt.PushItem(src, dest)])
+    assert r.ok and r.files[0].resumed_from == 10_000 and r.bytes_sent == 0
+    assert fake.local(dest).read_bytes() == src.read_bytes() and not part.exists()
