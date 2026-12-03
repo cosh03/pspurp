@@ -1,0 +1,242 @@
+"""psplink_transfer against the fake PSP engine (no USB)."""
+from __future__ import annotations
+
+import os
+import threading
+import time
+import zlib
+from pathlib import Path
+
+import pytest
+
+from pspurp.core import psplink_transfer as pt
+from pspurp.core.errors import Cancelled
+from pspurp.core.psplink_fake import FakePsp
+
+G = "ms0:/PSP/GAME/PSPURP/games"
+
+
+def mk(tmp: Path, n: int = 20, size: int = 3000) -> list:
+    src = tmp / "src"
+    src.mkdir(exist_ok=True)
+    items = []
+    for i in range(n):
+        f = src / f"f{i:03}.bin"
+        f.write_bytes(os.urandom(size + i))
+        items.append(pt.PushItem(f, f"{G}/g1/sub{i % 3}/{f.name}"))
+    return items
+
+
+def test_hello_and_ping(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.hello.version == 1 and t.hello.in_launcher and t.hello.busy_path == ""
+        assert t.ping() < 1
+
+
+def test_push_batch_writes_verified_files(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path)
+    seen = []
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items, progress=lambda *a: seen.append(a))
+    assert r.ok and all(f.status == "ok" for f in r.files)
+    for it in items:
+        lp = fake.local(it.dest)
+        assert lp.read_bytes() == it.src.read_bytes()
+        assert abs(lp.stat().st_mtime - it.src.stat().st_mtime) <= 1
+    assert not list((tmp_path / "card").rglob("*.part"))
+    assert seen and seen[-1][2] == len(items)
+
+
+def test_second_push_skips_unchanged_and_hash_compare(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 5)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        t.push_batch(items)
+        r = t.push_batch(items)
+        assert [f.status for f in r.files] == ["skipped"] * 5
+        # same size, different mtime, same content -> hash says skip; changed content -> sent
+        os.utime(items[0].src, (1, 1))
+        items[1].src.write_bytes(os.urandom(items[1].src.stat().st_size))
+        os.utime(items[1].src, (5, 5))
+        r = t.push_batch(items)
+        assert [f.status for f in r.files] == ["skipped", "ok", "skipped", "skipped", "skipped"]
+        r = t.push_batch(items, compare="none")
+        assert all(f.status == "ok" for f in r.files)
+
+
+def test_bytes_items_and_zero_size(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch([pt.PushItem(b"", f"{G}/z/empty"), pt.PushItem(b"hello", f"{G}/z/h.txt")])
+    assert r.ok
+    assert fake.local(f"{G}/z/empty").read_bytes() == b""
+    assert fake.local(f"{G}/z/h.txt").read_bytes() == b"hello"
+
+
+def test_unplug_leaves_only_part_then_resumes(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    big = tmp_path / "big.bin"
+    big.write_bytes(os.urandom(300_000))
+    items = mk(tmp_path, 3) + [pt.PushItem(big, f"{G}/g1/big.bin")]
+    fake.drop_after = 9000 + 3 + 100_000   # the 3 small files, then 100 KB into big.bin
+    with pytest.raises(pt.LinkLost):
+        with pt.PspTransfer.connect(fake.connector) as t:
+            t.push_batch(items)
+    card = tmp_path / "card"
+    part = fake.local(f"{G}/g1/big.bin.part")
+    assert part.exists() and not fake.local(f"{G}/g1/big.bin").exists()
+    assert 0 < part.stat().st_size < 300_000
+    fake.drop_after = None
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items)
+    assert r.ok
+    by = {f.dest: f for f in r.files}
+    assert by[f"{G}/g1/big.bin"].resumed_from == part_size_or(card, 100_000)
+    assert fake.local(f"{G}/g1/big.bin").read_bytes() == big.read_bytes()
+    assert not list(card.rglob("*.part"))
+
+
+def part_size_or(card: Path, n: int) -> int:
+    return n   # the fake wrote exactly 100 000 bytes of big.bin before the drop
+
+
+def test_reconnect_wait_continues_after_drop(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 10, 20_000)
+    fake.drop_after = 50_000
+    t = pt.PspTransfer.connect(fake.connector)
+
+    def heal() -> None:
+        time.sleep(0.05)
+        fake.drop_after = None
+    threading.Thread(target=heal).start()
+    r = t.push_batch(items, reconnect_wait=10)
+    t.close()
+    assert r.ok
+    assert fake.sessions >= 2
+    for it in items:
+        assert fake.local(it.dest).read_bytes() == it.src.read_bytes()
+
+
+def test_corrupt_part_is_redone(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    src = tmp_path / "a.bin"
+    src.write_bytes(os.urandom(50_000))
+    dest = f"{G}/c/a.bin"
+    part = fake.local(dest + ".part")
+    part.parent.mkdir(parents=True)
+    part.write_bytes(b"X" * 20_000)        # wrong prefix: CRC of the whole file fails, then a fresh send
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch([pt.PushItem(src, dest)])
+    assert r.ok, r.errors
+    assert fake.local(dest).read_bytes() == src.read_bytes()
+
+
+def test_busy_folder_refused(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card", busy_path=f"{G}/running")
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch([pt.PushItem(b"x", f"{G}/running/a"), pt.PushItem(b"y", f"{G}/other/b")])
+        assert [f.status for f in r.files] == ["error", "ok"]
+        assert r.files[0].code == pt.XE_BUSY and "game running" in r.files[0].message
+        with pytest.raises(pt.TransferError):
+            t.delete_batch([f"{G}/running"], recursive=True)
+    # in a game without a known folder every game folder is protected (PSP side too)
+    fake2 = FakePsp(tmp_path / "card2", in_launcher=False)
+    with pt.PspTransfer.connect(fake2.connector) as t:
+        assert t.hello.busy_path == G and not t.hello.in_launcher
+        r = t.push_batch([pt.PushItem(b"x", f"{G}/any/a"), pt.PushItem(b"y", "ms0:/PSP/SAVEDATA/X/a")])
+        assert [f.status for f in r.files] == ["error", "ok"]
+
+
+def test_bad_paths_rejected_locally(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    with pt.PspTransfer.connect(fake.connector) as t:
+        for bad in ("/etc/passwd", "ms0:/a/../b", "host0:/x"):
+            with pytest.raises(pt.TransferError):
+                t.push_batch([pt.PushItem(b"x", bad)])
+
+
+def test_manifest_stat_delete_rename_mkdir_clean(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 6)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        t.push_batch(items)
+        m = t.manifest(f"{G}/g1")
+        files = {k: v for k, v in m.items() if not v.is_dir}
+        assert len(files) == 6 and m["sub0"].is_dir and files["sub0/f000.bin"].crc is None
+        mh = t.manifest(f"{G}/g1", hashes=True)
+        assert mh["sub0/f000.bin"].crc == zlib.crc32(items[0].src.read_bytes())
+        assert t.manifest(f"{G}/missing") == {}
+        st = t.stat([items[0].dest, f"{G}/nope"])
+        assert st[items[0].dest].size == items[0].src.stat().st_size and st[f"{G}/nope"] is None
+        fake.local(f"{G}/g1/sub1/left.part").write_bytes(b"zz")
+        assert t.clean_parts(f"{G}/g1") == 1
+        r = t.rename_batch([(f"{G}/g1", f"{G}/g2")])
+        assert r[0].status == "ok" and fake.local(f"{G}/g2/sub0/f000.bin").exists()
+        assert t.mkdirs([f"{G}/new/deep/er"])[0].status == "ok" and fake.local(f"{G}/new/deep/er").is_dir()
+        r = t.delete_batch([f"{G}/g2/sub0/f000.bin", f"{G}/g2/none"])
+        assert [x.status for x in r] == ["ok", "error"] and "not found" in r[1].message
+        r = t.delete_batch([f"{G}/g2"], recursive=True)
+        assert r[0].status == "ok" and not fake.local(f"{G}/g2").exists()
+        for top in ("ms0:/PSP", "ms0:/PSP/GAME", "ms0:/PSP/GAME/PSPURP", G, "ms0:/x"):
+            assert t.delete_batch([top], recursive=True)[0].code == pt.XE_ROOT, top
+
+
+def test_many_stat_paths_are_split(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    with pt.PspTransfer.connect(fake.connector) as t:
+        paths = [f"{G}/very/long/folder/name/to/fill/the/payload/file{i:05}.dat" for i in range(400)]
+        st = t.stat(paths)
+    assert len(st) == 400 and all(v is None for v in st.values())
+    assert sum(1 for typ, _ in fake.log if typ == pt.T_STAT) > 1
+
+
+def test_pull(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 3)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        t.push_batch(items)
+        r = t.pull([(items[0].dest, tmp_path / "out/a.bin"), (f"{G}/none", tmp_path / "out/b.bin"),
+                    (items[2].dest, tmp_path / "out/c.bin")])
+    assert [f.status for f in r.files] == ["ok", "error", "ok"]
+    assert (tmp_path / "out/a.bin").read_bytes() == items[0].src.read_bytes()
+    assert (tmp_path / "out/c.bin").read_bytes() == items[2].src.read_bytes()
+    assert not (tmp_path / "out/b.bin").exists()
+
+
+def test_cancel_keeps_finished_files(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 40, 200_000)
+    fake.slow = 0.005
+    ev = threading.Event()
+
+    def prog(done, total, fd, ft, cur):
+        if fd >= 5:
+            ev.set()
+    t = pt.PspTransfer.connect(fake.connector)
+    with pytest.raises(Cancelled):
+        t.push_batch(items, progress=prog, cancel=ev)
+    time.sleep(0.2)
+    card = tmp_path / "card"
+    done = [it for it in items if fake.local(it.dest).exists()]
+    assert 5 <= len(done) < 40
+    for it in done:
+        assert fake.local(it.dest).read_bytes() == it.src.read_bytes()
+
+
+def test_unavailable_messages(tmp_path: Path) -> None:
+    ok, why = pt.available(pt.tcp_connector(port=1))
+    assert not ok and "relay" in why
+
+    import socket
+
+    def silent():
+        a, b = socket.socketpair()
+        threading.Timer(5, b.close).start()
+        return a
+    t0 = time.monotonic()
+    with pytest.raises(pt.LinkUnavailable):
+        pt.PspTransfer.connect(silent, hello_timeout=0.3)
+    assert time.monotonic() - t0 < 2

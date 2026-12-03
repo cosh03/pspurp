@@ -1,0 +1,742 @@
+"""Fast, safe batch file transfer to/from the PSP over pspurp-link's USB tunnel (no GUI).
+
+How it works: pspurp-link (the PSP's kernel module) runs a transfer engine. usbhostfs_pc (our fork in
+~/psp-easyrpg/pspurp-link/host) relays a TCP port (127.0.0.1:10008) to it. We speak a small framed protocol
+(see pspurp-link/XFER.md): the PC streams many files in one go, the PSP writes each one to ``<path>.part``,
+checks its CRC32, renames it over ``<path>`` and reports per file. An unplug, sleep or cancel leaves only
+``.part`` files; the next ``push_batch`` resumes them by offset (the PSP re-checks the whole file's CRC).
+
+Typical use::
+
+    with PspTransfer.connect() as t:                       # LinkUnavailable if the PSP/relay is not there
+        res = t.push_batch([PushItem(Path("a.bin"), "ms0:/PSP/GAME/PSPURP/games/x/a.bin")], progress=cb)
+        man = t.manifest("ms0:/PSP/GAME/PSPURP/games/x")   # {relpath: Entry}
+        t.delete_batch(["ms0:/PSP/GAME/PSPURP/games/old"], recursive=True)
+        t.pull([("ms0:/PSP/GAME/PSPURP/games/x/save1.lsd", Path("save1.lsd"))])
+
+One connection = one session on the PSP; a second ``connect`` replaces the first (the PSP ends the old one).
+Paths on the PSP are absolute ``ms0:/...`` (or ``ef0:/...``); names are sent as UTF-8.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import struct
+import threading
+import time
+import zlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Optional, Sequence, Union
+
+from pspurp.core.errors import Cancelled, PSPURPError
+
+TUNNEL_HOST = "127.0.0.1"
+TUNNEL_PORT = 10008          # usbhostfs_pc base port (10000) + 8
+MAGIC = 0x31465850           # "PXF1"
+VERSION = 1
+HDR = struct.Struct("<IHHII")  # magic, type, flags, seq, payload length
+MAX_PAYLOAD = 4096
+
+T_HELLO, T_PUT, T_DELETE, T_MKDIR, T_RENAME, T_MANIFEST, T_STAT, T_GET, T_SYNC, T_CLEAN, T_BYE, T_PING = range(1, 13)
+R_HELLO, R_RESULT, R_ENTRY, R_DONE, R_DATA = 0x81, 0x82, 0x83, 0x84, 0x85
+
+PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC = 0x01, 0x02, 0x04, 0x08, 0x10
+DF_RECURSIVE = 0x01
+MF_RECURSIVE, MF_HASH = 0x01, 0x02
+RF_OVERWRITE = 0x01
+
+_RESULT = struct.Struct("<iIQI")    # status, crc, bytes, ms (+ path)
+_ENTRY = struct.Struct("<iIQII")    # status, mode(1=dir), size, mtime(unix), crc (+ name)
+_HELLO = struct.Struct("<IIII")     # version, chunk, nbufs, flags(1 = launcher) (+ busy path)
+_DONE = struct.Struct("<iI")        # status, count
+_DATA = struct.Struct("<iQQ")       # status, total size, n raw bytes that follow
+_PUT = struct.Struct("<QQII")       # size, offset, crc, mtime (+ path)
+_GET = struct.Struct("<QQ")         # offset, length (0 = to the end) (+ path)
+
+# status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
+XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT = (0x8F580001 + i for i in range(8))
+_MESSAGES = {
+    XE_PATH: "path not allowed on the PSP (must be ms0:/..., no '..')",
+    XE_BUSY: "that folder belongs to the game running on the PSP right now",
+    XE_CRC: "the data arrived damaged (checksum mismatch); the file was not kept",
+    XE_SIZE: "the file came out shorter than expected",
+    XE_RESUME: "the partial file on the PSP changed; it will be sent again",
+    XE_PROTO: "transfer protocol error",
+    XE_ABORT: "the transfer stopped part-way (the partial file is kept for resuming)",
+    XE_ROOT: "refusing to delete a top-level folder",
+    0x80010002: "not found", 0x80010011: "already exists", 0x80010014: "not a folder", 0x80010015: "is a folder",
+    0x8001001C: "the memory stick is full", 0x8001000D: "permission denied", 0x8001005A: "folder not empty",
+    0x8001005B: "name too long", 0x80010005: "memory stick I/O error",
+}
+
+
+def status_text(code: int) -> str:
+    if code == 0:
+        return "ok"
+    u = code & 0xFFFFFFFF   # codes are unsigned: PSP errors 0x8001xxxx, ours 0x8F58xxxx
+    return f"{_MESSAGES.get(u, 'PSP error')} ({u:08X})"
+
+
+def s32(v: int) -> int:
+    return v - (1 << 32) if v >= 1 << 31 else v
+
+
+class LinkError(PSPURPError):
+    """Base for transfer errors (plain-language message)."""
+
+
+class LinkUnavailable(LinkError):
+    """No relay, no PSP, or a PSP link without the transfer engine."""
+
+
+class LinkLost(LinkError):
+    """The connection dropped mid-operation (unplug, sleep, PSP reset, another client took over)."""
+
+
+class LinkTimeout(LinkLost):
+    """Nothing arrived within the wait (the link may still be fine)."""
+
+
+class TransferError(LinkError):
+    def __init__(self, msg: str, code: int = 0, path: str = "") -> None:
+        super().__init__(msg)
+        self.code, self.path = code, path
+
+
+@dataclass
+class Hello:
+    version: int
+    chunk: int
+    nbufs: int
+    in_launcher: bool
+    busy_path: str          # writes under it are refused ("" = none)
+
+
+@dataclass
+class Entry:
+    path: str               # relative (manifest) or absolute (stat)
+    is_dir: bool
+    size: int
+    mtime: int              # unix seconds (FAT: 2 s steps; same convention both ways)
+    crc: Optional[int]      # CRC32 when hashes were asked for
+    status: int = 0
+
+
+@dataclass
+class PushItem:
+    src: Union[Path, bytes]  # local file, or the bytes themselves
+    dest: str                # ms0:/...
+    mtime: Optional[int] = None  # default: the local file's mtime (bytes: now)
+
+
+@dataclass
+class FileResult:
+    dest: str
+    status: str              # "ok" | "skipped" | "error"
+    code: int = 0            # 0 or an unsigned PSP status (0x8001xxxx kernel errno, 0x8F58xxxx XE_*)
+    message: str = ""
+    bytes: int = 0
+    crc: int = 0
+    resumed_from: int = 0
+
+
+@dataclass
+class BatchResult:
+    files: list = field(default_factory=list)   # FileResult, in item order
+    bytes_sent: int = 0
+    seconds: float = 0.0
+
+    @property
+    def ok(self) -> bool:
+        return all(f.status != "error" for f in self.files)
+
+    @property
+    def errors(self) -> list:
+        return [f for f in self.files if f.status == "error"]
+
+
+Progress = Callable[[int, int, int, int, str], None]   # bytes_done, bytes_total, files_done, files_total, current
+
+
+def under(path: str, folder: str) -> bool:
+    a, b = path.lower().rstrip("/"), folder.lower().rstrip("/")
+    return bool(b) and (a == b or a.startswith(b + "/"))
+
+
+def check_dest(p: str) -> None:
+    low = p.lower()
+    if not (low.startswith("ms0:/") or low.startswith("ef0:/")) or "/../" in p + "/" or "//" in p[4:] or "\\" in p:
+        raise TransferError(f"Not a PSP path: {p}", XE_PATH, p)
+
+
+# ---- wire ----------------------------------------------------------------------------------------------------
+
+class _Wire:
+    def __init__(self, sock: socket.socket, timeout: float) -> None:
+        self.sock = sock
+        self.timeout = timeout
+        self.buf = bytearray()
+        self.lock = threading.Lock()   # writers
+        sock.settimeout(timeout)
+
+    def send(self, typ: int, seq: int, payload: bytes = b"", flags: int = 0, raw: bytes = b"") -> None:
+        if len(payload) > MAX_PAYLOAD:
+            raise TransferError("message too long (path list too big)", XE_PROTO)
+        with self.lock:
+            try:
+                self.sock.sendall(HDR.pack(MAGIC, typ, flags, seq, len(payload)) + payload + raw)
+            except OSError as e:
+                raise LinkLost(f"The PSP link dropped while sending ({e}).") from e
+
+    def send_raw(self, data) -> None:
+        with self.lock:
+            try:
+                self.sock.sendall(data)
+            except OSError as e:
+                raise LinkLost(f"The PSP link dropped while sending ({e}).") from e
+
+    def _fill(self, n: int, timeout: Optional[float]) -> None:
+        end = None if timeout is None else time.monotonic() + timeout
+        while len(self.buf) < n:
+            if end is not None:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise LinkTimeout("The PSP stopped answering.")
+                self.sock.settimeout(left)
+            else:
+                self.sock.settimeout(None)
+            try:
+                d = self.sock.recv(max(65536, n - len(self.buf)))
+            except socket.timeout as e:
+                raise LinkTimeout("The PSP stopped answering.") from e
+            except OSError as e:
+                raise LinkLost(f"The PSP link dropped ({e}).") from e
+            if not d:
+                raise LinkLost("The PSP link closed (cable out, PSP asleep or reset, or another tool took over).")
+            self.buf += d
+
+    def read_exact(self, n: int, timeout: Optional[float] = -1) -> bytes:
+        self._fill(n, self.timeout if timeout == -1 else timeout)
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+    def recv(self, timeout: Optional[float] = -1):
+        """One whole message; on a timeout nothing is consumed."""
+        t = self.timeout if timeout == -1 else timeout
+        self._fill(HDR.size, t)
+        magic, typ, flags, seq, plen = HDR.unpack_from(self.buf)
+        if magic != MAGIC:
+            raise LinkLost("Garbled data from the PSP link.")
+        self._fill(HDR.size + plen, t)
+        pl = bytes(self.buf[HDR.size:HDR.size + plen])
+        del self.buf[:HDR.size + plen]
+        return typ, flags, seq, pl
+
+
+def _result(payload: bytes):
+    st, crc, n, ms = _RESULT.unpack_from(payload)
+    return st & 0xFFFFFFFF, crc, n, ms, payload[_RESULT.size:].decode("utf-8", "replace")
+
+
+def _entry(payload: bytes) -> Entry:
+    st, mode, size, mtime, crc = _ENTRY.unpack_from(payload)
+    return Entry(payload[_ENTRY.size:].decode("utf-8", "replace"), bool(mode & 1), size, mtime, crc, st & 0xFFFFFFFF)
+
+
+def file_crc(path: Path, chunk: int = 1 << 20) -> int:
+    c = 0
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                return c
+            c = zlib.crc32(b, c)
+
+
+# ---- the client ----------------------------------------------------------------------------------------------
+
+Connector = Callable[[], socket.socket]
+
+
+def tcp_connector(host: str = TUNNEL_HOST, port: int = TUNNEL_PORT, timeout: float = 3.0) -> Connector:
+    def connect() -> socket.socket:
+        try:
+            s = socket.create_connection((host, port), timeout=timeout)
+        except OSError as e:
+            raise LinkUnavailable(
+                "The PSP link relay is not running (usbhostfs_pc with the transfer tunnel, port "
+                f"{port}). Plug the PSP in with developer mode on.") from e
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+            try:
+                s.setsockopt(socket.SOL_SOCKET, opt, 4 << 20)
+            except OSError:
+                pass
+        return s
+    return connect
+
+
+class PspTransfer:
+    """One session with the PSP's transfer engine. Not thread-safe: use from one thread (callbacks run in it)."""
+
+    def __init__(self, sock: socket.socket, hello: Hello, wire: _Wire, connector: Connector) -> None:
+        self.hello = hello
+        self._w = wire
+        self._sock = sock
+        self._seq = 1
+        self._connector = connector
+        self.closed = False
+
+    # -- connect / close --
+    @classmethod
+    def connect(cls, connector: Optional[Connector] = None, hello_timeout: float = 4.0,
+                timeout: float = 20.0) -> "PspTransfer":
+        """Open a session. LinkUnavailable when the relay or the PSP's engine does not answer."""
+        connector = connector or tcp_connector()
+        sock = connector()
+        w = _Wire(sock, timeout)
+        try:
+            w.send(T_HELLO, 0, struct.pack("<I", VERSION))
+            typ, _, _, pl = w.recv(hello_timeout)
+        except LinkLost as e:
+            sock.close()
+            raise LinkUnavailable(
+                "The PSP did not answer on the transfer link (PSP not connected, asleep, or running a link "
+                "without the transfer engine).") from e
+        if typ != R_HELLO:
+            sock.close()
+            raise LinkUnavailable("Unexpected answer from the PSP link.")
+        v, chunk, nb, fl = _HELLO.unpack_from(pl)
+        return cls(sock, Hello(v, chunk, nb, bool(fl & 1), pl[_HELLO.size:].decode("utf-8", "replace")), w, connector)
+
+    def close(self, sync: bool = True) -> None:
+        """End the session (BYE also syncs the memory stick)."""
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            if sync:
+                seq = self._next()
+                self._w.send(T_BYE, seq)
+                self._wait_result(seq, timeout=15)
+        except LinkError:
+            pass
+        finally:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+
+    def __enter__(self) -> "PspTransfer":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close(sync=exc[0] is None)
+
+    def reconnect(self, wait: float = 30.0) -> None:
+        """New session after LinkLost (e.g. the PSP woke up: its link comes back ~1.2 s after resume)."""
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        end = time.monotonic() + wait
+        last: Exception = LinkUnavailable("PSP link not back")
+        while time.monotonic() < end:
+            try:
+                n = PspTransfer.connect(self._connector)
+                self.__dict__.update(n.__dict__)
+                return
+            except LinkUnavailable as e:
+                last = e
+                time.sleep(1.0)
+        raise last
+
+    # -- helpers --
+    def _next(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _wait_result(self, seq: int, timeout: Optional[float] = -1):
+        while True:
+            typ, _, s, pl = self._w.recv(timeout)
+            if typ == R_RESULT and s == seq:
+                return _result(pl)
+
+    def _check_busy(self, path: str) -> None:
+        if self.hello.busy_path and under(path, self.hello.busy_path):
+            raise TransferError(f"{path}: {status_text(XE_BUSY)}", XE_BUSY, path)
+
+    def _batched_paths(self, paths: Sequence[str]) -> Iterable[list]:
+        cur, size = [], 0
+        for p in paths:
+            b = len(p.encode()) + 1
+            if cur and size + b > MAX_PAYLOAD:
+                yield cur
+                cur, size = [], 0
+            cur.append(p)
+            size += b
+        if cur:
+            yield cur
+
+    # -- simple commands --
+    def ping(self) -> float:
+        t = time.monotonic()
+        seq = self._next()
+        self._w.send(T_PING, seq)
+        self._wait_result(seq)
+        return time.monotonic() - t
+
+    def sync(self) -> None:
+        seq = self._next()
+        self._w.send(T_SYNC, seq)
+        st, *_ = self._wait_result(seq, timeout=30)
+        if st:
+            raise TransferError(f"sync: {status_text(st)}", st)
+
+    def stat(self, paths: Sequence[str], hashes: bool = False) -> dict:
+        """{path: Entry or None (missing)} for absolute PSP paths."""
+        out: dict = {}
+        for group in self._batched_paths(list(paths)):
+            seq = self._next()
+            self._w.send(T_STAT, seq, b"\0".join(p.encode() for p in group), MF_HASH if hashes else 0)
+            while True:
+                typ, _, s, pl = self._w.recv(None if hashes else -1)
+                if s != seq:
+                    continue
+                if typ == R_ENTRY:
+                    e = _entry(pl)
+                    out[e.path] = e if e.status == 0 else None
+                elif typ == R_DONE:
+                    break
+        return out
+
+    def manifest(self, folder: str, recursive: bool = True, hashes: bool = False) -> dict:
+        """{relative path: Entry} under folder (dirs included, is_dir=True). Missing folder -> {}.
+        hashes=True makes the PSP read every file (slow for big folders)."""
+        seq = self._next()
+        self._w.send(T_MANIFEST, seq, folder.rstrip("/").encode(),
+                     (MF_RECURSIVE if recursive else 0) | (MF_HASH if hashes else 0))
+        out: dict = {}
+        while True:
+            typ, _, s, pl = self._w.recv(None if hashes else 120)
+            if s != seq:
+                continue
+            if typ == R_ENTRY:
+                e = _entry(pl)
+                if not hashes:
+                    e.crc = None
+                out[e.path] = e
+            elif typ == R_DONE:
+                st, _n = _DONE.unpack_from(pl)
+                st &= 0xFFFFFFFF
+                if st and st != 0x80010002:
+                    raise TransferError(f"manifest {folder}: {status_text(st)}", st, folder)
+                return out
+
+    def _simple_batch(self, typ: int, payloads: Sequence[tuple], timeout: float = 60) -> list:
+        seqs = []
+        for flags, pl, label in payloads:
+            seq = self._next()
+            self._w.send(typ, seq, pl, flags)
+            seqs.append((seq, label))
+        res = []
+        for seq, label in seqs:
+            st, _, n, _, _ = self._wait_result(seq, timeout)
+            res.append(FileResult(label, "ok" if st == 0 else "error", st, status_text(st), n))
+        return res
+
+    def delete_batch(self, paths: Sequence[str], recursive: bool = False) -> list:
+        """Delete files (and their .part) or, with recursive=True, whole folders. Missing = error 'not found'."""
+        for p in paths:
+            check_dest(p)
+            self._check_busy(p)
+        return self._simple_batch(T_DELETE, [(DF_RECURSIVE if recursive else 0, p.encode(), p) for p in paths], 300)
+
+    def mkdirs(self, paths: Sequence[str]) -> list:
+        for p in paths:
+            check_dest(p)
+            self._check_busy(p)
+        return self._simple_batch(T_MKDIR, [(0, p.encode(), p) for p in paths])
+
+    def rename_batch(self, pairs: Sequence[tuple], overwrite: bool = False) -> list:
+        """[(old, new)]: files or folders; parents of new are created. overwrite removes an existing new FILE."""
+        for a, b in pairs:
+            for p in (a, b):
+                check_dest(p)
+                self._check_busy(p)
+        return self._simple_batch(T_RENAME, [(RF_OVERWRITE if overwrite else 0, a.encode() + b"\0" + b.encode(), a)
+                                             for a, b in pairs])
+
+    def clean_parts(self, folder: str) -> int:
+        """Remove leftover *.part files under folder (never in the busy folder). Returns how many."""
+        check_dest(folder)
+        seq = self._next()
+        self._w.send(T_CLEAN, seq, folder.rstrip("/").encode())
+        st, _, n, _, _ = self._wait_result(seq, 300)
+        if st and st != 0x80010002:
+            raise TransferError(f"clean {folder}: {status_text(st)}", st, folder)
+        return n
+
+    # -- push --
+    def push_batch(self, items: Sequence[PushItem], progress: Optional[Progress] = None,
+                   cancel: Optional[threading.Event] = None, compare: str = "mtime+hash", resume: bool = True,
+                   set_mtime: bool = True, readback: bool = False, direct: bool = False,
+                   reconnect_wait: float = 0.0) -> BatchResult:
+        """Send many files in one stream.
+
+        compare: "none" (always send), "mtime" (skip when size + mtime match), "hash" (skip when size + CRC
+        match; the PSP reads the file), "mtime+hash" (mtime first, CRC for same-size files whose mtime differs).
+        resume: continue <dest>.part files by offset. direct: no .part (for a staging folder you rename
+        yourself; a failed file is deleted, an interrupted one stays half-written under its own name).
+        reconnect_wait > 0: on LinkLost wait that long for the PSP to come back and continue (e.g. after sleep).
+        Cancel: set the event; the current file stays as .part, LinkError subclasses are not raised for it:
+        Cancelled is."""
+        t0 = time.monotonic()
+        res = BatchResult()
+        prep = []
+        for it in items:
+            check_dest(it.dest)
+            if isinstance(it.src, (bytes, bytearray, memoryview)):
+                data = bytes(it.src)
+                prep.append([it, len(data), it.mtime or int(time.time()), zlib.crc32(data), data])
+            else:
+                stt = os.stat(it.src)
+                prep.append([it, stt.st_size, it.mtime or int(stt.st_mtime), None, None])
+        results = {i: None for i in range(len(prep))}
+        for i, (it, *_rest) in enumerate(prep):
+            if self.hello.busy_path and under(it.dest, self.hello.busy_path):
+                results[i] = FileResult(it.dest, "error", XE_BUSY, status_text(XE_BUSY))
+        total = sum(p[1] for i, p in enumerate(prep) if results[i] is None)
+        done_bytes = [0]
+        attempts = 0
+        while True:
+            todo = [i for i in results if results[i] is None]
+            if not todo:
+                break
+            try:
+                plan = self._plan(prep, todo, results, compare, resume, direct)
+                self._stream(prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct, res)
+                # CRC failures: one more try from scratch
+                retry = [i for i in plan if results[i] and results[i].code in (XE_CRC, XE_RESUME, XE_SIZE)]
+                if retry and attempts < 2:
+                    attempts += 1
+                    for i in retry:
+                        results[i] = None
+                    resume = False
+                    continue
+                break
+            except LinkLost:
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                if reconnect_wait <= 0:
+                    raise
+                self.reconnect(reconnect_wait)
+        res.files = [results[i] for i in range(len(prep))]
+        res.seconds = time.monotonic() - t0
+        return res
+
+    def _plan(self, prep, todo, results, compare, resume, direct) -> dict:
+        """{index: offset} to send; fills results with skips."""
+        dests = [prep[i][0].dest for i in todo]
+        st = self.stat(dests + ([] if direct else [d + ".part" for d in dests]))
+        need_hash = []
+        plan = {}
+        for i in todo:
+            it, size, mtime, crc, _ = prep[i]
+            e = st.get(it.dest)
+            if e is not None and not e.is_dir and e.size == size and compare != "none":
+                if compare in ("mtime", "mtime+hash") and abs(e.mtime - mtime) <= 2:
+                    results[i] = FileResult(it.dest, "skipped", bytes=0)
+                    continue
+                if compare in ("hash", "mtime+hash"):
+                    need_hash.append(i)
+                    continue
+            plan[i] = 0
+        if need_hash:
+            hs = self.stat([prep[i][0].dest for i in need_hash], hashes=True)
+            for i in need_hash:
+                it = prep[i][0]
+                if prep[i][3] is None:
+                    prep[i][3] = file_crc(it.src)
+                e = hs.get(it.dest)
+                if e is not None and e.crc == prep[i][3]:
+                    results[i] = FileResult(it.dest, "skipped", crc=e.crc)
+                else:
+                    plan[i] = 0
+        if resume and not direct:
+            for i in plan:
+                p = st.get(prep[i][0].dest + ".part")
+                if p is not None and 0 < p.size < prep[i][1]:
+                    plan[i] = p.size
+        return dict(sorted(plan.items()))
+
+    def _stream(self, prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct, res):
+        seqmap: dict = {}
+        err: list = []
+        flags = PF_CRC | (PF_MTIME if set_mtime else 0) | (PF_READBACK if readback else 0) | (PF_NOPART if direct else 0)
+        files_total = len(prep)
+        files_done = [sum(1 for r in results.values() if r is not None)]
+        current = [""]
+
+        def sender() -> None:
+            try:
+                for i, off in plan.items():
+                    if cancel is not None and cancel.is_set():
+                        break
+                    it, size, mtime, crc, data = prep[i]
+                    if crc is None:
+                        crc = prep[i][3] = file_crc(it.src)
+                    seq = self._next()
+                    seqmap[seq] = (i, off)
+                    current[0] = it.dest
+                    self._w.send(T_PUT, seq, _PUT.pack(size, off, crc, mtime) + it.dest.encode(), flags)
+                    if data is not None:
+                        self._w.send_raw(memoryview(data)[off:])
+                        res.bytes_sent += size - off
+                        done_bytes[0] += size - off
+                        continue
+                    with open(it.src, "rb") as f:
+                        f.seek(off)
+                        left = size - off
+                        while left > 0:
+                            if cancel is not None and cancel.is_set():
+                                raise _Cancel()
+                            b = f.read(min(left, 1 << 20))
+                            if not b:   # file shrank under us: pad so the stream stays in sync; CRC fails it
+                                b = bytes(min(left, 1 << 20))
+                            self._w.send_raw(b)
+                            left -= len(b)
+                            res.bytes_sent += len(b)
+                            done_bytes[0] += len(b)
+            except _Cancel:
+                pass
+            except BaseException as e:   # noqa: BLE001 - handed to the caller
+                err.append(e)
+            finally:
+                if cancel is not None and cancel.is_set():
+                    try:
+                        self._sock.shutdown(socket.SHUT_WR)   # PSP: end of stream -> .part kept
+                    except OSError:
+                        pass
+                sent_all.set()
+
+        sent_all = threading.Event()
+        th = threading.Thread(target=sender, name="psp-push", daemon=True)
+        th.start()
+        pending = set(plan)
+        last_cb = waited = 0.0
+        seen_bytes = done_bytes[0]
+        try:
+            while pending:
+                if cancel is not None and cancel.is_set() and sent_all.is_set():
+                    break
+                try:
+                    typ, _, seq, pl = self._w.recv(0.5)
+                    waited = 0.0
+                except LinkTimeout:
+                    if err:
+                        raise err[0]
+                    waited += 0.5
+                    if done_bytes[0] != seen_bytes:   # still streaming: the PSP is busy writing, not gone
+                        seen_bytes, waited = done_bytes[0], 0.0
+                    if waited > self._w.timeout:
+                        raise
+                    if progress and time.monotonic() - last_cb > 0.2:
+                        progress(done_bytes[0], total, files_done[0], files_total, current[0])
+                        last_cb = time.monotonic()
+                    continue
+                if typ != R_RESULT or seq not in seqmap:
+                    continue
+                i, off = seqmap[seq]
+                st, crc, n, _ms, _p = _result(pl)
+                it = prep[i][0]
+                results[i] = FileResult(it.dest, "ok" if st == 0 else "error", st, status_text(st), n, crc, off)
+                pending.discard(i)
+                files_done[0] += 1
+                if progress and (time.monotonic() - last_cb > 0.1 or not pending):
+                    progress(done_bytes[0], total, files_done[0], files_total, it.dest)
+                    last_cb = time.monotonic()
+        except LinkLost:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            raise
+        finally:
+            th.join(timeout=30)
+        if err:
+            raise err[0]
+        if cancel is not None and cancel.is_set():
+            self.closed = True
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            raise Cancelled("The transfer was cancelled; finished files are kept, the partial one resumes next time.")
+
+    # -- pull --
+    def pull(self, pairs: Sequence[tuple], progress: Optional[Progress] = None,
+             cancel: Optional[threading.Event] = None) -> BatchResult:
+        """[(psp_path, local Path)]: each file lands in <local>.part, is CRC-checked, then renamed over <local>."""
+        t0 = time.monotonic()
+        res = BatchResult()
+        seqs = []
+        for src, _dst in pairs:
+            seq = self._next()
+            self._w.send(T_GET, seq, _GET.pack(0, 0) + src.encode())
+            seqs.append(seq)
+        done = 0
+        for k, ((src, dst), seq) in enumerate(zip(pairs, seqs)):
+            dst = Path(dst)
+            while True:
+                typ, _, s, pl = self._w.recv(-1)
+                if s == seq and typ == R_DATA:
+                    break
+            st, total, n = _DATA.unpack_from(pl)
+            st &= 0xFFFFFFFF
+            if st:
+                self._wait_result(seq)
+                res.files.append(FileResult(src, "error", st, status_text(st)))
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(dst.name + ".part")
+            crc, left = 0, n
+            with open(tmp, "wb") as f:
+                while left:
+                    b = self._w.read_exact(min(left, 1 << 20))
+                    f.write(b)
+                    crc = zlib.crc32(b, crc)
+                    left -= len(b)
+                    done += len(b)
+                    if progress:
+                        progress(done, 0, k, len(pairs), src)
+                    if cancel is not None and cancel.is_set():
+                        self.closed = True
+                        self._sock.close()
+                        raise Cancelled()
+            st, pcrc, _sent, _ms, _ = self._wait_result(seq)
+            if st or pcrc != crc:
+                tmp.unlink(missing_ok=True)
+                code = st or XE_CRC
+                res.files.append(FileResult(src, "error", code, status_text(code)))
+                continue
+            os.replace(tmp, dst)
+            res.files.append(FileResult(src, "ok", 0, "ok", n, crc))
+            res.bytes_sent += n
+        res.seconds = time.monotonic() - t0
+        return res
+
+
+class _Cancel(Exception):
+    pass
+
+
+def available(connector: Optional[Connector] = None) -> tuple:
+    """(True, Hello) or (False, plain-language reason). Opens and closes a session."""
+    try:
+        t = PspTransfer.connect(connector, hello_timeout=3.0)
+    except LinkUnavailable as e:
+        return False, str(e)
+    h = t.hello
+    t.close(sync=False)
+    return True, h
