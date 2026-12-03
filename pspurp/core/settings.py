@@ -32,6 +32,7 @@ class Settings:
     game_updates_at: float = 0.0   # unix time of the last automatic game-update check
     home_menu: bool = True         # PSPURP menu on HOME: install the CFW game plugin at sync (core/menu_plugin.py)
     experimental_engines: bool = False   # Ren'Py import + Discover (off until the player is released)
+    psp_clock_sync: bool = True    # "Keep the PSP's clock correct": set the PSP's clock over the link (core/psp_clock.py)
     auto_sync_on_connect: bool = False   # sync as soon as the PSP connects over pspurp-link (core/pending.py)
     show_logo: bool = True         # phoenix next to the wordmark in the sidebar header (the PSP launcher has its own toggle)
     last_card: str = ""

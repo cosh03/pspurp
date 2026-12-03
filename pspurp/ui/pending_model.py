@@ -30,6 +30,7 @@ class PendingChangesModel(QObject):
     progressChanged = Signal(str, float, str)   # phase ("idle" | "planning" | "verifying" | "syncing"), 0..1, message
     syncFinished = Signal(object)            # core.SyncOutcome
     itemProgress = Signal(str, float)        # item key, 0..1 while the sync writes it
+    clockChanged = Signal()                  # clock(): status line, notice, zone suggestion
 
     _relay = Signal(str)                     # worker thread -> UI thread
 
@@ -64,6 +65,8 @@ class PendingChangesModel(QObject):
         elif what == "progress":
             p = self.core.progress
             self.progressChanged.emit(p.phase.value, p.fraction, p.message)
+        elif what == "clock":
+            self.clockChanged.emit()
         elif what.startswith("item:"):
             key = what[5:]
             self.itemProgress.emit(key, self.core.item_progress.get(key, 0.0))
@@ -168,6 +171,17 @@ class PendingChangesModel(QObject):
 
     def item_progress(self, key: str) -> float:
         return self.core.item_progress.get(key, 0.0)
+
+    def clock(self):
+        """core.psp_clock.ClockStatus: .known, .line (status line), .notice (after an automatic fix), .suggestion /
+        .suggest_zone (ask once), .can_fix (the launcher home screen shows), .error."""
+        return self.core.clock
+
+    def fix_clock(self, zone: bool = False) -> bool:
+        return self.core.fix_clock(zone)
+
+    def answer_clock_zone(self, yes: bool) -> None:
+        self.core.answer_clock_zone(yes)
 
     def disconnect_link(self) -> None:
         """Close the pspurp-link connection (the PSP page's Disconnect); it comes back when the PSP reconnects."""

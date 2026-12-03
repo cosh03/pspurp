@@ -96,6 +96,19 @@ SAVESTATES, PICO-8 cdata) are never written. A new journal id, `lost=`, a base p
 the seqs (a torn line) ⇒ full card read. PSP times are years off on the owner's PSP: `Hello.clock_skew` /
 `Hello.pc_time()` convert; the core never relies on PSP absolute times.
 
+Whole folders (a new game, a layout move, a folder rewritten completely) are written into
+`PSP/PSPURP/staging/<name>-<rand>` and renamed into place in one step (`CardFS.install_folder`; over the link:
+direct pushes, no per-file .part / CRC rename / mtime: about 2× faster for small files). A replaced folder is renamed
+aside first and deleted after; the staging folder is removed on failure. Saves and single files keep the safe
+per-file path (.part + CRC + rename).
+
+PSP clock (`core/psp_clock.py`): on link connect, if `Settings.psp_clock_sync` ("Keep the PSP's clock correct",
+default on) and the hello's `clock_sync=1` and the launcher home screen shows and the clock is > 120 s off → the RTC
+gets the PC's UTC time (quiet `notice`). Zone / summer time ≠ the PC's → `suggest_zone` once; the answer is kept per
+PC zone (`Settings.extra["psp_clock_zone"]`; "yes" keeps it in line later). Manual fix works whatever clock_sync
+says, only on the home screen. Model: `clockChanged` signal, `clock()` → ClockStatus (`line`, `notice`,
+`suggestion`, `suggest_zone`, `can_fix`, `error`), `fix_clock(zone=False)`, `answer_clock_zone(yes)`.
+
 Per-row progress: `itemProgress(key, fraction)` signal / `model.item_progress(key)` while a sync writes.
 
 ## Events in (the link glue / the USB card watcher)

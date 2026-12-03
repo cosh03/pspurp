@@ -78,6 +78,9 @@ class Hello:
     journal_base: int = 0
     psp_time: int = 0                   # the PSP's clock (UTC unix); may be years off
     clock_skew: float = 0.0             # PC time - PSP time when the hello was read (add to PSP times)
+    tz_offset_min: Optional[int] = None  # the XMB's time zone (minutes east of UTC, without summer time)
+    dst: Optional[bool] = None          # the XMB's summer time
+    clock_sync: bool = False            # launcher setting: the PC may set the PSP's clock
     raw: dict = field(default_factory=dict, compare=False)
 
     @property
@@ -142,7 +145,9 @@ def parse_hello(d, now: Optional[float] = None) -> Hello:
                  journal_id=str(d.get("journal_id", "") or ""),
                  journal_seq=_int(d.get("journal_head", d.get("journal_seq"))) or 0,
                  journal_base=_int(d.get("journal_base")) or 0, psp_time=psp_time,
-                 clock_skew=(now - psp_time) if psp_time else 0.0, raw=dict(d))
+                 clock_skew=(now - psp_time) if psp_time else 0.0, tz_offset_min=_int(d.get("tz_offset_min")),
+                 dst=None if d.get("dst") in (None, "") else str(d.get("dst")) == "1",
+                 clock_sync=str(d.get("clock_sync", "0")) == "1", raw=dict(d))
 
 
 @dataclass(frozen=True)

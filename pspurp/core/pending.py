@@ -13,6 +13,7 @@ Thread rule: every public method may be called from the UI thread; ``on_change``
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 import uuid
@@ -175,6 +176,8 @@ class PendingChanges:
         self._verify_full = True
         self._journal: list = []          # link_state.Journal copies not applied yet
         self.item_progress: dict[str, float] = {}     # key -> 0..1 for the sync in flight
+        from .psp_clock import ClockStatus
+        self.clock = ClockStatus()                    # the PSP's clock (link only), see core/psp_clock.py
         self.on_after_sync: Optional[Callable] = None          # (outcome, wrote: int, running: Running) — link glue
         self.on_disconnect_request: Optional[Callable] = None  # the link watcher closes the link
         self._stop = False
@@ -333,6 +336,8 @@ class PendingChanges:
                 pass
 
     def link_disconnected(self) -> None:
+        from .psp_clock import ClockStatus
+        self.clock = ClockStatus()
         with self._lock:
             if self._conn.state == ConnState.LINK:
                 self._remember_seen()
@@ -389,6 +394,36 @@ class PendingChanges:
         if fn is not None:
             fn()
         self.link_disconnected()
+
+    # ---- the PSP's clock (link) ---------------------------------------------------------------------------
+    def _clock_job(self, fn) -> None:
+        def run() -> None:
+            try:
+                self.clock = fn()
+            except Exception as e:  # noqa: BLE001
+                import sys
+                print(f"pending: clock: {e!r}", file=sys.stderr)
+            self.on_change("clock")
+        threading.Thread(target=run, name="pspurp-clock", daemon=True).start()
+
+    def fix_clock(self, zone: bool = False) -> bool:
+        """Set the PSP's clock (and with ``zone`` its time zone) to the PC's. False: not on the link."""
+        from . import psp_clock
+        fs, hello = self._fs, self._conn.hello
+        if fs is None or fs.kind != "link":
+            return False
+        self._clock_job(lambda: psp_clock.fix(fs, hello, self.settings, zone=zone))
+        return True
+
+    def answer_clock_zone(self, yes: bool) -> None:
+        """The owner's answer to the time-zone suggestion (remembered for this PC zone)."""
+        from dataclasses import replace as _replace
+        from . import psp_clock
+        psp_clock.remember(self.settings, (self.clock.pc_tz_min, self.clock.pc_dst), yes)
+        if yes and self.fix_clock(zone=True):
+            return
+        self.clock = _replace(self.clock, suggest_zone=False)
+        self.on_change("clock")
 
     def verify_now(self) -> None:
         """Read the whole card again (Settings / the PSP page's "Check the memory stick"; after a classic
@@ -600,6 +635,13 @@ class PendingChanges:
                 sh.meta["free"], sh.meta["total"] = hello.free_bytes, hello.total_bytes
             with self._lock:
                 self._connect_pending = False
+            if fs.kind == "link" and hasattr(fs, "get_clock"):
+                from . import psp_clock
+                try:
+                    self.clock = psp_clock.check(fs, hello, self.settings)
+                except Exception as e:  # noqa: BLE001 - a clock problem never stops the sync side
+                    print(f"pending: clock check: {e!r}", file=sys.stderr)
+                self.on_change("clock")
             if sh.verified:
                 self._replan(force=True)
         if fs is not None and verify:
