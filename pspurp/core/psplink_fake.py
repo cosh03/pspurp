@@ -199,9 +199,10 @@ class FakePsp:
             st = pt.XE_PATH if not (self._ok(a) and self._ok(b)) else pt.XE_BUSY if self._busy(a) or self._busy(b) else 0
             if not st:
                 la, lb = self.local(a), self.local(b)
+                # like the real PSP: a rename across folders renames IN PLACE (old folder, new name), status ok
+                lb = la.with_name(lb.name)
                 if flags & pt.RF_OVERWRITE and lb.is_file():
                     lb.unlink()
-                lb.parent.mkdir(parents=True, exist_ok=True)
                 if not la.exists():
                     st = 0x80010002
                 elif lb.exists():

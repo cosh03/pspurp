@@ -22,7 +22,8 @@ class PspLinkController(QObject):
         self.m = pl.LinkMachine()
         self.root: Optional[Path] = None
         self.cmd_line = ""
-        self._started_host = False
+        self._started_host = -1e9
+        self._asked_usb = False
         self.requested = False   # the open storage now was asked for by us (the PSP returns to PSPLink after the eject)
         self._last = ("", "", "")
         page.open_storage_requested.connect(self.open_storage)
@@ -37,15 +38,35 @@ class PspLinkController(QObject):
 
     # --- polling ---
     def _host0(self) -> Optional[Path]:
-        """Attach to whichever usbhostfs_pc runs (any tool's); start one only if none does (once a session)."""
+        """Attach to whichever usbhostfs_pc runs (any tool's); start one (ours, stopped at exit) if none does,
+        at most every 10 s."""
+        import time
         self.root = pl.find_host0()
-        if self.root is None and not self._started_host:
-            self._started_host = True
+        if self.root is None and time.monotonic() - self._started_host > 10:
+            self._started_host = time.monotonic()
             self.root = pl.start_host()
         return self.root
 
+    def _usb_setup(self) -> None:
+        """Linux, first time: the PSP's link is on the bus but this user can't open it -> offer the udev rule."""
+        from pspurp.core import link_relay
+        if self._asked_usb or not link_relay.usb_setup_needed():
+            return
+        self._asked_usb = True
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(QMessageBox.Question, "Set up USB access", link_relay.RULE_EXPLAIN,
+                          QMessageBox.Yes | QMessageBox.No, self.page)
+        box.button(QMessageBox.Yes).setText("Set up")
+        box.button(QMessageBox.No).setText("Not now")
+        if box.exec() != QMessageBox.Yes:
+            return
+        ok, msg = link_relay.install_usb_rule()
+        (QMessageBox.information if ok else QMessageBox.warning)(self.page, "USB access", msg)
+
     def tick(self) -> None:
         usb = pl.usb_mode()
+        if usb == pl.USB_LINK:
+            self._usb_setup()
         status = pl.read_status(self._host0()) if usb == pl.USB_LINK else None
         snap = pl.Snapshot(usb=usb, status=status, card_mounted=self.ctx.card is not None)
         for act in self.m.update(snap):

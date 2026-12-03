@@ -119,8 +119,9 @@ def psplink_host_dir() -> Optional[Path]:
 
 
 def start_host() -> Optional[Path]:
-    """No usbhostfs_pc running while PSPLink is on the bus: start one the way the tools do (devhost.sh, which
-    other tools then share), else a plain usbhostfs_pc from PATH serving a cache folder. Returns host0:."""
+    """No usbhostfs_pc running while the link is on the bus: start one the way the tools do (devhost.sh, which
+    other tools then share), else the bundled relay (core/link_relay.py, stopped at exit), else a usbhostfs_pc
+    from PATH serving a cache folder. Returns host0:. Never starts anything on Windows / macOS."""
     tools = psplink_host_dir()
     try:
         if tools is not None and (tools / "devhost.sh").is_file():
@@ -128,6 +129,12 @@ def start_host() -> Optional[Path]:
             for line in r.stdout.splitlines():
                 if line.startswith("HOST0="):
                     return Path(line[6:])
+            return None
+        from . import link_relay
+        root = link_relay.ensure_relay()   # the bundled relay (Linux AppImage); None if another one runs
+        if root is not None or link_relay.port_open(link_relay.BASE_PORT):
+            return root or find_host0()
+        if not link_relay.LINUX:
             return None
         exe = shutil.which("usbhostfs_pc")
         if exe is None:

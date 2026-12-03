@@ -23,6 +23,11 @@ def main(args: list[str]) -> int:
         players = {sid: systems.get(sid).engine_eboot().is_file() for sid in ("gba", "pico8", "tic80", "bitsy", "love", "ags", "renpy")}
         print("players:", players)
         ok = ok and all(players.values())
+        from pspurp.core import link_relay
+        rel = link_relay.status()
+        print("relay:", rel)
+        if link_relay.LINUX and getattr(sys, "frozen", False):
+            ok = ok and bool(rel["binary"]) and rel["runs"]   # the AppImage must ship a working usbhostfs_pc
         from PySide6.QtNetwork import QSslSocket
         from PySide6.QtWebSockets import QWebSocket  # noqa: F401  (community chat)
         print("tls:", QSslSocket.supportsSsl(), QSslSocket.activeBackend())

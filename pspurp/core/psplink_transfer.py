@@ -63,8 +63,8 @@ _CLOCK = struct.Struct("<iQii")     # status, unix utc, tz minutes, dst
 CLOCK_KEEP = -100000
 
 # status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
-XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF, XE_SPACE = (
-    0x8F580001 + i for i in range(11))
+XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF, XE_SPACE, XE_XDIR = (
+    0x8F580001 + i for i in range(12))
 _MESSAGES = {
     XE_PATH: "path not allowed on the PSP (must be ms0:/..., no '..')",
     XE_BUSY: "that folder belongs to the game running on the PSP right now",
@@ -76,6 +76,7 @@ _MESSAGES = {
     XE_ROOT: "refusing to delete a top-level folder",
     XE_RANGE: "value out of range",
     XE_SPACE: "not enough free space on the memory stick",
+    XE_XDIR: "the PSP can only rename within one folder (a move needs copy + delete)",
     XE_OFF: "clock sync is turned off on the PSP (launcher setting); use the manual fix",
     0x80010002: "not found", 0x80010011: "already exists", 0x80010014: "not a folder", 0x80010015: "is a folder",
     0x8001001C: "the memory stick is full", 0x8001000D: "permission denied", 0x8001005A: "folder not empty",
@@ -587,11 +588,15 @@ class PspTransfer:
         return self._simple_batch(T_MKDIR, [(0, p.encode(), p) for p in paths])
 
     def rename_batch(self, pairs: Sequence[tuple], overwrite: bool = False) -> list:
-        """[(old, new)]: files or folders; parents of new are created. overwrite removes an existing new FILE."""
+        """[(old, new)]: files or folders, both in the SAME folder (the PSP's FAT rename across folders renames in
+        place under the new name and still says ok): a cross-folder pair raises TransferError XE_XDIR before
+        anything is sent. overwrite removes an existing new FILE."""
         for a, b in pairs:
             for p in (a, b):
                 check_dest(p)
                 self._check_busy(p)
+            if a.rstrip("/").rpartition("/")[0].lower() != b.rstrip("/").rpartition("/")[0].lower():
+                raise TransferError(f"{a} -> {b}: {status_text(XE_XDIR)}", XE_XDIR, a)
         return self._simple_batch(T_RENAME, [(RF_OVERWRITE if overwrite else 0, a.encode() + b"\0" + b.encode(), a)
                                              for a, b in pairs])
 

@@ -218,6 +218,9 @@ def test_manifest_stat_delete_rename_mkdir_clean(tmp_path: Path) -> None:
         assert t.clean_parts(f"{G}/g1") == 1
         r = t.rename_batch([(f"{G}/g1", f"{G}/g2")])
         assert r[0].status == "ok" and fake.local(f"{G}/g2/sub0/f000.bin").exists()
+        with pytest.raises(pt.TransferError) as e:   # the PSP would rename in place and say ok
+            t.rename_batch([(f"{G}/g2/sub0/f003.bin", f"{G}/g2/sub1/f003.bin")])
+        assert e.value.code == pt.XE_XDIR and fake.local(f"{G}/g2/sub0/f003.bin").exists()
         assert t.mkdirs([f"{G}/new/deep/er"])[0].status == "ok" and fake.local(f"{G}/new/deep/er").is_dir()
         r = t.delete_batch([f"{G}/g2/sub0/f000.bin", f"{G}/g2/none"])
         assert [x.status for x in r] == ["ok", "error"] and "not found" in r[1].message
@@ -323,3 +326,64 @@ def test_clock_get_set(tmp_path: Path) -> None:
             with pytest.raises(pt.TransferError) as e:
                 t.set_clock(tz_offset_min=60, manual=manual)
             assert e.value.code == pt.XE_BUSY
+
+
+def test_fake_renames_in_place_across_folders_like_the_psp(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    with pt.PspTransfer.connect(fake.connector) as t:
+        t.push_batch([pt.PushItem(b"x", f"{G}/a/f.bin")])
+        seq = t._next()   # straight to the engine, past the library's guard
+        t._w.send(pt.T_RENAME, seq, f"{G}/a/f.bin\0{G}/b/g.bin".encode())
+        assert t._wait_result(seq)[0] == 0
+    assert fake.local(f"{G}/a/g.bin").exists() and not fake.local(f"{G}/b").exists()
+
+
+def test_relay_never_starts_off_linux(monkeypatch, tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", False)
+    monkeypatch.setattr(link_relay.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("started")))
+    assert link_relay.ensure_relay() is None and link_relay.relay_binary() is None
+    assert not link_relay.usb_setup_needed() and link_relay.install_usb_rule()[0] is False
+
+
+def test_relay_shares_a_running_one(monkeypatch, tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    monkeypatch.setattr(link_relay, "port_open", lambda port, host="127.0.0.1": True)
+    monkeypatch.setattr(link_relay.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("started")))
+    assert link_relay.ensure_relay() is None
+
+
+def test_relay_starts_ours_and_stops_it(monkeypatch, tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    fake_exe = tmp_path / "usbhostfs_pc"
+    fake_exe.write_text("#!/bin/sh\nexec sleep 30\n")
+    fake_exe.chmod(0o755)
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    monkeypatch.setattr(link_relay, "port_open", lambda port, host="127.0.0.1": False)
+    monkeypatch.setattr(link_relay, "relay_binary", lambda: str(fake_exe))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    root = link_relay.ensure_relay()
+    assert root == tmp_path / "cache" / "pspurp" / "host0" and link_relay.ours_running()
+    assert link_relay.ensure_relay() == root   # idempotent
+    link_relay.stop_relay()
+    assert not link_relay.ours_running()
+
+
+def test_usb_setup_needed_from_sysfs(tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    sysd, dev = tmp_path / "sys", tmp_path / "dev"
+    d = sysd / "3-1"
+    d.mkdir(parents=True)
+    for k, v in {"idVendor": "054c", "idProduct": "01c9", "busnum": "3", "devnum": "7"}.items():
+        (d / k).write_text(v + "\n")
+    node = dev / "003" / "007"
+    node.parent.mkdir(parents=True)
+    node.write_text("")
+    if not link_relay.LINUX:
+        return
+    node.chmod(0o444)
+    assert link_relay.link_device_nodes(sysd, dev) == [node]
+    assert link_relay.usb_setup_needed(sysd, dev) is (os.geteuid() != 0)
+    node.chmod(0o666)
+    assert link_relay.usb_setup_needed(sysd, dev) is False

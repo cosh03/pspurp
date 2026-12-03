@@ -25,6 +25,7 @@ RUNTIME=$(fetch https://github.com/AppImage/type2-runtime/releases/download/2025
 
 VERSION=$("$PYTHON" -c "from pspurp.core.version import APP_VERSION; print(APP_VERSION)")
 [ -x pspurp/bin/ffmpeg ] || "$PYTHON" packaging/fetch-tools.py
+packaging/build-relay.sh   # pspurp/bin/usbhostfs_pc: the PC side of the USB link (static libusb)
 
 PSPURP_ONEDIR=1 "$PYTHON" -m PyInstaller --noconfirm --workpath "$WORK/pyi" --distpath "$WORK/pyi-dist" \
     packaging/pspurp.spec
