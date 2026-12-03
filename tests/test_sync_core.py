@@ -133,7 +133,9 @@ def test_shadow_sync_over_psplink_transfer_fake_psp(lib, card, world, tmp_path):
         cardfs.PspTransferLink.install_folder = real
     t1, t2 = tree(card), tree(card2)
     assert {k for k in t1 if t1[k] != t2.get(k)} | {k for k in t2 if k not in t1} == set()
-    assert installs and all(d.startswith("ms0:/PSP/GAME/PSPURP/") for d, _n in installs)   # new games: one rename
+    dests = {d for d, _n in installs}
+    assert "ms0:/PSP/GAME/PSPURPLINK" in dests                    # the link comes with the launcher
+    assert any(d.startswith("ms0:/PSP/GAME/PSPURP/games/") for d in dests)   # new games: one rename each
     assert not (card2 / "PSP/PSPURP/staging").exists()
 
 

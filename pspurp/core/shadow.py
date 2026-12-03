@@ -153,6 +153,7 @@ class ReplayResult:
 
 
 FINAL_NAMES = {"pspurp.json", "index.json", "last_sync.json"}
+NO_SWAP = {"psp/game/pspurplink"}      # the loaded link's folder: files replaced in place, the folder never swapped
 STAGE_MIN_FILES = 2         # a folder written whole goes through a staging folder + one rename (fast on FAT)
 
 
@@ -172,7 +173,8 @@ class WritePlan:
 def plan_writes(ops: "Ops", entries: dict, blocked, staging: bool) -> WritePlan:
     """Split the replay's writes: whole folders (new ones, or ones rewritten completely: nothing of the old folder
     stays) go through staging when the backend can; the rest file by file."""
-    wp = WritePlan(pushes=[o for o in ops.pushes if not blocked(o.rel)],
+    link_first = lambda o: not any(o.rel.lower().startswith(d + "/") for d in NO_SWAP)   # noqa: E731
+    wp = WritePlan(pushes=sorted((o for o in ops.pushes if not blocked(o.rel)), key=link_first),
                    finals=[o for o in ops.finals if not blocked(o.rel)],
                    deletes=[o for o in ops.deletes if not blocked(o.rel)],
                    mkdirs=[o for o in ops.mkdirs if not blocked(o.rel)])
@@ -187,7 +189,7 @@ def plan_writes(ops: "Ops", entries: dict, blocked, staging: bool) -> WritePlan:
     folders = [(d, False) for d in sorted(new_dirs) if d.rsplit("/", 1)[0] not in new_dirs]
     for o in wp.finals:
         folder, _, name = o.rel.rpartition("/")
-        if name.lower() != "pspurp.json" or folder in new_dirs or not folder:
+        if name.lower() != "pspurp.json" or folder in new_dirs or not folder or folder.lower() in NO_SWAP:
             continue
         before = [r for r in entries if under(r, folder)]
         gone = {x.rel for x in wp.deletes if under(x.rel, folder)} | {x.rel for x in writes if under(x.rel, folder)}
@@ -211,6 +213,8 @@ def plan_writes(ops: "Ops", entries: dict, blocked, staging: bool) -> WritePlan:
 
     for folder, replace in folders:
         consider(folder, replace)
+    # pspurp-link first: a stick never has a new launcher without the link it loads (an interrupted sync)
+    wp.installs.sort(key=lambda t: t[0].lower() not in NO_SWAP)
     taken = {id(o) for _f, items, _r in wp.installs for o in items}
     inst = [f for f, _i, _r in wp.installs]
     wp.pushes = [o for o in wp.pushes if id(o) not in taken]

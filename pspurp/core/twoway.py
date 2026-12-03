@@ -364,6 +364,10 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     if shared:
         plan.runtime_bytes = sum(max(0, a.net_bytes) + a.headroom_bytes for a in shared)
         plan.runtime_label = " · ".join(a.title for a in shared)
+    lp = _link_plan(card_root, layout)
+    if lp is not None and lp.needed:
+        plan.runtime_bytes += lp.bytes_to_write
+        plan.runtime_label = " · ".join(x for x in (plan.runtime_label, lp.label) if x)
     if home_menu is not None:
         from . import menu_plugin
         try:
@@ -554,6 +558,19 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                     res.failed[it.title] = _msg(e)
                     continue        # no backup, no removal
             drop_ids.append(it.game_id)
+        # 3a. pspurp-link (PSP/GAME/PSPURPLINK) before the launcher that loads it (same batch: an interrupted sync never
+        #     leaves a new launcher without its link)
+        check(cancel)
+        try:
+            lp = _link_plan(plan.card_root, plan.layout)
+            if lp is not None and lp.needed:
+                from . import link_runtime
+                label = lp.label
+                link_runtime.install(lp)
+                res.done.append(label.replace("Install ", "Installed ").replace("Update ", "Updated "))
+                tally.notes.append(res.done[-1])
+        except (OSError, PSPURPError) as e:
+            res.failed["pspurp-link"] = _msg(e)
         if to_psp or plan.remove or plan.runtime_label or drop_ids:
             check(cancel)
             r = phase(w_psp + (len(plan.remove) + len(drops)) * 65536 + (65536 if plan.runtime_label else 0))
@@ -632,6 +649,17 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
             pass
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
+
+
+def _link_plan(card_root: Path, layout: Layout):
+    """pspurp-link's plan when the stick has (or gets) the PSPURP launcher, else None."""
+    from . import link_runtime, pspurp as base
+    try:
+        if layout != Layout.PSPURP and base.read_base_manifest(card_root) is None:
+            return None
+        return link_runtime.plan(card_root)
+    except OSError:
+        return None
 
 
 def _msg(e: Exception) -> str:
