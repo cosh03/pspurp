@@ -32,8 +32,10 @@ from .errors import Cancelled, PSPURPError
 VERSION = 1
 MAGIC = b"\0PSPURP-SHADOW\0"
 REAL_MAX = 1 << 20                     # bigger files are always placeholders, whatever their kind
-REAL_EXT = {".json", ".txt", ".cfg", ".ini", ".prx", ".rmp", ".opt", ".lsd", ".srm", ".sav", ".state", ".p8d"}
+REAL_EXT = {".json", ".txt", ".cfg", ".ini", ".prx", ".rmp", ".opt", ".lsd", ".srm", ".sav", ".state", ".p8d",
+            ".log", ".new"}
 REAL_DIRS = ("psp/game/pspurp/library/",)   # the launcher's covers: index_up_to_date compares their bytes
+SMALL_HAND = 64 << 10                  # hand-copied games: files up to this size are fetched for detection
 PREFIXES = ("PSP", "SEPLUGINS")         # what the sync reads or writes on a stick
 SESSION_MARKER = "PSP/PSPURP/usb_session.txt"
 FAT_TIME_S = 2.0
@@ -358,6 +360,9 @@ class ShadowCard:
             for cg in games:
                 if cg.managed:
                     continue
+                folder = self.rel_of(cg.path) + "/"
+                # what detection reads (LÖVE conf.lua, a cart's text, ini files): the small files of a hand copy
+                want.update(r for r, e in self.entries.items() if r.startswith(folder) and e[0] <= SMALL_HAND)
                 for name in ("EBOOT.PBP", "RPG_RT.ldb"):
                     hit = next((r for r in self.entries if r.lower() == f"{self.rel_of(cg.path)}/{name}".lower()), None)
                     if hit:

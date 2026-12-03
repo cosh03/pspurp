@@ -178,6 +178,8 @@ class PendingChanges:
         self._cancel: Optional[CancelToken] = None
         self._last_fp: tuple = ()
         self._working = False
+        self._usb_clean = False
+        self._want_verify_again = False
         self.last_outcome: Optional[SyncOutcome] = None
         self.plan_seconds = 0.0           # how long the last re-plan took (connect → plan should stay under 1 s)
         self._open_last_shadow()
@@ -316,9 +318,18 @@ class PendingChanges:
             self._dirty = True
             self._cv.notify_all()
 
+    def _remember_seen(self) -> None:
+        if self._shadow is not None:
+            self._shadow.meta["seen"] = time.time()
+            try:
+                self._shadow.save()
+            except OSError:
+                pass
+
     def link_disconnected(self) -> None:
         with self._lock:
             if self._conn.state == ConnState.LINK:
+                self._remember_seen()
                 self._conn = Connection(ConnState.DISCONNECTED, self._conn.label, time.time())
                 self._fs = None
         self.on_change("connection")
@@ -351,6 +362,7 @@ class PendingChanges:
     def usb_disconnected(self) -> None:
         with self._lock:
             if self._conn.state == ConnState.USB_STORAGE:
+                self._remember_seen()
                 if self._shadow is not None and not getattr(self, "_usb_clean", False):
                     self._shadow.mark_needs_verify()      # the stick may have changed after our last read
                 self._usb_clean = False
@@ -359,8 +371,12 @@ class PendingChanges:
         self.on_change("connection")
 
     def verify_now(self) -> None:
-        """Read the whole card again (Settings / the PSP page's "Check the memory stick")."""
+        """Read the whole card again (Settings / the PSP page's "Check the memory stick"; after a classic
+        USB-storage sync wrote to the stick)."""
         with self._lock:
+            self._usb_clean = False
+            if self._working:
+                self._want_verify_again = True
             self._want_verify = True
             self._verify_full = True
             self._cv.notify_all()
@@ -431,6 +447,8 @@ class PendingChanges:
             return
         if last:
             self._shadow = sync_core.shadow_for(self.lib, last)
+            m = self._shadow.meta
+            self._conn = Connection(ConnState.DISCONNECTED, m.get("label", ""), float(m.get("seen") or 0))
 
     def _attach(self, card_id: str) -> None:
         """Use the shadow of this card (``card_id`` from the hello or the card's id file)."""
@@ -572,6 +590,9 @@ class PendingChanges:
                     free = fs.free_bytes()
                     if free is not None:
                         sh.meta["free"] = free
+                    with self._lock:
+                        self._usb_clean = not self._want_verify_again
+                        self._want_verify_again = False
             except Cancelled:
                 pass
             with self._lock:

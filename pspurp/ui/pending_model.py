@@ -43,6 +43,9 @@ class PendingChangesModel(QObject):
             ctx.settings_changed.connect(lambda: self.core.settings_changed())
             ctx.engine_changed.connect(lambda: self.core.library_changed(kind="engine"))
             ctx.card_contents_changed.connect(self._card_contents_changed)
+            ctx.card_changed.connect(self._card_changed)
+            if ctx.card is not None:
+                self._card_changed(ctx.card)
 
     # ---- signals from the worker -------------------------------------------------------------------------
     def _on_relay(self, what: str) -> None:
@@ -56,6 +59,13 @@ class PendingChangesModel(QObject):
             self.progressChanged.emit(p.phase.value, p.fraction, p.message)
         elif what == "result":
             self.syncFinished.emit(self.core.last_outcome)
+
+    def _card_changed(self, card) -> None:
+        # the stick mounted (USB storage) / gone
+        if card is not None:
+            self.core.usb_connected(Path(card.root), getattr(card, "label", ""))
+        elif self.core.connection.state == ConnState.USB_STORAGE:
+            self.core.usb_disconnected()
 
     def _card_contents_changed(self) -> None:
         # a USB-storage sync / restore through the classic dialog wrote to the stick: read it again
