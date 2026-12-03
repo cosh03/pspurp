@@ -23,12 +23,22 @@ from typing import Callable, Iterable, Optional, Protocol, Union, runtime_checka
 from .errors import Cancelled, PSPURPError
 
 PART_SUFFIX = ".pspurp-part"
-STAGING_DIR = "PSP/PSPURP/staging"      # same FAT volume as the games: a finished folder is renamed into place
+STAGING_DIR = "PSP/PSPURP/staging"      # old (cross-folder) staging place: removed when found
+STAGE_TAG = ".pspurp-stage-"
+OLD_TAG = ".pspurp-old-"
 
 
-def staging_name(dest: str) -> str:
+def staging_name(dest: str, tag: str = STAGE_TAG) -> str:
+    """A sibling of ``dest`` (same parent folder): the PSP's FAT driver can't rename across folders (sceIoRename
+    then renames in place under the new name and reports success)."""
     import uuid
-    return f"{STAGING_DIR}/{card_rel(dest).rsplit('/', 1)[-1]}-{uuid.uuid4().hex[:6]}"
+    d = card_rel(dest)
+    parent, _, name = d.rpartition("/")
+    return f"{parent + '/' if parent else ''}{name}{tag}{uuid.uuid4().hex[:6]}"
+
+
+def same_parent(a: str, b: str) -> bool:
+    return card_rel(a).rpartition("/")[0].lower() == card_rel(b).rpartition("/")[0].lower()
 
 
 class CardFSError(PSPURPError):
@@ -334,7 +344,7 @@ class MountedCardFS:
         try:
             old = None
             if replace and self._path(dest).exists():
-                old = stage + ".old"
+                old = staging_name(dest, OLD_TAG)
                 os.rename(self._path(dest), self._path(old, create_parents=True))
             os.rename(self._path(stage), self._path(dest, create_parents=True))
             if old:
@@ -664,13 +674,16 @@ class PspTransferLink:
             bad = {f.dest: f.message for f in r.errors}
             return {"done": [], "cancelled": ev.is_set(),
                     "failed": {fin: bad.get(st, "not written") for _s, fin, st, *_ in items if not ev.is_set()}}
-        old = stage + ".old"
+        old = ms0(staging_name(card_rel(dest), OLD_TAG))
+        probe = finals[0] if finals else dest
         try:
             if replace and self.t.stat([dest]).get(dest) is not None:
                 self._rename_or_fail(dest, old)
             else:
                 old = ""
             self._rename_or_fail(stage, dest)
+            if self.t.stat([probe]).get(probe) is None:      # never trust a rename's "ok" alone
+                raise CardFSError(f"“{card_rel(dest)}” isn't on the PSP after moving it into place.")
         except PSPURPError as e:
             if old:
                 try:
@@ -699,6 +712,8 @@ class PspTransferLink:
             return getattr(self.t.hello, "card_free", None)
 
     def _rename_or_fail(self, a: str, b: str) -> None:
+        if not same_parent(a, b):
+            raise CardFSError(f"“{card_rel(a)}” can't be moved to another folder on the PSP in one step.")
         r = self.t.rename_batch([(a, b)])
         if r and r[0].status == "error":
             raise CardFSError(f"“{card_rel(a)}” couldn't be moved on the PSP ({r[0].message}).")
@@ -738,9 +753,30 @@ class PspTransferLink:
                 pass
 
     def rename(self, old: str, new: str) -> None:
-        r = self.t.rename_batch([(old, new)])
-        if r and r[0].status == "error":
-            raise CardFSError(f"“{card_rel(old)}” couldn't be moved on the PSP ({r[0].message}).")
+        """Same folder: one rename (checked). Another folder: the PSP can't rename across folders, so the files are
+        copied there (pulled to the PC and pushed back, verified) and the old ones deleted after."""
+        if same_parent(old, new):
+            self._rename_or_fail(old, new)
+            if self.t.stat([new]).get(new) is None:
+                raise CardFSError(f"“{card_rel(old)}” isn't on the PSP after renaming it.")
+            return
+        import tempfile
+        from . import psplink_transfer as pt
+        e = self.t.stat([old]).get(old)
+        if e is None:
+            raise CardFSError(f"“{card_rel(old)}” isn't on the PSP.")
+        files = ({"": e} if not e.is_dir else {r: v for r, v in self.t.manifest(old).items() if not v.is_dir})
+        with tempfile.TemporaryDirectory(prefix="pspurp-move-") as tmp:
+            pairs = [((old + "/" + r) if r else old, Path(tmp) / (r or "f")) for r in files]
+            res = self.t.pull(pairs)
+            if not res.ok:
+                raise CardFSError(f"“{card_rel(old)}” couldn't be read from the PSP to move it.")
+            items = [pt.PushItem(local, (new + "/" + r) if r else new, int(files[r].mtime))
+                     for (_src, local), r in zip(pairs, files)]
+            r = self.t.push_batch(items, compare="none", reconnect_wait=self.reconnect_wait)
+            if not r.ok:
+                raise CardFSError(f"“{card_rel(old)}” couldn't be copied to its new place on the PSP.")
+        self.t.delete_batch([old], recursive=e.is_dir)
 
     def flush(self) -> None:
         self.t.sync()

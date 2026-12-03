@@ -275,3 +275,68 @@ def test_fat_mount_offset_reads_vfat_options(tmp_path):
                  "/dev/sdc1 /mnt/x vfat rw,time_offset=120 0 0\n")
     assert cardfs.fat_mount_offset_s(Path("/run/media/u/PSP"), str(m)) == 0
     assert cardfs.fat_mount_offset_s(Path("/mnt/x/PSP"), str(m)) == 7200
+
+
+class _PspRenameQuirk:
+    """The real PSP's FAT driver: a rename into ANOTHER folder renames in place under the new name and says ok."""
+
+    def __init__(self, t, card: Path, drop: bool = False):
+        self.t, self.card, self.drop = t, card, drop
+        self.real = t.rename_batch
+
+    def __call__(self, pairs, overwrite=False):
+        import os
+        out = []
+        for a, b in pairs:
+            ra, rb = cardfs.card_rel(a), cardfs.card_rel(b)
+            if self.drop:                             # "ok" and nothing happened
+                out += self.real([], overwrite)
+                from pspurp.core.psplink_transfer import FileResult
+                out.append(FileResult(a, "ok"))
+                continue
+            if ra.rpartition("/")[0] != rb.rpartition("/")[0]:
+                os.rename(self.card / ra, self.card / ra.rpartition("/")[0] / rb.rpartition("/")[2])
+                from pspurp.core.psplink_transfer import FileResult
+                out.append(FileResult(a, "ok"))
+            else:
+                out += self.real([(a, b)], overwrite)
+        return out
+
+
+def test_new_game_folder_lands_in_place_on_a_psp_that_cannot_rename_across_folders(lib, card, world, tmp_path):
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    fake = FakePsp(card)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        t.rename_batch = _PspRenameQuirk(t, card)
+        fs = cardfs.link_cardfs(t)
+        sh = sync_core.shadow_for(lib, "quirk")
+        sh.verify(fs)
+        p = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+        out = sync_core.run(lib, sh, fs, p, Selection.proposed(p))
+        assert not out.failed, (out.failed, out.replay.failed)
+    b = world["b"]
+    assert (card / f"PSP/GAME/PSPURP/games/{b.id}/RPG_RT.ldb").is_file()
+    assert not [d for d in card.rglob("*") if ".pspurp-stage-" in d.name or ".pspurp-old-" in d.name]
+    # the hand copy moved into games/<id> across folders: copied there, old folder gone
+    g = world["g"]
+    assert (card / f"PSP/GAME/PSPURP/games/{g.id}/RPG_RT.ldb").is_file() and not (card / "PSP/GAME/GammaHand").exists()
+
+
+def test_a_rename_that_silently_does_nothing_is_not_marked_synced(lib, card, world, tmp_path):
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    fake = FakePsp(card)
+    b = world["b"]
+    with pt.PspTransfer.connect(fake.connector) as t:
+        t.rename_batch = _PspRenameQuirk(t, card, drop=True)
+        fs = cardfs.link_cardfs(t)
+        sh = sync_core.shadow_for(lib, "drop")
+        sh.verify(fs)
+        p = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+        sel = Selection.proposed(p)
+        out = sync_core.run(lib, sh, fs, p, sel)
+        assert out.failed                                         # surfaces as "didn't sync"
+        assert not (card / f"PSP/GAME/PSPURP/games/{b.id}").exists()
+        p2 = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+        assert p2.get(b.id).game_action == twoway.Direction.TO_PSP     # offered again

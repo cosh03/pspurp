@@ -869,11 +869,19 @@ class ShadowCard:
             if stage == "data" and r.failed:
                 # a game whose data didn't arrive keeps its provisional manifest (Outdated), never the final one
                 finals = [o for o in finals if not any(f.startswith(o.rel.rsplit("/", 1)[0] + "/") for f in r.failed)]
-        if wp.installs:
+        # self-check: folders put in place in one step must really be there (never trust a rename's "ok" alone)
+        for folder in [f for f, _i, _r in wp.installs] + [o.rel for o in ops.moves]:
+            if folder not in res.written and not any(w.startswith(folder + "/") for w in res.written):
+                continue
             try:
-                fs.rmdirs([cfs.STAGING_DIR])          # only when empty
+                there = fs.stat(folder) is not None
             except (OSError, PSPURPError):
-                pass
+                there = False
+            if not there:
+                lost = [w for w in res.written if w == folder or w.startswith(folder + "/")]
+                res.written = [w for w in res.written if w not in lost]
+                for w in lost or [folder]:
+                    res.failed[w] = f"“{folder}” isn't on the PSP after writing it."
         if not res.cancelled and ops.rmdirs:
             try:
                 fs.rmdirs([o.rel for o in ops.rmdirs if keep(o)])

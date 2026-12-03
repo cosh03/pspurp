@@ -33,6 +33,7 @@ from .twoway import Direction, Selection
 VERIFY_EVERY_S = 7 * 24 * 3600
 POLL_S = 3.0
 CARD_ID_REL = "PSP/PSPURP/card-id.txt"
+CHECKED_FIX = "checked_rename_fix"      # one full card read after the cross-folder rename fix (2026-12-04)
 
 
 class ConnState(str, Enum):
@@ -645,8 +646,8 @@ class PendingChanges:
                 self._want_verify = False
             return
         if fs is not None and (connecting or usb_attach) and \
-                (not sh.verified or time.time() - sh.verified_ts > VERIFY_EVERY_S):
-            verify = True
+                (not sh.verified or time.time() - sh.verified_ts > VERIFY_EVERY_S or not sh.meta.get(CHECKED_FIX)):
+            verify = True       # (CHECKED_FIX: shadows from builds whose folder moves the PSP silently dropped)
         if fs is not None and journal and not verify:
             for j in journal:
                 if not sh.apply_journal(fs, j, hello.card_id if hello else ""):
@@ -680,6 +681,9 @@ class PendingChanges:
             self._set_progress(Progress(Phase.VERIFYING, 0.0, "Checking the memory stick…"))
             try:
                 sh.verify(fs, full=full)
+                if full:
+                    sh.meta[CHECKED_FIX] = True
+                    sh.save()
                 if hello is not None and (hello.journal_seq or hello.journal_id):
                     sh.set_journal_seq(hello.journal_seq, hello.card_id, hello.journal_id)
                 if fs.kind == "usb-storage":
