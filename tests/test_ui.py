@@ -809,7 +809,7 @@ def test_discover_serves_newest_and_search_from_the_game_index(ctx, qtbot, monke
     assert page.model.games[0].title == "Game 40" and page.model.games[0].engines == ["easyrpg"]
     qtbot.waitUntil(lambda: not page.busy(), timeout=10000)
     itch_urls = [c[1] for c in ctx.itch_http.calls]
-    assert not any("easyrpg" in u for u in itch_urls)              # served by the index …
+    assert not any("easyrpg" in u for u in itch_urls if "/games/newest/" not in u)   # served by the index …
     assert any("tag-gba" in u for u in itch_urls)                   # … GBA isn't in it: itch's feed
     assert page.index_note.text().startswith("Index: 41 games")
     page.search.setText("cafe dream")                               # every match at once, accents ignored
@@ -818,8 +818,13 @@ def test_discover_serves_newest_and_search_from_the_game_index(ctx, qtbot, monke
     assert page.search_status_label.text().startswith("Showing 1 result for “cafe dream”")
     page.search.setText("")
     assert page.proxy.rowCount() == page.model.rowCount() >= 36
-    page.sort_box.setCurrentIndex(page.sort_box.findData(""))      # popular: itch's own order → feeds again
-    qtbot.waitUntil(lambda: any("made-with-easyrpg" in c[1] for c in ctx.itch_http.calls), timeout=10000)
+    page.sort_box.setCurrentIndex(page.sort_box.findData(""))      # Popular: the index's rank, no itch request
+    qtbot.waitUntil(lambda: page.model.rowCount() >= 36 and not page.busy(), timeout=10000)
+    listed = [c[1] for c in ctx.itch_http.calls if "/games/newest/" not in c[1]]   # (the hourly catch-up aside)
+    assert not any("easyrpg" in u for u in listed)
+    page.sort_box.setCurrentIndex(page.sort_box.findData("top-rated"))   # itch's own order → its feed
+    qtbot.waitUntil(lambda: any("top-rated" in c[1] and "made-with-easyrpg" in c[1] for c in ctx.itch_http.calls),
+                    timeout=10000)
 
 
 def test_discover_tags_filter_locally_from_the_index_and_details_warn(ctx, qtbot, monkeypatch):
@@ -842,7 +847,8 @@ def test_discover_tags_filter_locally_from_the_index_and_details_warn(ctx, qtbot
     qtbot.addWidget(page)
     page.show()
     qtbot.waitUntil(lambda: page.index.ready and page.model.rowCount() == 1 and not page.busy(), timeout=10000)
-    assert page.model.games[0].title == "Winter" and ctx.itch_http.calls == []   # tags filtered here, AND
+    assert page.model.games[0].title == "Winter"                                   # tags filtered here, AND
+    assert all("/games/newest/made-with-adventure-game-studio.xml" in c[1] for c in ctx.itch_http.calls)
     assert page.more_tags.isVisible()
     page.tag_chips["short"].setChecked(False)                                      # horror only
     qtbot.waitUntil(lambda: page.model.rowCount() == 2, timeout=5000)

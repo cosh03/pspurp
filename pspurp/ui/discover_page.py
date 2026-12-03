@@ -2140,9 +2140,9 @@ class DiscoverPage(QWidget):
         foot.addWidget(self.status, 1)
         self.index_note = muted_label("")
         self.index_note.setWordWrap(False)
-        self.index_note.setToolTip("Newest, Recently updated, Price and Title orders and the search use "
-                                   f"{APP_NAME}'s own list of itch.io games. Popular, Top rated, Top sellers, "
-                                   "On sale and tags come straight from itch.io.")
+        self.index_note.setToolTip("Popular, Newest, Recently updated, Price and Title, tags and the search use "
+                                   f"{APP_NAME}'s own list of itch.io games. Top rated, Top sellers and On sale "
+                                   "come straight from itch.io.")
         foot.addWidget(self.index_note)
         self.retry_btn = button("Try again", "sync", kind="Flat")
         self.retry_btn.clicked.connect(self.retry)
@@ -3062,10 +3062,32 @@ class DiscoverPage(QWidget):
         if not synced and res is not None:
             QTimer.singleShot(0, self._sync_index)   # the local files were read: now ask the server
         self._update_index_note()
+        if synced and self.index.ready:
+            QTimer.singleShot(0, self._catch_up_index)
         if not self.index.ready or (synced and not res.changed) or res is None:
             self._pump()   # a round that waited for the local read goes on (from itch.io)
             return
-        # lists the index can serve start over from it (a request still on its way lands nowhere)
+        self._index_lists_changed()
+
+    def _catch_up_index(self) -> None:
+        """Games newer than the index: itch's newest feed of the selected engines (at most hourly each)."""
+        if self._index_job is not None or not self.isVisible():
+            return
+        engines = {self.index.engine_of(k) for k in self.engine_keys if self.index.serves(k)} - {""}
+        job = Job(self.index.catch_up, self.ctx.itch_http, sorted(engines), with_progress=False)
+        job.finished_ok.connect(self._index_caught_up)
+        job.failed.connect(lambda *_: self._index_caught_up(0))
+        self._index_job = job
+        job.start()
+
+    def _index_caught_up(self, added) -> None:
+        self._index_job = None
+        self._update_index_note()
+        if added:
+            self._index_lists_changed()
+
+    def _index_lists_changed(self) -> None:
+        """Lists the index can serve start over from it (a request still on its way lands nowhere)."""
         for key in [k for k in self.states if k[0] == ENGINES_VIEW and
                     any(self.index.can_serve(e, k[1]) for e in k[2])]:
             del self.states[key]

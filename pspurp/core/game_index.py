@@ -22,7 +22,7 @@ import threading
 import time
 import unicodedata
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
@@ -34,12 +34,16 @@ INDEX_ENV = "PSPURP_INDEX"          # "off": never sync (tests); a URL: another 
 INDEX_HOST = "https://index.pspurp.quire-studio.com"   # where the shards + manifest.json live (R2)
 SYNC_EVERY = 4 * 3600              # seconds between two manifest checks (unless forced)
 DELTA_EVERY = 24 * 3600            # a delta at most once a day (new games show up within a day)
-INDEX_ORDERS = ("newest", "updated", "price", "title")   # orders the index can sort; the rest stay itch feeds
+# orders the index can sort ("" = Popular, by the server's rank); Top rated / Top sellers stay itch feeds
+INDEX_ORDERS = ("", "newest", "updated", "price", "title")
+CATCH_UP_EVERY = 3600       # itch's newest feed per engine at most hourly, for games newer than the index
+CATCH_UP_PAGES = 5          # newest-feed pages per catch-up at most (it stops at the first known game)
+CATCH_UP_FILE = "provisional.tsv.gz"
 
 # server engine → app source key. rpg-maker is split by its version tag (see ``source_key``).
 ENGINE_SOURCES = {"easyrpg": "easyrpg", "gb-studio": "gbstudio", "pico-8": "pico8", "tic-80": "tic80",
                   "love2d": "love2d", "bitsy": "bitsy", "adventure-game-studio": "ags",
-                  "renpy": "renpy"}   # Ren'Py: experimental source, shown only while Settings › Experimental engines is on
+                  "renpy": "renpy", "gba": "gba", "nes": "nes", "nesmaker": "nesmaker"}   # Ren'Py: experimental source, shown only while Settings › Experimental engines is on
 HIDDEN_ENGINES: frozenset = frozenset()   # engines the server indexes that the app neither downloads nor shows
 RPGM_SOURCES = {"2000": "rm2000", "2003": "rm2003"}
 RPGM_INCOMPATIBLE = frozenset({"xp", "vx", "vxace", "mv", "mz"})   # not RPG Maker 2000/2003: never offered
@@ -52,7 +56,7 @@ GENRE_LABELS = {"action": "action", "adventure": "adventure", "platformer": "pla
                 "rpg": "role playing", "shooter": "shooter", "simulation": "simulation", "sports": "sports",
                 "strategy": "strategy", "visual-novel": "visual novel", "other": "other"}
 COLUMNS = ("id", "engine", "path", "title", "author", "genre", "price", "plat", "cover", "text", "created",
-           "updated", "rpgm", "gone", "tags", "shots", "odd")   # v2 added tags, shots, odd (older rows lack them)
+           "updated", "rpgm", "gone", "tags", "shots", "odd", "pop")   # v2: tags, shots, odd, pop (older rows lack them)
 FORMAT_VERSION = 2   # the TSV format this app writes into its own shard files
 # the engine families an "odd" flag names ("tags:unity", "tags:godot+unity") → how a person says them
 ODD_FAMILIES = {"unity": "Unity", "godot": "Godot", "gamemaker": "GameMaker", "renpy": "Ren'Py",
@@ -123,6 +127,8 @@ class Row:
     tags: tuple = ()         # itch tag slugs (v2; empty until the server enriched the game)
     shots: int = -1          # screenshots on the page; -1 = unknown
     odd: str = ""            # space-separated flags: "tags:unity", "web-only"
+    pop: int = 0             # popularity rank (1 = most popular; 100000+ = known from a tag list); 0 = unranked
+    provisional: bool = False   # from itch's newest feed, until a shard or delta brings the real row
 
     @property
     def key(self) -> str:
@@ -193,7 +199,7 @@ def parse_tsv(text: str) -> list[Row]:
                        gone=f.get("gone", "").strip() not in ("", "0"),
                        tags=tuple(t for t in f.get("tags", "").strip().lower().split(",") if t),
                        shots=_int(f.get("shots", "").strip()) if f.get("shots", "").strip() else -1,
-                       odd=f.get("odd", "").strip()))
+                       odd=f.get("odd", "").strip(), pop=_int(f.get("pop", "").strip())))
     return out
 
 
@@ -209,8 +215,27 @@ def _row_tsv(rows: Iterable[Row]) -> bytes:
     for r in rows:
         lines.append("\t".join([str(r.id or ""), r.engine, r.path, r.title, r.author, r.genre, r.price, r.plat,
                                 r.cover, r.text, str(r.created), str(r.updated), r.rpgm, "1" if r.gone else "0",
-                                ",".join(r.tags), "" if r.shots < 0 else str(r.shots), r.odd]))
+                                ",".join(r.tags), "" if r.shots < 0 else str(r.shots), r.odd,
+                                str(r.pop or "")]))
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _feed_row(g: ItchGame, engine: str) -> Optional[Row]:
+    """An itch feed item as a provisional index row ("" fields where the feed says nothing)."""
+    m = re.match(r"https?://([a-z0-9_-]+)\.itch\.io/([^/?#]+)", g.url or "", re.I)
+    if not m:
+        return None
+    letters = {v: k for k, v in PLATFORM_LETTERS.items()}
+
+    def ts(text: str) -> int:
+        try:
+            return int(email.utils.parsedate_to_datetime(text).timestamp()) if text else 0
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return 0
+    created = ts(g.created or g.published)
+    return Row(id=g.game_id or 0, engine=engine, path=f"{m.group(1)}/{m.group(2)}", title=g.title,
+               price=g.price_text, plat="".join(letters[p] for p in g.platforms if p in letters), cover=g.cover_url,
+               text=g.description, created=created, updated=ts(g.updated) or created, provisional=True)
 
 
 # ------------------------------------------------------------------ search helpers
@@ -284,6 +309,9 @@ class GameIndex:
                 continue
             for r in parse_tsv(text):
                 rows[r.key] = r
+        for r in self._read_provisional():   # games newer than the index, until the index has them
+            if r.key not in rows:
+                rows[r.key] = r
         self._swap(rows)
         self.loaded = True
         return self.ready
@@ -346,6 +374,7 @@ class GameIndex:
         engines = {e: v for e, v in m["engines"].items() if e not in HIDDEN_ENGINES and isinstance(v, dict)
                    and v.get("url")}
         delta = str(m.get("delta") or "").split("?")[0] or f"{self.url}/index/delta"
+        self.state["built"] = int(m.get("built") or 0)
         return self._apply_listing(http, engines, int(m.get("version") or 1), int(m.get("day") or 0), delta)
 
     def _sync_legacy(self, http) -> SyncResult:
@@ -435,6 +464,84 @@ class GameIndex:
                 fh.write(gzip.compress(_row_tsv(rs)))
         return bool(per)
 
+    # --- catch-up: itch's newest feed for games newer than the index --------------------
+    def _read_provisional(self) -> list[Row]:
+        try:
+            return [replace(r, provisional=True) for r in parse_tsv(unpack((self.root / CATCH_UP_FILE).read_bytes()))]
+        except (OSError, EOFError, zlib.error):
+            return []
+
+    @staticmethod
+    def feed_path(engine: str) -> str:
+        """The itch list whose newest feed has an engine's new games (made-with, or the tag list for retro)."""
+        if engine == "rpg-maker":
+            return "made-with-rpg-maker"
+        src = itch.SOURCES_BY_KEY.get(ENGINE_SOURCES.get(engine, ""))
+        return src.path if src is not None else ""
+
+    def behind(self, engine: str) -> bool:
+        """The local copy may miss games from the last hour: its newest game or the manifest is over an hour old."""
+        now = self.clock()
+        newest = max((r.created for r in self.rows.values() if r.engine == engine), default=0)
+        return newest < now - CATCH_UP_EVERY or float(self.state.get("built") or 0) < now - CATCH_UP_EVERY
+
+    def catch_up(self, http, engines: Iterable[str], sleep: Callable[[float], None] = time.sleep) -> int:
+        """Read itch's newest feed of each engine (page 1, 2…) until a game the index knows shows up; the new
+        games join as provisional rows. At most hourly per engine; any error ends that engine's turn.
+        Returns how many games were added."""
+        if disabled() or not self.ready:
+            return 0
+        done: dict = self.state.setdefault("catch_up", {})
+        found: dict[str, Row] = {}
+        asked = False
+        for e in sorted(set(engines)):
+            path = self.feed_path(e)
+            if (not path or e not in (self.state.get("engines") or {}) or not self.behind(e)
+                    or self.clock() - float(done.get(e) or 0) < CATCH_UP_EVERY):
+                continue
+            done[e] = self.clock()
+            newest = max((r.created for r in self.rows.values() if r.engine == e and not r.provisional), default=0)
+            for page in range(1, CATCH_UP_PAGES + 1):
+                if asked:
+                    sleep(itch.FEED_GAP)
+                asked = True
+                url = itch.feed_url(path, page, FeedFilters(sort="newest"))
+                try:
+                    r = http.get(url, headers={"Accept": "application/rss+xml, text/xml, */*"})
+                    games = itch.parse_feed(r.body) if r.status == 200 else None
+                except Exception:   # noqa: BLE001 - offline / odd answer: this engine waits an hour
+                    games = None
+                if not games:
+                    break
+                known = False
+                for g in games:
+                    row = _feed_row(g, e)
+                    if row is None:
+                        continue
+                    have = self.rows.get(row.key)
+                    if have is not None or (newest and row.created and row.created <= newest):
+                        known = True
+                        break
+                    found.setdefault(row.key, row)
+                if known or len(games) < PAGE_SIZE:
+                    break
+        self._save_state()
+        if not found:
+            return 0
+        keep = {r.key: r for r in self._read_provisional()}
+        keep.update(found)
+        rows = dict(self.rows)
+        for k, r in keep.items():
+            if k not in rows or rows[k].provisional:
+                rows[k] = r
+        prov = [r for k, r in keep.items() if rows.get(k) is r]   # drop those a shard / delta brought meanwhile
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self.root / (CATCH_UP_FILE + ".tmp")
+        tmp.write_bytes(gzip.compress(_row_tsv(prov)))
+        os.replace(tmp, self.root / CATCH_UP_FILE)
+        self._swap(rows)
+        return len(found)
+
     # --- queries -------------------------------------------------------------------
     def serves(self, source_key: str) -> bool:
         return source_key in SERVED_SOURCES
@@ -482,6 +589,8 @@ class GameIndex:
 
     @staticmethod
     def _order_key(order: str) -> Callable[[Row], tuple]:
+        if order == "":     # Popular: ranked games by rank, then the unranked ones, recently updated first
+            return lambda r: (r.pop == 0, r.pop, -(r.updated or r.created), r.path)
         if order == "newest":
             return lambda r: (r.created == 0, -r.created, r.path)
         if order == "updated":
@@ -510,7 +619,8 @@ class GameIndex:
         With ``text``: only games whose title, author or description hold every word, title matches first.
         ``page`` ≥ 1 gives that page of ``PAGE_SIZE`` games (short page = the end); 0 gives them all."""
         f = filters or FeedFilters()
-        order = order or (f.sort if f.sort in INDEX_ORDERS else "newest")
+        if order is None:
+            order = f.sort if f.sort in INDEX_ORDERS else "newest"
         rows = self._rows(source_keys, f, order)
         if text.strip():
             rows = self._match(rows, text, self._folded)

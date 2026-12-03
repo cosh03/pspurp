@@ -7,6 +7,9 @@ bundled; their own histories live in their repositories. Engine-only updates are
 ## [Unreleased]
 
 ### Added
+- Discover's **Popular** order comes from the game index too (Top rated, Top sellers and On sale still come from
+  itch.io), the Game Boy Advance, NES and NESmaker lists can come from it, and games published on itch.io in the
+  last few hours show up from itch's newest list until the index has them.
 - The game index is downloaded from its own file host (a manifest plus one file per engine, fetched only when it
   changed); the daily update still comes from the PSPURP server.
 - **Tags from the game index**: Discover's tag chips filter locally when the index serves the list (every tag

@@ -318,6 +318,13 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
   every shard again once.
   Tags: `FeedFilters.tags` are matched locally (every tag), `tag_counts(source_keys, filters)` feeds Discover's
   "More tags" menu, and the search reads tags too (`tag_words`).
+- Column `pop` (popularity rank: 1 = top, 100000+ = known only from a tag list, "" = unranked) makes Popular an
+  index order (`INDEX_ORDERS` includes ""; unranked games after, recently updated first). Retro engines gba / nes /
+  nesmaker map to the same source keys. `catch_up(http, engines)`: when the local copy is over an hour behind
+  (`behind`), itch's newest feed of the engine's list (`feed_path`; `itch.feed_url(path, n, sort="newest")`)
+  is read page by page until a known game appears, at most hourly per engine (`CATCH_UP_EVERY`); the new games
+  are kept in `provisional.tsv.gz` as `Row.provisional` until a shard or delta brings them. Discover runs it after
+  each sync for the selected engines.
 - Queries: `can_serve(source_key, filters)` (complete engines only; orders `INDEX_ORDERS` = newest / updated / price / title, no tags, not
   "On sale"), `query(source_keys, filters, text="", order=None, page=0) -> [ItchGame]` (`page` ≥ 1: `PAGE_SIZE`
   per page, like a feed), `page(source_key, filters, n)`, `search(text, limit)` (title + author + description,

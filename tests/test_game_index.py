@@ -280,9 +280,10 @@ def test_query_orders_filters_pages_and_search(env):
         ["Mystery Maker", "Old 2k", "Old 2k3"]
     assert idx.page("easyrpg", FeedFilters(sort="newest"), 2) == []
     assert idx.can_serve("easyrpg", FeedFilters(sort="newest"))
-    assert not idx.can_serve("easyrpg", FeedFilters())                      # popular: itch's order
+    assert idx.can_serve("easyrpg", FeedFilters())                          # Popular: the server's rank
+    assert not idx.can_serve("easyrpg", FeedFilters(sort="top-rated"))      # itch's own orders stay feeds
     assert not idx.can_serve("easyrpg", FeedFilters(sort="newest", price="on-sale"))
-    assert not idx.can_serve("gba", FeedFilters(sort="newest"))
+    assert not idx.can_serve("gba", FeedFilters(sort="newest"))             # no gba shard here
     # search: accents and case ignored, every word, title matches before author / description ones
     assert titles(idx.search("cafe")) == ["Café Nocturne"]
     assert titles(idx.search("DREAM dark")) == ["Café Nocturne"]
@@ -405,3 +406,90 @@ def test_tags_count_filter_all_and_search(tmp_path):
     assert idx.can_serve("bitsy", FeedFilters(sort="newest", tags=("horror",)))    # tags no longer force feeds
     assert titles(idx.search("pixel art")) == ["Deep"] and titles(idx.search("pixelart")) == ["Deep"]
     assert titles(idx.search("horror", 10)) == ["Fog", "Deep", "Zap"]
+
+
+HEAD3 = HEAD2 + "\tpop"
+
+
+def row3(path, engine, title, pop="", created=0, updated=0):
+    return "\t".join(map(str, ["", engine, path, title, "", "", "$0.00", "w", "", "", created, updated, "", 0,
+                               "", "", "", pop]))
+
+
+def test_popular_order_from_ranks_and_retro_engines(tmp_path):
+    rows = gi.parse_tsv("\n".join([HEAD3, row3("a/top", "gba", "Top", 3), row3("a/tag", "gba", "Tag only", 100004),
+                                   row3("a/first", "gba", "First", 1), row3("a/new", "gba", "Unranked new", "", 1, 50),
+                                   row3("a/old", "gba", "Unranked old", "", 1, 10), row3("b/n", "nes", "Nes", ""),
+                                   row3("c/m", "nesmaker", "Maker", "")]))
+    assert [r.pop for r in rows[:3]] == [3, 100004, 1] and rows[3].pop == 0
+    assert gi.parse_tsv(gi._row_tsv(rows[:1]).decode())[0] == rows[0]
+    assert [r.source_key for r in rows[-3:]] == ["gba", "nes", "nesmaker"]
+    idx = gi.GameIndex(tmp_path, URL)
+    idx._swap({r.key: r for r in rows})
+    idx.state = {"engines": {"gba": {"complete": True}, "nes": {"complete": False}}}
+    assert titles(idx.query(["gba"], FeedFilters())) == ["First", "Top", "Tag only", "Unranked new", "Unranked old"]
+    assert idx.can_serve("gba", FeedFilters()) and not idx.can_serve("nes", FeedFilters())
+    assert idx.feed_path("gba") == "tag-gba" and idx.feed_path("nesmaker") == "tag-nesmaker"
+    assert idx.feed_path("rpg-maker") == "made-with-rpg-maker" and idx.feed_path("easyrpg") == "made-with-easyrpg"
+
+
+def _feed(*items):
+    out = ["<rss><channel>"]
+    for slug, ts in items:
+        date = __import__("email.utils").utils.formatdate(ts, usegmt=True)
+        out.append(f"<item><title>{slug}</title><link>https://new.itch.io/{slug}</link><price>$0.00</price>"
+                   f"<createDate>{date}</createDate><platforms><windows>yes</windows></platforms></item>")
+    return ("".join(out) + "</channel></rss>").encode()
+
+
+class Feeds:
+    def __init__(self, pages):
+        self.pages, self.calls, self.offline = pages, [], False
+
+    def get(self, url, headers=None, params=None, follow_redirects=True):
+        self.calls.append(url)
+        if self.offline:
+            raise itch.ItchError(itch.OFFLINE_MSG)
+        body = self.pages.get(url)
+        return itch.Response(200 if body is not None else 404, body or b"", {}, url)
+
+
+def test_catch_up_reads_newest_until_a_known_game(env, monkeypatch):
+    srv, clock, idx = env
+    idx.sync(srv)                                                  # easyrpg newest created: 300
+    clock.t = 1_000_000.0 + 10
+    base = "https://itch.io/games/newest/made-with-easyrpg.xml"
+    full = _feed(*[(f"g{i}", 2000 - i) for i in range(36)])        # a full page of new games, then page 2 …
+    monkeypatch.setattr(gi.itch, "FEED_GAP", 0)
+    feeds = Feeds({base: full, base + "?page=2": _feed(("brand", 1000), ("old", 250), ("older", 200))})
+    assert idx.catch_up(feeds, ["easyrpg"], sleep=lambda s: None) == 37
+    assert feeds.calls == [base, base + "?page=2"]                 # … stops at the first game the index has
+    got = idx.query(["easyrpg"], FeedFilters(sort="newest"))
+    assert got[0].title == "g0" and got[0].url == "https://new.itch.io/g0" and "old" not in titles(got)
+    assert idx.rows["new/g0"].provisional
+    n = len(feeds.calls)
+    assert idx.catch_up(feeds, ["easyrpg"]) == 0 and len(feeds.calls) == n     # at most hourly
+    again = gi.GameIndex(idx.root, URL, clock, idx.manifest)       # kept on disk, below the shards
+    again.load()
+    assert again.rows["new/g0"].provisional and again.count == idx.count
+    # a shard that brings the game replaces the provisional row
+    srv.put("easyrpg", gzip.compress(tsv(row(1, "easyrpg", "G zero for real", path="new/g0"))), '"e2"')
+    clock.t += gi.SYNC_EVERY
+    idx.sync(srv)
+    assert not idx.rows["new/g0"].provisional and idx.rows["new/g0"].title == "G zero for real"
+    # errors end the turn quietly; another engine isn't asked before its hour either
+    clock.t += gi.CATCH_UP_EVERY
+    feeds.offline = True
+    assert idx.catch_up(feeds, ["easyrpg", "rpg-maker"], sleep=lambda s: None) == 0
+    assert [u for u in feeds.calls[n:]] == ["https://itch.io/games/newest/made-with-easyrpg.xml",
+                                            "https://itch.io/games/newest/made-with-rpg-maker.xml"]
+    assert not any("/search" in u or "/embed" in u for u in feeds.calls)
+
+
+def test_catch_up_skips_when_the_index_is_fresh(env):
+    srv, clock, idx = env
+    srv.put("easyrpg", gzip.compress(tsv(row(1, "easyrpg", "Fresh", created=int(clock.t) - 60))), '"e5"')
+    idx.sync(srv)
+    idx.state["built"] = clock.t - 60
+    feeds = Feeds({})
+    assert idx.catch_up(feeds, ["easyrpg"]) == 0 and feeds.calls == []
