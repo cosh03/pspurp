@@ -1,6 +1,8 @@
 """Free up space on PC (per game and in Settings → Storage), getting game files back, and Settings → Backups."""
 from __future__ import annotations
 
+import shiboken6
+
 from pathlib import Path
 from typing import Optional
 
@@ -535,12 +537,15 @@ class BackupsCard(Card):
 
         def end():
             self.job = None
+            if not shiboken6.isValid(self.progress):   # the card was closed while its job ran
+                return
             self.progress.setVisible(False)
             self.now_btn.setEnabled(True)
             self.restore_btn.setEnabled(True)
             self._refresh_last()
-        self.job.finished_ok.connect(lambda r: (end(), on_done(r)))
-        self.job.failed.connect(lambda m, d: (end(), None if quiet else show_error(self, m, d)))
+        self.job.finished_ok.connect(lambda r: (end(), on_done(r) if shiboken6.isValid(self.progress) else None))
+        self.job.failed.connect(lambda m, d: (end(), None if quiet or not shiboken6.isValid(self.progress)
+                                              else show_error(self, m, d)))
         self.job.cancelled.connect(end)
         self.job.start()
 
