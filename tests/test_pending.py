@@ -30,6 +30,11 @@ class FakeLink:
         return {cardfs.ms0(r): {"size": fi.size, "mtime": fi.mtime, "dir": fi.is_dir}
                 for r, fi in self.fs.manifest(cardfs.card_rel(path)).items()}
 
+    def stat(self, path):
+        self._n("stat")
+        fi = self.fs.stat(cardfs.card_rel(path))
+        return None if fi is None else {"size": fi.size, "mtime": fi.mtime, "dir": fi.is_dir}
+
     def pull(self, paths, dest_dir):
         self._n("pull")
         r = self.fs.pull([cardfs.card_rel(p) for p in paths], dest_dir)

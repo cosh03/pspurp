@@ -377,6 +377,15 @@ class ShadowCard:
             part = fs.pull(rels[i:i + 200], self.card_root)
             res.done += part.done
             res.failed.update(part.failed)
+        if listing is None and res.done and len(res.done) <= 64:
+            listing = {}
+            for rel in res.done:        # the card's own (UTC-corrected) time: a pull stamps "now" locally
+                try:
+                    fi = fs.stat(rel)
+                except (OSError, PSPURPError):
+                    fi = None
+                if fi is not None:
+                    listing[rel] = fi
         for rel in res.done:
             p = self.path(rel)
             try:

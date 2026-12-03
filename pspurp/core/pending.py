@@ -295,6 +295,7 @@ class PendingChanges:
             self._journal = [_as_journal(journal)] if journal is not None else []
             if hello.card_id:
                 self._attach(hello.card_id)
+            self._set_zone(fs, hello)
             jid = self._shadow.meta.get("journal_id") if self._shadow is not None else ""
             self._want_verify = self._shadow is None or not self._shadow.verified or journal is None or \
                 bool(hello.journal_id and jid and hello.journal_id != jid) or \
@@ -312,6 +313,8 @@ class PendingChanges:
                 return
             was = self._conn.running
             self._conn = replace(self._conn, hello=hello, last_seen=time.time())
+            if self._fs is not None:
+                self._set_zone(self._fs, hello)
             quit_game = bool(was.dir or was.eboot) and was != hello.running
             old = self._conn.hello
             if old is None or (old.launcher_version, old.journal_seq) != (hello.launcher_version, hello.journal_seq) \
@@ -325,6 +328,20 @@ class PendingChanges:
         self.on_change("items")
         if run_deferred:
             self.sync(keys=set(self._deferred))
+
+    def _set_zone(self, fs, hello: Hello) -> None:
+        """Card file times are the PSP's local time: every CardFS converts them with the PSP's zone."""
+        from .cardfs import psp_zone_s
+        if hello is None or hello.tz_offset_min is None or not hasattr(fs, "set_psp_zone"):
+            return
+        z = psp_zone_s(hello.tz_offset_min, hello.dst)
+        fs.set_psp_zone(z)
+        if self._shadow is not None and self._shadow.meta.get("psp_zone_s") != z:
+            self._shadow.meta["psp_zone_s"] = z         # USB storage later uses the same zone
+            try:
+                self._shadow.save()
+            except OSError:
+                pass
 
     def link_journal(self, journal) -> None:
         """A newer copy of the journal while connected (a save written, a game played): link_state.Journal."""
@@ -613,6 +630,8 @@ class PendingChanges:
             with self._lock:
                 self._attach(cid or "usb")
                 self._usb_attach = False
+                if self._shadow is not None and hasattr(fs, "set_psp_zone"):
+                    fs.set_psp_zone(int(self._shadow.meta.get("psp_zone_s") or 0))
         hello = self._conn.hello
         if connecting and fs is not None and not (hello is not None and hello.card_id):
             cid = self._card_id(fs)            # no id in the hello: the card's id file says which shadow is ours

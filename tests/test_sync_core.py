@@ -236,3 +236,42 @@ def test_real_psptransfer_no_space_is_a_clear_stop(lib, card, world, tmp_path):
         assert summary(p2) == summary(p3)
         out2 = sync_core.run(lib, sh, fs, p2, Selection.proposed(p2))
         assert not out2.failed, out2.failed
+
+
+@pytest.mark.parametrize("dst", [0, 1])
+def test_card_times_are_psp_local_and_reported_as_utc(tmp_path, dst):
+    """FAT keeps local times: a PSP at UTC+2 (+1 h summer time) writes 14:00 local for 12:00 UTC (11:00 with dst).
+    Both CardFS backends report UTC and write local, so saves compare correctly with the PC's times."""
+    import os
+    from pspurp.core.link_state import parse_hello
+    h = parse_hello(f"pspurp-hello=1\ntz_offset_min=120\ndst={dst}\n")
+    zone = cardfs.psp_zone_s(h.tz_offset_min, h.dst)
+    assert zone == (120 + 60 * dst) * 60
+    card = tmp_path / "card"
+    f = card / "PSP/SAVEDATA/X/DATA.BIN"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"save")
+    utc = 1796330000
+    os.utime(f, (utc + zone, utc + zone))            # what the PSP's FAT time looks like read raw
+    from test_pending import FakeLink
+    link = cardfs.LinkCardFS(FakeLink(card))
+    link.set_psp_zone(zone)
+    assert link.manifest("PSP")["PSP/SAVEDATA/X/DATA.BIN"].mtime == utc
+    assert link.stat("PSP/SAVEDATA/X/DATA.BIN").mtime == utc
+    r = link.push_batch([cardfs.PushItem("PSP/SAVEDATA/X/NEW.BIN", b"pc", mtime=utc - 100)])
+    assert r.ok and int(os.stat(card / "PSP/SAVEDATA/X/NEW.BIN").st_mtime) == utc - 100 + zone
+    mounted = cardfs.MountedCardFS(card, psp_zone=zone)
+    off = cardfs.fat_mount_offset_s(card)            # not a vfat mount here: 0
+    assert off == 0 and mounted.clock_corr_s == zone
+    assert mounted.manifest("PSP")["PSP/SAVEDATA/X/DATA.BIN"].mtime == utc
+    pulled = tmp_path / "pc"
+    mounted.pull(["PSP/SAVEDATA/X/DATA.BIN"], pulled)
+    assert int((pulled / "PSP/SAVEDATA/X/DATA.BIN").stat().st_mtime) == utc
+
+
+def test_fat_mount_offset_reads_vfat_options(tmp_path):
+    m = tmp_path / "mounts"
+    m.write_text("/dev/sdb1 /run/media/u/PSP vfat rw,uid=1000,tz=UTC 0 0\n"
+                 "/dev/sdc1 /mnt/x vfat rw,time_offset=120 0 0\n")
+    assert cardfs.fat_mount_offset_s(Path("/run/media/u/PSP"), str(m)) == 0
+    assert cardfs.fat_mount_offset_s(Path("/mnt/x/PSP"), str(m)) == 7200

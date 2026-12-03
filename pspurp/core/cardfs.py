@@ -47,6 +47,64 @@ def ms0(rel: str) -> str:
     return "ms0:/" + card_rel(rel)
 
 
+# ---- card times --------------------------------------------------------------------------------------------
+# FAT keeps LOCAL times without a zone; the PSP writes them in its XMB zone (tz_offset_min, +60 with summer time).
+# Every CardFS reports UTC (like the PC's own files): ``clock_corr_s`` = how far the times it reads are ahead of
+# UTC; reads subtract it, writes add it.
+def psp_zone_s(tz_offset_min, dst) -> int:
+    """Seconds the PSP's local time is ahead of UTC (None tz: unknown → 0)."""
+    if tz_offset_min is None:
+        return 0
+    return (int(tz_offset_min) + (60 if dst else 0)) * 60
+
+
+def _sys_tz_s() -> int:
+    """The kernel's timezone (what vfat uses without tz= / time_offset=), seconds east of UTC."""
+    try:
+        import ctypes
+
+        class TZ(ctypes.Structure):
+            _fields_ = [("minuteswest", ctypes.c_int), ("dsttime", ctypes.c_int)]
+
+        class TV(ctypes.Structure):
+            _fields_ = [("sec", ctypes.c_long), ("usec", ctypes.c_long)]
+        tv, tz = TV(), TZ()
+        if ctypes.CDLL(None).gettimeofday(ctypes.byref(tv), ctypes.byref(tz)) == 0:
+            return -tz.minuteswest * 60
+    except Exception:  # noqa: BLE001 - not Linux / no libc: assume UTC
+        pass
+    return 0
+
+
+def fat_mount_offset_s(root: Path, mounts: str = "/proc/mounts") -> int:
+    """Seconds the mounted FAT's local times are taken to be ahead of UTC by this computer (Linux vfat: tz=UTC → 0,
+    time_offset=<min>, else the kernel's timezone). Windows / macOS: this PC's own zone."""
+    root = Path(root)
+    if os.name == "nt" or not Path(mounts).is_file():
+        import time as _t
+        return -(_t.altzone if _t.localtime().tm_isdst > 0 else _t.timezone)
+    best, opts = "", ""
+    try:
+        for line in Path(mounts).read_text().splitlines():
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            mp = parts[1].replace("\\040", " ")
+            if (str(root) == mp or str(root).startswith(mp.rstrip("/") + "/")) and len(mp) > len(best):
+                best, opts = mp, parts[3]
+    except OSError:
+        return 0
+    for o in opts.split(","):
+        if o == "tz=UTC":
+            return 0
+        if o.startswith("time_offset="):
+            try:
+                return int(o.split("=", 1)[1]) * 60
+            except ValueError:
+                pass
+    return _sys_tz_s() if best else 0
+
+
 @dataclass(frozen=True)
 class FileInfo:
     size: int
@@ -121,9 +179,15 @@ class MountedCardFS:
     """USB storage: plain file operations on the mounted stick (copy to a temporary name, fsync, rename, verify)."""
     kind = "usb-storage"
 
-    def __init__(self, root: Path, label: str = "") -> None:
+    def __init__(self, root: Path, label: str = "", psp_zone: int = 0) -> None:
         self.root = Path(root)
         self.label = label or self.root.name
+        self.clock_corr_s = 0
+        self.set_psp_zone(psp_zone)
+
+    def set_psp_zone(self, psp_zone_s: int) -> None:
+        """The PSP's zone (seconds ahead of UTC); the mount's own reading of FAT times is taken off."""
+        self.clock_corr_s = int(psp_zone_s) - fat_mount_offset_s(self.root)
 
     # FAT is case-insensitive; the mount may show other case than our rel: resolve each part
     def _path(self, rel: str, create_parents: bool = False) -> Path:
@@ -163,10 +227,10 @@ class MountedCardFS:
                 except OSError:
                     continue
                 if e.is_dir(follow_symlinks=False):
-                    out[r] = FileInfo(0, st.st_mtime, True)
+                    out[r] = FileInfo(0, st.st_mtime - self.clock_corr_s, True)
                     stack.append((Path(e.path), r))
                 elif e.is_file(follow_symlinks=False) and not e.name.endswith(PART_SUFFIX):
-                    out[r] = FileInfo(st.st_size, st.st_mtime)
+                    out[r] = FileInfo(st.st_size, st.st_mtime - self.clock_corr_s)
         return out
 
     def stat(self, rel: str) -> Optional[FileInfo]:
@@ -175,7 +239,7 @@ class MountedCardFS:
             st = p.stat()
         except OSError:
             return None
-        return FileInfo(0 if p.is_dir() else st.st_size, st.st_mtime, p.is_dir())
+        return FileInfo(0 if p.is_dir() else st.st_size, st.st_mtime - self.clock_corr_s, p.is_dir())
 
     def read_bytes(self, rel: str) -> bytes:
         try:
@@ -191,6 +255,9 @@ class MountedCardFS:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 tmp = dst.with_name(dst.name + PART_SUFFIX)
                 shutil.copy2(self._path(rel), tmp)
+                if self.clock_corr_s:
+                    st = tmp.stat()
+                    os.utime(tmp, (st.st_atime, st.st_mtime - self.clock_corr_s))
                 os.replace(tmp, dst)
                 res.done.append(rel)
             except OSError as e:
@@ -243,7 +310,7 @@ class MountedCardFS:
             raise
         if it.mtime is not None:
             try:
-                os.utime(dst, (it.mtime, it.mtime))
+                os.utime(dst, (it.mtime + self.clock_corr_s, it.mtime + self.clock_corr_s))
             except OSError:
                 pass
         if dst.stat().st_size != it.size:
@@ -355,7 +422,11 @@ class LinkCardFS:
         self.t = transport
         self.label = label
         self._free = free
+        self.clock_corr_s = 0          # the PSP's zone: its FAT times are local (set from the hello)
         self._io = threading.RLock()       # one link session: one caller at a time (worker vs. sync thread)
+
+    def set_psp_zone(self, psp_zone_s: int) -> None:
+        self.clock_corr_s = int(psp_zone_s)
 
     def __getattribute__(self, name):
         attr = object.__getattribute__(self, name)
@@ -393,7 +464,8 @@ class LinkCardFS:
             rel = card_rel(p)
             if not rel or rel.endswith(PART_SUFFIX):
                 continue
-            out[rel] = FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)), bool(v.get("dir")), str(v.get("sha", "")))
+            out[rel] = FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)) - self.clock_corr_s, bool(v.get("dir")),
+                                str(v.get("sha", "")))
         return out
 
     def stat(self, rel: str) -> Optional[FileInfo]:
@@ -403,7 +475,8 @@ class LinkCardFS:
             v = stat(ms0(rel))
             if v is None:
                 return None
-            return FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)), bool(v.get("dir")), str(v.get("sha", "")))
+            return FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)) - self.clock_corr_s, bool(v.get("dir")),
+                            str(v.get("sha", "")))
         return self.manifest(parent).get(card_rel(rel))
 
     def read_bytes(self, rel: str) -> bytes:
@@ -426,7 +499,8 @@ class LinkCardFS:
         items = [it.resolved() for it in items]
         if not items:
             return BatchResult()
-        raw = self.t.push_batch([(it.src, ms0(it.rel), it.size, it.sha, it.mtime) for it in items],
+        raw = self.t.push_batch([(it.src, ms0(it.rel), it.size, it.sha,
+                                  None if it.mtime is None else it.mtime + self.clock_corr_s) for it in items],
                                 on_bytes=on_bytes, cancelled=cancelled)
         return self._result(raw, [it.rel for it in items])
 
