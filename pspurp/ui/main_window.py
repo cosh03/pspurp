@@ -266,9 +266,6 @@ class MainWindow(QMainWindow):
         self.nav[5].spring = lambda: self.show_page(self.PAGE_LISTS)
         self.nav[5].setToolTip("Your game lists. Drag a game here to put it in a list.")
         sl.addStretch(1)
-        self.card_hint = muted_label("")
-        self.card_hint.setStyleSheet("font-size: 8.5pt;")
-        sl.addWidget(self.card_hint)
         sl.addWidget(muted_label(f"Version {APP_VERSION}"))
         root.addWidget(side)
         main = QVBoxLayout()
@@ -303,8 +300,6 @@ class MainWindow(QMainWindow):
         self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
-        ctx.card_changed.connect(self._card_hint)
-        self._card_hint(ctx.card)
         ctx.downloads.changed.connect(self._downloads_badge)
         self._downloads_badge()
         self.show_page(0)
@@ -408,9 +403,6 @@ class MainWindow(QMainWindow):
     def search_itch(self, query: str) -> None:
         self.show_page(1)
         self.discover.search_itch(query)
-
-    def _card_hint(self, card) -> None:
-        self.card_hint.setText(f"Memory stick: {card.label}" if card is not None else "No memory stick connected")
 
     # --- actions ----------------------------------------------------------
     def add_game(self, paths: list[Path] | None = None) -> None:
