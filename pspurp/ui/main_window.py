@@ -140,16 +140,17 @@ class MainWindow(QMainWindow):
         sl.setContentsMargins(14, 18, 14, 14)
         sl.setSpacing(4)
         brand = QHBoxLayout()
-        brand.setSpacing(10)
+        brand.setSpacing(6)   # phoenix / wordmark gap and heights as on the PSP launcher's top bar
         logo = QLabel()
         logo.setPixmap(brandmark.phoenix(32))   # pixel phoenix; looks the same in every theme
-        brand.addWidget(logo)
+        brand.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
         name = QLabel()
         name.setObjectName("AppTitle")
-        name.setPixmap(brandmark.wordmark(2))   # brand pixel wordmark (own colours + outline: reads in both themes)
+        name.setPixmap(brandmark.wordmark(1))   # brand pixel wordmark (own colours + outline: reads in both themes)
+        name.setContentsMargins(0, 6, 0, 0)    # its 17 px letters centred on the phoenix, like the launcher
         name.setAccessibleName(APP_NAME)
         name.setToolTip(APP_FULL_NAME)
-        brand.addWidget(name)
+        brand.addWidget(name, 0, Qt.AlignmentFlag.AlignTop)
         brand.addStretch(1)
         sl.addLayout(brand)
         sl.addSpacing(16)

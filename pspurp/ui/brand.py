@@ -64,11 +64,11 @@ def lockup(scale: int = 1) -> QPixmap:
     return pm
 
 
-WORDMARK_SIZE = (61, 14)   # wordmark-1x.png (packaging/make_wordmark.py)
+WORDMARK_SIZE = (91, 21)   # wordmark-1x.png (packaging/make_wordmark.py; same art as the launcher's top bar)
 
 
-def wordmark(scale: int = 2) -> QPixmap:
-    """The pixel "PSPURP" wordmark at ``scale`` x its 61x14 art (logical px), integer-scaled for the screen:
+def wordmark(scale: int = 1) -> QPixmap:
+    """The pixel "PSPURP" wordmark at ``scale`` x its 91x21 art (logical px), integer-scaled for the screen:
     wordmark-2x.png when the physical scale is even, else wordmark-1x.png, nearest-neighbour only."""
     k = max(1, round(scale * _dpr()))
     base = 2 if k % 2 == 0 else 1
