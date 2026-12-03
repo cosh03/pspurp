@@ -293,11 +293,14 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
   `library_game_for(lib, game)` finds the record already added from that itch page.
 
 ## Game index — `game_index.py` (PSPURP's own list of itch.io games, no Qt)
-- Server: `base_url()` (= `community.BASE_URL`; `PSPURP_INDEX=<url>` overrides, `PSPURP_INDEX=off` turns syncing
-  off, as the test suite does). `GET /index/status`, `/index/<engine>` (gzip TSV, ETag / If-None-Match),
-  `/index/delta?since=<day>` (TSV; 410 = fetch full shards again). TSV header `#v1\tid\tengine\tpath…` names the
-  columns (`v1` is the format tag); `parse_tsv(text) -> [Row]`, `unpack(body)` handles multi-member gzip.
-  Rows are keyed by `Row.key` (the lower-cased "user/slug" path; `id` and `author` may be empty).
+- Server: shards on `INDEX_HOST` (R2), listed by `manifest_url()` (`<INDEX_HOST>/manifest.json`: version, day,
+  per engine `url` (immutable name), `etag`, `count`, `complete`, plus the `delta` URL). A shard is fetched only when
+  its etag differs from the local one; the delta (`<BASE_URL>/index/delta?since=<local day - 1>`, 410 = fetch every
+  shard again) at most once a day (`DELTA_EVERY`). No manifest: local data stays; no local data either: the
+  Worker's older `/index/status` + `/index/<engine>` (`shard_url`). `PSPURP_INDEX=<url>` points the manifest and the
+  Worker there; `PSPURP_INDEX=off` turns syncing off (the test suite). TSV header `#v1`/`#v2\tid\tengine\tpath…`
+  names the columns; `parse_tsv(text) -> [Row]`, `unpack(body)` handles multi-member gzip.
+  Rows are keyed by `Row.key` (the lower-cased "user/slug" path).
 - `GameIndex(root=None, url=None, clock=time.time)`: files under `app_cache_dir()/game-index` (one
   `<engine>.tsv.gz` per engine + `state.json`; deltas are appended to the shards as extra gzip members).
   `load()` reads them (no network); `sync(http, force=False) -> SyncResult(ok, available, message, downloaded,
@@ -312,7 +315,7 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
 - Format v2 (`/index/status` "version": 2, header `#v2…`): `id` and `author` filled once the server enriched a
   game, plus `tags` (slugs, comma-joined), `shots`, `odd` ("tags:unity", "tags:godot+unity", "web-only";
   `odd_notes(odd, listed_as)` words them for Game details). A server version other than the stored one downloads
-  every shard again once. Shards come from `shard_url(base, engine)` (one place to move them).
+  every shard again once.
   Tags: `FeedFilters.tags` are matched locally (every tag), `tag_counts(source_keys, filters)` feeds Discover's
   "More tags" menu, and the search reads tags too (`tag_words`).
 - Queries: `can_serve(source_key, filters)` (complete engines only; orders `INDEX_ORDERS` = newest / updated / price / title, no tags, not

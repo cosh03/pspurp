@@ -26,7 +26,8 @@ def tsv(*rows, head=HEAD):
 
 
 class Server:
-    """GET /index/status, /index/<engine> (ETag, If-None-Match → 304), /index/delta?since=N."""
+    """GET /manifest.json + /r2/<engine>-<etag>.gz (the R2 shards), /index/delta?since=N (the Worker), and the
+    Worker's older /index/status + /index/<engine> (ETag, If-None-Match → 304)."""
 
     def __init__(self):
         self.day = 20000
@@ -38,6 +39,8 @@ class Server:
         self.offline = False
         self.complete = {}        # engine → bool (default: complete)
         self.version = 1
+        self.manifest_status = 200
+        self.missing = set()      # engines whose R2 object answers 404 (being published)
 
     def put(self, engine, body, etag):
         self.shards[engine], self.etags[engine] = body, etag
@@ -47,6 +50,18 @@ class Server:
             raise itch.ItchError(itch.OFFLINE_MSG)
         path = url[len(URL):]
         self.calls.append((path, dict(headers or {})))
+        if path == "/manifest.json":
+            body = {"version": self.version, "day": self.day, "built": 1,
+                    "delta": f"{URL}/index/delta?since={self.day}",
+                    "engines": {e: {"url": f"{URL}/r2/{e}-{self.etags[e].strip(chr(34))}.gz",
+                                    "etag": self.etags[e].strip('"'), "count": 1,
+                                    "complete": self.complete.get(e, True)} for e in self.shards}}
+            return itch.Response(self.manifest_status, json.dumps(body).encode(), {}, url)
+        if path.startswith("/r2/"):
+            e = path[4:].rsplit("-", 1)[0]
+            if e in self.missing or e not in self.shards or not path.endswith(self.etags[e].strip('"') + ".gz"):
+                return itch.Response(404, b"", {}, url)
+            return itch.Response(200, self.shards[e], {}, url)
         if path == "/index/status":
             body = {"version": self.version, "day": self.day, "backfill": {},
                     "engines": {e: {"count": 1, "etag": self.etags[e], "bytes": len(b),
@@ -88,7 +103,7 @@ def env(tmp_path, monkeypatch):
                                            row(12, "rpg-maker", "Shiny MV", rpgm="mv"),
                                            row(13, "rpg-maker", "Mystery Maker"))), '"r1"')
     srv.put("renpy", gzip.compress(tsv(row(20, "renpy", "A Novel"))), '"n1"')
-    idx = gi.GameIndex(tmp_path / "idx", URL, clock)
+    idx = gi.GameIndex(tmp_path / "idx", URL, clock, URL + "/manifest.json")
     return srv, clock, idx
 
 
@@ -136,68 +151,93 @@ def test_engine_mapping_and_game_fields():
     assert all(k in itch.SOURCES_BY_KEY for k in gi.SERVED_SOURCES)
 
 
-def test_full_sync_then_throttle_304_and_persistence(env, tmp_path):
+def test_manifest_sync_then_throttle_etags_and_persistence(env, tmp_path):
     srv, clock, idx = env
     res = idx.sync(srv)
     assert res.ok and res.available and set(res.downloaded) == {"easyrpg", "rpg-maker", "renpy"}
+    assert sorted(srv.paths()) == ["/manifest.json", "/r2/easyrpg-e1.gz", "/r2/renpy-n1.gz", "/r2/rpg-maker-r1.gz"]
     assert idx.count == 7 and idx.day == 20000                     # MV game left out
     n = len(srv.calls)
-    assert idx.sync(srv).ok and len(srv.calls) == n                # within half an hour: no request
+    assert idx.sync(srv).ok and len(srv.calls) == n                # within 4 hours: no request
     clock.t += gi.SYNC_EVERY
-    assert idx.sync(srv).ok and srv.paths()[n:] == ["/index/status"]   # same etags: nothing else
+    assert idx.sync(srv).ok and srv.paths()[n:] == ["/manifest.json"]   # same etags, delta not due: nothing else
     again = gi.GameIndex(tmp_path / "idx", URL, clock)             # next start: from disk
     assert again.load() and again.count == 7
-    # a lost shard file is downloaded again, a known one answers 304
-    os.remove(tmp_path / "idx" / "easyrpg.tsv.gz")
+    srv.put("easyrpg", gzip.compress(tsv(row(1, "easyrpg", "Yume Trip 2"))), '"e2"')   # a new object
     clock.t += gi.SYNC_EVERY
-    assert idx.sync(srv, force=True).downloaded == ("easyrpg",)
+    n = len(srv.calls)
+    assert idx.sync(srv).downloaded == ("easyrpg",)
+    assert srv.paths()[n:] == ["/manifest.json", "/r2/easyrpg-e2.gz"]
+    assert titles(idx.query(["easyrpg"])) == ["Yume Trip 2"]
+    os.remove(tmp_path / "idx" / "rpg-maker.tsv.gz")               # a lost shard file comes again
+    assert idx.sync(srv, force=True).downloaded == ("rpg-maker",)
 
 
-def test_delta_upserts_hides_gone_and_moves_engines(env, tmp_path):
+def test_missing_object_is_retried_and_no_manifest_keeps_local_data(env):
+    srv, clock, idx = env
+    srv.missing = {"renpy"}                                        # still being published
+    res = idx.sync(srv)
+    assert not res.ok and res.available and set(res.downloaded) == {"easyrpg", "rpg-maker"}
+    assert idx.state.get("version") is None                        # a format change would still be pending
+    srv.missing = set()
+    clock.t += gi.SYNC_EVERY
+    assert idx.sync(srv).downloaded == ("renpy",)
+    srv.manifest_status = 503
+    clock.t += gi.SYNC_EVERY
+    n = len(srv.calls)
+    res = idx.sync(srv)
+    assert not res.ok and res.available and srv.paths()[n:] == ["/manifest.json"] and idx.count == 7
+
+
+def test_no_manifest_and_nothing_local_uses_the_worker_once(env):
+    srv, clock, idx = env
+    srv.manifest_status = 404
+    res = idx.sync(srv)
+    assert res.ok and set(res.downloaded) == {"easyrpg", "rpg-maker", "renpy"} and idx.count == 7
+    assert srv.paths()[:2] == ["/manifest.json", "/index/status"] and "/index/easyrpg" in srv.paths()
+    clock.t += gi.SYNC_EVERY                                       # local data now: never the old path again
+    n = len(srv.calls)
+    idx.sync(srv)
+    assert srv.paths()[n:] == ["/manifest.json"]
+
+
+def test_daily_delta_upserts_hides_gone_and_moves_engines(env, tmp_path):
     srv, clock, idx = env
     idx.sync(srv)
     srv.day += 1
-    srv.etags["easyrpg"] = '"e2"'
     srv.delta = tsv(row(1, "easyrpg", "Yume Trip DX", created=300, updated=5000),
                     row(2, "easyrpg", "Café Nocturne", gone=1),
                     row(13, "easyrpg", "Mystery Maker"),          # was rpg-maker (unknown version)
                     row(99, "bitsy", "No shard here"))
     clock.t += gi.SYNC_EVERY
+    n = len(srv.calls)
+    idx.sync(srv)
+    assert srv.paths()[n:] == ["/manifest.json"]                   # the first delta is due a day after the shards
+    clock.t += gi.DELTA_EVERY
+    n = len(srv.calls)
     res = idx.sync(srv)
-    assert res.ok and res.downloaded == ()
-    assert srv.calls[-1][0] == "/index/delta?since=19999"
+    assert res.ok and res.downloaded == () and res.changed
+    assert srv.paths()[n:] == ["/manifest.json", "/index/delta?since=19999"]
     assert titles(idx.query(["easyrpg"], order="updated")) == ["Yume Trip DX", "Moon Walk", "Mystery Maker"]
     assert titles(idx.query(["rpgmaker"])) == []
     again = gi.GameIndex(tmp_path / "idx", URL, clock)
     again.load()
     assert titles(again.query(["easyrpg"], order="title")) == ["Moon Walk", "Mystery Maker", "Yume Trip DX"]
     assert idx.day == 20001
-    clock.t += gi.SYNC_EVERY                                       # the delta counted: no new delta for "e2"
+    clock.t += gi.SYNC_EVERY                                       # once a day
     n = len(srv.calls)
     idx.sync(srv)
-    assert srv.paths()[n:] == ["/index/status"]
-    srv.etags["easyrpg"] = '"e3"'                                  # another change the same day: waits for tomorrow
-    clock.t += gi.SYNC_EVERY
-    n = len(srv.calls)
-    idx.sync(srv)
-    assert srv.paths()[n:] == ["/index/status"]
-    clock.t += gi.DELTA_EVERY
-    n = len(srv.calls)
-    idx.sync(srv)
-    assert srv.paths()[n:][:2] == ["/index/status", "/index/delta?since=20000"]
+    assert srv.paths()[n:] == ["/manifest.json"]
 
 
-def test_410_downloads_full_shards_with_if_none_match(env):
+def test_410_downloads_every_shard_from_the_manifest(env):
     srv, clock, idx = env
     idx.sync(srv)
-    srv.etags["rpg-maker"] = '"r2"'
-    srv.shards["rpg-maker"] = gzip.compress(tsv(row(10, "rpg-maker", "Old 2k remake", rpgm="2000")))
+    srv.shards["rpg-maker"] = gzip.compress(tsv(row(10, "rpg-maker", "Old 2k remake", rpgm="2000")))  # same etag
     srv.delta_status = 410
-    clock.t += gi.SYNC_EVERY
+    clock.t += gi.DELTA_EVERY
     res = idx.sync(srv)
-    assert res.ok and res.downloaded == ("rpg-maker",)
-    full = [h for p, h in srv.calls if p == "/index/rpg-maker"][-1]
-    assert full.get("If-None-Match") == '"r1"'
+    assert res.ok and set(res.downloaded) == {"easyrpg", "rpg-maker", "renpy"}
     assert titles(idx.query(["rm2000", "rm2003", "rpgmaker"])) == ["Old 2k remake"]
 
 

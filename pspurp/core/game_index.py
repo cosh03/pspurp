@@ -1,6 +1,9 @@
-"""PSPURP's own index of itch.io games, per engine, from the PSPURP server (``<BASE_URL>/index/...``).
+"""PSPURP's own index of itch.io games, per engine, from the PSPURP server.
 
-The server keeps one shard per engine (gzip TSV) plus a daily delta. The app keeps the shards it downloaded
+The server publishes one shard per engine (gzip TSV) on ``INDEX_HOST`` with a ``manifest.json`` listing them
+(immutable file names, so a shard is fetched only when its etag changes), plus a daily delta on the Worker
+(``<BASE_URL>/index/delta``). Without a manifest and without local data, the Worker's older
+``/index/status`` + ``/index/<engine>`` endpoints are tried instead. The app keeps the shards it downloaded
 under ``app_cache_dir()/game-index`` and appends each delta to them as one more gzip member, so a shard file is
 always "the server's full shard, then newer rows" (a later row for the same game id replaces the earlier one).
 Nothing here touches itch.io. No Qt.
@@ -24,10 +27,12 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
 from . import paths
+from . import itch
 from .itch import PAGE_SIZE, PRICES, FeedFilters, ItchGame
 
 INDEX_ENV = "PSPURP_INDEX"          # "off": never sync (tests); a URL: another server
-SYNC_EVERY = 4 * 3600              # seconds between two /index/status checks (unless forced)
+INDEX_HOST = "https://index.pspurp.quire-studio.com"   # where the shards + manifest.json live (R2)
+SYNC_EVERY = 4 * 3600              # seconds between two manifest checks (unless forced)
 DELTA_EVERY = 24 * 3600            # a delta at most once a day (new games show up within a day)
 INDEX_ORDERS = ("newest", "updated", "price", "title")   # orders the index can sort; the rest stay itch feeds
 
@@ -56,8 +61,14 @@ ODD_FAMILIES = {"unity": "Unity", "godot": "Godot", "gamemaker": "GameMaker", "r
                 "gb-studio": "GB Studio", "tic-80": "TIC-80", "easyrpg": "EasyRPG", "pygame": "Pygame"}
 
 
+def manifest_url() -> str:
+    """The shard manifest. ``PSPURP_INDEX=<url>`` points both it (``<url>/manifest.json``) and the Worker there."""
+    env = os.environ.get(INDEX_ENV, "").strip()
+    return (env.rstrip("/") if env.startswith("http") else INDEX_HOST) + "/manifest.json"
+
+
 def shard_url(base: str, engine: str) -> str:
-    """Where an engine's full shard is downloaded from (one place, so the shards can move to other hosting)."""
+    """The Worker's older full-shard endpoint (used only when there's no manifest and no local data)."""
     return f"{base}/index/{engine}"
 
 
@@ -230,9 +241,10 @@ class SyncResult:
 
 class GameIndex:
     def __init__(self, root: Optional[Path] = None, url: Optional[str] = None,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, manifest: Optional[str] = None) -> None:
         self.root = Path(root) if root else paths.app_cache_dir() / "game-index"
-        self.url = (url or base_url()).rstrip("/")
+        self.url = (url or base_url()).rstrip("/")   # the Worker: delta (+ the old endpoints)
+        self.manifest = manifest or manifest_url()
         self.clock = clock
         self.rows: dict[str, Row] = {}   # Row.key ("user/slug") → row
         self.state: dict = {}
@@ -320,49 +332,77 @@ class GameIndex:
         return http.get(self.url + path, headers={"Accept": "*/*", **(headers or {})})
 
     def _sync(self, http) -> SyncResult:
+        try:
+            r = http.get(self.manifest, headers={"Accept": "application/json"})
+            m = json.loads(r.body.decode("utf-8")) if r.status == 200 else None
+        except (itch.ItchError, ValueError, UnicodeDecodeError):
+            m = None
+        if not isinstance(m, dict) or not isinstance(m.get("engines"), dict):
+            if self.ready:   # keep the local data; the manifest is asked again at the next sync
+                self.state["checked"] = self.clock()
+                self._save_state()
+                return SyncResult(False, True, "The index manifest couldn't be read.")
+            return self._sync_legacy(http)
+        engines = {e: v for e, v in m["engines"].items() if e not in HIDDEN_ENGINES and isinstance(v, dict)
+                   and v.get("url")}
+        delta = str(m.get("delta") or "").split("?")[0] or f"{self.url}/index/delta"
+        return self._apply_listing(http, engines, int(m.get("version") or 1), int(m.get("day") or 0), delta)
+
+    def _sync_legacy(self, http) -> SyncResult:
+        """No manifest and nothing local: the Worker's /index/status + /index/<engine> (kept small)."""
         r = self._get(http, "/index/status", {"Accept": "application/json"})
         if r.status != 200:
             return SyncResult(False, self.ready, f"index status: HTTP {r.status}")
         status = json.loads(r.body.decode("utf-8"))
-        server_day = int(status.get("day") or 0)
-        engines = {e: v for e, v in (status.get("engines") or {}).items()
+        engines = {e: dict(v, url=shard_url(self.url, e)) for e, v in (status.get("engines") or {}).items()
                    if e not in HIDDEN_ENGINES and isinstance(v, dict)}
+        return self._apply_listing(http, engines, int(status.get("version") or 1), int(status.get("day") or 0),
+                                   f"{self.url}/index/delta")
+
+    def _apply_listing(self, http, engines: dict, version: int, server_day: int, delta_url: str) -> SyncResult:
+        """Fetch the shards whose etag changed (all of them after a format change), then at most once a day the
+        delta since the local day (410: every shard again)."""
         local: dict = self.state.setdefault("engines", {})
         have = {e for e in local if self._shard_file(e).exists()}
-        full = {e for e in engines if e not in have}
-        version = int(status.get("version") or 1)
         reformat = bool(have) and int(self.state.get("version") or 1) != version
-        if reformat:   # a new row format: bulk changes aren't in deltas, every shard comes again (once)
-            full = set(engines)
-        changed = {e for e in engines if e in have
-                   and engines[e].get("etag") != (local[e].get("etag_seen") or local[e].get("etag"))}
-        ok = True
+        full = {e for e in engines if reformat or e not in have or engines[e].get("etag") != local[e].get("etag")}
+        ok, downloaded = self._download(http, sorted(full), engines, local)
         news = False
-        if changed and self.day and self.clock() - float(self.state.get("delta_at") or 0) < DELTA_EVERY:
-            changed = set()   # catch up with tomorrow's delta (the server is asked sparingly)
-        if changed:
-            if self.day:
-                self.state["delta_at"] = self.clock()
-                d = self._get(http, f"/index/delta?since={max(0, self.day - 1)}")
-                if d.status == 200:
-                    news = self._apply_delta(parse_tsv(unpack(d.body)), have)
-                    for e in changed:   # the delta brought these up to the server's day
-                        local[e]["etag_seen"] = engines[e].get("etag")
-                elif d.status == 410:
-                    full |= changed
-                else:
-                    ok = False
+        caught_up = not have or reformat   # the local rows are as of the server's day (else: as of the last delta)
+        if not have and downloaded:   # fresh shards: the first delta is due a day from now
+            self.state["delta_at"] = self.clock()
+        if self.day and have and self.clock() - float(self.state.get("delta_at") or 0) >= DELTA_EVERY:
+            self.state["delta_at"] = self.clock()
+            d = http.get(f"{delta_url}?since={max(0, self.day - 1)}", headers={"Accept": "*/*"})
+            if d.status == 200:
+                news = self._apply_delta(parse_tsv(unpack(d.body)), {e for e in local if self._shard_file(e).exists()})
+                caught_up = True
+            elif d.status == 410:   # too far behind: whole shards (immutable names: the same file is fine)
+                more_ok, more = self._download(http, sorted(set(engines) - set(downloaded)), engines, local)
+                ok, downloaded, caught_up = ok and more_ok, downloaded + more, True
             else:
-                full |= changed
-        downloaded = []
-        for e in sorted(full):
-            hdr = {"Accept": "application/gzip"}
-            if e in have and local.get(e, {}).get("etag") and not reformat:
-                hdr["If-None-Match"] = local[e]["etag"]
-            g = http.get(shard_url(self.url, e), headers={"Accept": "*/*", **hdr})
-            if g.status == 304:
-                continue
-            if g.status != 200 or not g.body:
+                ok = False
+        flipped = False   # "complete": every list of the engine was walked to its end and nothing is pending
+        for e, info in engines.items():
+            if e in local and local[e].get("complete") != bool(info.get("complete")):
+                local[e]["complete"] = bool(info.get("complete"))
+                flipped = True
+        if ok:
+            if caught_up or not self.day:
+                self.state["day"] = server_day or today()
+            self.state["version"] = version
+        self.state["checked"] = self.clock()
+        self._save_state()
+        if news or downloaded:
+            self.load()
+        return SyncResult(ok, self.ready, "" if ok else "Some of the index didn't download.", tuple(downloaded),
+                          news or bool(downloaded) or flipped)
+
+    def _download(self, http, names: list, engines: dict, local: dict) -> tuple[bool, list]:
+        ok, done = True, []
+        for e in names:
+            g = http.get(engines[e]["url"], headers={"Accept": "application/gzip"})
+            if g.status != 200 or not g.body:   # e.g. 404 while a new version is published: next sync
                 ok = False
                 continue
             try:
@@ -375,23 +415,10 @@ class GameIndex:
             tmp = f.with_suffix(".tmp")
             tmp.write_bytes(g.body)
             os.replace(tmp, f)
-            etag = (g.headers or {}).get("etag") or engines[e].get("etag") or ""
-            local[e] = {"etag": etag, "bytes": len(g.body)}
-            downloaded.append(e)
-        flipped = False   # "complete": every list of the engine was walked to its end and nothing is pending
-        for e, info in engines.items():
-            if e in local and local[e].get("complete") != bool(info.get("complete")):
-                local[e]["complete"] = bool(info.get("complete"))
-                flipped = True
-        if ok:
-            self.state["day"] = server_day or today()
-            self.state["version"] = version
-        self.state["checked"] = self.clock()
-        self._save_state()
-        if news or downloaded:
-            self.load()
-        return SyncResult(ok, self.ready, "" if ok else "Some of the index didn't download.", tuple(downloaded),
-                          news or bool(downloaded) or flipped)
+            local[e] = {"etag": engines[e].get("etag") or (g.headers or {}).get("etag") or "", "bytes": len(g.body),
+                        "complete": local.get(e, {}).get("complete", False)}
+            done.append(e)
+        return ok, done
 
     def _apply_delta(self, rows: list[Row], have: set) -> bool:
         """Append the delta's rows to the shards they belong to as one more gzip member each. A game that moved

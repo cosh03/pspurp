@@ -7,6 +7,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
 ## [Unreleased]
 
 ### Added
+- The game index is downloaded from its own file host (a manifest plus one file per engine, fetched only when it
+  changed); the daily update still comes from the PSPURP server.
 - **Tags from the game index**: Discover's tag chips filter locally when the index serves the list (every tag
   must match), a "More tags" menu lists every tag of the chosen engines' games, most used first, with a search
   box, and the search box finds games by tag. Game details show the tags straight away, plus a short note when
