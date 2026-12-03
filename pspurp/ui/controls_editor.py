@@ -122,7 +122,7 @@ class PspDrawing(QWidget):
         p.setPen(QPen(QColor(t.border), 2))
         p.drawRect(screen)
         p.setPen(QColor(t.text_muted))
-        p.setFont(theme.pixel_font(8))
+        p.setFont(theme.pixel_font())
         p.drawText(screen, Qt.AlignmentFlag.AlignCenter, "PSPURP")
         # d-pad cross plate + face buttons
         p.fillRect(QRectF(282, 122, 28, 28), QColor(t.surface))
@@ -138,8 +138,8 @@ class PspDrawing(QWidget):
         # HOME: locked
         p.setPen(QPen(QColor(t.text_muted), 1, Qt.PenStyle.DashLine))
         p.drawRect(_HOME)
-        p.setFont(theme.pixel_font(8))
-        p.drawText(QRectF(_HOME.x() - 10, _HOME.bottom() + 2, 60, 12), Qt.AlignmentFlag.AlignCenter, "HOME")
+        p.setFont(theme.pixel_font())
+        p.drawText(QRectF(_HOME.x() - 10, _HOME.bottom() + 1, 60, 18), Qt.AlignmentFlag.AlignCenter, "HOME")
         # labels and leader lines
         for name in _LEFT_SLOTS + _RIGHT_SLOTS:
             self._label(p, name, t)
@@ -175,16 +175,16 @@ class PspDrawing(QWidget):
         if sel:
             p.fillRect(box, QColor(t.sel))
         p.setPen(QColor(t.accent if not dim else t.text_muted))
-        p.setFont(theme.pixel_font(8))
+        p.setFont(theme.pixel_font(bold=True))
         title = "STICK" if name == "STICK" else name
         align = Qt.AlignmentFlag.AlignLeft if not left else Qt.AlignmentFlag.AlignRight
-        p.drawText(box.adjusted(4, 2, -4, -22), align | Qt.AlignmentFlag.AlignVCenter, title)
-        f = theme.pixel_font(16, theme.TT.FONTS["pixel_ui"]["family"])
+        p.drawText(box.adjusted(4, 0, -4, -20), align | Qt.AlignmentFlag.AlignVCenter, title)
+        f = theme.pixel_font(8, theme.PIXEL_FAMILY)
         p.setFont(f)
         p.setPen(QColor(t.text_muted if dim else t.text))
         text = self.stick_text if name == "STICK" else self.texts.get(name, "—")
         text = QFontMetrics(f).elidedText(text, Qt.TextElideMode.ElideRight, int(box.width() - 8))
-        p.drawText(box.adjusted(4, 16, -4, 0), align | Qt.AlignmentFlag.AlignVCenter, text)
+        p.drawText(box.adjusted(4, 18, -4, 0), align | Qt.AlignmentFlag.AlignVCenter, text)
 
 
 # ---- action picker ----------------------------------------------------------------------------------------------------

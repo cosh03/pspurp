@@ -640,7 +640,7 @@ class GameCardDelegate(QStyledItemDelegate):
             return
         if len(labels) > cls.MAX_ENGINE_CHIPS:
             labels = labels[:cls.MAX_ENGINE_CHIPS - 1] + [f"+{len(labels) - cls.MAX_ENGINE_CHIPS + 1}"]
-        f = theme.pixel_font(8)
+        f = theme.pixel_font()
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         p.setFont(f)

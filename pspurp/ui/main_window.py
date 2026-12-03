@@ -105,7 +105,7 @@ class NavButton(QToolButton):
             return
         t = theme.tokens()
         p = QPainter(self)
-        f = theme.pixel_font(8)
+        f = theme.pixel_font()
         p.setFont(f)
         fm = p.fontMetrics()
         h = fm.height() + 6

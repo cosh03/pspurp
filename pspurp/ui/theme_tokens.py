@@ -34,7 +34,7 @@ LIGHT = {
 }
 SPACING = {'border': 1, 'frame': 2, 'shadow_offset': 2, 'pad': 8, 'gap': 4, 'row_h': 19}
 FONTS = {
-    'pixel_display': {'file': 'fonts/PressStart2P-Regular.ttf', 'family': 'Press Start 2P', 'px': 8, 'licence': 'OFL-1.1', 'use': 'wordmark, section headers, badges'},
+    'pixel_display': {'file': 'fonts/PressStart2P-Regular.ttf', 'family': 'Press Start 2P', 'px': 8, 'licence': 'OFL-1.1', 'use': 'section headers, controls-editor slot text'},
     'pixel_ui': {'file': 'fonts/PixelOperator.ttf', 'family': 'Pixel Operator', 'px': 16, 'licence': 'CC0-1.0', 'use': 'PSP UI text (Latin-1)'},
     'pixel_ui_bold': {'file': 'fonts/PixelOperator-Bold.ttf', 'family': 'Pixel Operator', 'px': 16, 'licence': 'CC0-1.0', 'use': 'PSP titles'},
     'pixel_small': {'file': 'fonts/PixelOperator8.ttf', 'family': 'Pixel Operator 8', 'px': 8, 'licence': 'CC0-1.0', 'use': 'PSP hints, counters'},

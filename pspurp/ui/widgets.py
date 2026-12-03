@@ -407,7 +407,7 @@ class SpaceBar(QWidget):
         self.label = muted_label("")
         self.label.setTextFormat(Qt.TextFormat.RichText)
         self.label.setObjectName("SpaceText")
-        self.label.setFont(theme.pixel_font(8))   # pixel readout, like the PSP menu's storage line
+        self.label.setFont(theme.pixel_font())   # pixel readout, like the PSP menu's storage line
         lay.addWidget(self.bar)
         lay.addWidget(self.label)
 

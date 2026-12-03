@@ -207,7 +207,7 @@ class GameDelegate(QStyledItemDelegate):
             self._draw_icon(p, icon, ir, files)
             if files in storage.STATE_CHIP:   # files freed: over the icon's bottom-left corner
                 ftext = storage.STATE_CHIP[files]
-                paint_chip(p, ir.x() + 4, ir.bottom() - QFontMetrics(theme.pixel_font(8)).height() - 10, ftext,
+                paint_chip(p, ir.x() + 4, ir.bottom() - QFontMetrics(theme.pixel_font()).height() - 10, ftext,
                            "neutral", option.font)
             if crash:   # over the icon's top-right corner, where the chip row has no room left
                 paint_chip(p, ir.right() - theme.badge_width(crash) - 4, ir.y() + 4, crash,
@@ -231,7 +231,7 @@ class GameDelegate(QStyledItemDelegate):
                        Qt.AlignmentFlag.AlignLeft, human_size(rec.size_bytes))
             cy = r.bottom() - 28
             stext_sys, skind_sys = system_chip(rec)
-            fchip = theme.pixel_font(8)
+            fchip = theme.pixel_font()
             cfm = QFontMetrics(fchip)
             room = r.right() - 8 - (r.x() + 14)
             # status + system must share the card's width: shorten one, then the other, before giving up
@@ -269,7 +269,7 @@ class GameDelegate(QStyledItemDelegate):
             p.drawText(QRect(tx, r.y() + 12 + fm.height(), 400, 16), Qt.AlignmentFlag.AlignLeft,
                        f"{rec.kind} · {human_size(rec.size_bytes)}")
             cx = r.right() - 14
-            fchip = theme.pixel_font(8)
+            fchip = theme.pixel_font()
             cw = theme.badge_width(label)
             cy = r.y() + (r.height() - (QFontMetrics(fchip).height() + 6)) // 2
             paint_chip(p, cx - cw, cy, label, kind, option.font)

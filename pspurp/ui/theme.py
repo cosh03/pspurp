@@ -1,7 +1,7 @@
 """Pixel-art light / dark theme (matches the PSPURP HOME menu) that follows the system.
 
 Colours and spacing come from theme_tokens.py (generated from the PSPURP theme's theme.json, see docs/THEME.md); every
-other module gets colours from ``tokens()``. Square 1-2 px borders, hard offset shadows, Press Start 2P accents.
+other module gets colours from ``tokens()``. Square 1-2 px borders, hard offset shadows, pixel-font headers and chips.
 
 Override for screenshots or tests with ``PSPURP_THEME=light|dark``.
 """
@@ -85,9 +85,10 @@ def load_pixel_font() -> bool:
     return _fonts_loaded
 
 
-def pixel_font(px: int = 8, family: str = PIXEL_FAMILY, bold: bool = False) -> QFont:
+def pixel_font(px: int = 16, family: str = UI_FAMILY, bold: bool = False) -> QFont:
     """A pixel font at an exact pixel size (never points, so DPI scaling can't put it off its grid), unhinted and
-    not antialiased. Press Start 2P: multiples of 8 px; Pixel Operator: multiples of 16 px."""
+    not antialiased. Press Start 2P: multiples of 8 px; Pixel Operator: multiples of 16 px. Default: the chip font
+    (Pixel Operator 16); headers pick their own via PIXEL_NAMES."""
     load_pixel_font()
     f = QFont(family)
     f.setPixelSize(px)
@@ -100,9 +101,9 @@ def pixel_font(px: int = 8, family: str = PIXEL_FAMILY, bold: bool = False) -> Q
 # objectName -> (family, px, bold): labels/buttons with these names get a pixel font (see _PixelFonts)
 PIXEL_NAMES = {
     "AppTitle": (PIXEL_FAMILY, 16, False),
-    "Title": (PIXEL_FAMILY, 16, False),
-    "SectionTitle": (UI_FAMILY, 32, True),   # long headers read better in Pixel Operator; 2x its 16 px grid
-    "Badge": (PIXEL_FAMILY, 8, False),
+    "Title": (UI_FAMILY, 32, True),          # page/dialog headers: Pixel Operator Bold, 2x its 16 px grid
+    "SectionTitle": (PIXEL_FAMILY, 16, False),   # sub-headers: Press Start 2P, 2x its 8 px grid
+    "Badge": (UI_FAMILY, 16, False),         # chips/badges: Pixel Operator at its native 16 px
 }
 
 
@@ -137,7 +138,7 @@ def paint_frame(p: QPainter, rect, fill: str, line: str, width: int = 1, shadow:
 
 def paint_badge(p: QPainter, x: int, y: int, text: str, fg: str, bg: str, max_w: int = 0, font: QFont | None = None) -> int:
     """A square pixel badge (pixel font, 1 px border in a faded foreground); returns its width."""
-    f = font or pixel_font(8)
+    f = font or pixel_font()
     p.save()
     p.setFont(f)
     fm = QFontMetrics(f)
@@ -153,7 +154,7 @@ def paint_badge(p: QPainter, x: int, y: int, text: str, fg: str, bg: str, max_w:
 
 
 def badge_width(text: str) -> int:
-    return QFontMetrics(pixel_font(8)).horizontalAdvance(text) + 12
+    return QFontMetrics(pixel_font()).horizontalAdvance(text) + 12
 
 
 def tokens() -> Tokens:
