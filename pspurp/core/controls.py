@@ -927,9 +927,9 @@ SEEN_FILE = "controls-seen.txt"
 def parse_seen(text: str) -> list[str]:
     out = []
     for line in text.splitlines():
-        k = line.strip()
+        k = line.strip().lower()
         if k and not k.startswith("#") and k not in out and len(k) <= 24:
-            out.append(k.lower())
+            out.append(k)
     return out
 
 

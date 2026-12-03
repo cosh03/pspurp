@@ -173,8 +173,6 @@ _TIC_NAMES = ("btn", "btnp", "key", "keyp", "mouse")
 _TIC_ALIAS = re.compile(r"(?<![.:\w])([A-Za-z_]\w*)[ \t]*=[ \t]*(btnp?|keyp?|mouse)\b(?![ \t]*[.(\[:\w])")
 _TIC_FOR = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s*=\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*1\s*)?do\b")
 _TIC_CONST = re.compile(r"(?<![.:\w])([A-Z][A-Z0-9_]*)[ \t]*=[ \t]*(\d+)\b(?![ \t]*[.\w(])")   # BTN_A = 4
-_LUA_STR_OR_COMMENT = re.compile(r"""--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""",
-                                 re.S)
 TIC_BTN = ("up", "down", "left", "right", "a", "b", "x", "y")
 
 
@@ -188,8 +186,41 @@ def tic_key_name(code: int) -> str:
 
 
 def lua_strip_comments(code: str) -> str:
-    """Lua code without comments (strings kept): commented-out btn()/key() calls don't count."""
-    return _LUA_STR_OR_COMMENT.sub(lambda m: m.group(0) if m.group(0)[0] in "\"'[" else " ", code)
+    """Lua code without comments (strings kept): commented-out btn()/key() calls don't count. One linear pass."""
+    out, i, n = [], 0, len(code)
+    long_open = re.compile(r"\[(=*)\[")
+    while i < n:
+        j = min((k for k in (code.find("--", i), code.find('"', i), code.find("'", i), code.find("[", i)) if k >= 0),
+                default=n)
+        out.append(code[i:j])
+        if j >= n:
+            break
+        c = code[j]
+        if c == "-":                                    # a comment: long ([[ … ]]) or to the end of the line
+            m = long_open.match(code, j + 2)
+            if m:
+                e = code.find("]" + m.group(1) + "]", m.end())
+                i = n if e < 0 else e + len(m.group(1)) + 2
+            else:
+                e = code.find("\n", j)
+                i = n if e < 0 else e
+            out.append(" ")
+        elif c == "[":                                  # a long string, kept
+            m = long_open.match(code, j)
+            if not m:
+                out.append(c)
+                i = j + 1
+                continue
+            e = code.find("]" + m.group(1) + "]", m.end())
+            i = n if e < 0 else e + len(m.group(1)) + 2
+            out.append(code[j:i])
+        else:                                           # a quoted string, kept (ends at its quote or the line)
+            k = j + 1
+            while k < n and code[k] != c and code[k] != "\n":
+                k += 2 if code[k] == "\\" else 1
+            i = min(k + 1, n)
+            out.append(code[j:i])
+    return "".join(out)
 
 
 def _tic_calls(code: str, names: tuple, pos: bool = False) -> list:
@@ -199,7 +230,8 @@ def _tic_calls(code: str, names: tuple, pos: bool = False) -> list:
         if m.group(2) in names:
             want.add(m.group(1))
     alt = "|".join(sorted((re.escape(n) for n in want), key=len, reverse=True))
-    calls = re.finditer(rf"(?<![.:\w])(?:{alt})\s*\(\s*([^,()]*)", code)
+    calls = [m for m in re.finditer(rf"(?<![.:\w])(?:{alt})\s*\(\s*([^,()]*)", code)
+             if not re.search(r"\bfunction\s+$", code[max(0, m.start() - 12):m.start()])]   # the cart's own
     return [(m.group(1), m.start()) if pos else m.group(1) for m in calls]
 
 
@@ -207,8 +239,10 @@ def _loop_range(code: str, var: str, at: int, loops: list) -> Optional[tuple]:
     """The constant range of ``var`` when the call at ``at`` sits in a "for var = lo, hi do" loop: the nearest such
     loop at most 600 characters before it, with no other assignment to ``var`` in between."""
     for start, end, name, lo, hi in reversed(loops):
-        if end > at or at - start > 600:
+        if end > at:
             continue
+        if at - start > 600:
+            break
         if name != var:
             continue
         between = code[end:at]
@@ -230,9 +264,8 @@ def _tic_ids(arg: str, consts: dict, loops) -> Optional[set[int]]:
     off = -off if sign == "-" else off
     if base.isdigit():
         vals = {int(base)}
-    elif callable(loops) and loops(base):
-        lo, hi = loops(base)
-        vals = set(range(lo, hi + 1))
+    elif callable(loops) and (r := loops(base)):
+        vals = set(range(r[0], r[1] + 1))
     elif base in consts:
         vals = {consts[base]}
     else:
@@ -240,8 +273,8 @@ def _tic_ids(arg: str, consts: dict, loops) -> Optional[set[int]]:
     return {v + off for v in vals}
 
 
-def scan_tic(code: str) -> dict:
-    code = lua_strip_comments(code or "")
+def scan_tic(code: str, lua: bool = True) -> dict:
+    code = lua_strip_comments(code or "") if lua else (code or "")
     consts: dict[str, int] = {}
     for m in _TIC_CONST.finditer(code):          # names assigned exactly one number (else: unknown)
         n, v = m.group(1), int(m.group(2))
@@ -288,8 +321,10 @@ def detect_tic80(path: Path) -> dict:
             code = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         code = ""
-    sc = scan_tic(code or "")
-    tag = (tic80.meta(code or "").get("input") or "").strip().lower()
+    meta = tic80.meta(code or "")
+    script = (meta.get("script") or "lua").strip().lower().split()
+    sc = scan_tic(code or "", lua=not script or script[0] in ("lua", "moon", "moonscript"))   # JS: i-- isn't a comment
+    tag = (meta.get("input") or "").strip().lower()
     mouse = sc["mouse"] or tag == "mouse"
     base = C.find_preset("tic80-default", engine="tic80")
     used = [f"tic:{b}" for b in sorted(sc["btns"])] + [f"key:{k}" for k in sc["keys"]]

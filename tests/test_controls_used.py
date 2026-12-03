@@ -86,3 +86,14 @@ def test_picker_puts_used_after_current_and_seen(qtbot):
     assert rows[1].text().endswith("(the game asked for it while playing)")
     assert rows[2].text().endswith("(used by the game)") and rows[3].text().endswith("(used by the game)")
     assert len(acts) == len(set(acts))
+
+
+def test_tic80_scan_edge_cases():
+    import time
+    assert not D.scan_tic("function mouse() return 1 end\nif btn(2) then end")["mouse"]
+    assert D.scan_tic("var i=0;i--;if(btn(4)){}", lua=False)["btns"] == {"a"}
+    assert D.lua_strip_comments("a='x--y' --c\nb=[[--]] --[==[ q ]==] z") == "a='x--y'  \nb=[[--]]   z"
+    t = time.time()
+    D.scan_tic("x=[[" * 20000)
+    D.scan_tic(("for i=0,3 do end " * 3000) + ("btn(i) " * 3000))
+    assert time.time() - t < 3
