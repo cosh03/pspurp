@@ -234,6 +234,7 @@ def ctx(home, qapp, server):
 
 def test_community_page_join_browse_like_and_add_all(ctx, server, qtbot, monkeypatch):
     from pspurp.ui.community_page import CommunityPage, ListRow
+    ctx.settings.extra["community_lists_view"] = "list"
     page = CommunityPage(ctx)
     qtbot.addWidget(page)
     page.resize(1000, 700)
@@ -327,3 +328,90 @@ def test_main_window_has_real_community_pages(ctx, qtbot):
     qtbot.addWidget(win)
     assert isinstance(win.community, CommunityPage) and isinstance(win.support, SupportPage)
     assert win.lists.share_btn.text() == "Share"
+
+
+# ---------------------------------------------------------------- shared list pictures + grid
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+       b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def test_fill_covers_and_preview(home):
+    seen = []
+
+    def look(url):
+        seen.append(url)
+        return "https://img.itch.zone/c.png" if "alpha" in url else ""
+    games = [{"itch_url": "https://dev.itch.io/alpha", "cover_url": ""},
+             {"itch_url": "https://x.itch.io/ghost", "cover_url": ""},
+             {"itch_url": "https://y.itch.io/has", "cover_url": "https://img.itch.zone/h.png"},
+             {"itch_url": "https://z.itch.io/late", "cover_url": ""}]
+    community.fill_covers(games, look, limit=2)
+    assert games[0]["cover_url"] == "https://img.itch.zone/c.png" and games[1]["cover_url"] == ""
+    assert games[2]["cover_url"].endswith("h.png") and seen == ["https://dev.itch.io/alpha", "https://x.itch.io/ghost"]
+    sl = community.SharedList.from_json({"id": "x", "name": "n", "preview": [{"itch_url": "https://a.itch.io/b",
+                                                                              "title": "B"}]})
+    assert [r.title for r in sl.first_games] == ["B"] and sl.games == []
+    # a client on a test transport never looks covers up
+    assert CommunityClient(transport=lambda *a: (200, b"{}")).cover_lookup is None
+
+
+def test_page_cover_url_is_remembered(home, monkeypatch):
+    from pspurp.core import itch
+    from test_itch import FakeHttp
+    monkeypatch.setattr(itch, "_page_covers", None)
+    http = FakeHttp({("GET", "https://dev.itch.io/alpha/data.json"): (200, {"id": 1, "cover_image": "https://img/a.png"}),
+                     ("GET", "https://x.itch.io/none/data.json"): (200, {"id": 2})})
+    assert itch.known_page_cover("https://dev.itch.io/alpha") is None
+    assert itch.page_cover_url("https://dev.itch.io/alpha", http) == "https://img/a.png"
+    assert itch.page_cover_url("https://dev.itch.io/alpha/", http) == "https://img/a.png"
+    assert itch.page_cover_url("https://x.itch.io/none", http) == ""
+    assert itch.known_page_cover("https://x.itch.io/none") == ""     # a page without a cover: not asked again today
+    assert len(http.calls) == 2
+    assert itch.page_cover_url("https://gone.itch.io/g", http) == "" and itch.known_page_cover("https://gone.itch.io/g") is None
+    monkeypatch.setattr(itch, "_page_covers", None)                  # survives a restart
+    assert itch.known_page_cover("https://dev.itch.io/alpha") == "https://img/a.png"
+
+
+def test_community_lists_grid_pictures_and_open(ctx, server, qtbot, monkeypatch):
+    from pspurp.core import itch
+    from pspurp.ui import community_page as cp
+    from pspurp.ui.community_lists import GameTile, ListTile
+    monkeypatch.setattr(itch, "_page_covers", None)
+    ctx.itch_http.routes.update({
+        ("GET", "https://dev.itch.io/alpha/data.json"): (200, {"id": 1, "cover_image": "https://img.itch.zone/alpha.png"}),
+        ("GET", "https://img.itch.zone/alpha.png"): (200, PNG),
+    })
+    page = cp.CommunityPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(1100, 760)
+    page.show()
+    qtbot.waitUntil(lambda: bool(page.findChildren(ListTile)), timeout=5000)
+    assert page.grid and page.tiles_host.isVisible() and not page.rows_host.isVisible()
+    page.findChildren(ListTile)[0].on_click(None)
+    qtbot.waitUntil(lambda: page.stack.currentIndex() == 1, timeout=5000)
+    tiles = page.findChildren(GameTile)
+    assert [t.ref.title for t in tiles] == ["Alpha Quest", "Ghost"]
+    # the cover of a game shared without one comes from its itch page; Ghost has none -> placeholder
+    qtbot.waitUntil(lambda: page.ref_cover(tiles[0].ref) is not None, timeout=5000)
+    assert page.ref_cover(tiles[1].ref) is None
+    page.grab()   # paints covers and placeholder art
+    # click: not in the library -> Discover (Get); the corner opens itch.io
+    got, opened = [], []
+    page.get_requested.connect(got.append)
+    page.open_game.connect(opened.append)
+    monkeypatch.setattr("pspurp.ui.discover_page.open_url", lambda u: opened.append(u))
+    tiles[0].clicked.emit()
+    tiles[0].open_itch.emit()
+    assert got[0].itch_url == "https://dev.itch.io/alpha" and opened == ["https://dev.itch.io/alpha"]
+    # in the library -> its details
+    monkeypatch.setattr(cp, "library_record", lambda _c, ref, _b=None: type("R", (), {"id": "lib1"})())
+    page.open_ref(tiles[1].ref)
+    assert opened[-1] == "lib1"
+    # list view is remembered
+    page.set_grid(False)
+    assert page.games_host.isVisible() and not page.game_tiles_host.isVisible()
+    from pspurp.core import Settings
+    assert Settings.load().extra["community_lists_view"] == "list"
+    page2 = cp.CommunityPage(ctx)
+    qtbot.addWidget(page2)
+    assert not page2.grid

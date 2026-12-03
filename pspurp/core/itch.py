@@ -549,6 +549,66 @@ def cached_cover(url: str, http: Optional[Http] = None) -> Optional[Path]:
     return p
 
 
+# ------------------------------------------------------------------ cover of a game page
+# Shared game lists name games by their itch page; the cover URL comes from the page's public data.json
+# (``cover_image``) once and is remembered here (``page-covers.json`` in the cache dir), so lists show pictures
+# without anything being stored on our server. A page without a cover is remembered as "" for a day.
+PAGE_COVER_FILE = "page-covers.json"
+PAGE_COVER_RETRY_S = 86400
+_page_covers: Optional[dict] = None
+_page_covers_lock = threading.Lock()
+
+
+def _page_cover_store() -> dict:
+    global _page_covers
+    if _page_covers is None:
+        try:
+            data = json.loads((paths.app_cache_dir() / PAGE_COVER_FILE).read_text(encoding="utf-8"))
+            _page_covers = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            _page_covers = {}
+    return _page_covers
+
+
+def known_page_cover(game_url: str) -> Optional[str]:
+    """Cover URL of an itch game page if already looked up ("" = the page has none), ``None`` when unknown
+    (or a miss old enough to try again). No network."""
+    if not game_url:
+        return ""
+    with _page_covers_lock:
+        e = _page_cover_store().get(game_url.rstrip("/"))
+    if not isinstance(e, dict):
+        return None
+    url = str(e.get("cover") or "")
+    if not url and time.time() - float(e.get("t") or 0) > PAGE_COVER_RETRY_S:
+        return None
+    return url
+
+
+def page_cover_url(game_url: str, http: Optional[Http] = None) -> str:
+    """Cover URL of an itch game page (its data.json ``cover_image``), looked up once and remembered. "" when the
+    page has no cover or can't be reached (a failed fetch is not remembered)."""
+    known = known_page_cover(game_url)
+    if known is not None:
+        return known
+    try:
+        cover = str(game_page_data(game_url, http).get("cover_image") or "")
+    except (ItchError, ValueError, AttributeError):
+        return ""
+    with _page_covers_lock:
+        store = _page_cover_store()
+        store[game_url.rstrip("/")] = {"cover": cover, "t": int(time.time())}
+        try:
+            f = paths.app_cache_dir() / PAGE_COVER_FILE
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(f.name + f".{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(store), encoding="utf-8")
+            os.replace(tmp, f)
+        except OSError:
+            pass
+    return cover
+
+
 # ------------------------------------------------------------------ public game id
 def resolve_game_id(game_url: str, http: Optional[Http] = None) -> int:
     """``<game page>/data.json`` is a public JSON endpoint carrying the numeric game id."""

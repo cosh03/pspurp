@@ -126,17 +126,27 @@ class SharedList:
     games: list[GameRef] = field(default_factory=list)
     updated: int = 0
     liked_at: int = 0
+    preview: list[GameRef] = field(default_factory=list)   # first games (browse view: tile pictures)
+
+    @property
+    def first_games(self) -> list[GameRef]:
+        """The games a list tile shows: the full list when loaded, else the browse preview."""
+        return self.games or self.preview
 
     @classmethod
     def from_json(cls, d: dict) -> "SharedList":
         o = d.get("owner") or {}
-        games = [GameRef(itch_game_id=g.get("itch_game_id") or 0, itch_url=g.get("itch_url") or "",
-                         title=g.get("title") or "", cover_url=g.get("cover_url") or "")
-                 for g in d.get("games") or [] if isinstance(g, dict)]
-        return cls(str(d.get("id") or ""), str(d.get("name") or ""), str(d.get("description") or ""),
-                   str(o.get("username") or ""), str(o.get("display_name") or o.get("username") or ""),
-                   int(d.get("game_count") or 0), int(d.get("like_count") or 0), bool(d.get("liked_by_me")),
-                   [c for c in d.get("covers") or [] if isinstance(c, str)], games, int(d.get("updated") or 0))
+        def refs(items) -> list[GameRef]:
+            return [GameRef(itch_game_id=g.get("itch_game_id") or 0, itch_url=g.get("itch_url") or "",
+                            title=g.get("title") or "", cover_url=g.get("cover_url") or "")
+                    for g in items or [] if isinstance(g, dict)]
+        sl = cls(str(d.get("id") or ""), str(d.get("name") or ""), str(d.get("description") or ""),
+                 str(o.get("username") or ""), str(o.get("display_name") or o.get("username") or ""),
+                 int(d.get("game_count") or 0), int(d.get("like_count") or 0), bool(d.get("liked_by_me")),
+                 [c for c in d.get("covers") or [] if isinstance(c, str)], refs(d.get("games")),
+                 int(d.get("updated") or 0))
+        sl.preview = refs(d.get("preview"))
+        return sl
 
 
 @dataclass
@@ -318,12 +328,39 @@ def publishable_games(gl: GameList) -> list[dict]:
             for g in gl.games if g.publishable][:200]
 
 
+COVER_LOOKUPS_PER_PUBLISH = 60
+
+
+def fill_covers(games: list[dict], lookup: Optional[Callable[[str], str]] = None,
+                limit: int = COVER_LOOKUPS_PER_PUBLISH) -> list[dict]:
+    """Games without a cover URL get their itch page's cover (data.json, remembered on this PC) so other players
+    see pictures; only the URL goes to our server, the picture stays on itch.io's CDN. Network: worker side."""
+    if lookup is None:
+        from . import itch
+        lookup = itch.page_cover_url
+    for g in games:
+        if limit <= 0:
+            break
+        if not g.get("cover_url") and g.get("itch_url"):
+            limit -= 1
+            try:
+                g["cover_url"] = lookup(g["itch_url"]) or ""
+            except Exception:   # noqa: BLE001 - a missing picture never stops a publish
+                pass
+    return games
+
+
 # ------------------------------------------------------------------ client
 class CommunityClient:
     def __init__(self, token: Optional[str] = None, transport: Optional[Transport] = None,
                  base_url: str = BASE_URL) -> None:
         self.token = token
         self.transport = transport or urllib_transport
+        # games published without a cover get their itch page's cover URL (real server only; tests pass a transport)
+        self.cover_lookup: Optional[Callable[[str], str]] = None
+        if transport is None:
+            from . import itch
+            self.cover_lookup = itch.page_cover_url
         self.base_url = base_url
         self.chat_url = chat_url(base_url)     # the chat WebSocket (pspurp/ui/chat_view.py connects to it)
         self._preset_cache: dict[tuple, tuple[float, list[PublicPreset]]] = {}
@@ -406,6 +443,8 @@ class CommunityClient:
 
     def publish(self, gl: GameList) -> str:
         games = publishable_games(gl)
+        if games and self.cover_lookup is not None:
+            fill_covers(games, self.cover_lookup)
         if not games:
             raise CommunityError("None of the games in this list are on itch.io, so other players couldn't find "
                                  "them. Add itch.io games before sharing it.", "empty")

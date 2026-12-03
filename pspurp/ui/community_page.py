@@ -10,10 +10,9 @@ from datetime import datetime
 from typing import Callable, Optional
 
 import shiboken6
-from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
-                               QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QStackedWidget,
+                               QInputDialog, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from pspurp.core import community
@@ -22,10 +21,13 @@ from pspurp.core.lists import GameList, ListError
 from pspurp.core.version import GITHUB_URL
 
 from . import icons, theme
+from .community_lists import GameTile, ListTile, Mosaic, itch_author, library_record
 from .context import AppContext
 from .jobs import run_job
-from .widgets import (Card, Chip, VScrollArea, button, confirm, muted_label, primary_button, section_label,
-                      show_error, subtitle_label, title_label)
+from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
+                      section_label, show_error, subtitle_label, title_label)
+
+VIEW_KEY = "community_lists_view"   # Settings.extra: "grid" (default) or "list", for the lists and inside a list
 
 MOSAIC = QSize(128, 72)
 MODDING_URL = f"{GITHUB_URL}/blob/main/docs/MODDING.md"
@@ -83,48 +85,6 @@ class NoticeBar(QWidget):
         self.show()
 
 
-class Mosaic(QLabel):
-    """2x2 cover mosaic of a shared list (covers come in through the Discover cover cache)."""
-
-    def __init__(self, page: "CommunityPage", size: QSize = MOSAIC) -> None:
-        super().__init__()
-        self.page, self.sz, self.urls = page, size, []
-        self.setFixedSize(size + QSize(2, 2))
-
-    def set_urls(self, urls: list[str]) -> None:
-        self.urls = urls[:4]
-        self.redraw()
-
-    def redraw(self) -> None:
-        t = theme.tokens()
-        dpr = self.devicePixelRatioF()
-        w, h = self.sz.width(), self.sz.height()
-        pm = QPixmap(round((w + 2) * dpr), round((h + 2) * dpr))
-        pm.setDevicePixelRatio(dpr)
-        pm.fill(QColor(t.border))
-        p = QPainter(pm)
-        p.fillRect(1, 1, w, h, QColor(t.surface_alt))
-        cells = [QRect(1, 1, w, h)] if len(self.urls) <= 1 else [
-            QRect(1 + (i % 2) * (w // 2), 1 + (i // 2) * (h // 2), w // 2, h // 2) for i in range(4)]
-        if not self.urls:
-            ic = icons.pixmap("lists", 24, t.text_muted)
-            p.drawPixmap(1 + (w - 24) // 2, 1 + (h - 24) // 2, ic)
-        for rect, url in zip(cells, self.urls):
-            path = self.page.cover_path(url)
-            if path:
-                img = QPixmap(str(path))
-                if not img.isNull():
-                    img = img.scaled(rect.size() * dpr, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                     Qt.TransformationMode.SmoothTransformation)
-                    img.setDevicePixelRatio(dpr)
-                    sx = max(0, (img.width() / dpr - rect.width()) / 2)
-                    sy = max(0, (img.height() / dpr - rect.height()) / 2)
-                    p.drawPixmap(rect, img, QRect(round(sx * dpr), round(sy * dpr), round(rect.width() * dpr),
-                                                  round(rect.height() * dpr)))
-        p.end()
-        self.setPixmap(pm)
-
-
 class HeartButton(QPushButton):
     """♥ count toggle (lists and roadmap items)."""
 
@@ -156,8 +116,8 @@ class ListRow(Card):
         self.sl = sl
         row = QHBoxLayout()
         row.setSpacing(14)
-        self.mosaic = Mosaic(page)
-        self.mosaic.set_urls(sl.covers)
+        self.mosaic = Mosaic(page, MOSAIC)
+        self.mosaic.set_refs(sl.first_games)
         row.addWidget(self.mosaic)
         col = QVBoxLayout()
         col.setSpacing(3)
@@ -177,6 +137,96 @@ class ListRow(Card):
         view.clicked.connect(lambda: page.open_list(sl.id))
         row.addWidget(view, 0, Qt.AlignmentFlag.AlignVCenter)
         self.body.addLayout(row)
+
+
+class _GameRow(QWidget):
+    """One game of a shared list in the list view: picture, title, where it is, Open / Get, itch.io."""
+
+    def __init__(self, page: "CommunityPage", ref, rec) -> None:
+        super().__init__()
+        self.page, self.ref = page, ref
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        m = Mosaic(page, QSize(72, 40))
+        m.set_refs([ref])
+        row.addWidget(m)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        title = QLabel(ref.title or ref.itch_url)
+        title.setStyleSheet("font-weight: 600;")
+        col.addWidget(title)
+        author = itch_author(ref.itch_url)
+        col.addWidget(muted_label("In your library" if rec is not None else
+                                  "On itch.io" + (f" · by {author}" if author else "")))
+        row.addLayout(col, 1)
+        if rec is not None:
+            b = button("Open")
+            b.setToolTip("Open this game's details")
+        else:
+            b = primary_button("Get", "download")
+            b.setToolTip("Show this game in Discover, where you can download it")
+        b.clicked.connect(lambda: page.open_ref(ref))
+        row.addWidget(b)
+        if ref.itch_url:
+            it = button("", "external", kind="Flat")
+            it.setToolTip("Open on itch.io")
+            it.setFixedWidth(34)
+            it.clicked.connect(lambda: page.open_on_itch(ref))
+            row.addWidget(it)
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.page.open_ref(self.ref)
+
+    def contextMenuEvent(self, e) -> None:  # noqa: N802
+        self.page.game_menu(self.ref, e.globalPos())
+
+
+class _PageCoverTask(QRunnable):
+    """Worker side: the cover URL of an itch page (data.json, remembered on this PC)."""
+
+    def __init__(self, src: "_PageCovers", url: str) -> None:
+        super().__init__()
+        self.src, self.url = src, url
+        self.setAutoDelete(True)
+
+    def run(self) -> None:
+        from pspurp.core import itch
+        cover = itch.page_cover_url(self.url, self.src.http)
+        try:
+            self.src.found.emit(self.url, cover)
+        except RuntimeError:   # the page closed meanwhile (the answer is remembered anyway)
+            pass
+
+
+class _PageCovers(QObject):
+    """Looks up covers of games shared without one, a few at a time; ``found(itch_url, cover_url)``."""
+
+    found = Signal(str, str)
+
+    def __init__(self, http, parent: QObject) -> None:
+        super().__init__(parent)
+        self.http = http
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(3)
+        self.pending: set[str] = set()
+        self.asked: set[str] = set()   # asked once this session (an unreachable page isn't asked on every repaint)
+        self.found.connect(lambda url, _c: self.pending.discard(url))
+
+    def request(self, url: str) -> None:
+        if url and url not in self.asked:
+            self.asked.add(url)
+            self.pending.add(url)
+            self.pool.start(_PageCoverTask(self, url))
+
+
+def _clear(layout) -> None:
+    while layout.count():
+        it = layout.takeAt(0)
+        if it.widget():
+            it.widget().deleteLater()
 
 
 class CommunityPage(QWidget):
@@ -200,7 +250,15 @@ class CommunityPage(QWidget):
         self.current: Optional[SharedList] = None
         self._loaded = False
         self._covers = None
+        self._page_covers: Optional[_PageCovers] = None
+        self._cover_failed: set[str] = set()   # pictures that didn't download this session (not retried per repaint)
+        self._repaint = QTimer(self)
+        self._repaint.setSingleShot(True)
+        self._repaint.setInterval(120)
+        self._repaint.timeout.connect(self._repaint_covers)
         self._busy = 0
+        self.grid = (getattr(ctx.settings, "extra", {}) or {}).get(VIEW_KEY, "grid") != "list"
+        self.view_buttons: list[tuple[QPushButton, QPushButton]] = []
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 20)
@@ -284,13 +342,31 @@ class CommunityPage(QWidget):
         tabs.addStretch(1)
         self.status = muted_label("")
         tabs.addWidget(self.status)
+        self._add_view_toggle(tabs)
         bl.addLayout(tabs)
+        from .discover_page import FlowLayout
+        browse_host = QWidget()
+        bh = QVBoxLayout(browse_host)
+        bh.setContentsMargins(0, 0, 4, 0)
+        bh.setSpacing(10)
         self.rows_host = QWidget()
         self.rows = QVBoxLayout(self.rows_host)
-        self.rows.setContentsMargins(0, 0, 4, 0)
+        self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(8)
-        self.rows.addStretch(1)
-        bl.addWidget(VScrollArea(self.rows_host), 1)
+        bh.addWidget(self.rows_host)
+        self.tiles_host = QWidget()
+        self.tiles = FlowLayout(self.tiles_host, 10, 10)
+        bh.addWidget(self.tiles_host)
+        self.browse_empty = subtitle_label("No shared lists yet. Be the first: open Game lists and press Share.")
+        self.browse_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        bh.addWidget(self.browse_empty)
+        self.more_btn = button("Show more")
+        self.more_btn.clicked.connect(lambda: self._load(reset=False))
+        bh.addWidget(self.more_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        bh.addStretch(1)
+        self.browse_empty.hide()
+        self.more_btn.hide()
+        bl.addWidget(VScrollArea(browse_host), 1)
         self.stack.addWidget(browse)
 
         # list view
@@ -303,6 +379,7 @@ class CommunityPage(QWidget):
         back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
         top.addWidget(back)
         top.addStretch(1)
+        self._add_view_toggle(top)
         dl.addLayout(top)
         info = QHBoxLayout()
         info.setSpacing(16)
@@ -333,11 +410,20 @@ class CommunityPage(QWidget):
         icol.addStretch(1)
         info.addLayout(icol, 1)
         dl.addLayout(info)
+        games_box = QWidget()
+        gb = QVBoxLayout(games_box)
+        gb.setContentsMargins(0, 0, 4, 0)
+        gb.setSpacing(0)
         self.games_host = QWidget()
         self.games = QVBoxLayout(self.games_host)
-        self.games.setContentsMargins(0, 0, 4, 0)
+        self.games.setContentsMargins(0, 0, 0, 0)
         self.games.setSpacing(6)
-        dl.addWidget(VScrollArea(self.games_host), 1)
+        gb.addWidget(self.games_host)
+        self.game_tiles_host = QWidget()
+        self.game_tiles = FlowLayout(self.game_tiles_host, 10, 10)
+        gb.addWidget(self.game_tiles_host)
+        gb.addStretch(1)
+        dl.addWidget(VScrollArea(games_box), 1)
         self.stack.addWidget(detail)
 
         from .chat_view import ChatView
@@ -369,16 +455,78 @@ class CommunityPage(QWidget):
         p = itch.cover_path(url)
         if p.is_file():
             return p
+        if url in self._cover_failed:
+            return None
         if self._covers is None:
             from .discover_page import CoverLoader
             self._covers = CoverLoader(self.ctx.itch_http, self)
-            self._covers.loaded.connect(lambda _u, path: path and self._repaint_covers())
+            self._covers.loaded.connect(
+                lambda u, path: self._repaint.start() if path else self._cover_failed.add(u))
         self._covers.request(url)
         return None
+
+    def ref_cover(self, ref):
+        """A shared-list game's picture if it's here already (itch cover, else the library icon); otherwise the
+        itch cover is looked up / downloaded and the tiles repaint when it lands. None = placeholder for now."""
+        from pspurp.core import itch
+        url = ref.cover_url
+        if not url and ref.itch_url:
+            url = itch.known_page_cover(ref.itch_url)
+            if url is None:
+                if self._page_covers is None:
+                    self._page_covers = _PageCovers(self.ctx.itch_http, self)
+                    self._page_covers.found.connect(lambda _u, c: c and self.cover_path(c) and self._repaint.start())
+                self._page_covers.request(ref.itch_url)
+                url = ""
+        if url:
+            p = self.cover_path(url)
+            if p:
+                return p
+        rec = library_record(self.ctx, ref, self._by_url())
+        if rec is not None:
+            p = self.ctx.library.icon0_path(rec.id)
+            if p.is_file():
+                return p
+        return None
+
+    def _by_url(self) -> dict:
+        from pspurp.core.lists import norm_url
+        return {norm_url(r.itch_url): r for r in self.ctx.library.games() if getattr(r, "itch_url", "")}
 
     def _repaint_covers(self) -> None:
         for m in self.findChildren(Mosaic):
             m.redraw()
+        for tl in self.findChildren(ListTile) + self.findChildren(GameTile):
+            tl.update()
+
+    # --- grid / list --------------------------------------------------------------
+    def _add_view_toggle(self, row: QHBoxLayout) -> None:
+        g = ToolIconButton("grid", "Show as grid", checkable=True)
+        li = ToolIconButton("list", "Show as list", checkable=True)
+        g.clicked.connect(lambda: self.set_grid(True))
+        li.clicked.connect(lambda: self.set_grid(False))
+        row.addWidget(g)
+        row.addWidget(li)
+        self.view_buttons.append((g, li))
+        g.setChecked(self.grid)
+        li.setChecked(not self.grid)
+
+    def set_grid(self, grid: bool) -> None:
+        """Grid (covers) or list; remembered (Settings) for the lists and for the games inside a list."""
+        for g, li in self.view_buttons:
+            g.setChecked(grid)
+            li.setChecked(not grid)
+        if grid == self.grid:
+            return
+        self.grid = grid
+        try:
+            self.ctx.settings.extra[VIEW_KEY] = "grid" if grid else "list"
+            self.ctx.settings.save()
+        except OSError:
+            pass
+        self._fill()
+        if self.current is not None and self.stack.currentIndex() == 1:
+            self._fill_games(self.current)
 
     # --- state ----------------------------------------------------------------
     def showEvent(self, e) -> None:  # noqa: N802
@@ -459,21 +607,21 @@ class CommunityPage(QWidget):
         self._fill()
 
     def _fill(self) -> None:
-        while self.rows.count() > 1:
-            it = self.rows.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        if not self.items:
-            empty = subtitle_label("No shared lists yet. Be the first: open Game lists and press Share.")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.rows.insertWidget(0, empty)
-            return
-        for i, sl in enumerate(self.items):
-            self.rows.insertWidget(i, ListRow(self, sl))
-        if self.more:
-            more = button("Show more")
-            more.clicked.connect(lambda: self._load(reset=False))
-            self.rows.insertWidget(len(self.items), more, 0, Qt.AlignmentFlag.AlignHCenter)
+        _clear(self.rows)
+        _clear(self.tiles)
+        self.browse_empty.setVisible(not self.items)
+        self.more_btn.setVisible(bool(self.items) and self.more)
+        self.rows_host.setVisible(not self.grid)
+        self.tiles_host.setVisible(self.grid)
+        for sl in self.items:
+            if self.grid:
+                heart = HeartButton(sl.like_count, sl.liked_by_me)
+                tile = ListTile(self, sl, heart)
+                heart.toggled.connect(lambda on, x=sl, h=heart: self.like(x, on, h))
+                self.tiles.addWidget(tile)
+            else:
+                self.rows.addWidget(ListRow(self, sl))
+        self.tiles_host.updateGeometry()
 
     # --- actions --------------------------------------------------------------
     def join(self) -> None:
@@ -554,7 +702,7 @@ class CommunityPage(QWidget):
     def show_list(self, sl: SharedList) -> None:
         self.status.setText("")
         self.current = sl
-        self.d_mosaic.set_urls([g.cover_url for g in sl.games if g.cover_url])
+        self.d_mosaic.set_refs(sl.games)
         self.d_name.setText(sl.name)
         self.d_meta.setText(f"by {sl.owner_name} · {len(sl.games)} game" + ("" if len(sl.games) == 1 else "s"))
         self.d_desc.setText(sl.description)
@@ -562,33 +710,58 @@ class CommunityPage(QWidget):
         self.d_heart.set_state(sl.like_count, sl.liked_by_me)
         me = getattr(self.ctx, "community_me", None)
         self.remove_btn.setVisible(bool(me and me.admin))
-        while self.games.count():
-            it = self.games.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        by_url = {r.itch_url: r for r in self.ctx.library.games() if getattr(r, "itch_url", "")}
-        from pspurp.core.lists import norm_url
-        by_url = {norm_url(k): v for k, v in by_url.items()}
-        for ref in sl.games:
-            row = QHBoxLayout()
-            row.setSpacing(12)
-            m = Mosaic(self, QSize(64, 36))
-            m.set_urls([ref.cover_url] if ref.cover_url else [])
-            row.addWidget(m)
-            row.addWidget(QLabel(ref.title or ref.itch_url), 1)
-            rec = by_url.get(ref.itch_url)
-            if rec is not None:
-                b = button("Open")
-                b.clicked.connect(lambda _c=False, gid=rec.id: self.open_game.emit(gid))
-            else:
-                b = primary_button("Get", "download")
-                b.clicked.connect(lambda _c=False, r=ref: self.get_requested.emit(r))
-            row.addWidget(b)
-            w = QWidget()
-            w.setLayout(row)
-            self.games.addWidget(w)
-        self.games.addStretch(1)
+        self._fill_games(sl)
         self.stack.setCurrentIndex(1)
+
+    def _fill_games(self, sl: SharedList) -> None:
+        _clear(self.games)
+        _clear(self.game_tiles)
+        self.games_host.setVisible(not self.grid)
+        self.game_tiles_host.setVisible(self.grid)
+        by_url = self._by_url()
+        for ref in sl.games:
+            rec = library_record(self.ctx, ref, by_url)
+            if self.grid:
+                tile = GameTile(self, ref, rec is not None)
+                tile.clicked.connect(lambda r=ref: self.open_ref(r))
+                tile.open_itch.connect(lambda r=ref: self.open_on_itch(r))
+                tile.menu_requested.connect(lambda pos, r=ref: self.game_menu(r, pos))
+                self.game_tiles.addWidget(tile)
+                continue
+            w = _GameRow(self, ref, rec)
+            self.games.addWidget(w)
+        self.game_tiles_host.updateGeometry()
+
+    def open_ref(self, ref) -> None:
+        """A shared-list game: its library details when it's in the library, else Discover (Get / Download)."""
+        rec = library_record(self.ctx, ref, self._by_url())
+        if rec is not None:
+            self.open_game.emit(rec.id)
+        elif ref.itch_url:
+            self.get_requested.emit(ref)
+
+    def open_on_itch(self, ref) -> None:
+        from .discover_page import open_url
+        open_url(ref.itch_url)
+
+    def game_menu(self, ref, pos) -> None:
+        from .lists_ui import add_list_actions
+        rec = library_record(self.ctx, ref, self._by_url())
+        menu = QMenu(self)
+        if rec is not None:
+            menu.addAction(icons.icon("library", 16), "Open in library").triggered.connect(
+                lambda: self.open_game.emit(rec.id))
+        elif ref.itch_url:
+            menu.addAction(icons.icon("download", 16), "Get (show in Discover)").triggered.connect(
+                lambda: self.get_requested.emit(ref))
+        if ref.itch_url:
+            menu.addAction(icons.icon("external", 16), "Open on itch.io").triggered.connect(
+                lambda: self.open_on_itch(ref))
+        menu.addSeparator()
+        mine = community.GameRef(itch_game_id=ref.itch_game_id, itch_url=ref.itch_url, title=ref.title,
+                                 cover_url=ref.cover_url, library_id=rec.id if rec is not None else "")
+        add_list_actions(menu, self.ctx, [mine], self)
+        menu.exec(pos)
 
     def add_all(self) -> None:
         sl = self.current
