@@ -227,6 +227,49 @@ def test_pico8_entry_cart_choice():
     assert pick_entry_cart([("story_main.p8.png", None), ("story.p8.png", None)]) == 1
 
 
+def test_pico8_entry_cart_numbered_series_and_data_carts():
+    from pspurp.core.systems.pico8 import pick_entry_cart
+    # poom_0 (title) and poom_e1 (episode) load each other by variables; poom_1 … are data carts (no code)
+    carts = [("poom_1.p8", ""), ("poom_e1.p8", "load(title_cart)"), ("poom_0.p8", "load(_maps[id]..'.p8')"),
+             ("poom_10.p8", "")]
+    assert pick_entry_cart(carts) == 2
+
+
+def _p8(code: str) -> str:
+    return "pico-8 cartridge // http://www.pico-8.com\nversion 29\n__lua__\n" + code + "__gfx__\n0000\n"
+
+
+def test_pico8_includes_are_put_into_the_carts(tmp_path, lib):
+    z = tmp_path / "game_standalone.zip"
+    z.write_bytes(zip_bytes({
+        "game_0.p8": _p8("-- my game\n#include shared.lua\n#include title.lua\n"),
+        "game_e1.p8": _p8("#include shared.lua\n#include tabs.p8:1\nload(title_cart)\n"),
+        "game_1.p8": _p8(""),
+        "shared.lua": "title_cart=\"game_0.p8\"\n",
+        "title.lua": "function _draw() print(\"█\") load(maps[1]) end\n",
+        "tabs.p8": _p8("t0=1\n-->8\nt1=2\n-->8\nt2=3\n"),
+    }))
+    rec = import_game(z, lib)
+    gdir = lib.game_dir(rec.id)
+    assert rec.system == "pico8" and rec.rom == "game_0.p8" and rec.title == "My Game"
+    main = (gdir / "game_0.p8").read_text(encoding="utf-8")
+    assert "#include" not in main and 'title_cart="game_0.p8"' in main and 'print("█")' in main
+    assert main.index("-- my game") < main.index("title_cart") < main.index("function _draw")
+    e1 = (gdir / "game_e1.p8").read_text(encoding="utf-8")
+    assert "t1=2" in e1 and "t0=1" not in e1 and "t2=3" not in e1 and "__gfx__\n0000" in e1
+    assert not list(gdir.glob("*.lua"))
+    assert not any(i["code"] == "pico8_missing_include" for i in rec.report["issues"])
+
+
+def test_pico8_missing_include_is_reported(tmp_path, lib):
+    z = tmp_path / "game.zip"
+    z.write_bytes(zip_bytes({"game.p8": _p8("#include gone.lua\n")}))
+    rec = import_game(z, lib)
+    miss = [i for i in rec.report["issues"] if i["code"] == "pico8_missing_include"]
+    assert miss and "gone.lua" in miss[0]["message"] and miss[0]["files"] == ["game.p8"]
+    assert any("gone.lua" in n for n in rec.import_notes)
+
+
 def test_pico8_desktop_export_gives_its_carts(tmp_path, lib):
     pod = pod_bytes([("intoruins_main.p8", MAIN_CART), ("intoruins.p8", STARTER)])
     assert [n for n, _ in p8png.carts_from_pod(pod)] == ["intoruins_main.p8", "intoruins.p8"]

@@ -1880,6 +1880,14 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
                 raise UnsupportedGameError(detect.engine_message(detect.BROWSER_ONLY, game.title),
                                            detect.BROWSER_ONLY) from e
             raise
+        if (not _tried and rec.system == "pico8"
+                and any(i.get("code") == "pico8_missing_include" for i in (rec.report or {}).get("issues", []))):
+            # the carts #include files this download doesn't have: the game's other carts / browser version
+            better = _better_pico8_upload(client, game, upload, cancel)
+            if better is not None:
+                library.remove(rec.id)
+                return download_and_import(client, game, better[0], library, rtp_dir, progress, auto_rtp, cancel,
+                                           _tried=True, _url=better[1])
         rec.itch_url = game.url
         if game.game_id:
             rec.itch_game_id = int(game.game_id)

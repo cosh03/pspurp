@@ -81,8 +81,78 @@ def _title_from_code(code: str) -> Optional[str]:
     return None
 
 
+_INCLUDE_RE = re.compile(r"^[ \t]*#include[ \t]+(\S[^\r\n]*?)[ \t]*\r?$", re.M)
+_TAB_SPLIT = re.compile(r"^-->8[^\n]*\n?", re.M)
+
+
+def _lua_section(text: str) -> str:
+    m = re.search(r"^__lua__\r?\n(.*?)(?=^__\w+__\r?$|\Z)", text, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def resolve_includes(code: str, folder: Path, missing: Optional[list[str]] = None, _depth: int = 0) -> str:
+    """The code with every ``#include name`` line replaced by that file, as PICO-8 does when it runs a .p8 text
+    cart: the name is relative to the cart's folder; a .lua / text file comes whole, a ``.p8`` cart gives its
+    ``__lua__`` section and ``x.p8:N`` only its code tab N. Names not found stay as they are and are added to
+    ``missing``. (A .p8.png cart already holds its code with the includes put in by PICO-8.)"""
+    if "#include" not in code:
+        return code
+
+    def one(m: re.Match) -> str:
+        name = m.group(1).strip().strip("\"'")
+        tab = None
+        tm = re.match(r"^(.*\.p8):(\d+)$", name, re.I)
+        if tm:
+            name, tab = tm.group(1), int(tm.group(2))
+        path = Path(folder) / name.replace("\\", "/")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        except OSError:
+            if missing is not None and name not in missing:
+                missing.append(name)
+            return m.group(0)
+        if name.lower().endswith(".p8"):
+            text = _lua_section(text)
+            if tab is not None:
+                tabs = _TAB_SPLIT.split(text)
+                text = tabs[tab] if 0 <= tab < len(tabs) else ""
+        if _depth < 8:
+            text = resolve_includes(text, path.parent, missing, _depth + 1)
+        return text.rstrip("\n")
+    return _INCLUDE_RE.sub(one, code)
+
+
+def unresolved_includes(path: Path) -> list[str]:
+    """Files a .p8 text cart ``#include``s that are not next to it (the player can't start such a cart)."""
+    missing: list[str] = []
+    if path.name.lower().endswith(".p8"):
+        try:
+            resolve_includes(_lua_section(path.read_text(encoding="utf-8", errors="replace")), path.parent, missing)
+        except OSError:
+            pass
+    return missing
+
+
+def inline_includes(src: Path, dest: Path) -> list[str]:
+    """Copy the .p8 text cart ``src`` to ``dest`` with its ``#include`` files put into its code, so the cart works
+    on its own (as an exported .p8.png does). Returns the included files that could not be found."""
+    text = src.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^__lua__\r?\n(.*?)(?=^__\w+__\r?$|\Z)", text, re.M | re.S)
+    missing: list[str] = []
+    if m and "#include" in m.group(1):
+        code = resolve_includes(m.group(1), src.parent, missing)
+        if not code.endswith("\n"):
+            code += "\n"
+        text = text[:m.start(1)] + code + text[m.end(1):]
+        dest.write_text(text, encoding="utf-8", newline="")
+    elif src != dest:
+        shutil.copyfile(src, dest)
+    return missing
+
+
 _LOAD_RE = re.compile(r"""\bload\s*\(?\s*(?:"([^"\n]+)"|'([^'\n]+)'|\[\[([^\]\n]+)\]\])""")
-_PART_SUFFIX = re.compile(r"[_\- ](?:main|game|level\d*|lvl\d*|part\d*|cart\d*|data\d*|\d+)$", re.I)
+# "_0" is no part suffix: in a numbered series (poom_0, poom_1 …) the first cart is the one the game starts from
+_PART_SUFFIX = re.compile(r"[_\- ](?:main|game|level\d*|lvl\d*|part\d*|cart\d*|data\d*|0*[1-9]\d*)$", re.I)
 
 
 def cart_key(name: str) -> str:
@@ -99,19 +169,23 @@ def loaded_carts(code: Optional[str]) -> set[str]:
     return {cart_key(next(g for g in m.groups() if g)) for m in _LOAD_RE.finditer(code or "")}
 
 
-def pick_entry_cart(carts: list[tuple[str, Optional[str]]]) -> int:
+def pick_entry_cart(carts: list[tuple[str, Optional[str]]], included: Iterable[str] = ()) -> int:
     """Index of the cart a multi-cart game starts from, given (file name, code): the one no other cart loads,
-    preferring a cart that loads others, then a name without a ``_main`` / ``_level2`` … part suffix, then .p8.png,
-    then the shortest name."""
+    preferring a cart with code (data-only carts are read by ``reload()``), a cart that loads others, then a name
+    without a ``_main`` / ``_level2`` / ``_3`` … part suffix, then .p8.png, then the shortest name. A cart another
+    cart ``#include``s (``included``: file names) is a piece of code, never the start."""
     keys = [cart_key(n) for n, _ in carts]
+    inc = {n.lower() for n in included}
     loads = [loaded_carts(c) - {k} for (_, c), k in zip(carts, keys)]
     loaded_by_others = set().union(*loads) if loads else set()
     loads_others = [bool(ls & set(keys)) for ls in loads]
 
     def score(i: int) -> tuple:
         n = carts[i][0]
-        return (keys[i] in loaded_by_others, not loads_others[i], bool(_PART_SUFFIX.search(keys[i])),
-                not n.lower().endswith(".png"), len(keys[i]), n.lower())
+        code = carts[i][1]
+        return (n.lower() in inc, code is not None and not code.strip(), keys[i] in loaded_by_others,
+                not loads_others[i], bool(_PART_SUFFIX.search(keys[i])), not n.lower().endswith(".png"), len(keys[i]),
+                n.lower())
     return min(range(len(carts)), key=score)
 
 
@@ -122,8 +196,7 @@ def cart_code(path: Path) -> Optional[str]:
             text = path.read_text(encoding="utf-8", errors="replace")
             if not text.lower().startswith("pico-8 cartridge"):
                 return None
-            m = re.search(r"^__lua__\n(.*?)(?=^__\w+__$|\Z)", text, re.M | re.S)
-            return m.group(1) if m else ""
+            return resolve_includes(_lua_section(text), path.parent)
         if path.name.lower().endswith(".p8.png"):
             from .p8png import code_from_png
             return code_from_png(path)
@@ -196,7 +269,16 @@ class Pico8System(GameSystem):
         folder = carts[0].parent
         group = [p for p in carts if p.parent == folder]
         codes = [cart_code(p) for p in group]
-        pick = group[pick_entry_cart([(p.name, c) for p, c in zip(group, codes)])]
+        included = set()
+        for p in group:
+            if p.name.lower().endswith(".p8"):
+                try:
+                    raw = _lua_section(p.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+                included |= {re.sub(r":\d+$", "", m.group(1).strip().strip("\"'")).replace("\\", "/").rsplit("/", 1)[-1]
+                             for m in _INCLUDE_RE.finditer(raw)}
+        pick = group[pick_entry_cart([(p.name, c) for p, c in zip(group, codes)], included)]
         title, guessed = cart_title(pick)
         det = Detected(self.id, pick.parent, title, pick.name, title_auto=guessed,
                        extra={"carts": [p.name for p in group]})
@@ -288,17 +370,48 @@ class Pico8System(GameSystem):
             return Prepared(det.title, names[0], list(det.notes), title_auto=det.title_auto)
         rep(0.2, "Copying the carts…")
         main = safe_file_part(Path(det.main_file).name)
-        # all carts of the game side by side (load("x") looks for x.p8 / x.p8.png in the running cart's folder)
+        notes = list(det.notes)
+        missing: list[str] = []
+        inlined = False
+        # all carts of the game side by side (load("x") looks for x.p8 / x.p8.png in the running cart's folder);
+        # a .p8 text cart's #include files are put into its code, so every cart works on its own
         for n in dict.fromkeys([det.main_file] + list(det.extra.get("carts") or [])):
             src = det.root / n
-            if src.is_file():
-                shutil.copyfile(src, gdir / safe_file_part(src.name))
+            if not src.is_file():
+                continue
+            dest = gdir / safe_file_part(src.name)
+            if src.name.lower().endswith(".p8"):
+                miss = inline_includes(src, dest)
+                missing += [f for f in miss if f not in missing]
+                inlined = inlined or dest.read_bytes() != src.read_bytes()
+            else:
+                shutil.copyfile(src, dest)
+        if inlined:
+            notes.append("The carts' #include files were put into the carts.")
+        if missing:
+            notes.append("Missing included file(s): " + ", ".join(missing) + ". The download doesn't have them, "
+                         "so the game can't start; try another download of it.")
         write_launch_file(gdir, self.id, main)
         rep(1.0, "Cart ready.")
-        return Prepared(det.title, main, list(det.notes), title_auto=det.title_auto)
+        return Prepared(det.title, main, notes, title_auto=det.title_auto)
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)
+        missing: dict[str, list[str]] = {}
+        try:
+            carts = sorted(p for p in Path(gdir).iterdir() if p.is_file() and p.name.lower().endswith(".p8"))
+        except OSError:
+            carts = []
+        for p in carts:
+            for f in unresolved_includes(p):
+                missing.setdefault(f, []).append(p.name)
+        if missing:
+            names = ", ".join(f"“{f}”" for f in missing)
+            many = len(missing) > 1
+            rep.issues.append(Issue(Severity.WARNING, "pico8_missing_include",
+                                    f"Missing included file{'s' if many else ''} {names}: the game can't start without "
+                                    f"{'them' if many else 'it'}. Download the game again (another download of it may "
+                                    "have them) or add the file to the game's folder.", sorted({c for cs in missing.values() for c in cs})))
         rep.issues.append(Issue(Severity.INFO, "pico8_speed",
                                 "Simple carts run at full speed. Heavy 60 fps carts (lots of lighting or particles) "
                                 "may draw fewer frames on the PSP; the game itself keeps its pace."))
