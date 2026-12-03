@@ -129,3 +129,33 @@ def test_shadow_sync_over_psplink_transfer_fake_psp(lib, card, world, tmp_path):
     assert not out.failed, (out.failed, out.replay.failed)
     t1, t2 = tree(card), tree(card2)
     assert {k for k in t1 if t1[k] != t2.get(k)} | {k for k in t2 if k not in t1} == set()
+
+
+def test_cancelled_replay_leaves_a_consistent_shadow(lib, card, world, tmp_path):
+    from pspurp.core.jobs import CancelToken
+    fs = cardfs.MountedCardFS(card)
+    sh = sync_core.shadow_for(lib, "c")
+    sh.verify(fs)
+    p = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+    tok = CancelToken()
+    real_push = fs.push_batch
+
+    def push_then_cancel(items, on_bytes=None, cancelled=None):
+        r = real_push(items[:1], on_bytes, None)       # one file lands, then the owner presses Cancel
+        tok.cancel()
+        r.cancelled = len(items) > 1
+        return r
+    fs.push_batch = push_then_cancel
+    out = sync_core.run(lib, sh, fs, p, Selection.proposed(p), cancel=tok)
+    assert out.cancelled and out.reread
+    fs.push_batch = real_push
+    # the shadow agrees with the card again: a fresh full read changes nothing the plan cares about
+    p2 = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+    sh2 = sync_core.shadow_for(lib, "c2")
+    sh2.verify(fs)
+    p3 = sync_core.plan(lib, sh2, LA, free=1 << 30, total=2 << 30)
+    summary = lambda pl: sorted((it.title, str(it.game_action), str(it.save_action)) for it in pl.items)
+    assert summary(p2) == summary(p3) and any(it.game_action for it in p2.items)
+    # and a second sync finishes the job
+    out2 = sync_core.run(lib, sh, fs, p2, Selection.proposed(p2))
+    assert not out2.failed and not out2.cancelled
