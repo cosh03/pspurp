@@ -2,9 +2,9 @@
 
 # PSPURP – PSP Ultimate Revival Project
 
-**Play RPG Maker 2000/2003 (EasyRPG), PICO-8, TIC-80, LÖVE (love2d), Bitsy, Adventure Game Studio (AGS) and
-GBA/GB/NES games on a custom-firmware PSP. A free Windows/Linux app that converts the games, syncs your memory
-stick and backs up your saves.**
+**Play itch.io games on your PSP.** Games made with RPG Maker 2000/2003 (EasyRPG), PICO-8, TIC-80, LÖVE (love2d),
+Bitsy and Adventure Game Studio (AGS), plus GBA/GB/NES homebrew, on a custom-firmware PSP. A free Windows/Linux app
+that finds and downloads the games, converts them, syncs your memory stick and backs up your saves.
 
 Website: **https://pspurp.quire-studio.com** · Download: **[latest release](https://github.com/cosh03/pspurp/releases/latest)**
 
@@ -132,7 +132,7 @@ Each bundled PSP binary in `pspurp/runtimes/` has its licence and a `SOURCE.txt`
 lists every bundled binary with the repository that holds its source.
 
 RPG Maker is a trademark of its owners; PSP and PlayStation are trademarks of Sony Interactive Entertainment.
-PSPURP is not affiliated with any of them. **PSPURP contains no games**: bring your own or download free ones.
+PSPURP is not affiliated with any of them, nor with itch.io. **PSPURP contains no games**: bring your own or download free ones.
 
 ## License
 
