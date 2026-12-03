@@ -26,6 +26,7 @@ class FakePsp:
         self.busy_path = busy_path
         self.in_launcher = in_launcher
         self.drop_after: Optional[int] = None
+        self.clock = [1_700_000_000, 0, 0]   # utc, tz minutes, dst
         self.slow = 0.0               # seconds of sleep per 64 KB of PUT data (a slow memory stick)
         self.log: list = []          # (type, path) of every command seen
         self.sessions = 0
@@ -124,6 +125,22 @@ class FakePsp:
             self._msg(pt.R_HELLO, seq, pt._HELLO.pack(1, 256 * 1024, 3, 1 if self.in_launcher else 0) + b.encode())
         elif typ == pt.T_PING:
             self._result(seq, 0)
+        elif typ == pt.T_CLOCK:
+            st = 0
+            if len(pl) >= 16:
+                u, tz, dst = pt._CLOCK_SET.unpack_from(pl)
+                if not flags & 1 and not self.in_launcher:
+                    st = pt.XE_BUSY
+                elif (u and not 946684800 <= u <= 4102444800) or (tz != pt.CLOCK_KEEP and (not -720 <= tz <= 840 or tz % 15)) or dst > 1:
+                    st = pt.XE_RANGE
+                else:
+                    if u:
+                        self.clock[0] = u
+                    if tz != pt.CLOCK_KEEP:
+                        self.clock[1] = tz
+                    if dst >= 0:
+                        self.clock[2] = dst
+            self._msg(pt.R_CLOCK, seq, pt._CLOCK.pack(pt.s32(st) if st else 0, *self.clock))
         elif typ == pt.T_PUT:
             return self._put(flags, seq, pl)
         elif typ == pt.T_DELETE:

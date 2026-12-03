@@ -38,8 +38,8 @@ VERSION = 1
 HDR = struct.Struct("<IHHII")  # magic, type, flags, seq, payload length
 MAX_PAYLOAD = 4096
 
-T_HELLO, T_PUT, T_DELETE, T_MKDIR, T_RENAME, T_MANIFEST, T_STAT, T_GET, T_SYNC, T_CLEAN, T_BYE, T_PING = range(1, 13)
-R_HELLO, R_RESULT, R_ENTRY, R_DONE, R_DATA = 0x81, 0x82, 0x83, 0x84, 0x85
+T_HELLO, T_PUT, T_DELETE, T_MKDIR, T_RENAME, T_MANIFEST, T_STAT, T_GET, T_SYNC, T_CLEAN, T_BYE, T_PING, T_CLOCK = range(1, 14)
+R_HELLO, R_RESULT, R_ENTRY, R_DONE, R_DATA, R_CLOCK = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86
 
 PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC, PF_NEW = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
 DF_RECURSIVE = 0x01
@@ -53,9 +53,12 @@ _DONE = struct.Struct("<iI")        # status, count
 _DATA = struct.Struct("<iQQ")       # status, total size, n raw bytes that follow
 _PUT = struct.Struct("<QQII")       # size, offset, crc, mtime (+ path)
 _GET = struct.Struct("<QQ")         # offset, length (0 = to the end) (+ path)
+_CLOCK_SET = struct.Struct("<Qii")  # unix (0 = keep), tz minutes (CLOCK_KEEP), dst (-1 = keep)
+_CLOCK = struct.Struct("<iQii")     # status, unix utc, tz minutes, dst
+CLOCK_KEEP = -100000
 
 # status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
-XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT = (0x8F580001 + i for i in range(8))
+XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE = (0x8F580001 + i for i in range(9))
 _MESSAGES = {
     XE_PATH: "path not allowed on the PSP (must be ms0:/..., no '..')",
     XE_BUSY: "that folder belongs to the game running on the PSP right now",
@@ -65,6 +68,7 @@ _MESSAGES = {
     XE_PROTO: "transfer protocol error",
     XE_ABORT: "the transfer stopped part-way (the partial file is kept for resuming)",
     XE_ROOT: "refusing to delete a top-level folder",
+    XE_RANGE: "value out of range",
     0x80010002: "not found", 0x80010011: "already exists", 0x80010014: "not a folder", 0x80010015: "is a folder",
     0x8001001C: "the memory stick is full", 0x8001000D: "permission denied", 0x8001005A: "folder not empty",
     0x8001005B: "name too long", 0x80010005: "memory stick I/O error",
@@ -121,6 +125,13 @@ class Entry:
     mtime: int              # unix seconds (FAT: 2 s steps; same convention both ways)
     crc: Optional[int]      # CRC32 when hashes were asked for
     status: int = 0
+
+
+@dataclass
+class Clock:
+    utc: int                 # unix seconds
+    tz_offset_min: int       # XMB time zone offset in minutes (e.g. 120 for UTC+2)
+    dst: bool                # XMB summer time on
 
 
 @dataclass
@@ -407,6 +418,39 @@ class PspTransfer:
         self._w.send(T_PING, seq)
         self._wait_result(seq)
         return time.monotonic() - t
+
+    def get_clock(self) -> "Clock":
+        """The PSP's clock: UTC unix seconds + the XMB's time zone offset (minutes) and summer time flag."""
+        return self._clock(b"", 0)
+
+    def set_clock(self, utc: Optional[int] = None, tz_offset_min: Optional[int] = None,
+                  dst: Optional[bool] = None, force: bool = False) -> "Clock":
+        """Set any of: the RTC (UTC unix seconds, 2000-2100), the time zone offset (-720..840, multiple of
+        15) and summer time. None = keep. Refused (XE_BUSY) while a game runs unless force. Returns the new
+        clock. The XMB shows a new zone/summer time after it restarts (it reads the registry at start)."""
+        if tz_offset_min is not None and (not -720 <= tz_offset_min <= 840 or tz_offset_min % 15):
+            raise TransferError("time zone offset out of range", XE_RANGE)
+        if utc is not None and not 946684800 <= utc <= 4102444800:
+            raise TransferError("date out of range (2000-2100)", XE_RANGE)
+        pl = _CLOCK_SET.pack(int(utc or 0), CLOCK_KEEP if tz_offset_min is None else int(tz_offset_min),
+                             -1 if dst is None else int(bool(dst)))
+        c = self._clock(pl, 1 if force else 0)
+        return c
+
+    def _clock(self, pl: bytes, flags: int) -> "Clock":
+        seq = self._next()
+        self._w.send(T_CLOCK, seq, pl, flags)
+        while True:
+            typ, _, s, p = self._w.recv(-1)
+            if s == seq and typ == R_CLOCK:
+                st, u, tz, dst = _CLOCK.unpack_from(p)
+                st &= 0xFFFFFFFF
+                if st:
+                    raise TransferError(f"clock: {status_text(st)}", st)
+                return Clock(u, tz, bool(dst))
+            if s == seq and typ == R_RESULT:   # an engine without T_CLOCK answers with a protocol error
+                st = _result(p)[0]
+                raise TransferError(f"clock: {status_text(st)} (link too old?)", st)
 
     def sync(self) -> None:
         seq = self._next()

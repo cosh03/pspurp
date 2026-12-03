@@ -254,3 +254,24 @@ def test_complete_part_is_only_renamed(tmp_path: Path) -> None:
         r = t.push_batch([pt.PushItem(src, dest)])
     assert r.ok and r.files[0].resumed_from == 10_000 and r.bytes_sent == 0
     assert fake.local(dest).read_bytes() == src.read_bytes() and not part.exists()
+
+
+def test_clock_get_set(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    with pt.PspTransfer.connect(fake.connector) as t:
+        c = t.get_clock()
+        assert c.utc == 1_700_000_000 and c.tz_offset_min == 0 and not c.dst
+        c = t.set_clock(utc=1_800_000_000, tz_offset_min=120, dst=True)
+        assert (c.utc, c.tz_offset_min, c.dst) == (1_800_000_000, 120, True)
+        c = t.set_clock(tz_offset_min=-300)
+        assert (c.utc, c.tz_offset_min, c.dst) == (1_800_000_000, -300, True)
+        with pytest.raises(pt.TransferError):
+            t.set_clock(tz_offset_min=7)
+        with pytest.raises(pt.TransferError):
+            t.set_clock(utc=5)
+    fake2 = FakePsp(tmp_path / "card2", in_launcher=False)
+    with pt.PspTransfer.connect(fake2.connector) as t:
+        with pytest.raises(pt.TransferError) as e:
+            t.set_clock(tz_offset_min=60)
+        assert e.value.code == pt.XE_BUSY
+        assert t.set_clock(tz_offset_min=60, force=True).tz_offset_min == 60
