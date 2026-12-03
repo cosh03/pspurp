@@ -167,8 +167,14 @@ def detect_love(game_dir: Path) -> dict:
 
 
 # ---- TIC-80 ------------------------------------------------------------------------------------------------------
-_TIC_BTN = re.compile(r"\bbtnp?\s*\(\s*([^,()]*)")
-_TIC_KEY = re.compile(r"\bkeyp?\s*\(\s*([^,()]*)")
+# calls of the API functions (not methods or fields: obj:btn(…) / obj.btn(…) are the cart's own), or of aliases
+# such as "sysmouse = mouse"
+_TIC_NAMES = ("btn", "btnp", "key", "keyp", "mouse")
+_TIC_ALIAS = re.compile(r"(?<![.:\w])([A-Za-z_]\w*)[ \t]*=[ \t]*(btnp?|keyp?|mouse)\b(?![ \t]*[.(\[:\w])")
+_TIC_FOR = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s*=\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*1\s*)?do\b")
+_TIC_CONST = re.compile(r"(?<![.:\w])([A-Z][A-Z0-9_]*)[ \t]*=[ \t]*(\d+)\b(?![ \t]*[.\w(])")   # BTN_A = 4
+_LUA_STR_OR_COMMENT = re.compile(r"""--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""",
+                                 re.S)
 TIC_BTN = ("up", "down", "left", "right", "a", "b", "x", "y")
 
 
@@ -181,23 +187,95 @@ def tic_key_name(code: int) -> str:
     return C.TIC_KEY_NAMES[i] if 0 <= i < len(C.TIC_KEY_NAMES) else ""
 
 
+def lua_strip_comments(code: str) -> str:
+    """Lua code without comments (strings kept): commented-out btn()/key() calls don't count."""
+    return _LUA_STR_OR_COMMENT.sub(lambda m: m.group(0) if m.group(0)[0] in "\"'[" else " ", code)
+
+
+def _tic_calls(code: str, names: tuple, pos: bool = False) -> list:
+    """The first argument text of every call to one of ``names`` (or an alias of it); ``pos``: (text, offset)."""
+    want = set(names)
+    for m in _TIC_ALIAS.finditer(code):
+        if m.group(2) in names:
+            want.add(m.group(1))
+    alt = "|".join(sorted((re.escape(n) for n in want), key=len, reverse=True))
+    calls = re.finditer(rf"(?<![.:\w])(?:{alt})\s*\(\s*([^,()]*)", code)
+    return [(m.group(1), m.start()) if pos else m.group(1) for m in calls]
+
+
+def _loop_range(code: str, var: str, at: int, loops: list) -> Optional[tuple]:
+    """The constant range of ``var`` when the call at ``at`` sits in a "for var = lo, hi do" loop: the nearest such
+    loop at most 600 characters before it, with no other assignment to ``var`` in between."""
+    for start, end, name, lo, hi in reversed(loops):
+        if end > at or at - start > 600:
+            continue
+        if name != var:
+            continue
+        between = code[end:at]
+        if re.search(rf"(?<![.:\w]){re.escape(var)}\s*=(?!=)|\blocal\s+[\w\s,]*\b{re.escape(var)}\b"
+                     rf"|function\s*[\w.:]*\s*\([^)]*\b{re.escape(var)}\b", between):
+            return None
+        return lo, hi
+    return None
+
+
+def _tic_ids(arg: str, consts: dict, loops) -> Optional[set[int]]:
+    """Numbers a btn()/key() argument can take: a number, a constant, a for-loop variable over constant bounds, or
+    one of those ± a number. None when it can't be told (a function parameter, a table field …)."""
+    arg = arg.strip()
+    m = re.fullmatch(r"(\w+)\s*(?:([+-])\s*(\d+))?", arg)
+    if not m:
+        return None
+    base, sign, off = m.group(1), m.group(2), int(m.group(3) or 0)
+    off = -off if sign == "-" else off
+    if base.isdigit():
+        vals = {int(base)}
+    elif callable(loops) and loops(base):
+        lo, hi = loops(base)
+        vals = set(range(lo, hi + 1))
+    elif base in consts:
+        vals = {consts[base]}
+    else:
+        return None
+    return {v + off for v in vals}
+
+
 def scan_tic(code: str) -> dict:
+    code = lua_strip_comments(code or "")
+    consts: dict[str, int] = {}
+    for m in _TIC_CONST.finditer(code):          # names assigned exactly one number (else: unknown)
+        n, v = m.group(1), int(m.group(2))
+        consts[n] = v if consts.get(n, v) == v else -1
+    consts = {k: v for k, v in consts.items() if v >= 0}
+    loops = [(m.start(), m.end(), m.group(1), int(m.group(2)), int(m.group(3))) for m in _TIC_FOR.finditer(code)
+             if 0 <= int(m.group(3)) - int(m.group(2)) <= 64]
     btns, keys = set(), Counter()
-    for m in _TIC_BTN.finditer(code):
-        arg = m.group(1).strip()
-        if not arg:
-            btns.update(TIC_BTN)              # btn() = the whole bit mask
-        elif arg.isdigit():
-            btns.add(TIC_BTN[int(arg) % 8])
+    unknown_btn = False
+
+    def ids_at(arg, at):
+        return _tic_ids(arg, consts, lambda v: _loop_range(code, v, at, loops))
+    for arg, at in _tic_calls(code, ("btn", "btnp"), pos=True):
+        if not arg.strip():
+            unknown_btn = True             # btn() = the whole bit mask
+            continue
+        ids = ids_at(arg, at)
+        if ids is None:
+            unknown_btn = True             # a variable: any of them
         else:
-            btns.update(TIC_BTN)              # a variable: any of them
-    for m in _TIC_KEY.finditer(code):
-        arg = m.group(1).strip()
-        if arg.isdigit():
-            name = tic_key_name(int(arg))
+            btns.update(TIC_BTN[i % 8] for i in ids if 0 <= i < 32)
+    if unknown_btn:
+        btns.update(TIC_BTN)
+    for arg, at in _tic_calls(code, ("key", "keyp"), pos=True):
+        ids = ids_at(arg, at) if arg.strip() else None
+        for i in sorted(ids or ()):
+            name = tic_key_name(i)
             if name:
                 keys[name] += 1
-    return {"btns": btns, "keys": keys}
+    mouse = bool(_tic_calls(code, ("mouse",)))
+    return {"btns": btns, "keys": keys, "mouse": mouse, "btn_guess": unknown_btn}
+
+
+_TIC_DPAD_KEYS = ("w", "a", "s", "d", "up", "down", "left", "right")
 
 
 def detect_tic80(path: Path) -> dict:
@@ -211,23 +289,44 @@ def detect_tic80(path: Path) -> dict:
     except OSError:
         code = ""
     sc = scan_tic(code or "")
+    tag = (tic80.meta(code or "").get("input") or "").strip().lower()
+    mouse = sc["mouse"] or tag == "mouse"
     base = C.find_preset("tic80-default", engine="tic80")
     used = [f"tic:{b}" for b in sorted(sc["btns"])] + [f"key:{k}" for k in sc["keys"]]
-    sent = {a for v in base.inputs.values() for a in C.value_actions(v)}
-    extra = [k for k, _ in sc["keys"].most_common() if f"key:{k}" not in sent]
-    inputs = {}
-    free = [i for i in ("L", "R", "TRIANGLE", "SQUARE")
-            if i in ("L", "R") or not (set(C.value_actions(base.inputs.get(i, ""))) & set(used))]
+    if mouse:
+        used += ["mouse:1", "mouse:2"]
+    inputs, stick = {}, ""
+    dpad_read = any(b in sc["btns"] for b in ("up", "down", "left", "right"))
+    if mouse and (tag == "mouse" or not dpad_read):
+        # a mouse-driven game (it never reads the d-pad, or says "input: mouse"): the stick moves the pointer, left
+        # click on Cross (beside A when the game reads A too), right click on Circle when B is unused, else on L.
+        # A game that also reads the d-pad keeps the stick on the d-pad (the editor's Stick mode switches it).
+        stick = "mouse"
+        inputs["CROSS"] = " ".join([a for a in C.value_actions(base.inputs.get("CROSS", "")) if "a" in sc["btns"]]
+                                   + ["mouse:1"])
+        inputs["CIRCLE" if "b" not in sc["btns"] else "L"] = "mouse:2"
+    sent = {a for v in list(base.inputs.values()) + list(inputs.values()) for a in C.value_actions(v)}
+    extra = [k for k, _ in sc["keys"].most_common() if f"key:{k}" not in sent
+             and not (dpad_read and k in _TIC_DPAD_KEYS)]     # WASD beside btn(0..3): the same movement
+    free = [i for i in ("L", "R", "TRIANGLE", "SQUARE") if i not in inputs
+            and (i in ("L", "R") or not (set(C.value_actions(base.inputs.get(i, ""))) & set(used)))]
     for inp, k in zip(free, extra):
         old = base.inputs.get(inp, "none")
         inputs[inp] = " ".join(x for x in (C.value_actions(old) + [f"key:{k}"]))
     notes = []
     if sc["btns"]:
-        notes.append("Buttons used: " + ", ".join(b for b in TIC_BTN if b in sc["btns"]))
+        notes.append("Buttons used: " + ", ".join(b for b in TIC_BTN if b in sc["btns"])
+                     + (" (read through a variable: all counted)" if sc["btn_guess"] else ""))
     if sc["keys"]:
         notes.append("Keyboard keys: " + ", ".join(sc["keys"]))
-    return {"engine": "tic80", "used": sorted(set(used)) if code else [], "inputs": inputs, "base": "tic80-default",
-            "labels": {}, "notes": notes}
+    if mouse:
+        notes.append("Uses the mouse: the stick moves the pointer" if stick else
+                     "Uses the mouse too: set Stick mode to Mouse to move the pointer")
+    out = {"engine": "tic80", "used": sorted(set(used)) if code else [], "inputs": inputs, "base": "tic80-default",
+           "labels": {}, "notes": notes}
+    if stick:
+        out["stick"] = stick
+    return out
 
 
 # ---- AGS ---------------------------------------------------------------------------------------------------------

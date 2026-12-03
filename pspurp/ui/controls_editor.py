@@ -193,7 +193,7 @@ class ActionPicker(QDialog):
     MAX = 6
 
     def __init__(self, engine: str, inp: str, value: str, labels: dict, seen: list[str],
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, used: list[str] | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"{INPUT_NAMES.get(inp, inp)} button")
         self.resize(420, 520)
@@ -207,8 +207,9 @@ class ActionPicker(QDialog):
         self.list = QListWidget()
         lay.addWidget(self.list, 1)
         current = C.value_actions(value)
+        used = [a for a in (used or []) if a not in seen]
         order: list[str] = []
-        for a in current + seen + C.actions_for(engine):
+        for a in current + seen + used + C.actions_for(engine):
             if a not in order:
                 order.append(a)
         for a in order:
@@ -218,6 +219,8 @@ class ActionPicker(QDialog):
                 text += f" — {verb}"
             if a in seen and a not in current:
                 text += "  (the game asked for it while playing)"
+            elif a.lstrip("~") in used:
+                text += "  (used by the game)"
             it = QListWidgetItem(text)
             it.setData(Qt.ItemDataRole.UserRole, a)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -494,7 +497,8 @@ class ControlsEditorDialog(QDialog):
         if self.read_only:
             return
         seen = C.seen_unmapped(self.m, self.rec) if self.rec is not None else []
-        dlg = ActionPicker(self.engine, inp, self.m.inputs.get(self._key(inp), ""), self.labels, seen, self)
+        used = C.used_actions(self.rec) if self.rec is not None else []
+        dlg = ActionPicker(self.engine, inp, self.m.inputs.get(self._key(inp), ""), self.labels, seen, self, used=used)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.bind(inp, dlg.value())
 

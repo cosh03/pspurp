@@ -537,7 +537,9 @@ def write_to_card(lib, card_root: Path, game_ids: Optional[Iterable[str]] = None
 # ---- stage 3: files the HOME-menu editor reads -------------------------------------------------------------------
 AUTO_FILE = "controls-auto.cfg"      # the game's detected mapping ("Reset to Auto")
 RMP_LIST_FILE = "controls-rmp.txt"   # RetroArch games: card paths of the .rmp files the menu rewrites
-MENU_FILES = (AUTO_FILE, RMP_LIST_FILE)
+USED_FILE = "controls-used.txt"      # actions detection says the game reads: listed first in the PSP pickers
+MENU_FILES = (AUTO_FILE, RMP_LIST_FILE, USED_FILE)
+USED_MAX = 24                        # the PSP editor keeps 24 entries of at most 24 characters
 _ASCII = str.maketrans({"↑": " Up", "↓": " Down", "←": " Left", "→": " Right", "—": "-", "·": "/", "…": "..."})
 
 
@@ -560,6 +562,9 @@ def _write_menu_files(card_root: Path, lib, rec, cg, res: CardResult) -> None:
     auto = auto_mapping(lib, rec)
     if auto is not None:
         want[AUTO_FILE] = serialize_controls(auto)
+    used = [a for a in used_actions(rec) if len(a) <= 24 and a.isascii()][:USED_MAX]
+    if used:
+        want[USED_FILE] = "# PSPURP: actions the game reads (detected by the app)\n" + "".join(a + "\n" for a in used)
     rmps = rmp_paths(card_root, rec, cg)
     if rmps:
         want[RMP_LIST_FILE] = "".join(_rel(card_root, rp) + "\n" for rp in rmps)
@@ -650,7 +655,8 @@ def actions_for(engine: str) -> list[str]:
     if engine == "pico8":
         return [f"p8:{b}" for b in ("left", "right", "up", "down", "o", "x", "pause")] + ["sys:stretch"]
     if engine == "tic80":
-        return [f"tic:{b}" for b in ("up", "down", "left", "right", "a", "b", "x", "y")] + [f"key:{k}" for k in TIC_KEYS]
+        return ([f"tic:{b}" for b in ("up", "down", "left", "right", "a", "b", "x", "y")] + [f"key:{k}" for k in TIC_KEYS]
+                + ["mouse:1", "mouse:2", "mouse:3"])
     if engine == "ags":
         return ([f"click:{b}" for b in ("left", "right", "middle")] + [f"key:{k}" for k in AGS_KEYS]
                 + [f"cursor:{c}" for c in ("up", "down", "left", "right", "prev", "next")])
@@ -842,12 +848,12 @@ def auto_mapping(lib, rec) -> Optional[Mapping]:
     """The game's detected "Auto" mapping (its base preset + detected inputs), None when nothing was detected."""
     info = auto_info(rec)
     eng = engine_for_system(rec.system)
-    if not info.get("inputs") or not eng:
+    if not (info.get("inputs") or info.get("stick")) or not eng:
         return None
     base = find_preset(info.get("base") or DEFAULT_PRESET[eng], lib, eng) or find_preset(DEFAULT_PRESET[eng], lib, eng)
     m = _copy(base)
     m.id, m.preset, m.engine, m.name = "", base.id, eng, "Auto (detected)"
-    for k, v in info["inputs"].items():
+    for k, v in (info.get("inputs") or {}).items():
         m.set(k, v)
     for k in ("stick", "mouse"):
         if info.get(k):
@@ -874,7 +880,7 @@ def unused_inputs(m: Mapping, rec) -> set[str]:
     used = auto_info(rec).get("used")
     if not used:
         return set()
-    used = set(used)
+    used = set(used) | set(seen_actions(rec))        # what the player saw the game poll counts too
     out = set()
     for inp in INPUTS:
         acts = [a.lstrip("~") for a in value_actions(m.inputs.get(inp, ""))]
@@ -885,14 +891,34 @@ def unused_inputs(m: Mapping, rec) -> set[str]:
     return out
 
 
+def seen_action(entry: str) -> str:
+    """A controls-seen.txt line as an action: a bare name is a key (LÖVE: "j" → "key:j"); TIC-80 writes whole
+    actions ("tic:a", "key:w", "mouse:1")."""
+    return entry if ":" in entry else f"key:{entry}"
+
+
+def seen_actions(rec) -> list[str]:
+    """Everything the player saw the game poll on the PSP (controls-seen.txt), as actions."""
+    out = []
+    for k in auto_info(rec).get("seen") or []:
+        a = seen_action(k)
+        if a not in out:
+            out.append(a)
+    return out
+
+
 def seen_unmapped(m: Optional[Mapping], rec) -> list[str]:
-    """Keys the game polled on the PSP that no button sends (controls-seen.txt), as key: actions."""
-    seen = auto_info(rec).get("seen") or []
+    """Inputs the game polled on the PSP that no button sends (controls-seen.txt), as actions."""
     sent = set()
     if m is not None:
         for v in m.inputs.values():
             sent.update(a.lstrip("~") for a in value_actions(v))
-    return [f"key:{k}" for k in seen if f"key:{k}" not in sent]
+    return [a for a in seen_actions(rec) if a not in sent]
+
+
+def used_actions(rec) -> list[str]:
+    """The actions detection says the game reads (GameRecord.controls_auto["used"]), [] when unknown."""
+    return [a for a in auto_info(rec).get("used") or [] if a]
 
 
 SEEN_FILE = "controls-seen.txt"
@@ -908,7 +934,7 @@ def parse_seen(text: str) -> list[str]:
 
 
 def read_seen(lib, card_root: Path) -> list[str]:
-    """controls-seen.txt of every live game (written by the LÖVE player) into GameRecord.controls_auto["seen"].
+    """controls-seen.txt of every live game (written by the LÖVE and TIC-80 players) into GameRecord.controls_auto["seen"].
     Returns the titles of games with new keys."""
     out, touched = [], False
     for rec, cg in _live_games(lib, Path(card_root)):
