@@ -27,6 +27,7 @@ class FakePsp:
         self.in_launcher = in_launcher
         self.drop_after: Optional[int] = None
         self.clock = [1_700_000_000, 0, 0]   # utc, tz minutes, dst
+        self.clock_sync = True                # launcher setting (state.txt clock_sync)
         self.slow = 0.0               # seconds of sleep per 64 KB of PUT data (a slow memory stick)
         self.log: list = []          # (type, path) of every command seen
         self.sessions = 0
@@ -129,8 +130,10 @@ class FakePsp:
             st = 0
             if len(pl) >= 16:
                 u, tz, dst = pt._CLOCK_SET.unpack_from(pl)
-                if not flags & 1 and not self.in_launcher:
+                if not self.in_launcher:
                     st = pt.XE_BUSY
+                elif not flags & 1 and not self.clock_sync:
+                    st = pt.XE_OFF
                 elif (u and not 946684800 <= u <= 4102444800) or (tz != pt.CLOCK_KEEP and (not -720 <= tz <= 840 or tz % 15)) or dst > 1:
                     st = pt.XE_RANGE
                 else:

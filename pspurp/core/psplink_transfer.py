@@ -58,7 +58,7 @@ _CLOCK = struct.Struct("<iQii")     # status, unix utc, tz minutes, dst
 CLOCK_KEEP = -100000
 
 # status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
-XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE = (0x8F580001 + i for i in range(9))
+XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF = (0x8F580001 + i for i in range(10))
 _MESSAGES = {
     XE_PATH: "path not allowed on the PSP (must be ms0:/..., no '..')",
     XE_BUSY: "that folder belongs to the game running on the PSP right now",
@@ -69,6 +69,7 @@ _MESSAGES = {
     XE_ABORT: "the transfer stopped part-way (the partial file is kept for resuming)",
     XE_ROOT: "refusing to delete a top-level folder",
     XE_RANGE: "value out of range",
+    XE_OFF: "clock sync is turned off on the PSP (launcher setting); use the manual fix",
     0x80010002: "not found", 0x80010011: "already exists", 0x80010014: "not a folder", 0x80010015: "is a folder",
     0x8001001C: "the memory stick is full", 0x8001000D: "permission denied", 0x8001005A: "folder not empty",
     0x8001005B: "name too long", 0x80010005: "memory stick I/O error",
@@ -424,17 +425,19 @@ class PspTransfer:
         return self._clock(b"", 0)
 
     def set_clock(self, utc: Optional[int] = None, tz_offset_min: Optional[int] = None,
-                  dst: Optional[bool] = None, force: bool = False) -> "Clock":
+                  dst: Optional[bool] = None, manual: bool = False) -> "Clock":
         """Set any of: the RTC (UTC unix seconds, 2000-2100), the time zone offset (-720..840, multiple of
-        15) and summer time. None = keep. Refused (XE_BUSY) while a game runs unless force. Returns the new
-        clock. The XMB shows a new zone/summer time after it restarts (it reads the registry at start)."""
+        15) and summer time. None = keep. Only while the launcher runs (XE_BUSY in a game). With the
+        launcher's "Sync clock with PC" off (state.txt clock_sync=0) only manual=True (the user pressed Fix)
+        goes through, else XE_OFF. Returns the new clock. The XMB shows a new zone/summer time after it
+        restarts (it reads the registry at start)."""
         if tz_offset_min is not None and (not -720 <= tz_offset_min <= 840 or tz_offset_min % 15):
             raise TransferError("time zone offset out of range", XE_RANGE)
         if utc is not None and not 946684800 <= utc <= 4102444800:
             raise TransferError("date out of range (2000-2100)", XE_RANGE)
         pl = _CLOCK_SET.pack(int(utc or 0), CLOCK_KEEP if tz_offset_min is None else int(tz_offset_min),
                              -1 if dst is None else int(bool(dst)))
-        c = self._clock(pl, 1 if force else 0)
+        c = self._clock(pl, 1 if manual else 0)
         return c
 
     def _clock(self, pl: bytes, flags: int) -> "Clock":

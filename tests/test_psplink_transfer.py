@@ -269,9 +269,14 @@ def test_clock_get_set(tmp_path: Path) -> None:
             t.set_clock(tz_offset_min=7)
         with pytest.raises(pt.TransferError):
             t.set_clock(utc=5)
-    fake2 = FakePsp(tmp_path / "card2", in_launcher=False)
-    with pt.PspTransfer.connect(fake2.connector) as t:
+        fake.clock_sync = False
         with pytest.raises(pt.TransferError) as e:
             t.set_clock(tz_offset_min=60)
-        assert e.value.code == pt.XE_BUSY
-        assert t.set_clock(tz_offset_min=60, force=True).tz_offset_min == 60
+        assert e.value.code == pt.XE_OFF
+        assert t.set_clock(tz_offset_min=60, manual=True).tz_offset_min == 60
+    fake2 = FakePsp(tmp_path / "card2", in_launcher=False)
+    with pt.PspTransfer.connect(fake2.connector) as t:
+        for manual in (False, True):
+            with pytest.raises(pt.TransferError) as e:
+                t.set_clock(tz_offset_min=60, manual=manual)
+            assert e.value.code == pt.XE_BUSY
