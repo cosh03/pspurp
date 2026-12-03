@@ -11,13 +11,13 @@ from typing import Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-                               QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
+                               QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size
 
 from . import theme
-from .psp_model import (DONE, FAILED, GROUPS, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, PspModel)
+from .psp_model import (DONE, FAILED, GROUPS, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel)
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
 
@@ -269,6 +269,87 @@ class GroupBlock(QWidget):
         lay.addLayout(self.rows_lay)
 
 
+ON_PSP_STATE = {"synced": ("In sync", "ok"), "update": ("Update waiting", "warn"),
+                "only-psp": ("Only on the PSP", "accent"), "hand-copied": ("Copied by hand", "neutral")}
+
+
+class OnPspRowWidget(QWidget):
+    """A game on the stick: tick (for Remove selected), cover, title, engine · state (thin coloured edge), size and
+    a small menu (Remove from PSP / Move to PC / Add to library)."""
+    toggled = Signal(str, bool)
+    action = Signal(str, str)          # key, "remove" | "cancel" | "move" | "add"
+
+    def __init__(self, row: OnPspRow, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.key = row.key
+        self.setObjectName("OnPspRow")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, theme.sp(1), 0, theme.sp(1))
+        lay.setSpacing(theme.sp(3))
+        self.check = QCheckBox()
+        self.check.toggled.connect(lambda on: self.toggled.emit(self.key, on))
+        lay.addWidget(self.check)
+        self.edge = QFrame()
+        self.edge.setFixedWidth(3)
+        lay.addWidget(self.edge)
+        self.cover = QLabel()
+        self.cover.setFixedSize(COVER)
+        self.cover.setScaledContents(True)
+        self.cover.setStyleSheet("background: #000;")
+        lay.addWidget(self.cover)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        self.title = WrapLabel("")
+        self.title.setStyleSheet("font-weight: 600;")
+        col.addWidget(self.title)
+        self.meta = WrapLabel("", name="Muted")
+        col.addWidget(self.meta)
+        lay.addLayout(col, 1)
+        self.size = QLabel()
+        self.size.setObjectName("Muted")
+        self.size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self.size)
+        self.menu_btn = QToolButton()
+        self.menu_btn.setText("⋯")
+        self.menu_btn.setAccessibleName("Actions")
+        self.menu_btn.setAutoRaise(True)
+        self.menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.menu = QMenu(self.menu_btn)
+        self.menu_btn.setMenu(self.menu)
+        lay.addWidget(self.menu_btn)
+        self.row: Optional[OnPspRow] = None
+        self._cover_src = None
+        self.set_row(row)
+
+    def set_row(self, r: OnPspRow) -> None:
+        self.row = r
+        if r.cover is not self._cover_src or self._cover_src is None:
+            self._cover_src = r.cover
+            pm = cover_pixmap(r.cover)
+            self.cover.setPixmap(pm if not pm.isNull() else placeholder_cover("games-from-psp"))
+        self.title.setText(r.title)
+        state, kind = ON_PSP_STATE.get(r.state, ("", "neutral"))
+        if r.removal:
+            state, kind = "Removal waiting for Sync", "danger"
+        self.meta.setText("  ·  ".join(x for x in (r.system, state) if x))
+        self.edge.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
+        self.size.setText(human_size(r.size_bytes) if r.size_bytes else "")
+        self.menu.clear()
+        if r.removal:
+            self.menu.addAction("Keep it on the PSP", lambda: self.action.emit(self.key, "cancel"))
+        else:
+            self.menu.addAction("Remove from PSP…", lambda: self.action.emit(self.key, "remove"))
+        if r.can_move and not r.removal:
+            self.menu.addAction("Move to PC…", lambda: self.action.emit(self.key, "move"))
+        if not r.in_library:
+            self.menu.addAction("Add to library", lambda: self.action.emit(self.key, "add"))
+        self.check.setAccessibleName(f"Select {r.title}")
+
+    def retheme(self) -> None:
+        if self.row is not None:
+            self.set_row(self.row)
+
+
 # ---------------------------------------------------------------- the page
 class PspHubPage(QWidget):
     def __init__(self, model: PspModel, parent: QWidget | None = None) -> None:
@@ -276,6 +357,8 @@ class PspHubPage(QWidget):
         self.model = model
         self.rows: dict[str, ChangeRow] = {}
         self.groups: dict[str, GroupBlock] = {}
+        self.psp_rows: dict[str, OnPspRowWidget] = {}
+        self.psp_picked: set[str] = set()
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -438,6 +521,37 @@ class PspHubPage(QWidget):
         self.changes_card.body.addWidget(self.groups_host)
         lay.addWidget(self.changes_card)
 
+        # --- on your PSP ---
+        self.psp_card = Card(margin=theme.sp(4), spacing=theme.sp(2))
+        prow = QHBoxLayout()
+        prow.setSpacing(theme.sp(2))
+        prow.addWidget(section_label("On your PSP"), 0, Qt.AlignmentFlag.AlignVCenter)
+        self.psp_count = QLabel()
+        self.psp_count.setObjectName("Muted")
+        self.psp_count.setFont(theme.pixel_font())
+        prow.addWidget(self.psp_count, 0, Qt.AlignmentFlag.AlignVCenter)
+        prow.addStretch(1)
+        self.psp_sort = QComboBox()
+        self.psp_sort.addItems(["Name", "Size"])
+        self.psp_sort.setAccessibleName("Sort games on the PSP")
+        self.psp_sort.currentIndexChanged.connect(lambda _i: self._render_on_psp())
+        prow.addWidget(self.psp_sort)
+        self.psp_remove_btn = button("Remove selected", "trash")
+        self.psp_remove_btn.setToolTip("Queue the ticked games for removal: they go at the next Sync")
+        self.psp_remove_btn.clicked.connect(lambda: self._ask_remove(sorted(self.psp_picked)))
+        prow.addWidget(self.psp_remove_btn)
+        self.psp_card.body.addLayout(prow)
+        self.psp_note = muted_label("")
+        self.psp_card.body.addWidget(self.psp_note)
+        self.psp_error = edge_note("danger", "")
+        self.psp_card.body.addWidget(self.psp_error)
+        self.psp_rows_host = QWidget()
+        self.psp_rows_lay = QVBoxLayout(self.psp_rows_host)
+        self.psp_rows_lay.setContentsMargins(0, 0, 0, 0)
+        self.psp_rows_lay.setSpacing(0)
+        self.psp_card.body.addWidget(self.psp_rows_host)
+        lay.addWidget(self.psp_card)
+
         # --- recent ---
         self.recent_card = Card(margin=theme.sp(4), spacing=theme.sp(1))
         self.recent_card.body.addWidget(section_label("Recent"))
@@ -456,6 +570,8 @@ class PspHubPage(QWidget):
         m.history_changed.connect(self._render_history)
         m.error_changed.connect(self._render_changes)
         m.clock_changed.connect(self._render_clock)
+        m.on_psp_changed.connect(self._render_on_psp)
+        m.status_changed.connect(self._render_on_psp)
         m.status_changed.connect(self._render_clock)
         # "2 min ago" keeps moving without anything else changing
         self.clock = QTimer(self)
@@ -473,6 +589,7 @@ class PspHubPage(QWidget):
         self._render_changes()
         self._render_history()
         self._render_clock()
+        self._render_on_psp()
 
     def _render_clock(self) -> None:
         c, connected = self.model.clock, self.model.status.connection != NOT_CONNECTED
@@ -486,11 +603,13 @@ class PspHubPage(QWidget):
 
     def resizeEvent(self, e) -> None:  # noqa: N802
         super().resizeEvent(e)
-        for c in (self.howto, self.status_card, self.changes_card, self.recent_card):
+        for c in (self.howto, self.status_card, self.changes_card, self.psp_card, self.recent_card):
             c.update()
 
     def retheme(self) -> None:
         self.dot.update()
+        for w in self.psp_rows.values():
+            w.retheme()
         self.render()
 
     def _render_status(self) -> None:
@@ -614,7 +733,121 @@ class PspHubPage(QWidget):
         self.changes_card.setVisible(bool(changes) or connected or bool(m.error)
                                      or s.ever_connected)
         if s.total_bytes and connected:
-            self.space.set_space(s.free_bytes, s.total_bytes, extra_needed=0 if m.syncing else nbytes)
+            self._render_space()
+
+    def _render_space(self) -> None:
+        """The free-space bar: what the ticked changes add, what ticked removals (and games picked under On your PSP)
+        would free."""
+        m, s = self.model, self.model.status
+        if not s.total_bytes or s.connection == NOT_CONNECTED:
+            return
+        sel = m.selected()
+        removing = {c.key[len("psprm:"):] for c in sel if c.key.startswith("psprm:")}
+        added = sum(c.size_bytes for c in sel if not c.key.startswith("psprm:") and c.group != "removed")
+        sizes = {r.key: r.size_bytes for r in m.on_psp}
+        freed = sum(sizes.get(k, 0) for k in removing | self.psp_picked)
+        if m.syncing:
+            added = freed = 0
+        self.space.set_space(s.free_bytes, s.total_bytes, extra_needed=added, freed=freed)
+
+    def _render_on_psp(self) -> None:
+        m, s = self.model, self.model.status
+        connected = s.connection != NOT_CONNECTED
+        rows = list(m.on_psp)
+        if self.psp_sort.currentIndex() == 1:
+            rows.sort(key=lambda r: (-r.size_bytes, r.title.lower()))
+        else:
+            rows.sort(key=lambda r: r.title.lower())
+        keys = {r.key for r in rows}
+        self.psp_picked &= keys
+        for k in [k for k in self.psp_rows if k not in keys]:
+            self.psp_rows.pop(k).deleteLater()
+        for i, r in enumerate(rows):
+            w = self.psp_rows.get(r.key)
+            if w is None:
+                w = OnPspRowWidget(r, self.psp_rows_host)
+                w.toggled.connect(self._psp_pick)
+                w.action.connect(self._psp_action)
+                self.psp_rows[r.key] = w
+            if self.psp_rows_lay.indexOf(w) != i:
+                self.psp_rows_lay.insertWidget(i, w)
+            w.set_row(r)
+            w.check.blockSignals(True)
+            w.check.setChecked(r.key in self.psp_picked)
+            w.check.blockSignals(False)
+            w.check.setVisible(connected and not r.removal)
+            w.menu_btn.setEnabled(connected and not m.syncing and not s.busy)
+            w.setEnabled(True)
+        total = sum(r.size_bytes for r in rows)
+        self.psp_count.setText(f"{len(rows)}  ·  {human_size(total)}" if rows else "")
+        if not connected and rows:
+            when = ago(m.on_psp_as_of) if m.on_psp_as_of else ""
+            note = f"As of {when}, when the PSP was last connected. Connect it to remove or move games." if when \
+                else "When the PSP was last connected. Connect it to remove or move games."
+        elif not rows:
+            note = "No games on the PSP yet." if connected else "Connect the PSP to see its games."
+        else:
+            note = ("Remove games to make room: they go at the next Sync (saves are backed up or kept, as each "
+                    "game's menu says).")
+        self.psp_note.setText(note)
+        self.psp_error.label.setText(m.on_psp_error)
+        self.psp_error.setVisible(bool(m.on_psp_error))
+        self.psp_remove_btn.setVisible(connected)
+        self.psp_remove_btn.setEnabled(bool(self.psp_picked) and not m.syncing)
+        self.psp_remove_btn.setText(f"Remove {len(self.psp_picked)} selected" if self.psp_picked else "Remove selected")
+        self.psp_sort.setVisible(len(rows) > 1)
+        self.psp_card.setVisible(bool(rows) or connected)
+        self._render_space()
+
+    def _psp_pick(self, key: str, on: bool) -> None:
+        (self.psp_picked.add if on else self.psp_picked.discard)(key)
+        self.psp_remove_btn.setEnabled(bool(self.psp_picked) and not self.model.syncing)
+        self.psp_remove_btn.setText(f"Remove {len(self.psp_picked)} selected" if self.psp_picked else "Remove selected")
+        self._render_space()
+
+    def _psp_action(self, key: str, what: str) -> None:
+        row = next((r for r in self.model.on_psp if r.key == key), None)
+        if row is None:
+            return
+        if what == "remove":
+            self._ask_remove([key])
+        elif what == "cancel":
+            self.model.cancel_removal(key)
+        elif what == "add":
+            self.model.add_to_library(key)
+        elif what == "move":
+            text = (f"“{row.title}” is copied into your library on this PC now. At the next Sync it is removed "
+                    "from the PSP; its saves come along as the game's first backup.")
+            if self._confirm("Move to PC", text, "Move to PC"):
+                self.model.add_to_library(key, then_remove=True)
+
+    def _ask_remove(self, keys: list) -> None:
+        rows = [r for r in self.model.on_psp if r.key in keys and not r.removal]
+        if not rows:
+            return
+        if len(rows) == 1:
+            r = rows[0]
+            title = f"Remove “{r.title}” from the PSP?"
+            text = (f"It is removed at the next Sync ({human_size(r.size_bytes)} freed). {r.removal_note}"
+                    + (" It stays in your library and isn't copied back unless you tick it." if r.in_library else ""))
+        else:
+            title = f"Remove {len(rows)} games from the PSP?"
+            text = (f"They are removed at the next Sync ({human_size(sum(r.size_bytes for r in rows))} freed).\n\n"
+                    + "\n".join(f"• {r.title}: {r.removal_note}" for r in rows))
+        if self._confirm(title, text, "Remove at next Sync"):
+            self.model.remove_from_psp([r.key for r in rows])
+            self.psp_picked -= {r.key for r in rows}
+            self._render_on_psp()
+
+    def _confirm(self, title: str, text: str, ok: str) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(title)
+        box.setInformativeText(text)
+        yes = box.addButton(ok, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is yes
 
     def _render_item(self, key: str) -> None:
         row, c = self.rows.get(key), self.model.change(key)

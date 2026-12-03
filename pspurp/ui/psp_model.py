@@ -75,6 +75,25 @@ class ClockView:
 
 
 @dataclass
+class OnPspRow:
+    """A game on the PSP's memory stick (the page's "On your PSP" list)."""
+    key: str                          # its card folder
+    title: str
+    system: str = ""
+    size_bytes: int = 0
+    state: str = "synced"             # synced | update | only-psp | hand-copied
+    in_library: bool = False
+    saves: int = 0
+    cover: object = None
+    removal: bool = False             # its removal waits for Sync
+    removal_note: str = ""            # what happens to its saves
+
+    @property
+    def can_move(self) -> bool:
+        return self.state in ("only-psp", "hand-copied")
+
+
+@dataclass
 class HistoryEntry:
     when: float                       # epoch seconds
     count: int                        # items synced
@@ -91,9 +110,13 @@ class PspModel(QObject):
     history_changed = Signal()
     error_changed = Signal()
     clock_changed = Signal()
+    on_psp_changed = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self.on_psp: list[OnPspRow] = []
+        self.on_psp_as_of: float = 0.0
+        self.on_psp_error = ""
         self.status = PspStatus()
         self.changes: list[Change] = []
         self.history: list[HistoryEntry] = []
@@ -134,6 +157,9 @@ class PspModel(QObject):
     def retry(self, key: str = "") -> None: ...
     def fix_clock(self) -> None: ...
     def answer_clock_zone(self, yes: bool) -> None: ...
+    def remove_from_psp(self, keys) -> None: ...
+    def cancel_removal(self, key: str) -> None: ...
+    def add_to_library(self, key: str, then_remove: bool = False) -> None: ...
 
 
 class FakePspModel(PspModel):
@@ -177,6 +203,23 @@ class FakePspModel(PspModel):
     def answer_clock_zone(self, yes: bool) -> None:
         self.calls.append(("zone", yes))
         self.set_clock(suggestion="")
+
+    def set_on_psp(self, rows: list, as_of: float = 0.0) -> None:
+        self.on_psp, self.on_psp_as_of = list(rows), as_of
+        self.on_psp_changed.emit()
+
+    def remove_from_psp(self, keys) -> None:
+        self.calls.append(("remove", tuple(keys)))
+        self.on_psp = [replace(r, removal=True) if r.key in keys else r for r in self.on_psp]
+        self.on_psp_changed.emit()
+
+    def cancel_removal(self, key: str) -> None:
+        self.calls.append(("cancel_removal", key))
+        self.on_psp = [replace(r, removal=False) if r.key == key else r for r in self.on_psp]
+        self.on_psp_changed.emit()
+
+    def add_to_library(self, key: str, then_remove: bool = False) -> None:
+        self.calls.append(("add", key, then_remove))
 
     def set_error(self, text: str) -> None:
         self.error = text

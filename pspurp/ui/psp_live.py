@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
 from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HistoryEntry,
-                        PspModel, PspStatus)
+                        OnPspRow, PspModel, PspStatus)
 
 HISTORY_KEY = "psp_history"
 HISTORY_MAX = 10
@@ -43,6 +43,8 @@ class LivePspModel(PspModel):
             core.clockChanged.connect(self._pull_clock)
         if hasattr(core, "itemProgress"):
             core.itemProgress.connect(self._on_item_progress)
+        if hasattr(core, "onPspChanged"):
+            core.onPspChanged.connect(self._pull_on_psp)
         self.auto_sync = bool(getattr(settings, "auto_sync_on_connect", False))
         self.history = [HistoryEntry(*h) for h in settings.extra.get(HISTORY_KEY, [])][:HISTORY_MAX]
         self._run: dict[str, str] = {}        # key -> state for the sync in flight (or the one just finished)
@@ -60,6 +62,8 @@ class LivePspModel(PspModel):
         self._pull_status()
         self._pull_changes()
         self._pull_clock()
+        if hasattr(core, "on_psp"):
+            self._pull_on_psp()
 
     # --- core -> model --------------------------------------------------------
     def _on_core(self, what: str) -> None:
@@ -282,6 +286,28 @@ class LivePspModel(PspModel):
 
     def check_card(self) -> None:
         self.core.verify_now()
+
+    # --- On your PSP ---
+    def _pull_on_psp(self) -> None:
+        rows = []
+        for g in self.core.on_psp():
+            rows.append(OnPspRow(g.key, g.title, g.system, g.size_bytes, g.state, g.in_library, g.saves,
+                                 g.icon_png or (g.icon_path or b""), g.removal, g.removal_note()))
+        self.on_psp = rows
+        self.on_psp_as_of = self.core.on_psp_as_of()
+        self.on_psp_error = self.core.card_op_error()
+        self.on_psp_changed.emit()
+
+    def remove_from_psp(self, keys) -> None:
+        self.core.request_removal(list(keys))
+
+    def cancel_removal(self, key: str) -> None:
+        self.core.cancel_removal(key)
+
+    def add_to_library(self, key: str, then_remove: bool = False) -> None:
+        if not self.core.add_to_library(key, then_remove):
+            self.on_psp_error = "Connect the PSP first (and wait for the sync to finish)."
+            self.on_psp_changed.emit()
 
     def retry(self, key: str = "") -> None:
         if not key:

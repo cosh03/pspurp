@@ -72,6 +72,7 @@ class CoreResult:
     replay: ReplayResult = field(default_factory=ReplayResult)
     ops: Ops = field(default_factory=Ops)
     reread: list = field(default_factory=list)     # folders read back from the card after skips / failures
+    extra: object = None                           # what run()'s ``extra`` returned
 
     @property
     def failed(self) -> dict:
@@ -92,7 +93,8 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         running: Optional[Running] = None, progress: Optional[ProgressFn] = None,
         cancel: Optional[CancelToken] = None, home_menu: Optional[bool] = None,
         layout: Optional[Layout] = None, label: str = "",
-        on_item: Optional[Callable[[str, float], None]] = None) -> CoreResult:
+        on_item: Optional[Callable[[str, float], None]] = None,
+        extra: Optional[Callable[[Path], object]] = None) -> CoreResult:
     """``on_item(key, fraction)``: progress per pending item ("game:<id>", "save:<id>", "players") while the
     replay writes (files are written in the order of the ops, so the running byte count tells the file)."""
     rep = Reporter(progress)
@@ -111,6 +113,8 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         free = p.free_bytes
         with shadow.capture(free, p.total_bytes or free, launcher_running=bool(running and running.kind == "launcher")) as rec:
             out.two_way = twoway.run_two_way(p, sel, rep.sub(0.0, 0.08), cancel, lib=lib)
+            if extra is not None and not out.two_way.cancelled:
+                out.extra = extra(shadow.card_root)      # more card work in the same replay (removals)
         after = shadow.walk()
         out.ops = shadow.diff(before, after, rec)
         total = max(out.ops.bytes_to_write, 1)

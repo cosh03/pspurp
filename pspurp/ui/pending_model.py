@@ -30,7 +30,8 @@ class PendingChangesModel(QObject):
     progressChanged = Signal(str, float, str)   # phase ("idle" | "planning" | "verifying" | "syncing"), 0..1, message
     syncFinished = Signal(object)            # core.SyncOutcome
     itemProgress = Signal(str, float)        # item key, 0..1 while the sync writes it
-    clockChanged = Signal()                  # clock(): status line, notice, zone suggestion
+    clockChanged = Signal()
+    onPspChanged = Signal()                  # on_psp(): the games on the stick, removals waiting, card_op_error                  # clock(): status line, notice, zone suggestion
 
     _relay = Signal(str)                     # worker thread -> UI thread
 
@@ -65,6 +66,11 @@ class PendingChangesModel(QObject):
         elif what == "progress":
             p = self.core.progress
             self.progressChanged.emit(p.phase.value, p.fraction, p.message)
+        elif what == "on-psp":
+            self.onPspChanged.emit()
+        elif what == "library":
+            if self.ctx is not None:
+                self.ctx.library_changed.emit()
         elif what == "clock":
             self.clockChanged.emit()
         elif what.startswith("item:"):
@@ -182,6 +188,26 @@ class PendingChangesModel(QObject):
 
     def answer_clock_zone(self, yes: bool) -> None:
         self.core.answer_clock_zone(yes)
+
+    # ---- On your PSP -----------------------------------------------------------------------------------------
+    def on_psp(self):
+        """core.pending.OnPspGame list (connected: now; else as of ``on_psp_as_of()``)."""
+        return list(self.core.on_psp)
+
+    def on_psp_as_of(self) -> float:
+        return self.core.on_psp_as_of
+
+    def card_op_error(self) -> str:
+        return self.core.card_op_error
+
+    def request_removal(self, keys, keep_saves=None) -> None:
+        self.core.request_removal(keys, keep_saves)
+
+    def cancel_removal(self, key: str) -> None:
+        self.core.cancel_removal(key)
+
+    def add_to_library(self, key: str, then_remove: bool = False) -> bool:
+        return self.core.add_to_library(key, then_remove)
 
     def disconnect_link(self) -> None:
         """Close the pspurp-link connection (the PSP page's Disconnect); it comes back when the PSP reconnects."""

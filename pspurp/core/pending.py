@@ -106,6 +106,39 @@ class PendingItem:
 
 
 @dataclass(frozen=True)
+class OnPspGame:
+    """A game on the PSP's memory stick ("On your PSP" on the PSP page), from the shadow card."""
+    key: str                     # its card folder ("PSP/GAME/PSPURP/games/abc")
+    title: str
+    system: str = ""             # "RPG Maker 2003", "PICO-8", …
+    size_bytes: int = 0
+    state: str = "synced"        # synced | update | only-psp | hand-copied
+    game_id: str = ""            # library id ("" = not in the library)
+    saves: int = 0
+    icon_png: bytes = b""
+    icon_path: Optional[Path] = None
+    removal: bool = False        # its removal waits for Sync
+
+    @property
+    def in_library(self) -> bool:
+        return bool(self.game_id)
+
+    @property
+    def can_move(self) -> bool:
+        return self.state in ("only-psp", "hand-copied")
+
+    def removal_note(self, keep_saves: Optional[bool] = None) -> str:
+        """What happens to its saves when it is removed (the confirmation and the pending row say this)."""
+        keep = (not self.in_library) if keep_saves is None else keep_saves
+        if not self.saves:
+            return "It has no saves on the PSP."
+        if keep:
+            return f"Its {self.saves} save file{'s' if self.saves != 1 else ''} stay on the PSP."
+        return (f"Its {self.saves} save file{'s' if self.saves != 1 else ''} are backed up to this PC first "
+                "(Saves page), then removed from the PSP with the game.")
+
+
+@dataclass(frozen=True)
 class GroupView:
     id: Group
     title: str
@@ -170,6 +203,10 @@ class PendingChanges:
         self._plan_key: tuple = ()
         self._overrides: dict[str, bool] = {}
         self._remove_ids: set[str] = set()
+        self._removals: dict[str, bool] = {}         # card folder -> keep its saves on the PSP (removal waits for Sync)
+        self.on_psp: list[OnPspGame] = []            # games on the stick (connected: now; else as of on_psp_as_of)
+        self.on_psp_as_of: float = 0.0
+        self.card_op_error = ""
         self._deferred: set[str] = set()
         self._progress = Progress()
         self._dirty = True
@@ -207,7 +244,8 @@ class PendingChanges:
 
     @property
     def busy(self) -> bool:
-        return self._sync_thread is not None and self._sync_thread.is_alive()
+        op = getattr(self, "_card_op", None)
+        return (self._sync_thread is not None and self._sync_thread.is_alive()) or (op is not None and op.is_alive())
 
     @property
     def known(self) -> bool:
@@ -742,6 +780,7 @@ class PendingChanges:
         with self._lock:
             self._plan, self._plan_key = p, key
             self._last_fp = key[-1]
+        self._compute_on_psp()
         self._set_progress(Progress(Phase.IDLE, 0.0, ""))
         self.on_change("items")
 
@@ -782,9 +821,14 @@ class PendingChanges:
         return ""
 
     def _runnable(self, p: twoway.TwoWayPlan, sel: Selection) -> Selection:
-        """The selection minus what the running game blocks."""
+        """The selection minus what the running game blocks (and the games being removed)."""
         out = Selection(dict(sel.games), dict(sel.saves), dict(sel.remove))
+        removing = set(self._removals)
         for it in p.items:
+            if removing and self._shadow is not None and set(sync_core.item_dirs(self._shadow, it)) & removing:
+                out.games[it.key] = False
+                out.saves[it.key] = None if it.save_action != Direction.TO_PC else out.saves.get(it.key)
+                out.remove[it.key] = False
             if self._blocked(it):
                 out.games[it.key] = False
                 out.saves[it.key] = None
@@ -797,7 +841,9 @@ class PendingChanges:
             blocked = self._blocked(it)
             base = dict(title=it.title, subtitle=it.subtitle, game_id=it.game_id, icon_path=it.icon_path,
                         icon_png=it.icon_png, blocked=blocked)
-            if it.game_action == Direction.TO_PSP:
+            if it.game_action == Direction.TO_PSP and it.pc_only and (it.card_game is None or it.card_game.removed):
+                pass                  # "Keep on PC only" (or removed from the PSP here): not offered as a new game
+            elif it.game_action == Direction.TO_PSP:
                 cg = it.card_game
                 group = Group.NEW if (cg is None or cg.removed) else Group.UPDATES
                 on = sel.game_on(it)
@@ -832,6 +878,25 @@ class PendingChanges:
                 out.append(PendingItem(f"drop:{it.key}", Group.REMOVED, detail="Kept on the PC only: tick to remove "
                                        "it from the PSP (saves stay)", bytes=it.remove_bytes, selected=on,
                                        deferred=bool(blocked) and on, **base))
+        removing = set(self._removals)
+        if removing and self._shadow is not None:
+            def folder(it) -> str:
+                d = sync_core.item_dirs(self._shadow, it)
+                return d[0] if d else ""
+            gone = {i.key for i in p.items if folder(i) in removing}
+            out = [o for o in out if o.key.split(":", 1)[-1] not in gone and
+                   not (o.key.startswith("remove:") and any(g.game_id == o.key[7:] and g.key in removing
+                                                            for g in self.on_psp))]
+            by_key = {g.key: g for g in self.on_psp}
+            for rel, keep in self._removals.items():
+                g = by_key.get(rel)
+                title = g.title if g else rel.rsplit("/", 1)[-1]
+                on = self._overrides.get(f"psprm:{rel}", True)
+                out.append(PendingItem(f"psprm:{rel}", Group.REMOVED, title,
+                                       detail="Removed from the PSP at this sync. " + (g.removal_note(keep) if g else ""),
+                                       subtitle=g.system if g else "", game_id=g.game_id if g else "",
+                                       bytes=g.size_bytes if g else 0, selected=on,
+                                       icon_png=g.icon_png if g else b"", icon_path=g.icon_path if g else None))
         for cg in p.remove:
             out.append(PendingItem(f"remove:{cg.game_id}", Group.REMOVED, cg.title,
                                    detail="Removed from the PSP at this sync (saves stay)", game_id="",
@@ -865,10 +930,20 @@ class PendingChanges:
                 blocked_keys = {i.key for i in self._items(p, self._selection(p)) if i.deferred}
                 if keys is not None:
                     sel = _only(p, sel, keys)
+                removals = {rel: keep for rel, keep in self._removals.items()
+                            if self._overrides.get(f"psprm:{rel}", True)
+                            and (keys is None or f"psprm:{rel}" in keys)}
+                prot = [x.lower() for x in self._protected()]
+                held = [r for r in removals if any(r.lower() == x or r.lower().startswith(x + "/") for x in prot)]
+                for r in held:
+                    removals.pop(r)          # the running game's folder: removed after it quits
             self.item_progress = {}
             res = sync_core.run(self.lib, sh, fs, p, sel, running, self._progress_fn, cancel,
                                 home_menu=getattr(self.settings, "home_menu", None), layout=self._layout(),
-                                label=fs.label, on_item=self._item_fn)
+                                label=fs.label, on_item=self._item_fn,
+                                extra=self._removal_fn(sh, removals) if removals else None)
+            if removals:
+                self._finish_removals(sh, removals, res.extra or {}, out)
             out.done = list(res.two_way.done)
             out.failed = res.failed
             out.cancelled = res.cancelled
@@ -907,6 +982,161 @@ class PendingChanges:
         self._set_progress(Progress(Phase.IDLE, 1.0, "Sync cancelled." if out.cancelled else "Sync finished."))
         self.on_change("result")
         self.on_change("items")
+
+    def _removal_fn(self, sh, removals: dict):
+        """Runs inside the sync (on the shadow, same replay): delete each folder by the Manage rules."""
+        def run(root: Path) -> dict:
+            from . import manage, sync
+            games = {}
+            for cg in sync.scan_all_games(root):
+                try:
+                    games[sh.rel_of(cg.path)] = cg
+                except ValueError:
+                    pass
+            out = {}
+            for rel, keep in removals.items():
+                cg = games.get(rel)
+                if cg is None:
+                    out[rel] = "It isn't on the PSP any more."
+                    continue
+                if cg.game_id == "" and rel in {g.key for g in self.on_psp}:
+                    cg.game_id = next((g.game_id for g in self.on_psp if g.key == rel), "")
+                try:
+                    manage.delete_card_game(cg, root, self.lib, backup_saves=True, keep_saves=keep)
+                    out[rel] = ""
+                except (OSError, PSPURPError) as e:
+                    out[rel] = str(e) if isinstance(e, PSPURPError) else "It couldn't be removed."
+            return out
+        return run
+
+    def _finish_removals(self, sh, removals: dict, results: dict, out: "SyncOutcome") -> None:
+        """Removals count only when the card confirms them (the shadow after the replay + re-read)."""
+        titles = {g.key: g for g in self.on_psp}
+        for rel, keep in removals.items():
+            g = titles.get(rel)
+            title = g.title if g else rel.rsplit("/", 1)[-1]
+            err = results.get(rel, "The sync stopped before it.")
+            if not err and not keep and sh.path(rel).is_dir():
+                err = "It is still on the PSP."          # the card (re-read after the replay) says so
+            if err:
+                out.failed[title] = err
+                continue
+            out.done.append(f"“{title}” removed from the PSP" + (" (saves kept there)" if keep else ""))
+            with self._lock:
+                self._removals.pop(rel, None)
+                self._overrides.pop(f"psprm:{rel}", None)
+            if g is not None and g.game_id and g.game_id in self.lib:
+                rec = self.lib.get(g.game_id)
+                if getattr(rec, "psp_sync", True):
+                    rec.psp_sync = False      # "Keep on PC only": the next plan doesn't copy it back
+                    try:
+                        self.lib.save()
+                    except OSError:
+                        pass
+
+    # ---- On your PSP ---------------------------------------------------------------------------------------
+    def request_removal(self, keys, keep_saves: Optional[bool] = None) -> None:
+        """Queue removals (card folders from ``on_psp``): they become ticked "Removed" rows that run with Sync."""
+        by_key = {g.key: g for g in self.on_psp}
+        with self._lock:
+            for k in keys:
+                g = by_key.get(k)
+                self._removals[k] = (not g.in_library if g else True) if keep_saves is None else bool(keep_saves)
+                self._overrides[f"psprm:{k}"] = True
+            self._refresh_on_psp_flags()
+        self.on_change("items")
+        self.on_change("on-psp")
+
+    def cancel_removal(self, key: str) -> None:
+        with self._lock:
+            self._removals.pop(key, None)
+            self._overrides.pop(f"psprm:{key}", None)
+            self._refresh_on_psp_flags()
+        self.on_change("items")
+        self.on_change("on-psp")
+
+    def _refresh_on_psp_flags(self) -> None:
+        self.on_psp = [replace(g, removal=g.key in self._removals) for g in self.on_psp]
+
+    def add_to_library(self, key: str, then_remove: bool = False) -> bool:
+        """Copy a game that is only on the PSP into the library (its files are fetched over the link first).
+        ``then_remove``: "Move to PC": its removal (saves go with it) is queued for the next Sync. False: not
+        connected / busy."""
+        with self._lock:
+            fs, sh = self._fs, self._shadow
+            if fs is None or sh is None or self.busy:
+                return False
+            self.card_op_error = ""
+            self._card_op = threading.Thread(target=self._run_add, args=(fs, sh, key, then_remove),
+                                             name="pspurp-card-op", daemon=True)
+            self._set_progress(Progress(Phase.SYNCING, 0.0, "Copying from the PSP…"))
+            self._card_op.start()
+            return True
+
+    def _run_add(self, fs, sh, key: str, then_remove: bool) -> None:
+        from . import importer, sync
+        try:
+            with sh.lock:
+                if fs.kind == "link":
+                    sh.realize_folder(fs, key)
+                cg = next((c for c in sync.scan_all_games(sh.card_root) if sh.rel_of(c.path) == key), None)
+                if cg is None:
+                    raise PSPURPError("That game isn't on the PSP any more.")
+                rec = importer.import_from_card(cg, self.lib, self._progress_fn)
+            if then_remove:
+                self.request_removal([key], keep_saves=False)
+            self.on_change("library")
+            del rec
+        except (OSError, PSPURPError) as e:
+            self.card_op_error = str(e) if isinstance(e, PSPURPError) else "Copying from the PSP failed."
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            self.card_op_error = f"Copying from the PSP stopped on an error ({e!r})."
+        with self._lock:
+            self._dirty = True
+            self._cv.notify_all()
+        self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+        self.on_change("on-psp")
+
+    def _compute_on_psp(self) -> None:
+        sh = self._shadow
+        if sh is None or not sh.verified_ts:
+            return
+        from . import manage, systems
+        try:
+            with plancache.planning_pass():
+                entries = manage.list_card_games(self.lib, sh.card_root, self._layout())
+        except (OSError, PSPURPError) as e:
+            print(f"pending: games on the PSP: {e}", file=sys.stderr)
+            return
+        out = []
+        for e in entries:
+            try:
+                rel = sh.rel_of(e.card_game.path)
+            except ValueError:
+                continue
+            if e.in_library:
+                state = "synced" if e.state == sync_core.twoway.SyncState.SYNCED else "update"
+            else:
+                state = "hand-copied" if e.hand_copied else "only-psp"
+            try:
+                label = systems.get(e.card_game.system).label
+            except Exception:  # noqa: BLE001
+                label = ""
+            icon_path = None
+            if e.in_library:
+                try:
+                    icon_path = self.lib.icon0_path(e.game_id)
+                except Exception:  # noqa: BLE001
+                    icon_path = None
+            out.append(OnPspGame(rel, e.title, label, e.size_bytes, state, e.game_id, e.saves, e.icon_png or b"",
+                                 icon_path, rel in self._removals))
+        connected = self._conn.state != ConnState.DISCONNECTED
+        with self._lock:
+            self.on_psp = out
+            self.on_psp_as_of = time.time() if connected else float(sh.meta.get("seen") or sh.verified_ts or 0)
+        self.on_change("on-psp")
 
     def _item_fn(self, key: str, fraction: float) -> None:
         self.item_progress[key] = fraction

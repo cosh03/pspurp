@@ -227,3 +227,52 @@ def test_always_synced_row_has_no_misleading_box(page_for):
     assert not visible(row.check) and row.toolTip() == "Always part of the sync"
     assert row.parent() is not None and row.window() is p.window()
     assert p.sync_btn.text().startswith("Sync 1 item")
+
+
+# ---- On your PSP ------------------------------------------------------------------------------------------
+def _psp_rows():
+    from pspurp.ui.psp_model import OnPspRow
+    MB = 1024 ** 2
+    return [OnPspRow("PSP/GAME/PSPURP/games/a", "Alpha", "RPG Maker 2003", 40 * MB, "synced", True, 2,
+                     removal_note="Its 2 save files are backed up to this PC first."),
+            OnPspRow("PSP/GAME/PSPURP/games/b", "Bravo", "PICO-8", 300 * MB, "update", True, 0),
+            OnPspRow("PSP/GAME/Hand", "Charlie", "RPG Maker 2000", 120 * MB, "hand-copied", False, 1,
+                     removal_note="Its 1 save file stays on the PSP.")]
+
+
+def test_on_psp_lists_sorts_and_removes_with_a_confirmation(page_for, monkeypatch):
+    m = FakePspModel(linked(), [])
+    p = page_for(m)
+    m.set_on_psp(_psp_rows())
+    assert visible(p.psp_card) and len(p.psp_rows) == 3
+    order = lambda: [p.psp_rows_lay.itemAt(i).widget().row.title for i in range(p.psp_rows_lay.count())]  # noqa: E731
+    assert order() == ["Alpha", "Bravo", "Charlie"]
+    p.psp_sort.setCurrentIndex(1)
+    assert order() == ["Bravo", "Charlie", "Alpha"]
+    hand = p.psp_rows["PSP/GAME/Hand"]
+    assert "Copied by hand" in hand.meta.text()
+    assert [a.text() for a in hand.menu.actions()] == ["Remove from PSP…", "Move to PC…", "Add to library"]
+    assert [a.text() for a in p.psp_rows["PSP/GAME/PSPURP/games/a"].menu.actions()] == ["Remove from PSP…"]
+    # pick two: the space bar shows what they would free; Remove selected asks first (saves spelled out)
+    hand.check.setChecked(True)
+    p.psp_rows["PSP/GAME/PSPURP/games/a"].check.setChecked(True)
+    assert "frees 160" in p.space.label.text() and p.psp_remove_btn.text() == "Remove 2 selected"
+    asked = []
+    monkeypatch.setattr(p, "_confirm", lambda title, text, ok: asked.append(text) or True)
+    p.psp_remove_btn.click()
+    assert "backed up to this PC" in asked[0] and "stays on the PSP" in asked[0]
+    assert m.calls[-1][0] == "remove" and set(m.calls[-1][1]) == {"PSP/GAME/Hand", "PSP/GAME/PSPURP/games/a"}
+    assert "Removal waiting for Sync" in hand.meta.text() and not p.psp_picked
+    assert [a.text() for a in hand.menu.actions()] == ["Keep it on the PSP", "Add to library"]
+    hand.menu.actions()[0].trigger()
+    assert m.calls[-1] == ("cancel_removal", "PSP/GAME/Hand")
+
+
+def test_on_psp_disconnected_shows_last_known_list_greyed(page_for):
+    m = FakePspModel(PspStatus(ever_connected=True, free_bytes=GB, total_bytes=16 * GB), [])
+    p = page_for(m)
+    m.set_on_psp(_psp_rows(), as_of=time.time() - 7200)
+    assert visible(p.psp_card) and p.psp_note.text().startswith("As of 2 h") or "As of" in p.psp_note.text()
+    assert not visible(p.psp_remove_btn)
+    assert not p.psp_rows["PSP/GAME/Hand"].menu_btn.isEnabled()
+    assert not visible(p.psp_rows["PSP/GAME/Hand"].check)

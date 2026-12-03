@@ -485,3 +485,73 @@ def test_unticked_new_game_leaves_no_game_list_item(lib, card, tmp_path):
     finally:
         m.close()
         t.close()
+
+
+# ---- On your PSP: the games on the stick, removals as pending rows -----------------------------------------
+def test_on_psp_lists_games_and_removals_run_with_sync(lib, card, world, model):
+    a = world["a"]
+    connect(model, card)
+    by = {g.title: g for g in model.on_psp}
+    alpha, stranger = by["Alpha Game"], by["Stranger"]
+    assert alpha.state == "synced" and alpha.in_library and alpha.size_bytes > 0 and alpha.saves == 1
+    assert stranger.state == "hand-copied" and stranger.can_move and not stranger.in_library
+    assert "backed up to this PC" in alpha.removal_note() and "stay on the PSP" in stranger.removal_note()
+    assert model.on_psp_as_of > 0
+    model.request_removal([alpha.key, stranger.key])
+    rows = {i.key: i for i in model.items() if i.group == Group.REMOVED}
+    assert {f"psprm:{alpha.key}", f"psprm:{stranger.key}"} <= set(rows) and all(r.selected for r in rows.values())
+    assert next(g for g in model.on_psp if g.key == alpha.key).removal
+    model.cancel_removal(stranger.key)
+    assert f"psprm:{stranger.key}" not in {i.key for i in model.items()}
+    # everything else unticked: only the removal runs
+    for i in model.items():
+        if i.can_toggle and not i.key.startswith("psprm:"):
+            model.set_selected(i.key, False)
+    assert model.sync() and model.wait_idle(60)
+    out = model.last_outcome
+    assert not out.failed, out.failed
+    assert not (card / "PSP/GAME/AlphaGame").exists()
+    assert (saves.list_backups(lib, a.id)[0].path / "Save01.lsd").read_bytes() == b"alpha-new"   # backed up first
+    assert lib.get(a.id).psp_sync is False                          # not copied back by the next plan
+    assert model.wait_idle(60)
+    assert "Alpha Game" not in {g.title for g in model.on_psp}
+    assert not any(i.game_id == a.id and i.group in (Group.NEW, Group.UPDATES) for i in model.items())
+
+
+def test_move_to_pc_adds_then_queues_the_removal(lib, card, world, model):
+    connect(model, card)
+    stranger = next(g for g in model.on_psp if g.title == "Stranger")
+    assert model.add_to_library(stranger.key, then_remove=True)
+    assert model.wait_idle(60) and not model.card_op_error, model.card_op_error
+    rec = next(r for r in lib.games() if r.title == "Stranger")
+    assert lib.game_dir(rec.id).is_dir()
+    row = next(i for i in model.items() if i.key == f"psprm:{stranger.key}")
+    assert row.selected and "backed up to this PC" in row.detail
+    for i in model.items():
+        if i.can_toggle and i.key != row.key:
+            model.set_selected(i.key, False)
+    assert model.sync() and model.wait_idle(60)
+    assert not model.last_outcome.failed, model.last_outcome.failed
+    assert not (card / "PSP/GAME/Stranger").exists()
+
+
+def test_live_page_model_gets_on_psp_rows_and_queues_removals(lib, card, world, qapp, qtbot):
+    from pspurp.ui.pending_model import PendingChangesModel
+    from pspurp.ui.psp_live import LivePspModel
+    s = Settings()
+    s.layout = PG
+    s.home_menu = None
+    core = PendingChangesModel(library=lib, settings=s)
+    live = LivePspModel(core, s)
+    try:
+        core.link_connected(cardfs.LinkCardFS(FakeLink(card)), hello())
+        qtbot.waitUntil(lambda: bool(live.on_psp), timeout=10000)
+        row = next(r for r in live.on_psp if r.title == "Alpha Game")
+        assert row.in_library and row.state == "synced" and "backed up" in row.removal_note
+        live.remove_from_psp([row.key])
+        qtbot.waitUntil(lambda: any(c.key == f"psprm:{row.key}" for c in live.changes), timeout=5000)
+        c = live.change(f"psprm:{row.key}")
+        assert c.group == "removed" and c.selected
+        assert next(r for r in live.on_psp if r.key == row.key).removal
+    finally:
+        core.close()
