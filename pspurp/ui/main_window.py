@@ -22,6 +22,7 @@ from .library_page import LibraryPage
 from .community_page import CommunityPage, SupportPage
 from .lists_page import GameListsPage
 from .lists_ui import MIME as LIST_MIME
+from .psp_hub import PspHubPage
 from .psp_page import PspPage
 from .saves_page import SavesPage
 from .settings_page import SettingsPage
@@ -229,7 +230,12 @@ class MainWindow(QMainWindow):
         self.game_updates = GameUpdates(ctx, self)      # before the pages: the library and details use it
         self.library = LibraryPage(ctx)
         self.discover = DiscoverPage(ctx)
-        self.psp = PspPage(ctx)
+        # the old memory-stick page now only watches for cards (detect, open, eject, repair, manage); the PSP
+        # entry shows the combined live page over ctx.pending
+        self.psp = PspPage(ctx, self)
+        self.psp.hide()
+        self.psp_model = self._make_psp_model()
+        self.psp_hub = PspHubPage(self.psp_model)
         self.saves = SavesPage(ctx)
         self.settings = SettingsPage(ctx)
         self.lists = GameListsPage(ctx)
@@ -237,7 +243,7 @@ class MainWindow(QMainWindow):
         self.support = SupportPage(ctx)
         # stack order = page index (show_page): the first five keep their old numbers
         pages = (("Library", "library", self.library), ("Discover", "compass", self.discover),
-                 ("PSP", "psp", self.psp), ("Saves", "save", self.saves),
+                 ("PSP", "psp", self.psp_hub), ("Saves", "save", self.saves),
                  ("Settings", "gear", self.settings), ("Game lists", "lists", self.lists),
                  ("Community", "users", self.community), ("Support", "help", self.support))
         for text, icon_name, page in pages:
@@ -291,6 +297,10 @@ class MainWindow(QMainWindow):
         self._link = ("", "Not connected", "psp")
         self.psp_link.changed.connect(self._link_changed)
         self.psp.offline_changed.connect(lambda _p: self._psp_nav())
+        for sig in (self.psp_model.status_changed, self.psp_model.changes_changed, self.psp_model.sync_changed,
+                    self.psp_model.error_changed, self.psp_model.item_changed):
+            sig.connect(lambda *_: self._psp_nav())
+        ctx.card_changed.connect(self._usb_card_changed)
         self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
@@ -301,22 +311,52 @@ class MainWindow(QMainWindow):
         self.show_page(0)
 
     def _link_changed(self, state: str, label: str, icon: str) -> None:
+        from pspurp.core import psp_link
         self._link = (state, label, icon)
+        self.psp_model.set_dev_link(state in (psp_link.CONNECTED, psp_link.OPENING) and self.ctx.card is None)
         self._psp_nav()
 
-    def _psp_nav(self) -> None:
-        """The sidebar's PSP entry: the link state; with nothing plugged in, how the PSP compares with the library
-        since the last sync ("Up to date" / "3 to sync" + a count bubble)."""
-        from pspurp.core import psp_link
-        state, label, icon = self._link
-        p = self.psp.offline_pending
-        b = self.nav[2]
-        if self.ctx.card is None and state in ("", psp_link.NOT_CONNECTED) and p is not None and p.known:
-            b.set_sub(p.short(), icon)
-            b.set_badge(str(p.count) if p.count else "", p.headline())
+    # --- the PSP page's model -------------------------------------------------
+    def _make_psp_model(self):
+        from pspurp.core import psp_snapshot
+        from .psp_live import LivePspModel
+        try:
+            seen = bool(self.ctx.settings.last_card) or psp_snapshot.load(self.ctx.library) is not None
+        except Exception:  # noqa: BLE001 - only decides whether to show "how to connect"
+            seen = False
+        return LivePspModel(self.ctx.pending, self.ctx.settings, self.ctx.settings.save, seen_before=seen, actions={
+            "connect_usb": lambda: self.psp_link.open_storage(),
+            "disconnect": self.psp._eject,
+            "choose_folder": lambda path: self.psp.use_folder(Path(path)),
+        }, parent=self)
+
+    def _usb_card_changed(self, card) -> None:
+        """The card watcher opened / lost a memory stick: tell the live model (it reads the stick in the background)."""
+        pending = self.ctx.pending
+        if card is not None:
+            pending.usb_connected(Path(card.root), card.label)
         else:
-            b.set_sub(label, icon)
-            b.set_badge("", "")
+            pending.usb_disconnected()
+
+    def _psp_nav(self) -> None:
+        """The sidebar's PSP entry: a connection dot, the state line and "3 to sync" (live from the PSP page's
+        model). Before the live model knows any card: the developer link's state, or how the PSP compared with the
+        library at the last sync."""
+        from pspurp.core import psp_link
+        from .psp_hub import nav_state
+        state, label, icon = self._link
+        b = self.nav[2]
+        m = self.psp_model
+        p = self.psp.offline_pending
+        sub, dot, badge, tip = nav_state(m)
+        if m.status.connection == "none" and not m.status.storage_closed and not m.changes and not m.syncing:
+            if state not in ("", psp_link.NOT_CONNECTED):
+                sub, badge, tip = label, "", label
+            elif self.ctx.card is None and p is not None and p.known:
+                sub, badge, tip = p.short(), (f"{p.count} to sync" if p.count else ""), p.headline()
+        b.set_dot(dot)
+        b.set_sub(sub, icon)
+        b.set_badge(badge, tip)
 
     def _downloads_badge(self) -> None:
         """The Discover entry shows how many itch.io downloads are running or waiting, from any page."""
@@ -340,6 +380,8 @@ class MainWindow(QMainWindow):
             return
         self.ctx.downloads.stop_for_quit()
         self.automatch.stop()
+        if getattr(self.ctx, "_pending", None) is not None:
+            self.ctx.pending.close()
         self.game_updates.stop()
         super().closeEvent(e)
 
@@ -393,8 +435,8 @@ class MainWindow(QMainWindow):
 
     def _sync_from_detail(self) -> None:
         self.show_page(2)
-        if self.ctx.card is not None:
-            self.psp._sync()
+        if self.psp_model.status.connection != "none" and not self.psp_model.syncing:
+            self.psp_model.sync()
 
     def export(self) -> None:
         if not self.ctx.library.games():

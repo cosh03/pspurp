@@ -169,7 +169,7 @@ def test_helpers():
 def test_nav_state_follows_model(qapp):
     from pspurp.ui.psp_hub import nav_state
     m = FakePspModel(linked(), demo_changes(), auto_timer=False)
-    assert nav_state(m)[:3] == ("Via link · 72%", "ok", "5 to sync")
+    assert nav_state(m)[:3] == ("Via link", "ok", "5 to sync")
     m.set_selected("g:yume", False)
     assert nav_state(m)[2] == "4 to sync"
     m.sync()
@@ -179,3 +179,11 @@ def test_nav_state_follows_model(qapp):
     assert nav_state(m)[:2] == ("Not connected", "neutral")
     m.set_changes([])
     assert nav_state(m)[2] == ""
+
+
+def test_plugged_in_with_closed_stick(page_for):
+    m = FakePspModel(PspStatus(storage_closed=True), demo_changes()[:1])
+    p = page_for(m)
+    assert not visible(p.howto) and p.conn.text() == "PSP plugged in"
+    assert visible(p.usb_btn) and p.usb_btn.text() == "Open memory stick" and not visible(p.pick_btn)
+    assert "Open the PSP's memory stick" in p.lead.text()

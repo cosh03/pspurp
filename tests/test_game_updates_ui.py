@@ -98,7 +98,7 @@ def test_psp_status_without_the_card(ctx, qtbot, tmp_path):
     ctx.library_changed.emit()
     qtbot.waitUntil(lambda: win.psp.offline_pending.new == ["Beta Game"], timeout=20000)
     assert win.psp.offline.headline.text() == "Next time you plug in: 1 new game."
-    qtbot.waitUntil(lambda: win.nav[2].sub == "1 to sync" and win.nav[2].badge == "1", timeout=5000)
+    qtbot.waitUntil(lambda: win.nav[2].sub == "1 to sync" and win.nav[2].badge == "1 to sync", timeout=5000)
 
 
 def test_quiet_daily_check(ctx, qtbot, tmp_path):

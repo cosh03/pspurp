@@ -1,7 +1,7 @@
-"""The real PSP page model: ``core.pending.PendingChanges`` (plan always ready, connection, sync) in the page's
-``PspModel`` shape.
+"""The real PSP page model: ``ctx.pending`` (ui/pending_model.PendingChangesModel over core/pending.py: plan always
+ready, connection, sync) in the page's ``PspModel`` shape.
 
-The core calls ``on_change(what)`` from its worker threads; a queued signal brings it to the UI thread. The core
+The pending model's signals already arrive on the UI thread. The core
 reports one progress line for the whole sync, so the row being copied is the one named in that line; rows before it
 show Done, and the outcome corrects any that failed. The recent-sync history is kept in ``settings.extra``.
 """
@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from PySide6.QtCore import QObject, QUrl, Signal, Qt
+from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
 from .psp_model import (DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HistoryEntry,
@@ -22,29 +22,27 @@ HISTORY_KEY = "psp_history"
 HISTORY_MAX = 10
 
 
-class _Bridge(QObject):
-    changed = Signal(str)
-
-
 class LivePspModel(PspModel):
     def __init__(self, core, settings, save_settings: Callable[[], None] = lambda: None,
-                 actions: Optional[dict] = None, parent: QObject | None = None) -> None:
-        """``core``: a PendingChanges (its ``on_change`` is taken over). ``actions``: optional callables for what
-        the core doesn't do itself — "connect_usb", "disconnect", "choose_folder", "manage"."""
+                 actions: Optional[dict] = None, seen_before: bool = False, parent: QObject | None = None) -> None:
+        """``core``: a PendingChangesModel (``ctx.pending``). ``actions``: optional callables for what it doesn't do
+        itself — "connect_usb", "disconnect", "choose_folder"."""
         super().__init__(parent)
         self.core = core
         self.settings = settings
         self.save_settings = save_settings
         self.actions = dict(actions or {})
-        self._bridge = _Bridge(self)
-        self._bridge.changed.connect(self._on_core, Qt.ConnectionType.QueuedConnection)
-        core.on_change = self._bridge.changed.emit
+        core.connectionChanged.connect(lambda: self._on_core("connection"))
+        core.itemsChanged.connect(lambda: self._on_core("items"))
+        core.progressChanged.connect(lambda *_: self._on_core("progress"))
+        core.syncFinished.connect(lambda *_: self._on_core("result"))
         self.auto_sync = bool(getattr(settings, "auto_sync_on_connect", False))
         self.history = [HistoryEntry(*h) for h in settings.extra.get(HISTORY_KEY, [])][:HISTORY_MAX]
         self._run: dict[str, str] = {}        # key -> state for the sync in flight (or the one just finished)
         self._run_titles: dict[str, str] = {}
         self._progress = (0.0, "")
-        self._ever = False
+        self._dev_link = False
+        self._ever = seen_before     # a card was known before the live model (old snapshot / last card)
         self._pull_status()
         self._pull_changes()
 
@@ -63,7 +61,7 @@ class LivePspModel(PspModel):
 
     def _pull_status(self) -> None:
         core = self.core
-        c = core.connection
+        c = core.connection()
         state = getattr(c.state, "value", c.state)
         conn = {"link": LINK, "usb-storage": USB}.get(state, NOT_CONNECTED)
         hello = c.hello
@@ -79,7 +77,7 @@ class LivePspModel(PspModel):
         if not total and self.status.total_bytes:        # keep the last known numbers while away
             free, total = self.status.free_bytes, self.status.total_bytes
         self._ever = self._ever or conn != NOT_CONNECTED or bool(c.last_seen) or bool(core.known)
-        phase = getattr(core.progress.phase, "value", core.progress.phase)
+        phase = getattr(core.progress().phase, "value", core.progress().phase)
         running = c.running if conn == LINK else None
         self.status = PspStatus(
             connection=conn, ever_connected=self._ever, last_seen=c.last_seen or None,
@@ -89,7 +87,8 @@ class LivePspModel(PspModel):
             running=(running.title or Path(running.dir).name) if running is not None and running.kind == "game" else "",
             card_label=c.label or "",
             card_folder=str(c.card_root) if conn == USB and c.card_root is not None else "",
-            busy="Checking the memory stick…" if phase == "verifying" else "")
+            busy="Checking the memory stick…" if phase == "verifying" else "",
+            storage_closed=self._dev_link and conn == NOT_CONNECTED)
 
     def _pull_changes(self) -> None:
         out = []
@@ -110,7 +109,7 @@ class LivePspModel(PspModel):
         self.changes = out
 
     def _on_progress(self) -> None:
-        p = self.core.progress
+        p = self.core.progress()
         phase = getattr(p.phase, "value", p.phase)
         if phase == "syncing" and not self.syncing:
             self.syncing = True
@@ -173,6 +172,8 @@ class LivePspModel(PspModel):
 
     def sync(self) -> None:
         self._run = {k: v for k, v in self._run.items() if v not in (DONE, FAILED) and "#" not in k}
+        if self.status.connection == NOT_CONNECTED:
+            return
         if not self.core.sync():
             self.error = "The sync can't start right now. Is the PSP still connected?"
             self.error_changed.emit()
@@ -185,6 +186,20 @@ class LivePspModel(PspModel):
         self.settings.auto_sync_on_connect = on
         self.save_settings()
 
+    def can(self, action: str, connection: str = "") -> bool:
+        if action == "disconnect" and connection == LINK:
+            return "disconnect_link" in self.actions
+        if action == "disconnect":
+            return "disconnect" in self.actions
+        return action in self.actions
+
+    def set_dev_link(self, plugged: bool) -> None:
+        """The PSP is on its developer link (PSPLink) with the memory stick closed: "PSP plugged in · Open"."""
+        if plugged != self._dev_link:
+            self._dev_link = plugged
+            self._pull_status()
+            self.status_changed.emit()
+
     def _action(self, name: str, *a) -> None:
         fn = self.actions.get(name)
         if fn is not None:
@@ -194,7 +209,7 @@ class LivePspModel(PspModel):
         self._action("connect_usb")
 
     def disconnect(self) -> None:
-        self._action("disconnect")
+        self._action("disconnect_link" if self.status.connection == LINK else "disconnect")
 
     def choose_folder(self, path: str) -> None:
         self._action("choose_folder", path)

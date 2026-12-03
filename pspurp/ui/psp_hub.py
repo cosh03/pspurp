@@ -58,6 +58,8 @@ def connection_text(status) -> tuple[str, str]:
         return "Connected via link", "ok"
     if status.connection == USB:
         return "Connected as USB drive", "ok"
+    if status.storage_closed:
+        return "PSP plugged in", "warn"
     return "Not connected", "neutral"
 
 
@@ -70,10 +72,10 @@ def nav_state(model: PspModel) -> tuple[str, str, str, str]:
         active = [c for c in model.changes if c.state in (WAITING, RUNNING, DONE, FAILED)]
         done = sum(1 for c in active if c.state in (DONE, FAILED))
         return "Syncing…", "accent", f"{done}/{len(active)}", f"Syncing {len(active)} item(s)"
-    sub = {LINK: "Via link", USB: "USB drive"}.get(s.connection, "Not connected")
+    sub = {LINK: "Via link", USB: "USB drive"}.get(s.connection, "Plugged in" if s.storage_closed else "Not connected")
     if s.busy:
         sub = s.busy
-    elif s.connection != NOT_CONNECTED and s.battery is not None:
+    elif s.connection != NOT_CONNECTED and s.battery is not None and not n:
         sub += f" · {s.battery}%"
     if model.error:
         return sub, "danger", "!", model.error
@@ -430,7 +432,7 @@ class PspHubPage(QWidget):
 
     def _render_status(self) -> None:
         s = self.model.status
-        never = not s.ever_connected and s.connection == NOT_CONNECTED
+        never = not s.ever_connected and s.connection == NOT_CONNECTED and not s.storage_closed
         self.howto.setVisible(never)
         self.status_card.setVisible(not never)
         if never:
@@ -441,8 +443,8 @@ class PspHubPage(QWidget):
             kind = "accent"
         self.dot.set_kind(kind)
         self.conn.setText(head)
-        self.seen.setText("" if connected or s.busy else
-                          (f"·  last seen {ago(s.last_seen)}" if s.last_seen else ""))
+        self.seen.setText("·  its memory stick isn't open yet" if s.storage_closed and not connected else
+                          "" if connected or s.busy else (f"·  last seen {ago(s.last_seen)}" if s.last_seen else ""))
         if s.battery is not None and connected:
             low = s.battery <= 15
             self.battery.set(f"Battery {s.battery}%" + (" · charging" if s.charging else ""),
@@ -460,14 +462,16 @@ class PspHubPage(QWidget):
             self.space.set_space(s.free_bytes, s.total_bytes, extra_needed=add)
             if not connected:
                 self.space.label.setText(self.space.label.text() + " (when last seen)")
-        self.usb_btn.setVisible(s.connection == LINK and not s.busy)
-        self.eject_btn.setVisible(connected and not s.busy)
+        self.usb_btn.setVisible((s.connection == LINK or s.storage_closed) and not s.busy and self.model.can("connect_usb"))
+        self.usb_btn.setText("Open memory stick" if s.storage_closed and not connected else "Connect as USB drive")
+        self.actions.set_text(self.usb_btn, self.usb_btn.text())
+        self.eject_btn.setVisible(connected and not s.busy and self.model.can("disconnect", s.connection))
         self.eject_btn.setText("Eject" if s.connection == USB else "Disconnect")
         self.eject_btn.setToolTip("Finish writing and unmount the memory stick so it can be unplugged safely"
                                   if s.connection == USB else "End the link; the PSP goes back to its menu")
         self.folder_btn.setVisible(bool(s.card_folder) and connected)
         self.check_btn.setVisible(bool(s.card_folder) and connected and not self.model.syncing)
-        self.pick_btn.setVisible(not connected and not s.busy)
+        self.pick_btn.setVisible(not connected and not s.busy and not s.storage_closed)
         for b in (self.usb_btn, self.eject_btn):
             b.setEnabled(not self.model.syncing)
         self.actions.set_text(self.eject_btn, self.eject_btn.text())
@@ -524,6 +528,8 @@ class PspHubPage(QWidget):
             lead += ". Keep the PSP connected."
         elif not changes:
             lead = "" if connected else "Nothing waiting. Your library and the PSP matched when it was last seen."
+        elif s.storage_closed:
+            lead = "Open the PSP's memory stick (button above) and these are ready to sync."
         elif not connected:
             lead = ("These sync by themselves when the PSP connects." if m.auto_sync
                     else "Untick anything you don't want; press Sync once the PSP is connected.")

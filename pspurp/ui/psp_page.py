@@ -134,6 +134,7 @@ class PspPage(QWidget):
         self.status_job: Job | None = None
         self.unmounted: list[UnmountedDrive] = []
         self._mounting = ""
+        self._auto_tried: set[str] = set()
         self.mount_job: Job | None = None
         self.eject_job: Job | None = None
         self.rows: dict[str, GameRow] = {}
@@ -317,6 +318,14 @@ class PspPage(QWidget):
         self.unmounted = list(unmounted)
         self._cards_found(cards)
         self._update_mount_ui()
+        if self.auto_open_psp and self.mount_job is None and self.unmounted:
+            from pspurp.core.psp_link import is_psp_block
+            d = next((d for d in self.unmounted if d.device not in self._auto_tried and is_psp_block(d.device)), None)
+            if d is not None:
+                self._auto_tried.add(d.device)   # once per plug-in: a failed open isn't retried every 3 s
+                self._mount_first(d)
+
+    auto_open_psp = True     # a PSP in USB mode is opened without a click (the combined PSP page has no button)
 
     def _update_mount_ui(self) -> None:
         busy = self.mount_job is not None
@@ -407,7 +416,9 @@ class PspPage(QWidget):
         busy = [j for j in (self.poll_job, self.status_job, self.psp_job) if j is not None]
         snap = (self.ctx.library, self.ctx.card_layout or self.ctx.layout, self.status, self.ctx.settings.home_menu) \
             if self.status is not None else None
-        self.eject_job = Job(_eject_after, busy, card, snap, with_progress=False)
+        pending = getattr(self.ctx, "_pending", None)   # the live model reads the stick once more before it goes
+        self.eject_job = Job(_eject_after, busy, card, snap, pending.usb_ejecting if pending is not None else None,
+                             with_progress=False)
         self.eject_job.finished_ok.connect(self._ejected)
         self.eject_job.failed.connect(self._eject_failed)
         self.eject_job.start()
@@ -521,9 +532,11 @@ class PspPage(QWidget):
 
     def _choose(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Pick the top folder of the memory stick")
-        if not d:
-            return
-        folder = Path(d)
+        if d:
+            self.use_folder(Path(d))
+
+    def use_folder(self, folder: Path) -> None:
+        """A folder picked by hand as the memory stick (checked, PSP/GAME made on request)."""
         looks_ok, why = looks_like_memory_stick(folder)
         if not looks_ok and not confirm(
                 self, "This doesn't look like a PSP memory stick",
@@ -922,7 +935,7 @@ def _status_and_snapshot(library, root: Path, default: Layout, collect_logs: boo
     return layout, source, status
 
 
-def _eject_after(busy, card, snap=None) -> None:
+def _eject_after(busy, card, snap=None, before=None) -> None:
     """Worker thread: let any card scan that is still running finish, record the card's last state, then eject
     (step times go to the log)."""
     t0 = time.monotonic()
@@ -934,5 +947,10 @@ def _eject_after(busy, card, snap=None) -> None:
             psp_snapshot.record(lib, card.root, layout, status, label=card.label, home_menu=home_menu)
         except (OSError, PSPURPError, ValueError) as e:
             print(f"psp snapshot: {e}", file=sys.stderr, flush=True)
+    if before is not None:
+        try:
+            before()
+        except Exception as e:  # noqa: BLE001 - never stops the eject
+            print(f"eject: pre-eject read failed: {e}", file=sys.stderr, flush=True)
     print(f"eject: waited {time.monotonic() - t0:.1f}s for {len(busy)} card scan(s)", file=sys.stderr, flush=True)
     eject_card(card)

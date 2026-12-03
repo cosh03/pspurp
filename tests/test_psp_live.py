@@ -74,16 +74,36 @@ class Outcome:
     finished_at: float = 1000.0
 
 
-class FakeCore:
+from PySide6.QtCore import QObject, Signal  # noqa: E402
+
+
+class FakeCore(QObject):
+    """PendingChangesModel's surface (ui/pending_model.py)."""
+    itemsChanged = Signal()
+    connectionChanged = Signal()
+    progressChanged = Signal(str, float, str)
+    syncFinished = Signal(object)
+
     def __init__(self):
-        self.on_change = lambda w: None
-        self.connection = Conn()
-        self.progress = Progress()
+        super().__init__()
+        self._conn = Conn()
+        self._progress = Progress()
         self.known = False
         self.last_outcome = None
         self._items = [Item("game:a", "new", "Alpha"), Item("game:b", "updates", "Beta"),
                        Item("save:c", "saves-from-psp", "Gamma")]
         self.calls = []
+
+    def connection(self):
+        return self._conn
+
+    def progress(self):
+        return self._progress
+
+    def on_change(self, what):
+        {"items": self.itemsChanged.emit, "connection": self.connectionChanged.emit,
+         "progress": lambda: self.progressChanged.emit("", 0.0, ""),
+         "result": lambda: self.syncFinished.emit(self.last_outcome)}[what]()
 
     def items(self):
         return list(self._items)
@@ -95,7 +115,7 @@ class FakeCore:
 
     def sync(self, keys=None):
         self.calls.append(("sync", keys))
-        self.progress = Progress("syncing", 0.0, "Starting…")
+        self._progress = Progress("syncing", 0.0, "Starting…")
         self.on_change("progress")
         return True
 
@@ -126,12 +146,12 @@ def test_status_and_items_map(setup, qapp):
     core, s, m, _ = setup
     assert m.status.connection == NOT_CONNECTED and not m.status.ever_connected
     assert [c.group for c in m.changes] == ["new", "updates", "saves-from-psp"]
-    core.connection = Conn("link", "PSP", 50.0, Hello(running=Running("game", "PSP/GAME/X", "Xeno")))
+    core._conn = Conn("link", "PSP", 50.0, Hello(running=Running("game", "PSP/GAME/X", "Xeno")))
     core.on_change("connection")
     flush(qapp)
     st = m.status
     assert st.connection == LINK and st.battery == 80 and st.running == "Xeno" and st.total_bytes == 16 << 30
-    core.connection = Conn("disconnected", "PSP", 60.0)
+    core._conn = Conn("disconnected", "PSP", 60.0)
     core.on_change("connection")
     flush(qapp)
     assert m.status.ever_connected and m.status.last_seen == 60.0 and m.status.total_bytes == 16 << 30
@@ -139,19 +159,24 @@ def test_status_and_items_map(setup, qapp):
 
 def test_sync_rows_follow_progress_and_outcome(setup, qapp):
     core, s, m, saved = setup
+    m.sync()                                   # not connected: nothing happens
+    assert not m.syncing and core.calls == []
+    core._conn = Conn("usb-storage", "STICK", 5.0, None, Path("/nonexistent"))
+    core.on_change("connection")
+    flush(qapp)
     m.sync()
     flush(qapp)
     assert m.syncing and {c.key: c.state for c in m.changes} == {k: WAITING for k in ("game:a", "game:b", "save:c")}
-    core.progress = Progress("syncing", 0.3, "Copying Alpha…")
+    core._progress = Progress("syncing", 0.3, "Copying Alpha…")
     core.on_change("progress")
     flush(qapp)
     assert m.change("game:a").state == RUNNING and m.change("game:a").progress == pytest.approx(0.3)
-    core.progress = Progress("syncing", 0.6, "Copying Beta…")
+    core._progress = Progress("syncing", 0.6, "Copying Beta…")
     core.on_change("progress")
     flush(qapp)
     assert m.change("game:a").state == DONE and m.change("game:b").state == RUNNING
     core.last_outcome = Outcome(done=["x"], failed={"Beta": "The PSP stopped answering."})
-    core.progress = Progress("idle", 1.0, "Sync finished.")
+    core._progress = Progress("idle", 1.0, "Sync finished.")
     core.on_change("result")
     flush(qapp)
     assert not m.syncing
@@ -181,3 +206,35 @@ def test_general_failure_is_an_error_and_auto_sync_setting(setup, qapp):
     assert s.auto_sync_on_connect is True
     m.check_card()
     assert ("verify",) in core.calls
+
+
+def test_actions_and_dev_link(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path))
+    core, hits = FakeCore(), []
+    m = LivePspModel(core, Settings(), actions={"connect_usb": lambda: hits.append("usb"),
+                                                 "disconnect": lambda: hits.append("eject")})
+    assert m.can("connect_usb") and m.can("disconnect", "usb") and not m.can("disconnect", "link")
+    m.set_dev_link(True)
+    assert m.status.storage_closed
+    m.connect_usb()
+    core._conn = Conn("usb-storage", "STICK", 5.0, None, tmp_path)
+    core.on_change("connection")
+    flush(qapp)
+    assert not m.status.storage_closed and m.status.card_folder == str(tmp_path) and m.status.total_bytes > 0
+    m.disconnect()
+    assert hits == ["usb", "eject"]
+
+
+def test_real_pending_model_fits(qapp, tmp_path, monkeypatch):
+    """The real PendingChangesModel (no worker) drives the adapter without errors."""
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path))
+    from pspurp.core import Library
+    from pspurp.ui.pending_model import PendingChangesModel
+    s = Settings()
+    pm = PendingChangesModel(library=Library(tmp_path / "lib"), settings=s, start=False)
+    m = LivePspModel(pm, s)
+    assert m.status.connection == NOT_CONNECTED and m.changes == [] and not m.status.ever_connected
+    pm.usb_connected(tmp_path, "STICK")
+    flush(qapp)
+    assert m.status.connection == "usb" and m.status.card_label
+    pm.close()

@@ -44,6 +44,7 @@ class PspStatus:
     card_label: str = ""
     card_folder: str = ""             # mounted memory stick (Open card folder); "" = not mounted
     busy: str = ""                    # a connection step in progress: "Opening the memory stick…", "Ejecting…"
+    storage_closed: bool = False      # the PSP is plugged in (developer link) but its memory stick isn't open
 
 
 @dataclass
@@ -102,6 +103,10 @@ class PspModel(QObject):
         """Rough copy time over the current connection (the link is slower than a USB drive)."""
         rate = 1.5e6 if self.status.connection == LINK else 6e6
         return 2.0 + nbytes / rate
+
+    def can(self, action: str, connection: str = "") -> bool:
+        """Whether an action is available (the page hides the button otherwise)."""
+        return True
 
     # --- actions (subclasses) ---
     def set_selected(self, key: str, on: bool) -> None: ...
