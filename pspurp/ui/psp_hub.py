@@ -1,0 +1,582 @@
+"""The PSP page: one place for the connection, what's waiting to sync, the sync itself and what happened lately.
+
+Everything is live from a ``PspModel`` (psp_model.py): no refresh button, no "preparing" dialog. Rows keep their
+widgets across updates (a tick or a progress step never rebuilds the list), so focus and scroll stay put.
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+                               QSizePolicy, QVBoxLayout, QWidget)
+
+from pspurp.core import human_size
+
+from . import theme
+from .psp_model import (DONE, FAILED, GROUPS, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, PspModel)
+from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
+                      muted_label, primary_button, section_label, title_label)
+
+COVER = QSize(54, 30)   # the PSP's ICON0 is 144x80
+
+
+# ---------------------------------------------------------------- text helpers
+def ago(ts: Optional[float], now: Optional[float] = None) -> str:
+    if not ts:
+        return ""
+    s = max(0, (now or time.time()) - ts)
+    if s < 60:
+        return "just now"
+    if s < 3600:
+        return f"{int(s // 60)} min ago"
+    if s < 86400:
+        return f"{int(s // 3600)} h ago"
+    d = int(s // 86400)
+    return "yesterday" if d == 1 else f"{d} days ago"
+
+
+def duration(seconds: float) -> str:
+    if seconds < 60:
+        return "under a minute"
+    m = round(seconds / 60)
+    return f"about {m} min" if m < 60 else f"about {m // 60} h {m % 60:02d} min"
+
+
+def items(n: int) -> str:
+    return f"{n} item{'s' if n != 1 else ''}"
+
+
+def connection_text(status) -> tuple[str, str]:
+    """(headline, dot kind) for the status header and the sidebar."""
+    if status.busy:
+        return status.busy, "warn"
+    if status.connection == LINK:
+        return "Connected via link", "ok"
+    if status.connection == USB:
+        return "Connected as USB drive", "ok"
+    return "Not connected", "neutral"
+
+
+def nav_state(model: PspModel) -> tuple[str, str, str, str]:
+    """The sidebar's PSP entry: (sub-line, dot kind, badge, tooltip)."""
+    s = model.status
+    head, kind = connection_text(s)
+    n = len(model.selected())
+    if model.syncing:
+        active = [c for c in model.changes if c.state in (WAITING, RUNNING, DONE, FAILED)]
+        done = sum(1 for c in active if c.state in (DONE, FAILED))
+        return "Syncing…", "accent", f"{done}/{len(active)}", f"Syncing {len(active)} item(s)"
+    sub = {LINK: "Via link", USB: "USB drive"}.get(s.connection, "Not connected")
+    if s.busy:
+        sub = s.busy
+    elif s.connection != NOT_CONNECTED and s.battery is not None:
+        sub += f" · {s.battery}%"
+    if model.error:
+        return sub, "danger", "!", model.error
+    badge = f"{n} to sync" if n else ""
+    tip = head + (f" — {n} change{'s' if n != 1 else ''} waiting" if n else "")
+    return sub, kind, badge, tip
+
+
+# ---------------------------------------------------------------- small widgets
+class StatusDot(QWidget):
+    """A small square pixel dot in a state colour (ok / warn / danger / neutral)."""
+
+    def __init__(self, kind: str = "neutral", size: int = 10, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.kind = kind
+        self.setFixedSize(size, size)
+
+    def set_kind(self, kind: str) -> None:
+        self.kind = kind
+        self.update()
+
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(dot_color(self.kind)))
+        p.end()
+
+
+def dot_color(kind: str) -> str:
+    t = theme.tokens()
+    return {"ok": t.ok, "warn": t.warn, "danger": t.danger, "accent": t.accent}.get(kind, t.text_muted)
+
+
+def cover_pixmap(cover) -> QPixmap:
+    pm = QPixmap()
+    if isinstance(cover, (bytes, bytearray)) and cover:
+        pm.loadFromData(bytes(cover))
+    elif isinstance(cover, (str, Path)) and cover:
+        pm.load(str(cover))
+    return pm
+
+
+PLACEHOLDER_ICON = {"saves": "save", "players": "psp", "removed": "trash"}
+
+
+def placeholder_cover(group: str) -> QPixmap:
+    """No cover: the group's icon on the PSP's black."""
+    from . import icons
+    pm = QPixmap(COVER.width() * 2, COVER.height() * 2)
+    pm.fill(QColor("#000"))
+    p = QPainter(pm)
+    ic = icons.pixmap(PLACEHOLDER_ICON.get(group, "library"), 32, "#8a8aa0")
+    p.drawPixmap((pm.width() - ic.width() // max(1, int(ic.devicePixelRatio()))) // 2,
+                 (pm.height() - ic.height() // max(1, int(ic.devicePixelRatio()))) // 2, ic)
+    p.end()
+    return pm
+
+
+class ChangeRow(QWidget):
+    """One pending change: tick, cover, title + reason, size, and its live state (waiting / a bar / done /
+    failed with Retry / blocked)."""
+    toggled = Signal(str, bool)
+    retry_requested = Signal(str)
+
+    def __init__(self, change: Change, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.key = change.key
+        self.setObjectName("ChangeRow")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, theme.sp(1), 0, theme.sp(1))
+        lay.setSpacing(theme.sp(3))
+        self.check = QCheckBox()
+        keep = self.check.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)
+        self.check.setSizePolicy(keep)
+        self.check.toggled.connect(lambda on: self.toggled.emit(self.key, on))
+        lay.addWidget(self.check)
+        self.cover = QLabel()
+        self.cover.setFixedSize(COVER)
+        self.cover.setScaledContents(True)
+        self.cover.setStyleSheet("background: #000;")
+        lay.addWidget(self.cover)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        self.title = WrapLabel("")
+        self.title.setStyleSheet("font-weight: 600;")
+        col.addWidget(self.title)
+        self.reason = WrapLabel("", name="Muted")
+        col.addWidget(self.reason)
+        lay.addLayout(col, 1)
+        self.size = QLabel()
+        self.size.setObjectName("Muted")
+        self.size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self.size)
+        self.chip = Chip("", "neutral")
+        lay.addWidget(self.chip)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedWidth(96)
+        self.bar.setFixedHeight(10)
+        lay.addWidget(self.bar)
+        self.retry = button("Retry")
+        self.retry.clicked.connect(lambda: self.retry_requested.emit(self.key))
+        lay.addWidget(self.retry)
+        self._cover_src = None
+        self.change: Optional[Change] = None
+        self.set_change(change, syncing=False)
+
+    def set_change(self, c: Change, syncing: bool) -> None:
+        self.change, self.syncing = c, syncing
+        if c.cover is not self._cover_src or self._cover_src is None:
+            self._cover_src = c.cover
+            pm = cover_pixmap(c.cover)
+            self.cover.setPixmap(pm if not pm.isNull() else placeholder_cover(c.group))
+        self.title.setText(c.title)
+        self.check.blockSignals(True)
+        self.check.setChecked(c.selected and not c.blocked)
+        self.check.blockSignals(False)
+        self.check.setEnabled(not c.blocked)
+        self.check.setVisible(not syncing)   # (keeps its room) a ticked box can't change mid-sync
+        self.check.setAccessibleName(f"Sync {c.title}")
+        self.size.setText(human_size(c.size_bytes) if c.size_bytes else "")
+        reason, reason_kind = c.reason, ""
+        chip, chip_kind = "", "neutral"
+        bar = retry = False
+        if c.state == RUNNING:
+            bar = True
+            self.bar.setValue(int(max(0.0, min(1.0, c.progress)) * 1000))
+            if c.message:
+                reason = c.message
+        elif c.state == WAITING:
+            chip = "Waiting"
+        elif c.state == DONE:
+            chip, chip_kind = "Done", "ok"
+        elif c.state == FAILED:
+            chip, chip_kind = "Didn't sync", "danger"
+            reason, reason_kind = c.message or "Something went wrong while copying.", "danger"
+            retry = not syncing
+        elif c.blocked:
+            chip, chip_kind = "In use on the PSP", "warn"
+            reason, reason_kind = c.blocked, "warn"
+        self.reason.setText(reason)
+        self.reason.setStyleSheet(f"color: {chip_colors(reason_kind)[0]};" if reason_kind else "")
+        self.chip.set(chip, chip_kind)
+        self.chip.setVisible(bool(chip))
+        self.bar.setVisible(bar)
+        self.retry.setVisible(retry)
+        self.setToolTip(c.blocked)
+
+    def retheme(self) -> None:
+        if self.change is not None:
+            self.set_change(self.change, self.syncing)
+
+
+class GroupBlock(QWidget):
+    """A group header ("New games  3") and its rows."""
+
+    def __init__(self, label: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        head = QHBoxLayout()
+        head.setSpacing(theme.sp(2))
+        self.label = QLabel(label)
+        self.label.setFont(theme.pixel_font(16, theme.UI_FAMILY, bold=True))
+        head.addWidget(self.label)
+        self.count = QLabel()
+        self.count.setObjectName("Muted")
+        self.count.setFont(theme.pixel_font())
+        head.addWidget(self.count)
+        head.addStretch(1)
+        self.toggle_all = QPushButton()
+        self.toggle_all.setFlat(True)
+        self.toggle_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_all.setStyleSheet("QPushButton { border: none; padding: 0; color: palette(link); "
+                                      "text-decoration: underline; background: transparent; }")
+        head.addWidget(self.toggle_all)
+        lay.addLayout(head)
+        lay.addSpacing(theme.sp(1))
+        self.rows_lay = QVBoxLayout()
+        self.rows_lay.setSpacing(0)
+        lay.addLayout(self.rows_lay)
+
+
+# ---------------------------------------------------------------- the page
+class PspHubPage(QWidget):
+    def __init__(self, model: PspModel, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.model = model
+        self.rows: dict[str, ChangeRow] = {}
+        self.groups: dict[str, GroupBlock] = {}
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(*theme.PAGE_MARGINS)
+        lay.setSpacing(theme.PAGE_GAP)
+        outer.addWidget(VScrollArea(content))
+
+        head = QHBoxLayout()
+        head.addWidget(title_label("PSP"), 1, Qt.AlignmentFlag.AlignBottom)
+        self.auto = QCheckBox("Auto-sync when connected")
+        self.auto.setToolTip("Sync the ticked changes by themselves as soon as the PSP connects")
+        self.auto.toggled.connect(self._auto_toggled)
+        head.addWidget(self.auto, 0, Qt.AlignmentFlag.AlignBottom)
+        lay.addLayout(head)
+
+        # --- how to connect (never connected) ---
+        self.howto = Card(margin=theme.sp(4), spacing=theme.sp(2))
+        self.howto.body.addWidget(section_label("Connect your PSP"))
+        for text in ("Plug the PSP into this computer with its USB cable.",
+                     "On the PSP, open PSPURP and choose Connect to PC (or Settings › USB Connection).",
+                     "No cable? Put the memory stick in a card reader."):
+            self.howto.body.addWidget(edge_note("accent", text))
+        self.howto.body.addWidget(muted_label("PSPURP notices the PSP by itself within a few seconds; there's "
+                                              "nothing to press here."))
+        hrow = QHBoxLayout()
+        pick = button("Choose card folder…", "folder")
+        pick.setToolTip("If your memory stick doesn't show up, pick its top folder by hand")
+        pick.clicked.connect(self._choose_folder)
+        hrow.addWidget(pick)
+        hrow.addStretch(1)
+        self.howto.body.addLayout(hrow)
+        lay.addWidget(self.howto)
+
+        # --- live status ---
+        self.status_card = Card(margin=theme.sp(4), spacing=theme.sp(2))
+        srow = QHBoxLayout()
+        srow.setSpacing(theme.sp(2))
+        self.dot = StatusDot()
+        srow.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.conn = QLabel()
+        self.conn.setFont(theme.pixel_font(16, theme.UI_FAMILY, bold=True))
+        self.conn.setAccessibleName("Connection")
+        srow.addWidget(self.conn)
+        self.seen = QLabel()
+        self.seen.setObjectName("Muted")
+        srow.addWidget(self.seen, 1)
+        self.status_card.body.addLayout(srow)
+        facts = QHBoxLayout()
+        facts.setSpacing(theme.sp(2))
+        self.battery = Chip("", "neutral")
+        self.running = Chip("", "info")
+        self.card_chip = Chip("", "neutral")
+        for c in (self.battery, self.running, self.card_chip):
+            facts.addWidget(c)
+        facts.addStretch(1)
+        self.status_card.body.addLayout(facts)
+        self.space = SpaceBar()
+        self.status_card.body.addWidget(self.space)
+        self.actions = ResponsiveRow()
+        self.usb_btn = button("Connect as USB drive", "card")
+        self.usb_btn.setToolTip("Switch the PSP from the link to USB drive mode (the PSP shows “USB mode”)")
+        self.usb_btn.clicked.connect(self.model.connect_usb)
+        self.eject_btn = button("Eject", "eject")
+        self.eject_btn.clicked.connect(self.model.disconnect)
+        self.folder_btn = button("Open card folder", "folder")
+        self.folder_btn.clicked.connect(self.model.open_card_folder)
+        self.check_btn = button("Check card fully", "check")
+        self.check_btn.setToolTip("Read every file on the memory stick and compare it with your library "
+                                  "(slower; finds damaged copies)")
+        self.check_btn.clicked.connect(self.model.check_card)
+        self.pick_btn = button("Choose card folder…", "folder")
+        self.pick_btn.clicked.connect(self._choose_folder)
+        for b in (self.usb_btn, self.eject_btn, self.folder_btn, self.check_btn, self.pick_btn):
+            self.actions.add(b, compact=True)
+        self.actions.add_stretch()
+        self.status_card.body.addWidget(self.actions)
+        lay.addWidget(self.status_card)
+
+        # --- changes ---
+        self.changes_card = Card(margin=theme.sp(4), spacing=theme.sp(2))
+        crow = QHBoxLayout()
+        crow.setSpacing(theme.sp(2))
+        self.changes_title = section_label("Changes")
+        crow.addWidget(self.changes_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        crow.addStretch(1)
+        self.stop_btn = button("Stop")
+        self.stop_btn.setToolTip("Stop after the current file; anything half-copied is fixed by the next sync")
+        self.stop_btn.clicked.connect(self.model.cancel)
+        crow.addWidget(self.stop_btn)
+        self.sync_btn = primary_button("Sync", "sync")
+        self.sync_btn.clicked.connect(self.model.sync)
+        crow.addWidget(self.sync_btn)
+        self.changes_card.body.addLayout(crow)
+        self.lead = muted_label("")
+        self.changes_card.body.addWidget(self.lead)
+        self.error = QWidget()
+        erow = QHBoxLayout(self.error)
+        erow.setContentsMargins(0, 0, 0, 0)
+        self.error_note = edge_note("danger", "")
+        erow.addWidget(self.error_note, 1)
+        self.error_retry = button("Retry", "sync")
+        self.error_retry.clicked.connect(lambda: self.model.retry(""))
+        erow.addWidget(self.error_retry, 0, Qt.AlignmentFlag.AlignTop)
+        self.changes_card.body.addWidget(self.error)
+        self.blocked_note = edge_note("warn", "")
+        self.changes_card.body.addWidget(self.blocked_note)
+        self.in_sync = edge_note("ok", "Everything is in sync. Your games, saves and players match the PSP.")
+        self.changes_card.body.addWidget(self.in_sync)
+        self.groups_host = QWidget()
+        self.groups_lay = QVBoxLayout(self.groups_host)
+        self.groups_lay.setContentsMargins(0, theme.sp(1), 0, 0)
+        self.groups_lay.setSpacing(theme.sp(4))
+        for gid, label in GROUPS:
+            g = GroupBlock(label)
+            g.toggle_all.clicked.connect(lambda _c=False, gid=gid: self._toggle_group(gid))
+            self.groups[gid] = g
+            self.groups_lay.addWidget(g)
+        self.changes_card.body.addWidget(self.groups_host)
+        lay.addWidget(self.changes_card)
+
+        # --- recent ---
+        self.recent_card = Card(margin=theme.sp(4), spacing=theme.sp(1))
+        self.recent_card.body.addWidget(section_label("Recent"))
+        self.recent_lay = QVBoxLayout()
+        self.recent_lay.setSpacing(theme.sp(1))
+        self.recent_card.body.addLayout(self.recent_lay)
+        lay.addWidget(self.recent_card)
+        lay.addStretch(1)
+
+        m = self.model
+        m.status_changed.connect(self._render_status)
+        m.status_changed.connect(self._render_changes)
+        m.changes_changed.connect(self._render_changes)
+        m.item_changed.connect(self._render_item)
+        m.sync_changed.connect(self._render_changes)
+        m.history_changed.connect(self._render_history)
+        m.error_changed.connect(self._render_changes)
+        # "2 min ago" keeps moving without anything else changing
+        self.clock = QTimer(self)
+        self.clock.setInterval(30_000)
+        self.clock.timeout.connect(lambda: (self._render_status(), self._render_history()))
+        self.clock.start()
+        self.render()
+
+    # --- rendering ----------------------------------------------------------
+    def render(self) -> None:
+        self.auto.blockSignals(True)
+        self.auto.setChecked(self.model.auto_sync)
+        self.auto.blockSignals(False)
+        self._render_status()
+        self._render_changes()
+        self._render_history()
+
+    def retheme(self) -> None:
+        self.dot.update()
+        self.render()
+
+    def _render_status(self) -> None:
+        s = self.model.status
+        never = not s.ever_connected and s.connection == NOT_CONNECTED
+        self.howto.setVisible(never)
+        self.status_card.setVisible(not never)
+        if never:
+            return
+        connected = s.connection != NOT_CONNECTED
+        head, kind = connection_text(s)
+        if self.model.syncing:
+            kind = "accent"
+        self.dot.set_kind(kind)
+        self.conn.setText(head)
+        self.seen.setText("" if connected or s.busy else
+                          (f"·  last seen {ago(s.last_seen)}" if s.last_seen else ""))
+        if s.battery is not None and connected:
+            low = s.battery <= 15
+            self.battery.set(f"Battery {s.battery}%" + (" · charging" if s.charging else ""),
+                             "danger" if low and not s.charging else "warn" if s.battery <= 30 else "ok")
+            self.battery.setVisible(True)
+        else:
+            self.battery.setVisible(False)
+        self.running.setText(f"Playing {s.running}" if s.running else "")
+        self.running.setVisible(bool(s.running) and connected)
+        self.card_chip.setText(f"Memory stick “{s.card_label}”" if s.card_label else "")
+        self.card_chip.setVisible(bool(s.card_label))
+        self.space.setVisible(s.total_bytes > 0)
+        if s.total_bytes:
+            add = self.model.selected_bytes() if connected else 0
+            self.space.set_space(s.free_bytes, s.total_bytes, extra_needed=add)
+            if not connected:
+                self.space.label.setText(self.space.label.text() + " (when last seen)")
+        self.usb_btn.setVisible(s.connection == LINK and not s.busy)
+        self.eject_btn.setVisible(connected and not s.busy)
+        self.eject_btn.setText("Eject" if s.connection == USB else "Disconnect")
+        self.eject_btn.setToolTip("Finish writing and unmount the memory stick so it can be unplugged safely"
+                                  if s.connection == USB else "End the link; the PSP goes back to its menu")
+        self.folder_btn.setVisible(bool(s.card_folder) and connected)
+        self.check_btn.setVisible(bool(s.card_folder) and connected and not self.model.syncing)
+        self.pick_btn.setVisible(not connected and not s.busy)
+        for b in (self.usb_btn, self.eject_btn):
+            b.setEnabled(not self.model.syncing)
+        self.actions.set_text(self.eject_btn, self.eject_btn.text())
+
+    def _render_changes(self) -> None:
+        m, s = self.model, self.model.status
+        connected = s.connection != NOT_CONNECTED
+        changes = m.changes
+        # rows: keep the widgets of keys still there, make new ones, drop the rest
+        keys = {c.key for c in changes}
+        for k in [k for k in self.rows if k not in keys]:
+            self.rows.pop(k).deleteLater()
+        for gid, g in self.groups.items():
+            mine = [c for c in changes if c.group == gid]
+            for i, c in enumerate(mine):
+                row = self.rows.get(c.key)
+                if row is None:
+                    row = ChangeRow(c)
+                    row.toggled.connect(m.set_selected)
+                    row.retry_requested.connect(m.retry)
+                    self.rows[c.key] = row
+                if g.rows_lay.indexOf(row) != i:
+                    g.rows_lay.insertWidget(i, row)
+                row.set_change(c, m.syncing)
+            g.setVisible(bool(mine))
+            n_sel = sum(1 for c in mine if c.selected and not c.blocked)
+            g.count.setText(f"{n_sel} of {len(mine)}" if n_sel != len(mine) else str(len(mine)))
+            pickable = [c for c in mine if not c.blocked]
+            g.toggle_all.setText("Untick all" if pickable and all(c.selected for c in pickable) else "Tick all")
+            g.toggle_all.setVisible(len(pickable) > 1 and not m.syncing)
+        self.groups_host.setVisible(bool(changes))
+        self.in_sync.setVisible(not changes and connected and not m.error)
+        # the running game holds its own folder
+        blocked = [c for c in changes if c.blocked]
+        if blocked and s.running:
+            self.blocked_note.label.setText(
+                f"{s.running} is running on the PSP, so PSPURP leaves its folder alone. "
+                + ("Quit the game on the PSP and it syncs by itself." if m.auto_sync
+                   else "Quit the game on the PSP, then press Sync."))
+        self.blocked_note.setVisible(bool(blocked and s.running))
+        self.error.setVisible(bool(m.error))
+        self.error_note.label.setText(m.error)
+        # heading, lead line, buttons
+        sel = m.selected()
+        nbytes = sum(c.size_bytes for c in sel)
+        self.changes_title.setText("Changes" if connected or not changes else "Next time you plug in")
+        if m.syncing:
+            active = [c for c in changes if c.state in (WAITING, RUNNING, DONE, FAILED)]
+            done = sum(1 for c in active if c.state in (DONE, FAILED))
+            left = sum(c.size_bytes * (1 - c.progress) for c in active if c.state in (WAITING, RUNNING))
+            lead = f"Syncing {min(done + 1, len(active))} of {len(active)}"
+            if left:
+                lead += f"  ·  {human_size(int(left))} to go, {duration(m.estimate_seconds(int(left)))}"
+            lead += ". Keep the PSP connected."
+        elif not changes:
+            lead = "" if connected else "Nothing waiting. Your library and the PSP matched when it was last seen."
+        elif not connected:
+            lead = ("These sync by themselves when the PSP connects." if m.auto_sync
+                    else "Untick anything you don't want; press Sync once the PSP is connected.")
+        else:
+            lead = "Untick anything you'd rather leave for later. PSP saves are backed up before anything replaces them."
+        self.lead.setText(lead)
+        self.lead.setVisible(bool(lead))
+        self.stop_btn.setVisible(m.syncing)
+        self.sync_btn.setVisible(connected and bool(changes) and not m.syncing)
+        self.sync_btn.setEnabled(bool(sel) and not s.busy)
+        if sel:
+            self.sync_btn.setText(f"Sync {items(len(sel))}  ·  {human_size(nbytes)}  ·  "
+                                  f"{duration(m.estimate_seconds(nbytes))}")
+        else:
+            self.sync_btn.setText("Sync")
+        self.sync_btn.setAccessibleName(self.sync_btn.text())
+        self.changes_card.setVisible(bool(changes) or connected or bool(m.error)
+                                     or s.ever_connected)
+        if s.total_bytes and connected:
+            self.space.set_space(s.free_bytes, s.total_bytes, extra_needed=0 if m.syncing else nbytes)
+
+    def _render_item(self, key: str) -> None:
+        row, c = self.rows.get(key), self.model.change(key)
+        if row is not None and c is not None:
+            row.set_change(c, self.model.syncing)
+        if self.model.syncing:
+            self._render_changes()   # the lead line ("Syncing 2 of 4 · 40 MB to go"); only touches existing rows
+
+    def _render_history(self) -> None:
+        while self.recent_lay.count():
+            it = self.recent_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        hist = self.model.history[:4]
+        for h in hist:
+            if h.stopped:
+                text, kind = f"Stopped after {items(h.count)}", "warn"
+            elif h.failed:
+                text, kind = f"Synced {items(h.count)}, {h.failed} didn't", "danger"
+            else:
+                text, kind = f"Synced {items(h.count)}", "ok"
+            self.recent_lay.addWidget(edge_note(kind, f"{text}  ·  {ago(h.when)}"))
+        self.recent_card.setVisible(bool(hist))
+
+    # --- actions --------------------------------------------------------------
+    def _auto_toggled(self, on: bool) -> None:
+        self.model.set_auto_sync(on)
+        self._render_changes()
+
+    def _toggle_group(self, gid: str) -> None:
+        mine = [c for c in self.model.changes if c.group == gid and not c.blocked]
+        on = not all(c.selected for c in mine)
+        for c in mine:
+            self.model.set_selected(c.key, on)
+
+    def _choose_folder(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Pick the top folder of the memory stick")
+        if d:
+            self.model.choose_folder(d)

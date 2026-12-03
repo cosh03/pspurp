@@ -1,0 +1,255 @@
+"""What the PSP page shows, as one live view model: the connection, the pending changes, sync progress, history.
+
+The page (psp_page.py) only reads this shape and calls its actions; it never touches the card itself.
+``FakePspModel`` is an in-memory stand-in (tests, offscreen renders); the real one adapts core's PendingChanges
+model + connection state + transport to this shape (psp_live.py).
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field, replace
+from typing import Optional
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+NOT_CONNECTED, LINK, USB = "none", "link", "usb"
+
+# the Changes list's groups, in display order
+GROUPS = (
+    ("new", "New games"),
+    ("update", "Updates"),
+    ("saves", "Saves from the PSP"),
+    ("removed", "Removed"),
+    ("players", "Players & launcher"),
+)
+GROUP_LABEL = dict(GROUPS)
+
+# row states while a sync runs
+IDLE, WAITING, RUNNING, DONE, FAILED = "", "waiting", "running", "done", "failed"
+
+
+@dataclass
+class PspStatus:
+    connection: str = NOT_CONNECTED   # LINK (PSPURP's USB link) / USB (USB drive or card reader) / NOT_CONNECTED
+    ever_connected: bool = False      # False: show how to connect
+    last_seen: Optional[float] = None  # epoch seconds the PSP was last connected
+    battery: Optional[int] = None     # percent; None = unknown (card reader)
+    charging: bool = False
+    free_bytes: int = 0
+    total_bytes: int = 0
+    running: str = ""                 # title running on the PSP ("" = home screen or unknown)
+    running_key: str = ""             # the change key whose folder the running game holds
+    card_label: str = ""
+    card_folder: str = ""             # mounted memory stick (Open card folder); "" = not mounted
+    busy: str = ""                    # a connection step in progress: "Opening the memory stick…", "Ejecting…"
+
+
+@dataclass
+class Change:
+    key: str
+    group: str                        # one of GROUPS
+    title: str
+    size_bytes: int = 0
+    reason: str = ""                  # short: "New version on itch.io", "Saved 2 h ago on the PSP"
+    selected: bool = True
+    cover: bytes | str = b""          # PNG bytes or an image path
+    blocked: str = ""                 # why it can't sync right now ("" = it can)
+    state: str = IDLE                 # IDLE / WAITING / RUNNING / DONE / FAILED
+    progress: float = 0.0             # 0..1 while RUNNING
+    message: str = ""                 # the running step, or why it failed
+
+
+@dataclass
+class HistoryEntry:
+    when: float                       # epoch seconds
+    count: int                        # items synced
+    failed: int = 0
+    stopped: bool = False
+
+
+class PspModel(QObject):
+    """The interface the page binds to. Subclasses keep the attributes current and emit the signals."""
+    status_changed = Signal()
+    changes_changed = Signal()        # rows added / removed / regrouped / reselected
+    item_changed = Signal(str)        # one row's state / progress
+    sync_changed = Signal()           # a sync started or ended
+    history_changed = Signal()
+    error_changed = Signal()
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.status = PspStatus()
+        self.changes: list[Change] = []
+        self.history: list[HistoryEntry] = []
+        self.syncing = False
+        self.auto_sync = False
+        self.error = ""               # a problem the page shows with a Retry button
+
+    # --- reads ---
+    def change(self, key: str) -> Optional[Change]:
+        return next((c for c in self.changes if c.key == key), None)
+
+    def selected(self) -> list[Change]:
+        return [c for c in self.changes if c.selected and not c.blocked]
+
+    def selected_bytes(self) -> int:
+        return sum(c.size_bytes for c in self.selected())
+
+    def estimate_seconds(self, nbytes: int) -> float:
+        """Rough copy time over the current connection (the link is slower than a USB drive)."""
+        rate = 1.5e6 if self.status.connection == LINK else 6e6
+        return 2.0 + nbytes / rate
+
+    # --- actions (subclasses) ---
+    def set_selected(self, key: str, on: bool) -> None: ...
+    def sync(self) -> None: ...
+    def cancel(self) -> None: ...
+    def set_auto_sync(self, on: bool) -> None: ...
+    def connect_usb(self) -> None: ...
+    def disconnect(self) -> None: ...
+    def open_card_folder(self) -> None: ...
+    def check_card(self) -> None: ...
+    def choose_folder(self, path: str) -> None: ...
+    def retry(self, key: str = "") -> None: ...
+
+
+class FakePspModel(PspModel):
+    """In-memory model: actions change its state, a sync advances on a timer (``step()`` drives it by hand)."""
+
+    def __init__(self, status: Optional[PspStatus] = None, changes: Optional[list[Change]] = None,
+                 history: Optional[list[HistoryEntry]] = None, auto_timer: bool = True,
+                 parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.status = status or PspStatus()
+        self.changes = list(changes or [])
+        self.history = list(history or [])
+        self.calls: list[tuple] = []
+        self.fail_keys: set[str] = set()
+        self.timer = QTimer(self)
+        self.timer.setInterval(60)
+        self.timer.timeout.connect(self.step)
+        self.auto_timer = auto_timer
+
+    # --- test helpers ---
+    def set_status(self, **kw) -> None:
+        self.status = replace(self.status, **kw)
+        for c in self.changes:
+            c.blocked = ("Running on the PSP right now; quit it there to sync"
+                         if self.status.running_key == c.key and self.status.running else "")
+        self.status_changed.emit()
+        self.changes_changed.emit()
+
+    def set_changes(self, changes: list[Change]) -> None:
+        self.changes = list(changes)
+        self.changes_changed.emit()
+
+    def set_error(self, text: str) -> None:
+        self.error = text
+        self.error_changed.emit()
+
+    # --- actions ---
+    def set_selected(self, key: str, on: bool) -> None:
+        self.calls.append(("select", key, on))
+        c = self.change(key)
+        if c is not None and c.selected != on:
+            c.selected = on
+            self.changes_changed.emit()
+
+    def sync(self) -> None:
+        self.calls.append(("sync",))
+        if self.syncing or self.status.connection == NOT_CONNECTED:
+            return
+        todo = self.selected()
+        if not todo:
+            return
+        for c in todo:
+            c.state, c.progress, c.message = WAITING, 0.0, ""
+        self.syncing = True
+        self._started = time.time()
+        self.sync_changed.emit()
+        for c in todo:
+            self.item_changed.emit(c.key)
+        if self.auto_timer:
+            self.timer.start()
+
+    def step(self) -> None:
+        """Advance the running sync by a quarter of the current item."""
+        cur = next((c for c in self.changes if c.state in (WAITING, RUNNING)), None)
+        if cur is None:
+            self._finish()
+            return
+        if cur.state == WAITING:
+            cur.state, cur.message = RUNNING, "Copying…"
+        cur.progress = min(1.0, cur.progress + 0.25)
+        if cur.progress >= 1.0:
+            if cur.key in self.fail_keys:
+                cur.state, cur.message = FAILED, "The PSP stopped answering while copying."
+            else:
+                cur.state, cur.message = DONE, ""
+        self.item_changed.emit(cur.key)
+
+    def _finish(self, stopped: bool = False) -> None:
+        self.timer.stop()
+        done = [c for c in self.changes if c.state == DONE]
+        failed = [c for c in self.changes if c.state == FAILED]
+        self.history.insert(0, HistoryEntry(time.time(), len(done), len(failed), stopped))
+        self.changes = [c for c in self.changes if c.state != DONE]
+        for c in self.changes:
+            if c.state in (WAITING, RUNNING):
+                c.state, c.progress = IDLE, 0.0
+        self.syncing = False
+        self.sync_changed.emit()
+        self.changes_changed.emit()
+        self.history_changed.emit()
+
+    def cancel(self) -> None:
+        self.calls.append(("cancel",))
+        if self.syncing:
+            self._finish(stopped=True)
+
+    def set_auto_sync(self, on: bool) -> None:
+        self.calls.append(("auto", on))
+        self.auto_sync = on
+
+    def connect_usb(self) -> None:
+        self.calls.append(("usb",))
+        self.set_status(connection=USB, card_folder=self.status.card_folder or "/run/media/psp")
+
+    def disconnect(self) -> None:
+        self.calls.append(("disconnect",))
+        self.set_status(connection=NOT_CONNECTED, card_folder="", last_seen=time.time(), battery=None,
+                        running="", running_key="")
+
+    def open_card_folder(self) -> None:
+        self.calls.append(("open",))
+
+    def check_card(self) -> None:
+        self.calls.append(("check",))
+
+    def choose_folder(self, path: str) -> None:
+        self.calls.append(("choose", path))
+
+    def retry(self, key: str = "") -> None:
+        self.calls.append(("retry", key))
+        if not key:
+            self.set_error("")
+            return
+        c = self.change(key)
+        if c is not None and c.state == FAILED:
+            self.fail_keys.discard(key)
+            c.state, c.message, c.selected = IDLE, "", True
+            self.item_changed.emit(key)
+            self.changes_changed.emit()
+
+
+def demo_changes() -> list[Change]:
+    """A plausible pending list (renders, tests)."""
+    mb = 1024 * 1024
+    return [
+        Change("g:yume", "new", "Yume Nikki", 38 * mb, "Added to your library today"),
+        Change("g:syrup", "new", "Syrup and the Ultimate Sweet", 112 * mb, "Downloaded from itch.io"),
+        Change("g:mountain", "update", "The Mountain", 3 * mb, "New version on itch.io (1.2 → 1.3)"),
+        Change("s:pines", "saves", "In the Pines", 24 * 1024, "Saved on the PSP 2 h ago"),
+        Change("r:oldgame", "removed", "Ib (demo)", 61 * mb, "No longer in your library", selected=False),
+        Change("p:launcher", "players", "PSPURP launcher", 2 * mb, "Newer launcher (76d8e58)"),
+    ]

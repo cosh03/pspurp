@@ -53,6 +53,7 @@ class NavButton(QToolButton):
         self.setIcon(icons.icon(self.icon_name, theme.NAV_ICON, t.accent if self.isChecked() else t.text))
 
     badge = ""
+    dot = ""        # a state dot on the icon's corner (the PSP entry: ok / warn / accent / neutral)
     sub = ""        # a small state line under the name (the PSP button: Connected · 60%, Storage open…)
     spring = None   # callable: a game dragged here and held opens this page (the Game lists entry)
 
@@ -85,6 +86,10 @@ class NavButton(QToolButton):
         """A small count bubble at the right end (e.g. downloads running or waiting)."""
         self.badge = text
         self.setToolTip(tip)
+        self.update()
+
+    def set_dot(self, kind: str) -> None:
+        self.dot = kind
         self.update()
 
     def set_sub(self, text: str, icon_name: str | None = None) -> None:
@@ -136,8 +141,14 @@ class NavButton(QToolButton):
         p = QPainter(self)
         isz = self.iconSize()
         mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
-        self.icon().paint(p, QRect(self.PAD_X, (self.height() - isz.height()) // 2, isz.width(), isz.height()),
-                          Qt.AlignmentFlag.AlignCenter, mode)
+        icon_r = QRect(self.PAD_X, (self.height() - isz.height()) // 2, isz.width(), isz.height())
+        self.icon().paint(p, icon_r, Qt.AlignmentFlag.AlignCenter, mode)
+        if self.dot:
+            from .psp_hub import dot_color
+            d = theme.sp(2)   # 8 px square, ringed in the sidebar colour so it reads over the icon
+            r = QRect(icon_r.right() - d + 2, icon_r.bottom() - d + 2, d, d)
+            p.fillRect(r.adjusted(-1, -1, 1, 1), QColor(t.surface))
+            p.fillRect(r, QColor(dot_color(self.dot)))
         name, sub = self._fonts()
         fm, sfm = QFontMetrics(name), QFontMetrics(sub)
         x = self.text_x()
