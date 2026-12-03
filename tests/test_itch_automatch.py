@@ -167,24 +167,23 @@ def test_engine_from_made_with_row_when_tags_and_files_are_silent():
     assert covers.find_itch_match(rec, Client(http, {rec.title: [g]}), http) is None
 
 
-def test_web_search_finds_what_the_api_search_misses_and_love_by_made_with():
-    """Spectral Slash: itch's API search returns nothing; the public search page has it. Its uploads are HTML5 +
+def test_index_finds_what_the_api_search_misses_and_love_by_made_with(home):
+    """Spectral Slash: itch's API search returns nothing; PSPURP's game index has it. Its uploads are HTML5 +
     Windows (no .love), so the "Made with LÖVE" row decides the engine."""
-    from pspurp.core import covers
+    from pspurp.core import covers, game_index
     rec = GameRecord(id="x", title="Spectral Slash", folder="X", launcher_folder="", system="love",
                      source="PSP memory stick")
-    search = (b'<div class="game_cell"><a class="title game_link" href="https://abhimonk.itch.io/spectral-slash" '
-              b'data-label="game:2153659:title">spectral slash</a></div>'
-              b'<a data-label="game:5:title" class="title game_link" href="https://x.itch.io/spectral">Spectral</a>')
+    idx = game_index.default_index()
+    rows = [game_index.Row(0, "love2d", "abhimonk/spectral-slash", title="spectral slash"),
+            game_index.Row(0, "love2d", "x/spectral", title="Spectral")]
+    idx._swap({r.key: r for r in rows})
     page = b'<td>Made with</td><td><a href="https://itch.io/games/made-with-love2d">L\xc3\x96VE</a></td>'
-    http = Http({"https://itch.io/search": (200, search),
-                 "https://abhimonk.itch.io/spectral-slash/data.json": (200, {"id": 2153659, "tags": ["roguelike"]}),
+    http = Http({"https://abhimonk.itch.io/spectral-slash/data.json": (200, {"id": 2153659, "tags": ["roguelike"]}),
                  "https://abhimonk.itch.io/spectral-slash": (200, page)})
-    games = itch.web_search_games("Spectral Slash", http)
-    assert [(g.url, g.game_id) for g in games] == [("https://abhimonk.itch.io/spectral-slash", 2153659),
-                                                   ("https://x.itch.io/spectral", 5)]
+    assert not any("itch.io/search" in u for u in http.calls)
     m = covers.find_itch_match(rec, Client(http, {}), http)
     assert m is not None and m[0].url == "https://abhimonk.itch.io/spectral-slash" and m[0].game_id == 2153659
+    assert not any(u.startswith("https://itch.io/search") for u in http.calls)
     http.routes["https://abhimonk.itch.io/spectral-slash"] = (200, b"made with unity")
     assert covers.find_itch_match(rec, Client(http, {}), http) is None
 

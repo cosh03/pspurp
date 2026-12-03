@@ -75,6 +75,7 @@ class ItchAuthError(ItchError):
 
 
 OFFLINE_MSG = "Couldn't reach itch.io. Check your internet connection and try again."
+GONE_MSG = "This game is no longer on itch.io."
 
 
 # ------------------------------------------------------------------ HTTP (injectable)
@@ -209,9 +210,13 @@ class ItchGame:
     download_key_id: Optional[int] = None
     owned: bool = False
     can_be_bought: bool = True
+    author_name: str = ""           # the display name, when known (PSPURP's game index)
+    from_index: bool = False        # found in PSPURP's game index: check the page still exists before downloading
 
     @property
     def author(self) -> str:
+        if self.author_name:
+            return self.author_name
         host = urllib.parse.urlparse(self.url).hostname or ""
         return host.split(".")[0] if host.endswith("itch.io") and host.count(".") >= 2 else ""
 
@@ -415,6 +420,8 @@ SOURCES = (
     FeedSource("easyrpg", "Made with EasyRPG", "made-with-easyrpg", short="EasyRPG", extra=("tag-easyrpg",)),
     FeedSource("rm2003", "RPG Maker 2003", "tag-rpg-maker-2003", short="RM2003"),
     FeedSource("rm2000", "RPG Maker 2000", "tag-rpg-maker-2000", short="RM2000"),
+    # games PSPURP's index knows as "made with RPG Maker" without a version tag: may be MV/MZ, so opt-in only
+    FeedSource("rpgmaker", "RPG Maker (version unknown)", "made-with-rpg-maker", short="RPG Maker"),
     FeedSource("gbstudio", "GB Studio (Game Boy)", "made-with-gb-studio", "gb", "Retro", "GB Studio",
                extra=("tag-gbstudio",)),
     FeedSource("gba", "Game Boy Advance", "tag-gba", "gba", "Retro", "GBA"),
@@ -433,6 +440,8 @@ SOURCES = (
 
 
 SOURCES_BY_KEY = {s.key: s for s in SOURCES}
+DEFAULT_OFF = frozenset({"rpgmaker"})   # not ticked for someone who never picked engines
+DEFAULT_SOURCES = tuple(s.key for s in SOURCES if s.key not in DEFAULT_OFF)
 
 
 FEED_GAP = 0.35   # seconds between two lists of one source (same pause the Discover page keeps between requests)
@@ -646,6 +655,8 @@ def game_page_data(game_url: str, http: Optional[Http] = None) -> dict:
     http = http or default_http()
     url = game_url.rstrip("/") + "/data.json"
     r = http.get(url, headers={"Accept": "application/json"})
+    if r.status in (404, 410):
+        raise ItchError(GONE_MSG, f"HTTP {r.status} for {url}")
     if r.status != 200:
         raise ItchError("itch.io couldn't tell PSPURP which game this is.", f"HTTP {r.status} for {url}")
     data = r.json()
@@ -653,34 +664,6 @@ def game_page_data(game_url: str, http: Optional[Http] = None) -> dict:
     if not isinstance(gid, int):
         raise ItchError("itch.io couldn't tell PSPURP which game this is.", f"no id in {url}")
     return data
-
-
-_WEB_LINK = re.compile(r"<a\b([^>]*\btitle game_link\b[^>]*)>(.*?)</a>", re.S)
-
-
-def web_search_games(query: str, http: Optional[Http] = None, limit: int = 20) -> list[ItchGame]:
-    """itch.io's public search page (itch.io/search?q=…). It finds games the API search (``/search/games``)
-    misses, e.g. "Spectral Slash". Title, url and id only; an unreadable page is an empty list."""
-    http = http or default_http()
-    r = http.get("https://itch.io/search", headers={"Accept": "text/html"}, params={"q": query})
-    if r.status != 200 or not r.body:
-        return []
-    page = r.body.decode("utf-8", "replace") if isinstance(r.body, bytes) else str(r.body)
-    out, seen = [], set()
-    for attrs, inner in _WEB_LINK.findall(page):
-        href = re.search(r'href="(https://[^"]+)"', attrs)
-        if not href:
-            continue
-        url = html.unescape(href.group(1)).split("?")[0].rstrip("/")
-        if url in seen or not re.match(r"https://[a-z0-9-]+\.itch\.io/[^/]+$", url, re.I):
-            continue
-        seen.add(url)
-        gid = re.search(r'data-label="game:(\d+):', attrs)
-        title = html.unescape(_HTML_TAG_RE.sub("", inner)).strip()
-        out.append(ItchGame(url=url, title=title, game_id=int(gid.group(1)) if gid else None))
-        if len(out) >= limit:
-            break
-    return out
 
 
 _DESC_START = re.compile(r'<div[^>]*class="[^"]*formatted_description[^"]*"[^>]*>', re.I)
@@ -1677,9 +1660,11 @@ def prepare_download(client: ItchClient, game: ItchGame, progress: Optional[Prog
     system (``system`` = what the caller already knows, e.g. the PICO-8 list; else tags and uploads decide)."""
     if progress:
         progress(-1, "Asking itch.io about this game…")
-    if game.game_id is None:
+    if game.game_id is None or game.from_index:
+        # index games carry their id, but the index can be a day old: the page must still be there
         data = game_page_data(game.url, client.http)
         game.game_id = data["id"]
+        game.from_index = False
         for t in data.get("tags") or []:
             if isinstance(t, str) and t not in game.tags:
                 game.tags.append(t)

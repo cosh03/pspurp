@@ -12,6 +12,18 @@ bundled; their own histories live in their repositories. Engine-only updates are
   for the ones no button sends. Double-click one to give it a button (or the whole d-pad). The game's details say
   how many game controls aren't mapped. The PSP's HOME-menu Controls page and the launcher's details editor have
   the same list: press Select to switch between it and the button map.
+- **Game index**: Discover reads PSPURP's own list of itch.io games for the Newest, Recently updated, Price and
+  Title orders, and the search box finds every matching game of the chosen engines at once (accents ignored).
+  Popular, Top rated, Top sellers, On sale and tags still come straight from itch.io's lists, and everything works
+  as before when the index can't be reached. The footer says how many games the index holds and when it was
+  updated.
+- **RPG Maker (version unknown)** engine in Discover: RPG Maker games with no version tag. Off unless you tick it,
+  since some of them are MV/MZ games the PSP can't run. Games tagged XP, VX, VX Ace, MV or MZ are never listed.
+
+### Changed
+- Before downloading a game found through the index, PSPURP checks its itch.io page still exists ("This game is
+  no longer on itch.io" otherwise).
+- Matching your games to itch.io no longer reads itch.io's search page; it uses itch's API and the game index.
 
 ## [0.4.1] — 2026-12-03
 

@@ -32,6 +32,7 @@ class AppContext(QObject):
         self.busy: set[str] = set()
         self.sync_active = False          # a sync writes to the card: card reads leave the run logs alone
         self.itch_http = itch.Http()                     # tests swap in a fake
+        self.index_http = itch.Http(timeout=60.0)        # PSPURP's game index (its own server, bigger files)
         self.itch_token: Optional[str] = itch.load_token()
         self.itch_user: Optional[itch.ItchUser] = None   # filled in once the Discover page checks the token
         self.itch_login_job = None                       # the running sign-in Job, if any

@@ -172,3 +172,9 @@ def _collect_on_ui_thread():
     yield
     import gc
     gc.collect()
+
+
+@pytest.fixture(autouse=True)
+def _no_game_index(monkeypatch):
+    """PSPURP's game index never syncs in tests unless a test turns it on (``monkeypatch.delenv``)."""
+    monkeypatch.setenv("PSPURP_INDEX", "off")

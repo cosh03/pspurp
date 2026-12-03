@@ -254,6 +254,7 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
   the LÖVE / PICO-8 lists (or tags) as "Browser version – converted for PSP"; after a failed download the reason is
   shown once, in the warning box. `pick_uploads` falls back to the
   `type == "html"` zip when there is no Windows upload.
+- itch.io's search page is never read (robots.txt): name lookups use the API search, then `game_index.search`.
 - itch's own search (signed in): `ItchClient.search_games(query, page)` (`GET /search/games`, partial coverage) and
   `search_runnable(client, query, http, max_lookups=SEARCH_LOOKUPS, delay=SEARCH_LOOKUP_DELAY, cancel=) ->
   SearchResults(runnable, hidden, unchecked)`: each result's data.json tags (cache `itch-tags.json`), then the files
@@ -290,6 +291,31 @@ Official API + public RSS/JSON only; everything takes an `http: Http` (urllib wr
   sets `rec.itch_url` + a "From itch.io" note). A zip whose listing is a PICO-8 PC version (data.pod, no carts) is
   swapped for the game's carts / browser upload before downloading (`rec.source` names the file used).
   `library_game_for(lib, game)` finds the record already added from that itch page.
+
+## Game index — `game_index.py` (PSPURP's own list of itch.io games, no Qt)
+- Server: `base_url()` (= `community.BASE_URL`; `PSPURP_INDEX=<url>` overrides, `PSPURP_INDEX=off` turns syncing
+  off, as the test suite does). `GET /index/status`, `/index/<engine>` (gzip TSV, ETag / If-None-Match),
+  `/index/delta?since=<day>` (TSV; 410 = fetch full shards again). TSV header `#v1\tid\tengine\tpath…` names the
+  columns (`v1` is the format tag); `parse_tsv(text) -> [Row]`, `unpack(body)` handles multi-member gzip.
+  Rows are keyed by `Row.key` (the lower-cased "user/slug" path; `id` and `author` may be empty).
+- `GameIndex(root=None, url=None, clock=time.time)`: files under `app_cache_dir()/game-index` (one
+  `<engine>.tsv.gz` per engine + `state.json`; deltas are appended to the shards as extra gzip members).
+  `load()` reads them (no network); `sync(http, force=False) -> SyncResult(ok, available, message, downloaded,
+  changed)` asks the server at most every `SYNC_EVERY` (30 min) and keeps old data on any failure.
+  `default_index(load=True)` is the app-wide instance (Discover and `covers._search` share it).
+- Engines → Discover sources: `Row.source_key` (`ENGINE_SOURCES`; rpg-maker by `rpgm`: 2000 → rm2000,
+  2003 → rm2003, xp/vx/vxace/mv/mz → "" (never offered), unknown → `rpgmaker`, an opt-in source missing from
+  `itch.DEFAULT_SOURCES`); `HIDDEN_ENGINES` (renpy) are not downloaded.
+- Queries: `can_serve(source_key, filters)` (orders `INDEX_ORDERS` = newest / updated / price / title, no tags, not
+  "On sale"), `query(source_keys, filters, text="", order=None, page=0) -> [ItchGame]` (`page` ≥ 1: `PAGE_SIZE`
+  per page, like a feed), `page(source_key, filters, n)`, `search(text, limit)` (title + author + description,
+  accents/case ignored, every word, title matches first), `summary()` for the Discover footer.
+  Games from the index have `from_index=True`: `prepare_download` reads their data.json first, and a missing page
+  raises `ItchError(itch.GONE_MSG)`.
+- Discover: `_pump` serves a list page from the index when `can_serve`, else the itch feed (popular / top rated /
+  top sellers, On sale, tags, and GBA / NES / NESmaker always use feeds). While the index is ready and the filters
+  allow it, the search box shows every index match at once (`DiscoverPage.INDEX_SEARCH_MAX` at most) instead of
+  loading more feed pages.
 
 ## Translate — `translate/` (`from pspurp.core import translate`)
 Fully automatic translation of a game into an EasyRPG language pack `Language/<Folder>/` (meta.ini + .po files,

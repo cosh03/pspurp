@@ -1,0 +1,275 @@
+"""PSPURP's own itch.io game index: shards, deltas, sync rules, queries (fake server, no network)."""
+from __future__ import annotations
+
+import gzip
+import json
+import os
+
+import pytest
+
+from pspurp.core import game_index as gi, itch
+from pspurp.core.itch import FeedFilters
+
+URL = "https://index.test"
+HEAD = "#v1\tid\tengine\tpath\ttitle\tauthor\tgenre\tprice\tplat\tcover\ttext\tcreated\tupdated\trpgm\tgone\textra"
+
+
+def row(gid, engine, title, *, author="Ann", genre="Role Playing", price="$0.00", plat="wh", text="",
+        created=0, updated=0, rpgm="", gone=0, path=None):
+    path = path or f"dev{gid}/game-{gid}"
+    return "\t".join(map(str, [gid, engine, path, title, author, genre, price, plat,
+                               f"https://img.itch.zone/{gid}.png", text, created, updated, rpgm, gone, "x"]))
+
+
+def tsv(*rows, head=HEAD):
+    return (head + "\n" + "\n".join(rows) + "\n").encode()
+
+
+class Server:
+    """GET /index/status, /index/<engine> (ETag, If-None-Match → 304), /index/delta?since=N."""
+
+    def __init__(self):
+        self.day = 20000
+        self.shards = {}          # engine → gzip bytes
+        self.etags = {}
+        self.delta = b""
+        self.delta_status = 200
+        self.calls = []
+        self.offline = False
+
+    def put(self, engine, body, etag):
+        self.shards[engine], self.etags[engine] = body, etag
+
+    def get(self, url, headers=None, params=None, follow_redirects=True):
+        if self.offline:
+            raise itch.ItchError(itch.OFFLINE_MSG)
+        path = url[len(URL):]
+        self.calls.append((path, dict(headers or {})))
+        if path == "/index/status":
+            body = {"version": 1, "day": self.day, "backfill": {},
+                    "engines": {e: {"count": 1, "etag": self.etags[e], "bytes": len(b)} for e, b in self.shards.items()}}
+            return itch.Response(200, json.dumps(body).encode(), {}, url)
+        if path.startswith("/index/delta"):
+            return itch.Response(self.delta_status, self.delta, {"x-index-day": str(self.day)}, url)
+        e = path.rsplit("/", 1)[1]
+        if e not in self.shards:
+            return itch.Response(404, b"", {}, url)
+        if (headers or {}).get("If-None-Match") == self.etags[e]:
+            return itch.Response(304, b"", {"etag": self.etags[e]}, url)
+        return itch.Response(200, self.shards[e], {"etag": self.etags[e], "x-index-day": str(self.day)}, url)
+
+    def paths(self):
+        return [p for p, _ in self.calls]
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1_000_000.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.delenv("PSPURP_INDEX", raising=False)
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    srv, clock = Server(), Clock()
+    # one shard in two gzip members (the server appends), plus a hidden engine that is never fetched
+    srv.put("easyrpg", gzip.compress(tsv(row(1, "easyrpg", "Yume Trip", created=300, updated=900),
+                                         row(2, "easyrpg", "Café Nocturne", author="Bob", price="$4.99",
+                                             created=200, text="a dark dream"))) +
+            gzip.compress(tsv(row(3, "easyrpg", "Moon Walk", plat="h", created=100, genre="Adventure"))), '"e1"')
+    srv.put("rpg-maker", gzip.compress(tsv(row(10, "rpg-maker", "Old 2k", rpgm="2000", created=50),
+                                           row(11, "rpg-maker", "Old 2k3", rpgm="2003"),
+                                           row(12, "rpg-maker", "Shiny MV", rpgm="mv"),
+                                           row(13, "rpg-maker", "Mystery Maker"))), '"r1"')
+    srv.put("renpy", gzip.compress(tsv(row(20, "renpy", "A Novel"))), '"n1"')
+    idx = gi.GameIndex(tmp_path / "idx", URL, clock)
+    return srv, clock, idx
+
+
+def titles(games):
+    return [g.title for g in games]
+
+
+def test_parse_header_columns_unknown_and_missing():
+    rows = gi.parse_tsv("#v1\tid\ttitle\tengine\tpath\tnew-thing\n5\tHi\tbitsy\ta/b\tzz\n\n#v1\tid\tengine\n0\tbitsy\n")
+    assert len(rows) == 1 and rows[0].id == 5 and rows[0].key == "a/b" and rows[0].title == "Hi" and rows[0].engine == "bitsy"
+    assert rows[0].price == "" and rows[0].created == 0 and not rows[0].gone
+    multi = gzip.compress(b"#v1\tid\tengine\tpath\n1\tpico-8\ta/x\n") + gzip.compress(b"\ttic-80\ta/y\n")
+    assert [(r.id, r.path) for r in gi.parse_tsv(gi.unpack(multi))] == [(1, "a/x"), (0, "a/y")]
+
+
+def test_server_contract_rows_without_id_or_author_key_by_path():
+    """The server's crawl reads itch's feeds: id and author are empty; rows are keyed by path."""
+    head = "#v1\tid\tengine\tpath\ttitle\tauthor\tgenre\tprice\tplat\tcover\ttext\tcreated\tupdated\trpgm\tgone"
+    text = (head + "\n\tpico-8\tzep/celeste\tCeleste\t\tPlatformer\t$0.00\th\t\tclimb\t5\t6\t\t0\n"
+            "\tpico-8\tZep/Celeste/\tCeleste Classic\t\tPlatformer\t$0.00\th\t\tclimb\t5\t7\t\t0\n")
+    rows = gi.parse_tsv(text)
+    assert [r.key for r in rows] == ["zep/celeste", "zep/celeste"]
+    idx = gi.GameIndex(None, URL)
+    idx._swap({r.key: r for r in rows})
+    g, = idx.query(["pico8"])
+    assert g.title == "Celeste Classic" and g.game_id is None and g.author == "zep"
+    assert g.url == "https://zep.itch.io/Celeste"
+
+
+def test_engine_mapping_and_game_fields():
+    r = gi.parse_tsv(tsv(row(7, "rpg-maker", "X", rpgm="2003", plat="wmlah", price="$1.50", created=86400,
+                             updated=0, author="Zoë")).decode())[0]
+    assert r.source_key == "rm2003" and r.url == "https://dev7.itch.io/game-7"
+    g = r.game()
+    assert g.engines == ["rm2003"] and g.game_id == 7 and g.from_index and g.author == "Zoë"
+    assert g.platforms == ["windows", "osx", "linux", "android", "html"] and g.price_cents == 150
+    assert g.created == "Fri, 02 Jan 1970 00:00:00 GMT" and g.updated == ""
+    keys = {(e, v): gi.Row(1, e, "a/b", rpgm=v).source_key for e, v in
+            [("rpg-maker", "2000"), ("rpg-maker", "mz"), ("rpg-maker", "vxace"), ("rpg-maker", ""),
+             ("gb-studio", ""), ("adventure-game-studio", ""), ("renpy", ""), ("love2d", "")]}
+    assert keys == {("rpg-maker", "2000"): "rm2000", ("rpg-maker", "mz"): "", ("rpg-maker", "vxace"): "",
+                    ("rpg-maker", ""): "rpgmaker", ("gb-studio", ""): "gbstudio", ("adventure-game-studio", ""): "ags",
+                    ("renpy", ""): "", ("love2d", ""): "love2d"}
+    assert "rpgmaker" in itch.SOURCES_BY_KEY and "rpgmaker" not in itch.DEFAULT_SOURCES
+    assert all(k in itch.SOURCES_BY_KEY for k in gi.SERVED_SOURCES)
+
+
+def test_full_sync_then_throttle_304_and_persistence(env, tmp_path):
+    srv, clock, idx = env
+    res = idx.sync(srv)
+    assert res.ok and res.available and set(res.downloaded) == {"easyrpg", "rpg-maker"}
+    assert "/index/renpy" not in srv.paths()                       # hidden engine: never downloaded
+    assert idx.count == 6 and idx.day == 20000                     # MV game left out
+    n = len(srv.calls)
+    assert idx.sync(srv).ok and len(srv.calls) == n                # within half an hour: no request
+    clock.t += gi.SYNC_EVERY
+    assert idx.sync(srv).ok and srv.paths()[n:] == ["/index/status"]   # same etags: nothing else
+    again = gi.GameIndex(tmp_path / "idx", URL, clock)             # next start: from disk
+    assert again.load() and again.count == 6
+    # a lost shard file is downloaded again, a known one answers 304
+    os.remove(tmp_path / "idx" / "easyrpg.tsv.gz")
+    clock.t += gi.SYNC_EVERY
+    assert idx.sync(srv, force=True).downloaded == ("easyrpg",)
+
+
+def test_delta_upserts_hides_gone_and_moves_engines(env, tmp_path):
+    srv, clock, idx = env
+    idx.sync(srv)
+    srv.day += 1
+    srv.etags["easyrpg"] = '"e2"'
+    srv.delta = tsv(row(1, "easyrpg", "Yume Trip DX", created=300, updated=5000),
+                    row(2, "easyrpg", "Café Nocturne", gone=1),
+                    row(13, "easyrpg", "Mystery Maker"),          # was rpg-maker (unknown version)
+                    row(99, "bitsy", "No shard here"))
+    clock.t += gi.SYNC_EVERY
+    res = idx.sync(srv)
+    assert res.ok and res.downloaded == ()
+    assert srv.calls[-1][0] == "/index/delta?since=19999"
+    assert titles(idx.query(["easyrpg"], order="updated")) == ["Yume Trip DX", "Moon Walk", "Mystery Maker"]
+    assert titles(idx.query(["rpgmaker"])) == []
+    again = gi.GameIndex(tmp_path / "idx", URL, clock)
+    again.load()
+    assert titles(again.query(["easyrpg"], order="title")) == ["Moon Walk", "Mystery Maker", "Yume Trip DX"]
+    assert idx.day == 20001
+    clock.t += gi.SYNC_EVERY                                       # the delta counted: no new delta for "e2"
+    n = len(srv.calls)
+    idx.sync(srv)
+    assert srv.paths()[n:] == ["/index/status"]
+
+
+def test_410_downloads_full_shards_with_if_none_match(env):
+    srv, clock, idx = env
+    idx.sync(srv)
+    srv.etags["rpg-maker"] = '"r2"'
+    srv.shards["rpg-maker"] = gzip.compress(tsv(row(10, "rpg-maker", "Old 2k remake", rpgm="2000")))
+    srv.delta_status = 410
+    clock.t += gi.SYNC_EVERY
+    res = idx.sync(srv)
+    assert res.ok and res.downloaded == ("rpg-maker",)
+    full = [h for p, h in srv.calls if p == "/index/rpg-maker"][-1]
+    assert full.get("If-None-Match") == '"r1"'
+    assert titles(idx.query(["rm2000", "rm2003", "rpgmaker"])) == ["Old 2k remake"]
+
+
+def test_network_failure_keeps_old_data(env, tmp_path):
+    srv, clock, idx = env
+    srv.offline = True
+    res = idx.sync(srv)
+    assert not res.ok and not res.available and idx.summary() == "itch.io feeds (index unavailable)"
+    srv.offline = False
+    clock.t += gi.SYNC_EVERY
+    assert idx.sync(srv).available
+    srv.offline = True
+    clock.t += gi.SYNC_EVERY
+    res = idx.sync(srv)
+    assert not res.ok and res.available and idx.count == 6
+    srv.offline = False                                            # a broken shard is never stored
+    srv.etags["easyrpg"] = '"e3"'
+    srv.shards["easyrpg"] = b"\x1f\x8bnot gzip"
+    srv.delta_status = 410
+    clock.t += gi.SYNC_EVERY
+    assert not idx.sync(srv).ok and idx.count == 6
+
+
+def test_turned_off_never_calls(env, monkeypatch):
+    srv, _clock, idx = env
+    monkeypatch.setenv("PSPURP_INDEX", "off")
+    assert not idx.sync(srv, force=True).available and srv.calls == []
+
+
+def test_query_orders_filters_pages_and_search(env):
+    srv, _clock, idx = env
+    idx.sync(srv)
+    assert titles(idx.query(["easyrpg"])) == ["Yume Trip", "Café Nocturne", "Moon Walk"]          # newest
+    assert titles(idx.query(["easyrpg"], FeedFilters(sort="price"))) == ["Moon Walk", "Yume Trip", "Café Nocturne"]
+    assert titles(idx.query(["easyrpg"], FeedFilters(price="store"))) == ["Café Nocturne"]
+    assert titles(idx.query(["easyrpg"], FeedFilters(price="free", windows_only=True))) == ["Yume Trip"]
+    assert titles(idx.query(["easyrpg"], FeedFilters(genre="adventure"))) == ["Moon Walk"]
+    assert titles(idx.query(["easyrpg"], FeedFilters(genre="rpg"))) == ["Yume Trip", "Café Nocturne"]
+    assert titles(idx.query(["rm2000", "rm2003", "rpgmaker"], FeedFilters(sort="title"))) == \
+        ["Mystery Maker", "Old 2k", "Old 2k3"]
+    assert idx.page("easyrpg", FeedFilters(sort="newest"), 2) == []
+    assert idx.can_serve("easyrpg", FeedFilters(sort="newest"))
+    assert not idx.can_serve("easyrpg", FeedFilters())                      # popular: itch's order
+    assert not idx.can_serve("easyrpg", FeedFilters(sort="newest", price="on-sale"))
+    assert not idx.can_serve("easyrpg", FeedFilters(sort="newest", tags=("horror",)))
+    assert not idx.can_serve("gba", FeedFilters(sort="newest"))
+    # search: accents and case ignored, every word, title matches before author / description ones
+    assert titles(idx.search("cafe")) == ["Café Nocturne"]
+    assert titles(idx.search("DREAM dark")) == ["Café Nocturne"]
+    assert titles(idx.search("bob")) == ["Café Nocturne"]
+    assert titles(idx.search("old")) == ["Old 2k", "Old 2k3"]
+    assert idx.search("shiny") == [] and idx.search("novel") == []          # MV and Ren'Py: not offered
+    srv.put("easyrpg", gzip.compress(tsv(row(4, "easyrpg", "Moon", created=1),
+                                         row(5, "easyrpg", "Other", text="a moon story", created=9))), '"e9"')
+    srv.delta_status = 410
+    idx.sync(srv, force=True)
+    assert titles(idx.query(["easyrpg"], text="moon")) == ["Moon", "Other"]
+    many = gi.GameIndex(idx.root, URL)
+    many._swap({f"u/g{i}": gi.Row(0, "bitsy", f"u/g{i}", title=f"G{i}", created=i) for i in range(1, 80)})
+    assert [len(many.page("bitsy", FeedFilters(sort="newest"), p)) for p in (1, 2, 3)] == [36, 36, 7]
+
+
+def test_gone_page_stops_an_index_download(tmp_path, monkeypatch):
+    from test_itch import FakeHttp
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    http = FakeHttp()
+    game = gi.Row(5, "bitsy", "dev/gone", title="Gone").game()
+    client = itch.ItchClient("tok", http)
+    with pytest.raises(itch.ItchError) as e:
+        itch.prepare_download(client, game)
+    assert str(e.value) == itch.GONE_MSG
+    assert http.calls[0][1] == "https://dev.itch.io/gone/data.json"
+
+
+def test_covers_search_falls_back_to_the_index(env, monkeypatch, tmp_path):
+    from pspurp.core import covers
+    srv, clock, _ = env
+    idx = gi.default_index()
+    idx.url, idx.clock = URL, clock
+    idx.sync(srv)
+
+    class Client:
+        def search_games(self, q):
+            return []
+
+    assert titles(covers._search(Client(), None, "moon walk")) == ["Moon Walk"]

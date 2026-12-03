@@ -764,9 +764,10 @@ def test_discover_engine_selection_is_remembered(ctx, qtbot):
     from pspurp.ui.discover_page import DiscoverPage
     page = DiscoverPage(ctx)
     qtbot.addWidget(page)
-    assert page.engine_keys == tuple(s.key for s in itch.SOURCES)          # first run: every engine
-    assert page.engines_btn.text() == f"Engines: all {len(itch.SOURCES)}"
-    assert all(cb.isChecked() for cb in page.engine_picker.boxes.values())
+    assert page.engine_keys == itch.DEFAULT_SOURCES        # first run: every engine but RPG Maker (version unknown)
+    assert "rpgmaker" not in page.engine_keys
+    assert page.engines_btn.text() == f"Engines: {len(itch.SOURCES) - 1} of {len(itch.SOURCES)}"
+    assert page.engine_picker.selected() == list(itch.DEFAULT_SOURCES)
     page.show()
     page.engine_picker.none_btn.click()
     page._engines_menu_closed()                                           # closing the menu applies at once
@@ -785,6 +786,39 @@ def test_discover_engine_selection_is_remembered(ctx, qtbot):
     again.engine_picker.all_btn.click()
     again._engines_menu_closed()
     assert len(again.engine_keys) == len(itch.SOURCES)
+
+
+def test_discover_serves_newest_and_search_from_the_game_index(ctx, qtbot, monkeypatch):
+    from test_game_index import URL, Server, row, tsv
+    import gzip
+    from pspurp.ui.discover_page import ROLE_GAME, DiscoverPage
+    monkeypatch.setenv("PSPURP_INDEX", URL)
+    srv = Server()
+    srv.put("easyrpg", gzip.compress(tsv(*(row(i, "easyrpg", f"Game {i}", created=i) for i in range(1, 41)),
+                                         row(99, "easyrpg", "Café Nocturne", created=0, text="dream"))), '"e1"')
+    ctx.index_http = srv
+    from pspurp.core import game_index
+    game_index.default_index().sync(srv)                            # an earlier session downloaded it
+    ctx.settings.extra["discover_engines"] = ["easyrpg", "gba"]
+    ctx.settings.extra["discover_filters"] = {"sort": "newest"}
+    page = DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.waitUntil(lambda: page.index.ready and page.model.rowCount() >= 36 and not page.busy(), timeout=10000)
+    assert page.model.games[0].title == "Game 40" and page.model.games[0].engines == ["easyrpg"]
+    qtbot.waitUntil(lambda: not page.busy(), timeout=10000)
+    itch_urls = [c[1] for c in ctx.itch_http.calls]
+    assert not any("easyrpg" in u for u in itch_urls)              # served by the index …
+    assert any("tag-gba" in u for u in itch_urls)                   # … GBA isn't in it: itch's feed
+    assert page.index_note.text().startswith("Index: 41 games")
+    page.search.setText("cafe dream")                               # every match at once, accents ignored
+    assert page.proxy.rowCount() == 1 and page.proxy.index(0, 0).data(ROLE_GAME).title == "Café Nocturne"
+    assert page.stack.currentWidget() is page.view
+    assert page.search_status_label.text().startswith("Showing 1 result for “cafe dream”")
+    page.search.setText("")
+    assert page.proxy.rowCount() == page.model.rowCount() >= 36
+    page.sort_box.setCurrentIndex(page.sort_box.findData(""))      # popular: itch's own order → feeds again
+    qtbot.waitUntil(lambda: any("made-with-easyrpg" in c[1] for c in ctx.itch_http.calls), timeout=10000)
 
 
 def _png(w=40, h=30, color="#3366cc") -> bytes:
