@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 
 from pspurp.core import GameRecord, ItchAuthError, ItchGame, human_size, itch
 from pspurp.core import detect
-from pspurp.core import game_info
+from pspurp.core import game_index, game_info
 from pspurp.core import upload_sizes
 from pspurp.core.discover_merge import MergedFeed
 from pspurp.core.lists import GameRef
@@ -427,8 +427,8 @@ class GamesFilter(QSortFilterProxyModel):
         if not self.text:
             return True
         g: ItchGame = self.sourceModel().index(row, 0, parent).data(ROLE_GAME)
-        hay = f"{g.title} {g.author} {g.description}".lower()
-        return all(w in hay for w in self.text.split())
+        hay = game_index.fold(f"{g.title} {g.author} {g.description}")
+        return all(w in hay for w in game_index.fold(self.text).split())
 
 
 class CoverAnimator(QObject):
@@ -1693,6 +1693,7 @@ class DiscoverPage(QWidget):
     PREFETCH_DELAY_MS = 350    # pause before a background round starts
     SEARCH_UP_TO = 400         # a search checks at most this many games, all engines together ("Search further" adds as many)
     SEARCH_DELAY_MS = 150      # itch's feeds have no text search, so the search is "load more and look"
+    INDEX_SEARCH_MAX = 1000    # index matches shown at most (best first: title matches lead)
     SEARCH_ENOUGH = 24         # with this many matches a search stops looking on its own (scrolling still loads more)
     API_SEARCH_DELAY_MS = 600  # typing pause before itch's own search runs (signed in only)
     ENGINES_DELAY_MS = 450     # pause after ticking engines before the list reloads
@@ -1738,6 +1739,10 @@ class DiscoverPage(QWidget):
         self._api_job: Optional[Job] = None
         self._api_results: dict[str, itch.SearchResults] = {}   # per query, this session
         self._api_error = ""
+        self.index = game_index.default_index(load=False)   # PSPURP's own game index (loaded + synced in a Job)
+        self._index_job: Optional[Job] = None
+        self._index_search_q = ""   # the search the list currently shows index results for
+        self._index_search_total = 0
 
         lay = page_layout(self)
 
@@ -1941,6 +1946,12 @@ class DiscoverPage(QWidget):
         foot.setSpacing(10)
         self.status = muted_label("")
         foot.addWidget(self.status, 1)
+        self.index_note = muted_label("")
+        self.index_note.setWordWrap(False)
+        self.index_note.setToolTip("Newest, Recently updated, Price and Title orders and the search use "
+                                   f"{APP_NAME}'s own list of itch.io games. Popular, Top rated, Top sellers, "
+                                   "On sale and tags come straight from itch.io.")
+        foot.addWidget(self.index_note)
         self.retry_btn = button("Try again", "sync", kind="Flat")
         self.retry_btn.clicked.connect(self.retry)
         self.retry_btn.setVisible(False)
@@ -2149,7 +2160,7 @@ class DiscoverPage(QWidget):
         if isinstance(saved, list):
             keys = tuple(k for k in known if k in {str(x) for x in saved})
         else:
-            keys = tuple(known)   # first run: every engine
+            keys = itch.DEFAULT_SOURCES   # first run: every engine but the opt-in ones
         self.engine_keys = keys
         self.engine_picker.set_selected(keys)
         self._update_engines_button()
@@ -2252,7 +2263,10 @@ class DiscoverPage(QWidget):
         st = self._state()
         self._release_held(st)
         self.model.set_games(st.games)
-        if self._blocked(st) and not st.games:
+        self._index_search_q = ""
+        if self._index_searching():
+            self._apply_index_search()
+        if self._blocked(st) and not st.games and not self._index_searching():
             set_empty_text(self.error, self._error_text(st))
             self.stack.setCurrentWidget(self.error)
         elif not st.loaded:
@@ -2268,6 +2282,15 @@ class DiscoverPage(QWidget):
             self.stack.setCurrentWidget(self.no_engine)
             return
         st = self._state()
+        if self._index_searching():
+            if self.proxy.rowCount():
+                self.stack.setCurrentWidget(self.view)
+            else:
+                self.no_results_further.setVisible(False)
+                set_empty_text(self.no_results, f"No games named “{self.search.text().strip()}” for "
+                                                f"{self._engines_text()} on itch.io. Try other words or more engines.")
+                self.stack.setCurrentWidget(self.no_results)
+            return
         if not st.games:
             if self.view_key != OWNED_KEY and self._filters().active:
                 self.stack.setCurrentWidget(self.no_match)
@@ -2333,13 +2356,13 @@ class DiscoverPage(QWidget):
 
     def _can_search_more(self, st: ListState) -> bool:
         """A search keeps loading while it has checked fewer than ``search_limit`` games (all engines together)."""
-        return (self._searching() and self._more_possible(st) and not st.held
+        return (self._searching() and not self._index_searching() and self._more_possible(st) and not st.held
                 and len(st.games) < self.search_limit)
 
     def _search_capped(self, st: ListState) -> bool:
         """The search stopped at its cap although the lists have more ("Stopped after N games")."""
-        return (self._searching() and not self._blocked(st) and (bool(st.held) or self._more_possible(st))
-                and len(st.games) >= self.search_limit)
+        return (self._searching() and not self._index_searching() and not self._blocked(st)
+                and (bool(st.held) or self._more_possible(st)) and len(st.games) >= self.search_limit)
 
     def _release_held(self, st: ListState) -> list:
         """Move games fetched past a search's cap into the list (all of them once no search is on)."""
@@ -2435,6 +2458,11 @@ class DiscoverPage(QWidget):
         page = st.merge.next_page(src.key)
         url = src.url(page, filters=key[1])
         self._set_loading_text(st)
+        if self.index.can_serve(src.key, key[1]):   # from PSPURP's index: no request to itch.io
+            self._engine_answered(key, src, self.index.page(src.key, key[1], page), "")
+            return
+        if self._index_loading(src, key[1]):     # _index_synced restarts the list once the index is read
+            return
         if url in self.feed_cache:
             self._engine_answered(key, src, self.feed_cache[url], "")
             return
@@ -2488,6 +2516,12 @@ class DiscoverPage(QWidget):
         batch = st.merge.take_batch()
         st.error = self._error_text(st)
         current = key == self._key()
+        if current and self._index_searching():   # the list shows the index's matches: just add the new games
+            st.games += batch
+            self._apply_index_search()
+            self._show_list()
+            self._update_footer()
+            return
         if current and self._searching():
             # a search stops exactly at its cap; the rest waits for "Search further" / the search's end
             room = max(0, self.search_limit - len(st.games))
@@ -2565,7 +2599,8 @@ class DiscoverPage(QWidget):
         """Start the next round when the user scrolls near the bottom of the list, or (in the background, with
         a small pause) while the list is short or doesn't fill the view. A search fetches only up to its cap,
         whether it found nothing, a few games or many."""
-        if self.view_key == OWNED_KEY or not self.engine_keys or not self.started or not self.isVisible():
+        if (self.view_key == OWNED_KEY or not self.engine_keys or not self.started or not self.isVisible()
+                or self._index_searching()):   # the index already gave every match
             return
         key = self._key()
         st = self.states.get(key)
@@ -2618,7 +2653,9 @@ class DiscoverPage(QWidget):
         shown = self.proxy.rowCount()
         loading = self._loading()
         err = self._error_text(st)
-        if n == 0:
+        if self._index_searching():
+            self.status.setText(f"{shown} game{'s' if shown != 1 else ''} match")
+        elif n == 0:
             self.status.setText("")
         elif err and self._blocked(st):
             self.status.setText(f"Couldn't load more: {err}")
@@ -2631,9 +2668,11 @@ class DiscoverPage(QWidget):
         if n and err and not self._blocked(st) and shown == n:
             self.status.setText(self.status.text() + f" · {err}")
         self.retry_btn.setVisible(n > 0 and bool(err) and not loading)
+        self._update_index_note()
         self.more_indicator.setVisible(n > 0 and loading)
         self._update_search_status(shown, n, loading)
-        if self.stack.currentWidget() in (self.view, self.nothing, self.searching, self.no_results) and n:
+        if self.stack.currentWidget() in (self.view, self.nothing, self.searching, self.no_results) and (
+                n or self._index_searching()):
             self._show_list()
         self._refresh_api_group()
 
@@ -2667,6 +2706,18 @@ class DiscoverPage(QWidget):
             self.search_further_btn.setVisible(False)
             self.search_status_label.setText(f"Pick at least one engine to search for “{q}”")
             return
+        if self._index_searching():
+            self.search_further_btn.setVisible(False)
+            where = self._where_text()
+            if not shown:
+                text = f"No results for “{q}” in {where}"
+            elif self._index_search_total > self.INDEX_SEARCH_MAX:
+                text = (f"Showing the first {self.INDEX_SEARCH_MAX:,} of {self._index_search_total:,} results for "
+                        f"“{q}” in {where}. Add a word to narrow it down")
+            else:
+                text = f"Showing {shown} result{'s' if shown != 1 else ''} for “{q}” in {where}"
+            self.search_status_label.setText(text)
+            return
         st = self._state()
         capped = self._search_capped(st) and not loading
         self.search_further_btn.setVisible(capped)
@@ -2686,6 +2737,12 @@ class DiscoverPage(QWidget):
     # --- search / selection ---------------------------------------------------
     def _search(self, text: str) -> None:
         self._more_timer.stop()   # the next round (if any) is decided afresh below
+        if self._index_searching():
+            self._apply_index_search()
+        elif self._index_search_q:   # leaving an index search: back to the list as loaded
+            self._index_search_q = ""
+            if not (self.view_key == ENGINES_VIEW and not self.engine_keys):
+                self.model.set_games(self._state().games)
         if not text.strip() and not (self.view_key == ENGINES_VIEW and not self.engine_keys):
             self.search_limit = self.SEARCH_UP_TO
             self.model.append_games(self._release_held(self._state()))
@@ -2764,6 +2821,70 @@ class DiscoverPage(QWidget):
         if self.details.job is None:
             self.details.model = model
         self.details.show_game(game)
+
+    # --- PSPURP's game index ------------------------------------------------------
+    def _sync_index(self) -> None:
+        """Load the local index (quick), then ask the server for news (at most every half hour), in the background."""
+        if self._index_job is not None:
+            return
+        job = Job(self.index.sync if self.index.loaded else self.index.load, *(
+            (self.ctx.index_http,) if self.index.loaded else ()), with_progress=False)
+        job.finished_ok.connect(self._index_synced)
+        job.failed.connect(lambda *_: self._index_synced(None))
+        self._index_job = job
+        job.start()
+        self._update_index_note()
+
+    def _index_loading(self, src: itch.FeedSource, filters: itch.FeedFilters) -> bool:
+        """The local index is still being read and could serve this list: its round waits (no itch request)."""
+        return (self._index_job is not None and not self.index.loaded and self.index.serves(src.key)
+                and filters.sort in game_index.INDEX_ORDERS and self.index.can_filter(filters))
+
+    def _index_synced(self, res) -> None:
+        """The local read (``res`` = bool) or a server sync (``SyncResult``; None = it failed) ended."""
+        self._index_job = None
+        synced = isinstance(res, game_index.SyncResult)
+        if not synced and res is not None:
+            QTimer.singleShot(0, self._sync_index)   # the local files were read: now ask the server
+        self._update_index_note()
+        if not self.index.ready or (synced and not res.changed) or res is None:
+            self._pump()   # a round that waited for the local read goes on (from itch.io)
+            return
+        # lists the index can serve start over from it (a request still on its way lands nowhere)
+        for key in [k for k in self.states if k[0] == ENGINES_VIEW and
+                    any(self.index.can_serve(e, k[1]) for e in k[2])]:
+            del self.states[key]
+        if self.started and self.view_key == ENGINES_VIEW and (
+                self._index_searching() or any(self.index.can_serve(e, self._filters()) for e in self.engine_keys)):
+            self._activate()
+
+    def _update_index_note(self) -> None:
+        if self._index_job is not None and not self.index.ready:
+            text = "Index: loading…"
+        else:
+            text = self.index.summary(self.engine_keys)
+        self.index_note.setText(text)
+        self.index_note.setVisible(self.view_key == ENGINES_VIEW)
+
+    def _index_searching(self) -> bool:
+        """The search runs in the index (every game of the selected engines at once), not "load more and look"."""
+        return (self._searching() and self.view_key == ENGINES_VIEW and bool(self.engine_keys)
+                and self.index.ready and self.index.can_filter(self._filters())
+                and any(self.index.serves(k) for k in self.engine_keys))
+
+    def _apply_index_search(self) -> None:
+        """The list = the index's matches (title matches first), then loaded games of lists the index lacks."""
+        q = self.search.text().strip()
+        st = self._state()
+        f = self._filters()
+        found = self.index.query([k for k in self.engine_keys if self.index.serves(k)],
+                                 itch.FeedFilters(windows_only=f.windows_only, price=f.price, genre=f.genre), q)
+        self._index_search_total = len(found)
+        found = found[:self.INDEX_SEARCH_MAX]
+        seen = {g.url.rstrip("/").lower() for g in found}
+        rest = [g for g in st.games + st.held if (g.url or "").rstrip("/").lower() not in seen]
+        self._index_search_q = q
+        self.model.set_games(found + rest)
 
     # --- itch.io's own search (signed in) ---------------------------------------
     def _cancel_api(self) -> None:
@@ -2897,6 +3018,7 @@ class DiscoverPage(QWidget):
     def showEvent(self, e) -> None:  # noqa: N802
         """Nothing touches the network until the page is first opened."""
         super().showEvent(e)
+        self._sync_index()
         if not self.started:
             self.started = True
             self._activate()

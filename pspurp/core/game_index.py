@@ -1,0 +1,486 @@
+"""PSPURP's own index of itch.io games, per engine, from the PSPURP server (``<BASE_URL>/index/...``).
+
+The server keeps one shard per engine (gzip TSV) plus a daily delta. The app keeps the shards it downloaded
+under ``app_cache_dir()/game-index`` and appends each delta to them as one more gzip member, so a shard file is
+always "the server's full shard, then newer rows" (a later row for the same game id replaces the earlier one).
+Nothing here touches itch.io. No Qt.
+
+``sync(http)`` is safe to call often: it asks the server at most every ``SYNC_EVERY`` seconds (unless forced)
+and never throws away local data when the server can't be reached.
+"""
+from __future__ import annotations
+
+import email.utils
+import gzip
+import json
+import os
+import re
+import threading
+import time
+import unicodedata
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable, Optional, Sequence
+
+from . import paths
+from .itch import PAGE_SIZE, PRICES, FeedFilters, ItchGame
+
+INDEX_ENV = "PSPURP_INDEX"          # "off": never sync (tests); a URL: another server
+SYNC_EVERY = 30 * 60                # seconds between two server checks (unless forced)
+INDEX_ORDERS = ("newest", "updated", "price", "title")   # orders the index can sort; the rest stay itch feeds
+
+# server engine → app source key. rpg-maker is split by its version tag (see ``source_key``).
+ENGINE_SOURCES = {"easyrpg": "easyrpg", "gb-studio": "gbstudio", "pico-8": "pico8", "tic-80": "tic80",
+                  "love2d": "love2d", "bitsy": "bitsy", "adventure-game-studio": "ags",
+                  "renpy": "renpy"}   # Ren'Py: experimental source, shown only while Settings › Experimental engines is on
+HIDDEN_ENGINES: frozenset = frozenset()   # engines the server indexes that the app neither downloads nor shows
+RPGM_SOURCES = {"2000": "rm2000", "2003": "rm2003"}
+RPGM_INCOMPATIBLE = frozenset({"xp", "vx", "vxace", "mv", "mz"})   # not RPG Maker 2000/2003: never offered
+RPGM_UNKNOWN = "rpgmaker"
+SERVED_SOURCES = frozenset(ENGINE_SOURCES.values()) | frozenset(RPGM_SOURCES.values()) | {RPGM_UNKNOWN}
+
+PLATFORM_LETTERS = {"w": "windows", "m": "osx", "l": "linux", "a": "android", "h": "html"}
+# Discover's genre filter → itch's genre label, folded
+GENRE_LABELS = {"action": "action", "adventure": "adventure", "platformer": "platformer", "puzzle": "puzzle",
+                "rpg": "role playing", "shooter": "shooter", "simulation": "simulation", "sports": "sports",
+                "strategy": "strategy", "visual-novel": "visual novel", "other": "other"}
+COLUMNS = ("id", "engine", "path", "title", "author", "genre", "price", "plat", "cover", "text", "created",
+           "updated", "rpgm", "gone")
+
+
+def base_url() -> str:
+    env = os.environ.get(INDEX_ENV, "").strip()
+    if env.startswith("http"):
+        return env.rstrip("/")
+    from .community import BASE_URL
+    return BASE_URL
+
+
+def disabled() -> bool:
+    return os.environ.get(INDEX_ENV, "").strip().lower() == "off"
+
+
+def today() -> int:
+    return int(time.time() // 86400)
+
+
+# ------------------------------------------------------------------ rows
+@dataclass(frozen=True)
+class Row:
+    id: int          # itch's game id; 0 = unknown (the server's crawl reads feeds, which carry none)
+    engine: str
+    path: str
+    title: str = ""
+    author: str = ""
+    genre: str = ""
+    price: str = ""
+    plat: str = ""
+    cover: str = ""
+    text: str = ""
+    created: int = 0
+    updated: int = 0
+    rpgm: str = ""
+    gone: bool = False
+
+    @property
+    def key(self) -> str:
+        """Rows are keyed by their page path ("user/slug"): the server's feeds-only crawl has no itch ids."""
+        return self.path.strip("/").lower()
+
+    @property
+    def url(self) -> str:
+        user, _, slug = self.path.partition("/")
+        return f"https://{user.lower()}.itch.io/{slug}" if user and slug else ""
+
+    @property
+    def source_key(self) -> str:
+        """The Discover list this game belongs to; "" = not offered (other RPG Maker versions, hidden engines)."""
+        if self.engine == "rpg-maker":
+            v = self.rpgm.lower()
+            if v in RPGM_SOURCES:
+                return RPGM_SOURCES[v]
+            return "" if v in RPGM_INCOMPATIBLE else RPGM_UNKNOWN
+        return ENGINE_SOURCES.get(self.engine, "")
+
+    @property
+    def price_cents(self) -> int:
+        digits = re.sub(r"[^\d.]", "", self.price)
+        try:
+            return int(round(float(digits) * 100)) if digits else 0
+        except ValueError:
+            return 0
+
+    def game(self) -> ItchGame:
+        return ItchGame(
+            url=self.url, title=self.title, cover_url=self.cover, description=self.text, price_text=self.price,
+            platforms=[PLATFORM_LETTERS[c] for c in self.plat if c in PLATFORM_LETTERS],
+            created=email.utils.formatdate(self.created, usegmt=True) if self.created else "",
+            updated=email.utils.formatdate(self.updated, usegmt=True) if self.updated else "",
+            engines=[self.source_key] if self.source_key else [], game_id=self.id or None, author_name=self.author,
+            from_index=True)
+
+
+def _int(s: str) -> int:
+    try:
+        return int(s)
+    except ValueError:
+        return 0
+
+
+def parse_tsv(text: str) -> list[Row]:
+    """Rows of an index TSV. A line starting with ``#`` names the columns of the lines after it: ``#v1\\tid\\t…``
+    (``v1`` is the format tag, not a column). Unknown columns are ignored, missing ones are empty."""
+    cols: Sequence[str] = COLUMNS
+    out: list[Row] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if line.startswith("#"):
+            cols = line[1:].split("\t")
+            if cols and re.fullmatch(r"v\d+", cols[0]):
+                cols = cols[1:]
+            continue
+        f = dict(zip(cols, line.split("\t")))
+        gid, engine, path = _int(f.get("id", "")), f.get("engine", "").strip(), f.get("path", "").strip().strip("/")
+        if not engine or "/" not in path:
+            continue
+        out.append(Row(id=gid, engine=engine, path=path, title=f.get("title", ""), author=f.get("author", ""),
+                       genre=f.get("genre", ""), price=f.get("price", ""), plat=f.get("plat", ""),
+                       cover=f.get("cover", ""), text=f.get("text", ""), created=_int(f.get("created", "")),
+                       updated=_int(f.get("updated", "")), rpgm=f.get("rpgm", "").strip(),
+                       gone=f.get("gone", "").strip() not in ("", "0")))
+    return out
+
+
+def unpack(body: bytes) -> str:
+    """One or more concatenated gzip members (or plain text) → text."""
+    if body[:2] == b"\x1f\x8b":
+        body = gzip.decompress(body)
+    return body.decode("utf-8", "replace")
+
+
+def _row_tsv(rows: Iterable[Row]) -> bytes:
+    lines = ["#v1\t" + "\t".join(COLUMNS)]
+    for r in rows:
+        lines.append("\t".join([str(r.id or ""), r.engine, r.path, r.title, r.author, r.genre, r.price, r.plat,
+                                r.cover, r.text, str(r.created), str(r.updated), r.rpgm, "1" if r.gone else "0"]))
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+# ------------------------------------------------------------------ search helpers
+def fold(text: str) -> str:
+    """Lower case without accents: "Löve Ñame" → "love name"."""
+    t = unicodedata.normalize("NFKD", (text or "").casefold())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def _words(text: str) -> list[str]:
+    return fold(text).split()
+
+
+# ------------------------------------------------------------------ the index
+@dataclass
+class SyncResult:
+    ok: bool                 # the server answered (data is current)
+    available: bool          # there is something to show (fresh or from an earlier sync)
+    message: str = ""
+    downloaded: tuple = ()   # engines whose full shard was fetched
+    changed: bool = False    # the local data changed (a shard or delta rows came in)
+
+
+class GameIndex:
+    def __init__(self, root: Optional[Path] = None, url: Optional[str] = None,
+                 clock: Callable[[], float] = time.time) -> None:
+        self.root = Path(root) if root else paths.app_cache_dir() / "game-index"
+        self.url = (url or base_url()).rstrip("/")
+        self.clock = clock
+        self.rows: dict[str, Row] = {}   # Row.key ("user/slug") → row
+        self.state: dict = {}
+        self.loaded = False
+        self.last_error = ""
+        self._lock = threading.Lock()
+        self._sorted: dict[tuple, list[Row]] = {}
+        self._folded: dict[str, tuple[str, str]] = {}   # key → (title, title + author + text), folded for search
+
+    # --- local files -------------------------------------------------------------
+    def _state_file(self) -> Path:
+        return self.root / "state.json"
+
+    def _shard_file(self, engine: str) -> Path:
+        return self.root / (re.sub(r"[^a-z0-9-]", "_", engine.lower()) + ".tsv.gz")
+
+    def _save_state(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self._state_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state), encoding="utf-8")
+        os.replace(tmp, self._state_file())
+
+    def load(self) -> bool:
+        """Read the local shards (no network). True when there is any data."""
+        try:
+            self.state = json.loads(self._state_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.state = {}
+        if not isinstance(self.state, dict):
+            self.state = {}
+        rows: dict[str, Row] = {}
+        for engine in sorted((self.state.get("engines") or {})):
+            try:
+                text = unpack(self._shard_file(engine).read_bytes())
+            except (OSError, EOFError, zlib.error, gzip.BadGzipFile):
+                self.state["engines"].pop(engine, None)
+                continue
+            for r in parse_tsv(text):
+                rows[r.key] = r
+        self._swap(rows)
+        self.loaded = True
+        return self.ready
+
+    def _swap(self, rows: dict[str, Row]) -> None:
+        folded = {i: (fold(r.title), fold(f"{r.title} {r.author} {r.text}")) for i, r in rows.items() if not r.gone}
+        with self._lock:
+            self.rows = rows
+            self._folded = folded
+            self._sorted = {}
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.rows)
+
+    @property
+    def count(self) -> int:
+        return sum(1 for r in self.rows.values() if not r.gone and r.source_key)
+
+    @property
+    def day(self) -> int:
+        return int(self.state.get("day") or 0)
+
+    # --- sync ----------------------------------------------------------------------
+    def due(self) -> bool:
+        return self.clock() - float(self.state.get("checked") or 0) >= SYNC_EVERY
+
+    def sync(self, http, force: bool = False) -> SyncResult:
+        """Bring the local shards up to date. Any failure keeps what is there already."""
+        if not self.loaded:
+            self.load()
+        if disabled():
+            return SyncResult(False, self.ready, "The game index is turned off.")
+        if not force and not self.due():
+            return SyncResult(True, self.ready)
+        try:
+            res = self._sync(http)
+        except Exception as e:   # noqa: BLE001 - offline, odd answers: the old data stays
+            self.last_error = str(e) or e.__class__.__name__
+            return SyncResult(False, self.ready, self.last_error)
+        self.last_error = "" if res.ok else res.message
+        return res
+
+    def _get(self, http, path: str, headers: Optional[dict] = None):
+        return http.get(self.url + path, headers={"Accept": "*/*", **(headers or {})})
+
+    def _sync(self, http) -> SyncResult:
+        r = self._get(http, "/index/status", {"Accept": "application/json"})
+        if r.status != 200:
+            return SyncResult(False, self.ready, f"index status: HTTP {r.status}")
+        status = json.loads(r.body.decode("utf-8"))
+        server_day = int(status.get("day") or 0)
+        engines = {e: v for e, v in (status.get("engines") or {}).items()
+                   if e not in HIDDEN_ENGINES and isinstance(v, dict)}
+        local: dict = self.state.setdefault("engines", {})
+        have = {e for e in local if self._shard_file(e).exists()}
+        full = {e for e in engines if e not in have}
+        changed = {e for e in engines if e in have
+                   and engines[e].get("etag") != (local[e].get("etag_seen") or local[e].get("etag"))}
+        ok = True
+        news = False
+        if changed:
+            if self.day:
+                d = self._get(http, f"/index/delta?since={max(0, self.day - 1)}")
+                if d.status == 200:
+                    news = self._apply_delta(parse_tsv(unpack(d.body)), have)
+                    for e in changed:   # the delta brought these up to the server's day
+                        local[e]["etag_seen"] = engines[e].get("etag")
+                elif d.status == 410:
+                    full |= changed
+                else:
+                    ok = False
+            else:
+                full |= changed
+        downloaded = []
+        for e in sorted(full):
+            hdr = {"Accept": "application/gzip"}
+            if e in have and local.get(e, {}).get("etag"):
+                hdr["If-None-Match"] = local[e]["etag"]
+            g = self._get(http, "/index/" + e, hdr)
+            if g.status == 304:
+                continue
+            if g.status != 200 or not g.body:
+                ok = False
+                continue
+            try:
+                unpack(g.body)   # unreadable shards are never stored
+            except (OSError, EOFError, zlib.error):
+                ok = False
+                continue
+            self.root.mkdir(parents=True, exist_ok=True)
+            f = self._shard_file(e)
+            tmp = f.with_suffix(".tmp")
+            tmp.write_bytes(g.body)
+            os.replace(tmp, f)
+            etag = (g.headers or {}).get("etag") or engines[e].get("etag") or ""
+            local[e] = {"etag": etag, "bytes": len(g.body)}
+            downloaded.append(e)
+        flipped = False   # "complete": every list of the engine was walked to its end and nothing is pending
+        for e, info in engines.items():
+            if e in local and local[e].get("complete") != bool(info.get("complete")):
+                local[e]["complete"] = bool(info.get("complete"))
+                flipped = True
+        if ok:
+            self.state["day"] = server_day or today()
+        self.state["checked"] = self.clock()
+        self._save_state()
+        if news or downloaded:
+            self.load()
+        return SyncResult(ok, self.ready, "" if ok else "Some of the index didn't download.", tuple(downloaded),
+                          news or bool(downloaded) or flipped)
+
+    def _apply_delta(self, rows: list[Row], have: set) -> bool:
+        """Append the delta's rows to the shards they belong to as one more gzip member each. A game that moved
+        to another engine gets its new row in the old shard too, so whichever shard is read last agrees."""
+        if not rows:
+            return False
+        per: dict[str, list[Row]] = {}
+        for r in rows:
+            for e in {r.engine, getattr(self.rows.get(r.key), "engine", r.engine)}:
+                if e in have:
+                    per.setdefault(e, []).append(r)
+        for e, rs in per.items():
+            with open(self._shard_file(e), "ab") as fh:
+                fh.write(gzip.compress(_row_tsv(rs)))
+        return bool(per)
+
+    # --- queries -------------------------------------------------------------------
+    def serves(self, source_key: str) -> bool:
+        return source_key in SERVED_SOURCES
+
+    @staticmethod
+    def can_filter(filters: Optional[FeedFilters]) -> bool:
+        """Every filter set is one the index has data for (no tags, no "On sale")."""
+        f = filters or FeedFilters()
+        return not f.tags and f.price != "on-sale" and (not f.price or f.price in dict(PRICES))
+
+    @staticmethod
+    def engine_of(source_key: str) -> str:
+        """The server engine (shard) a Discover source's games come from."""
+        if source_key in RPGM_SOURCES.values() or source_key == RPGM_UNKNOWN:
+            return "rpg-maker"
+        return next((e for e, k in ENGINE_SOURCES.items() if k == source_key), "")
+
+    def complete(self, source_key: str) -> bool:
+        """The server finished walking every itch list of this source's engine: its shard is the whole list."""
+        info = (self.state.get("engines") or {}).get(self.engine_of(source_key)) or {}
+        return bool(info.get("complete"))
+
+    def can_serve(self, source_key: str, filters: Optional[FeedFilters]) -> bool:
+        """The index can give this list in this order (ranked orders stay itch feeds; an engine the server is
+        still filling stays an itch feed too, its shard would be a partial list)."""
+        f = filters or FeedFilters()
+        return (self.ready and self.serves(source_key) and self.complete(source_key) and f.sort in INDEX_ORDERS
+                and self.can_filter(f))
+
+    @staticmethod
+    def _keep(r: Row, keys: frozenset, f: FeedFilters) -> bool:
+        if r.gone or r.source_key not in keys:
+            return False
+        if f.windows_only and "w" not in r.plat:
+            return False
+        if f.price == "free" and r.price_cents:
+            return False
+        if f.price == "store" and not r.price_cents:
+            return False
+        if f.genre and fold(r.genre) != GENRE_LABELS.get(f.genre, f.genre):
+            return False
+        return True
+
+    @staticmethod
+    def _order_key(order: str) -> Callable[[Row], tuple]:
+        if order == "newest":
+            return lambda r: (r.created == 0, -r.created, r.path)
+        if order == "updated":
+            return lambda r: (not (r.updated or r.created), -(r.updated or r.created), r.path)
+        if order == "price":
+            return lambda r: (r.price_cents, fold(r.title), r.path)
+        return lambda r: (fold(r.title), r.path)
+
+    def _rows(self, source_keys: Iterable[str], filters: Optional[FeedFilters], order: str) -> list[Row]:
+        f = filters or FeedFilters()
+        keys = frozenset(source_keys)
+        ck = (keys, f.windows_only, f.price, f.genre, order)
+        with self._lock:
+            got = self._sorted.get(ck)
+            rows = self.rows
+        if got is None:
+            got = sorted((r for r in rows.values() if self._keep(r, keys, f)), key=self._order_key(order))
+            with self._lock:
+                if rows is self.rows:
+                    self._sorted[ck] = got
+        return got
+
+    def query(self, source_keys: Iterable[str], filters: Optional[FeedFilters] = None, text: str = "",
+              order: Optional[str] = None, page: int = 0) -> list[ItchGame]:
+        """Games of these Discover sources (newest first unless ``order`` / the filters' sort says otherwise).
+        With ``text``: only games whose title, author or description hold every word, title matches first.
+        ``page`` ≥ 1 gives that page of ``PAGE_SIZE`` games (short page = the end); 0 gives them all."""
+        f = filters or FeedFilters()
+        order = order or (f.sort if f.sort in INDEX_ORDERS else "newest")
+        rows = self._rows(source_keys, f, order)
+        if text.strip():
+            rows = self._match(rows, text, self._folded)
+        if page >= 1:
+            rows = rows[(page - 1) * PAGE_SIZE: page * PAGE_SIZE]
+        return [r.game() for r in rows]
+
+    def page(self, source_key: str, filters: Optional[FeedFilters], page: int) -> list[ItchGame]:
+        return self.query([source_key], filters, page=page)
+
+    @staticmethod
+    def _match(rows: list[Row], text: str, folded: dict) -> list[Row]:
+        words = _words(text)
+        if not words:
+            return list(rows)
+        title_hits, other = [], []
+        for r in rows:
+            title, hay = folded.get(r.key) or (fold(r.title), fold(f"{r.title} {r.author} {r.text}"))
+            if all(w in hay for w in words):
+                (title_hits if all(w in title for w in words) else other).append(r)
+        return title_hits + other
+
+    def search(self, text: str, limit: int = 50) -> list[ItchGame]:
+        """Every offered game (all engines) matching ``text``; title matches first."""
+        return self.query(SERVED_SOURCES, None, text)[:limit]
+
+    def summary(self, source_keys: Iterable[str] = ()) -> str:
+        """'Index: 45,210 games · updated today' (or why it isn't there); "· still filling" when one of
+        ``source_keys`` is an engine the server hasn't finished."""
+        if not self.ready:
+            return "itch.io feeds (index unavailable)"
+        age = today() - self.day if self.day else -1
+        when = ("updated today" if age == 0 else "updated yesterday" if age == 1 else
+                f"updated {age} days ago" if age > 1 else "not updated yet")
+        filling = any(self.serves(k) and not self.complete(k) for k in source_keys)
+        return f"Index: {self.count:,} games · {when}" + (" · still filling" if filling else "")
+
+
+_default: Optional[GameIndex] = None
+
+
+def default_index(load: bool = True) -> GameIndex:
+    """The app-wide index (local files only until someone calls ``sync``). Follows PSPURP_HOME (tests)."""
+    global _default
+    root = paths.app_cache_dir() / "game-index"
+    if _default is None or _default.root != root:
+        _default = GameIndex(root)
+    if load and not _default.loaded:
+        _default.load()
+    return _default

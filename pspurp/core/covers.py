@@ -287,17 +287,17 @@ def _engine_agrees(rec: GameRecord, g, data: dict, client, http) -> bool:
 
 
 def _search(client, http, q: str) -> list:
-    """The API search, then itch.io's public search page when the API has nothing by that name (its coverage
-    is partial: "Spectral Slash" is only on the page)."""
-    from . import itch
+    """The API search, then PSPURP's game index (local files) when the API has nothing by that name (its
+    coverage is partial: "Spectral Slash" isn't in it)."""
+    from . import game_index, itch
     try:
         results = list(client.search_games(q))
     except itch.ItchError:
         results = []
     if not any(norm_title(g.title) == norm_title(q) for g in results):
         try:
-            results += itch.web_search_games(q, http)
-        except (itch.ItchError, AttributeError):
+            results += game_index.default_index().search(q, limit=20)
+        except Exception:   # noqa: BLE001 - the index is a nicety; no index = nothing more
             pass
     return results
 
