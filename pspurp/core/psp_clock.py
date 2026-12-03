@@ -9,8 +9,9 @@ right clock makes the PSP's own dates (saves, the launcher's "last played") true
 * Time zone / summer time different from the PC's: a one-time suggestion. The answer is remembered per PC zone
   (``Settings.extra["psp_clock_zone"]``); "yes" also keeps it in line later, the question comes back only when the
   PC's zone changes.
-* The manual fix (a button) works whatever ``clock_sync`` says, but only on the launcher home screen (a game may
-  keep its own idea of time).
+* The manual fix (a button) works whatever ``clock_sync`` says (``set_clock(manual=True)``), but only on the launcher
+  home screen. The link itself enforces both (XE_BUSY in a game, XE_OFF for an automatic set with clock_sync=0);
+  those come back as friendly ``ClockStatus.error`` texts.
 """
 from __future__ import annotations
 
@@ -21,6 +22,18 @@ from typing import Optional
 from .errors import PSPURPError
 
 MAX_DRIFT_S = 120
+XE_BUSY = 0x8F580002          # the link refuses: a game runs
+XE_OFF = 0x8F58000A           # the link refuses an automatic set: the launcher's "Sync clock with PC" is off
+ERRORS = {XE_BUSY: "go back to the PSPURP home screen on the PSP first.",
+          XE_OFF: "the PSP's own setting “Sync clock with PC” is off."}
+
+
+def _code(e: Exception) -> int:
+    return int(getattr(e, "code", 0) or 0) & 0xFFFFFFFF
+
+
+def error_text(e: Exception) -> str:
+    return ERRORS.get(_code(e)) or str(e) or "the PSP didn't answer."
 ZONE_KEY = "psp_clock_zone"
 
 
@@ -123,20 +136,29 @@ def check(fs, hello, settings, now: Optional[float] = None, pc: Optional[tuple[i
             return st
         notices = []
         if auto and launcher and abs(st.drift_s) > MAX_DRIFT_S:
-            fs.set_clock(utc=int(time.time()))
-            notices.append(f"The PSP's clock was {drift_text(st.drift_s)}; it now has the PC's time.")
-            st = replace(st, psp_utc=int(now), drift_s=0.0, corrected=True)
+            try:
+                fs.set_clock(utc=int(time.time()))
+                notices.append(f"The PSP's clock was {drift_text(st.drift_s)}; it now has the PC's time.")
+                st = replace(st, psp_utc=int(now), drift_s=0.0, corrected=True)
+            except PSPURPError as e:
+                if _code(e) not in (XE_BUSY, XE_OFF):     # refused by the link's own rules: not an error
+                    raise
+                st = replace(st, auto=False)
         if st.zone_differs:
             ans = _remembered(settings, pc)
-            if ans == "yes" and auto and launcher:
-                fs.set_clock(tz_offset_min=pc[0], dst=pc[1])
-                notices.append(f"The PSP's time zone follows the PC again ({zone_text(*pc)}).")
-                st = replace(st, psp_tz_min=pc[0], psp_dst=pc[1], corrected=True)
+            if ans == "yes" and st.auto and launcher:
+                try:
+                    fs.set_clock(tz_offset_min=pc[0], dst=pc[1])
+                    notices.append(f"The PSP's time zone follows the PC again ({zone_text(*pc)}).")
+                    st = replace(st, psp_tz_min=pc[0], psp_dst=pc[1], corrected=True)
+                except PSPURPError as e:
+                    if _code(e) not in (XE_BUSY, XE_OFF):
+                        raise
             elif not ans:
                 st = replace(st, suggest_zone=True)
         return replace(st, notice=" ".join(notices))
     except (OSError, PSPURPError) as e:
-        return ClockStatus(True, error=str(e) or "couldn't be read", can_fix=launcher)
+        return ClockStatus(True, error=error_text(e), can_fix=launcher)
 
 
 def fix(fs, hello, settings, zone: bool = False, now: Optional[float] = None,
@@ -151,9 +173,9 @@ def fix(fs, hello, settings, zone: bool = False, now: Optional[float] = None,
         kw = {"utc": int(time.time())}
         if zone:
             kw.update(tz_offset_min=pc[0], dst=pc[1])
-        fs.set_clock(**kw)
+        fs.set_clock(manual=True, **kw)
         st = _read(fs, True, pc, time.time() if now is None else now, bool(getattr(settings, "psp_clock_sync", True))
                    and hello.clock_sync)
         return replace(st, corrected=True, notice="The PSP's clock now has the PC's time.")
     except (OSError, PSPURPError) as e:
-        return ClockStatus(True, error=str(e) or "couldn't be set", can_fix=True)
+        return ClockStatus(True, error=error_text(e), can_fix=_code(e) != XE_BUSY)

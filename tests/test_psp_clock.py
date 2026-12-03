@@ -10,15 +10,19 @@ from pspurp.core.settings import Settings
 class FakeClockFS:
     kind = "link"
 
-    def __init__(self, utc, tz=0, dst=False):
+    def __init__(self, utc, tz=0, dst=False, refuse=0):
         self.c = [utc, tz, dst]
         self.sets = []
+        self.refuse = refuse          # the link's own rules: XE_BUSY / XE_OFF
 
     def get_clock(self):
         return SimpleNamespace(utc=self.c[0], tz_offset_min=self.c[1], dst=self.c[2])
 
-    def set_clock(self, utc=None, tz_offset_min=None, dst=None, force=False):
-        self.sets.append(dict(utc=utc, tz_offset_min=tz_offset_min, dst=dst))
+    def set_clock(self, utc=None, tz_offset_min=None, dst=None, manual=False):
+        from pspurp.core.psplink_transfer import TransferError
+        if self.refuse == psp_clock.XE_BUSY or (self.refuse == psp_clock.XE_OFF and not manual):
+            raise TransferError("refused", self.refuse)
+        self.sets.append(dict(utc=utc, tz_offset_min=tz_offset_min, dst=dst, manual=manual))
         if utc is not None:
             self.c[0] = utc
         if tz_offset_min is not None:
@@ -98,3 +102,17 @@ def test_model_checks_the_clock_on_link_connect_with_the_fake_psp(lib, card, app
     finally:
         m.close()
         t.close()
+
+
+def test_link_refusals_become_friendly_texts(app_home):
+    s = Settings()
+    now = time.time()
+    fs = FakeClockFS(int(now) - 3600, *PC, refuse=psp_clock.XE_OFF)       # launcher's clock_sync=0: quiet
+    st = psp_clock.check(fs, hello(), s, now, PC)
+    assert not st.error and not st.corrected and "1 hour behind" in st.line
+    st = psp_clock.fix(fs, hello(), s, pc=PC)                              # the Fix button goes through
+    assert st.corrected and fs.sets[-1]["manual"] is True
+    fs = FakeClockFS(int(now) - 3600, *PC, refuse=psp_clock.XE_BUSY)
+    st = psp_clock.fix(fs, hello(), s, pc=PC)
+    assert st.error == psp_clock.ERRORS[psp_clock.XE_BUSY] and not st.can_fix
+    assert parse_hello("pspurp-hello=1\nrunning=launcher\n").clock_sync          # missing line = on
