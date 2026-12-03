@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import shutil
 import time
+
+from PySide6.QtCore import QTimer
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -19,6 +21,7 @@ from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNN
 
 HISTORY_KEY = "psp_history"
 HISTORY_MAX = 10
+LINK_FRESH_S = 30     # on USB with no link hello for this long: "the PSP isn't using the PSPURP link"
 
 
 class LivePspModel(PspModel):
@@ -46,6 +49,11 @@ class LivePspModel(PspModel):
         self._progress = (0.0, "")
         self._item_frac: dict[str, float] = {}
         self._dev_link = False
+        self._link_at = 0.0           # monotonic time of the last link hello this session (0 = none yet)
+        self._usb_asked = False       # the owner pressed Connect as USB drive (a deliberate switch: no hint)
+        self._link_timer = QTimer(self)
+        self._link_timer.setSingleShot(True)
+        self._link_timer.timeout.connect(lambda: (self._pull_status(), self.status_changed.emit()))
         self._ever = seen_before     # a card was known before the live model (old snapshot / last card)
         self._pull_status()
         self._pull_changes()
@@ -93,7 +101,8 @@ class LivePspModel(PspModel):
             card_label=c.label or "",
             card_folder=str(c.card_root) if conn == USB and c.card_root is not None else "",
             busy="Checking the memory stick…" if phase == "verifying" else "",
-            storage_closed=self._dev_link and conn == NOT_CONNECTED)
+            storage_closed=self._dev_link and conn == NOT_CONNECTED,
+            no_link=self._no_link(conn))
 
     def _pull_changes(self) -> None:
         out = []
@@ -133,6 +142,22 @@ class LivePspModel(PspModel):
         if phase == "verifying" or (phase == "idle" and self.status.busy):
             self._pull_status()
             self.status_changed.emit()
+
+    def _no_link(self, conn: str) -> bool:
+        now = time.monotonic()
+        if conn == LINK:
+            self._link_at, self._usb_asked = now, False
+            return False
+        if conn != USB:
+            self._usb_asked = False
+            return False
+        if self._usb_asked:
+            return False
+        age = now - self._link_at if self._link_at else None
+        if age is not None and age <= LINK_FRESH_S:
+            self._link_timer.start(int((LINK_FRESH_S - age) * 1000) + 200)   # look again when it goes stale
+            return False
+        return True
 
     def _pull_clock(self) -> None:
         """core.psp_clock.ClockStatus -> the page's clock line, notice and time-zone question."""
@@ -239,6 +264,7 @@ class LivePspModel(PspModel):
             fn(*a)
 
     def connect_usb(self) -> None:
+        self._usb_asked = True
         self._action("connect_usb")
 
     def disconnect(self) -> None:

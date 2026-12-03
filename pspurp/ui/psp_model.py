@@ -45,6 +45,7 @@ class PspStatus:
     card_folder: str = ""             # mounted memory stick (Open card folder); "" = not mounted
     busy: str = ""                    # a connection step in progress: "Opening the memory stick…", "Ejecting…"
     storage_closed: bool = False      # the PSP is plugged in (developer link) but its memory stick isn't open
+    no_link: bool = False             # on USB drive mode and the PSPURP link hasn't answered (not installed / old)
 
 
 @dataclass

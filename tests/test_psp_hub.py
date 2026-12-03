@@ -208,3 +208,12 @@ def test_clock_line_fix_notice_and_zone_question(page_for):
     assert ("zone", False) in m.calls and not visible(p.zone_note)
     m.disconnect()
     assert not visible(p.clock_row) and not visible(p.clock_notice)
+
+
+def test_no_link_hint_on_usb(page_for):
+    m = FakePspModel(linked(connection=USB, battery=None, card_folder="/media/psp", no_link=True), demo_changes())
+    p = page_for(m)
+    assert visible(p.no_link_note) and "PSPURP link" in p.no_link_note.label.text()
+    assert visible(p.sync_btn) and p.sync_btn.isEnabled()                 # USB sync still works
+    m.set_status(connection=LINK, no_link=False)
+    assert not visible(p.no_link_note)

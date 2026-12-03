@@ -331,6 +331,9 @@ class PspHubPage(QWidget):
         self.status_card.body.addLayout(facts)
         self.space = SpaceBar()
         self.status_card.body.addWidget(self.space)
+        self.no_link_note = edge_note("info", "Your PSP isn't using the PSPURP link yet. Syncing works in USB drive "
+                                              "mode, and the next sync installs the link so the PSP stays connected.")
+        self.status_card.body.addWidget(self.no_link_note)
         # PSP clock: one quiet line; Fix… only when it's wrong and the PSP allows it (home screen)
         self.clock_row = QWidget()
         clr = QHBoxLayout(self.clock_row)
@@ -512,6 +515,7 @@ class PspHubPage(QWidget):
             self.space.set_space(s.free_bytes, s.total_bytes, extra_needed=add)
             if not connected:
                 self.space.label.setText(self.space.label.text() + " (when last seen)")
+        self.no_link_note.setVisible(s.no_link and s.connection == USB)
         self.usb_btn.setVisible((s.connection == LINK or s.storage_closed) and not s.busy and self.model.can("connect_usb"))
         self.usb_btn.setText("Open memory stick" if s.storage_closed and not connected else "Connect as USB drive")
         self.actions.set_text(self.usb_btn, self.usb_btn.text())

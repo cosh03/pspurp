@@ -290,3 +290,34 @@ def test_settings_clock_toggle(qapp, qtbot, tmp_path, monkeypatch):
     assert page.clock_cb.isChecked()
     page.clock_cb.setChecked(False)
     assert ctx.settings.psp_clock_sync is False and Settings.load().psp_clock_sync is False
+
+
+def test_usb_without_link_shows_hint(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path))
+    import pspurp.ui.psp_live as live
+    clock = [1000.0]
+    monkeypatch.setattr(live.time, "monotonic", lambda: clock[0])
+    core = FakeCore()
+    m = LivePspModel(core, Settings(), actions={"connect_usb": lambda: None})
+
+    def conn(state):
+        core._conn = Conn(state, "PSP", 5.0, Hello() if state == "link" else None,
+                          tmp_path if state == "usb-storage" else None)
+        core.on_change("connection")
+        flush(qapp)
+
+    conn("usb-storage")                                   # USB only, no link this session
+    assert m.status.no_link
+    conn("link")
+    assert not m.status.no_link
+    clock[0] += 10
+    conn("usb-storage")                                   # link answered 10 s ago: no hint yet
+    assert not m.status.no_link
+    clock[0] += 31
+    m._link_timer.timeout.emit()                          # the timer looks again once it's stale
+    assert m.status.no_link
+    conn("link")
+    m.connect_usb()                                       # a deliberate switch to USB: no hint
+    clock[0] += 100
+    conn("usb-storage")
+    assert not m.status.no_link
