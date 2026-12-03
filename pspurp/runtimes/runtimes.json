@@ -188,11 +188,11 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    724027,
-    "30ed8b0e4496e5ca36561f5a94856d9deb35f3b423a54bc6ceeb0ba64522bd8a"
+    724603,
+    "dbe6f8c36c13f8d7f204550ffcaf9c8f135474b37b54758c78d9838fa0df0aa0"
    ]
   },
-  "version": "9833e416c3e6"
+  "version": "4b6a3f6c9db8"
  },
  "tic80": {
   "files": {
