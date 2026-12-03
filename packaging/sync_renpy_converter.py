@@ -51,7 +51,9 @@ def sync(repo: Path, commit: str) -> dict:
     # the whole converter package: every .py under proto/ except the PSP player's tools (new modules such as
     # psmf.py come along without changing this script)
     listed = [n for n in git(repo, "ls-tree", "-r", "-z", "--name-only", sha, "proto/").decode().split("\0") if n]
-    files = [r for r in listed if r.endswith(".py") and not r.startswith(("proto/tools/", "proto/psp/", "proto/tests/"))]
+    files = [r for r in listed if r.endswith((".py", ".ttf")) or r.endswith("-LICENSE.txt")]
+    # the default font (DejaVu Sans + its licence) rides along: no system font on Windows / most Linux distros
+    files = [r for r in files if not r.startswith(("proto/tools/", "proto/psp/", "proto/tests/"))]
     for rel in files + list(FIXED_FILES):
         out = DEST / rel
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +70,7 @@ def sync(repo: Path, commit: str) -> dict:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
     (DEST / "LICENSE").write_text(MIT, encoding="utf-8")
-    pin = {"converter_repo": "renpy-study (PSPURP Ren'Py subset player, MIT)", "converter_commit": sha,
+    pin = {"converter_repo": "renpy-study (PSPURP Ren'Py subset player, MIT; public: https://github.com/cosh03/pspurp-renpy)", "converter_commit": sha,
            "unrpyc_repo": "https://github.com/CensoredUsername/unrpyc (MIT)", "unrpyc_commit": un_sha,
            "files": sorted(files + list(FIXED_FILES))}
     (DEST / "PIN.json").write_text(json.dumps(pin, indent=1) + "\n", encoding="utf-8")

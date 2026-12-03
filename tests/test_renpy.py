@@ -316,3 +316,23 @@ def test_cache_keeps_few_paks_and_drops_stale_work(tmp_path, monkeypatch):
     assert sorted(p.name for p in root.iterdir()) == ["k0", "k1", "k2", "k3"]
     assert [d.name for d in sorted(root.iterdir()) if (d / RC.PAK).exists()] == ["k0", "k1"]
     assert not any((root / f"k{i}" / "out-dead").exists() for i in range(4))
+
+
+def test_converter_ships_default_font(monkeypatch):
+    """Ren'Py's default font (DejaVu Sans) is vendored next to convert.py: games that ship no font must convert on
+    Windows and on distros without /usr/share/fonts/TTF/DejaVuSans.ttf."""
+    import importlib.util
+    import pathlib
+    import sys
+    proto = RC.vendor_dir() / "proto"
+    assert (proto / "DejaVuSans.ttf").is_file() and (proto / "DejaVuSans-LICENSE.txt").is_file()
+    monkeypatch.syspath_prepend(str(proto))
+    spec = importlib.util.spec_from_file_location("pspurp_test_convert", proto / "convert.py")
+    conv = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "pspurp_test_convert", conv)
+    spec.loader.exec_module(conv)
+    real_exists = pathlib.Path.exists
+    monkeypatch.setattr(pathlib.Path, "exists",
+                        lambda self: False if str(self).startswith("/usr/share/fonts") else real_exists(self))
+    glyphs, asc, desc = conv.font_glyphs("Ab", b"", 13)
+    assert len(glyphs) == 2 and asc > 0

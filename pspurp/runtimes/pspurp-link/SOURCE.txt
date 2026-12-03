@@ -1,6 +1,6 @@
 pspurp_link.prx + EBOOT.PBP (bootstrap) + link.ini: pspurp-link, PSPURP's own PC link (PSPLink-derived usbhostfs:
 host0:, the xfer transfer engine, clock command; shell / tty / crash capture in developer mode). BSD (LICENSE,
-PSPLink's). Source: ~/psp-easyrpg/pspurp-link (not yet public). Card: PSP/GAME/PSPURPLINK/ (the launcher loads
+PSPLink's). Source: https://github.com/cosh03/pspurp-link. Card: PSP/GAME/PSPURPLINK/ (the launcher loads
 pspurp_link.prx from there in "user" mode when the cable is in; developer mode = "dev"). link.ini: keep the user's
 copy if present (flags), else install this one.
 Built from commit 90ea8c5 (cut-off writes deleted, HELLO v2 card free/total), laptop pspdev, 2026-12-04. HW-tested with launcher 7b0ab52 / menu c19be99 (LoadExec,

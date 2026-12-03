@@ -1,6 +1,6 @@
 APP_NAME = "PSPURP"
 APP_FULL_NAME = "PSP Ultimate Revival Project"
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.5.0"
 # The one place the GitHub repo is named (update check, links, user agents). Still the old repo name until the
 # owner renames it on GitHub (GitHub then redirects the old name).
 GITHUB_REPO = "cosh03/pspurp"
