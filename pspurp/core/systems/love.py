@@ -467,7 +467,7 @@ def convert_audio(game_dir: Path, rep, cancel, converted: Optional[list] = None)
         mp3 = p.with_suffix(".mp3")
         try:
             subprocess.run([ff, "-v", "error", "-y", "-i", str(p), "-vn", "-ar", "44100", "-ac", "2", "-b:a", "128k",
-                            str(mp3)], check=True, capture_output=True, timeout=600)
+                            str(mp3)], check=True, capture_output=True, timeout=600, creationflags=audio.NO_WINDOW)
             p.unlink()
             if converted is not None:
                 converted.append(p.relative_to(game_dir).as_posix())
@@ -859,7 +859,8 @@ def _card_sounds(gdir: Path, cd: Path, meta: dict, cancel=None) -> int:
             check(cancel)
         try:
             raw = subprocess.run([ff, "-v", "error", "-i", str(p), "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "2",
-                                  "-ar", "44100", "-"], check=True, capture_output=True, timeout=120).stdout
+                                  "-ar", "44100", "-"], check=True, capture_output=True, timeout=120,
+                                 creationflags=audio.NO_WINDOW).stdout
         except (OSError, subprocess.SubprocessError):
             continue
         frames = len(raw) // 4

@@ -193,7 +193,7 @@ class BitsySystem(GameSystem):
                             raise RuntimeError("ffmpeg missing")
                         subprocess.run([ff, "-v", "error", "-y", "-i", str(mpath), "-ar", "44100", "-ac", "2",
                                         "-b:a", "128k", str(gdir / "music.mp3")], check=True, capture_output=True,
-                                       timeout=600)
+                                       timeout=600, creationflags=audio.NO_WINDOW)
                     except (OSError, subprocess.SubprocessError, RuntimeError):
                         audio_failed[music] = "the background music couldn't be converted to MP3"
             else:

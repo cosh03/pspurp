@@ -82,6 +82,10 @@ def needs_conversion(path: Path, music: bool) -> bool:
     return False
 
 
+# Windows: run console tools (ffmpeg) without flashing a console window over the windowed app.
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW
+
+
 def find_ffmpeg() -> Optional[str]:
     return paths.find_tool("ffmpeg")
 
