@@ -185,7 +185,12 @@ class GameDetailDialog(QDialog):
                 self.psp_card.body.addWidget(lb)
                 if h == ctl:
                     self.controls_label = lb
+            self.ctl_warn_label: Optional[QLabel] = None
             if has_controls:
+                self.ctl_warn_label = QLabel("")   # "2 game controls not mapped: …" (Controls… → Game controls)
+                self.ctl_warn_label.setWordWrap(True)
+                self.psp_card.body.addWidget(self.ctl_warn_label)
+                self._fill_ctl_warn()
                 self.controls_btn = button("Controls…", "gear")
                 self.controls_btn.setToolTip("Which PSP button does what in this game (presets, Auto, your changes).")
                 self.controls_btn.clicked.connect(self._edit_controls)
@@ -287,6 +292,18 @@ class GameDetailDialog(QDialog):
         self.rec = self.lib.get(self.gid)
         if self.controls_label is not None:
             self.controls_label.setText(self._controls_line())
+        self._fill_ctl_warn()
+
+    def _fill_ctl_warn(self) -> None:
+        lb = getattr(self, "ctl_warn_label", None)
+        if lb is None:
+            return
+        from ..core import controls
+        from . import theme
+        text = controls.game_controls_line(self.lib, self.rec)
+        lb.setText(("⚠ " + text + " (Controls… → Game controls)") if text else "")
+        lb.setStyleSheet(f"color: {theme.tokens().warn};")
+        lb.setVisible(bool(text))
 
     def _fill_last_run(self) -> None:
         try:

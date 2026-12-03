@@ -6,6 +6,13 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+### Added
+- **Game controls view** in the controls editor: every control the game expects (named on its itch.io page,
+  found in its code, or asked for while you played on the PSP) with the PSP button sending it now, and a warning
+  for the ones no button sends. Double-click one to give it a button (or the whole d-pad). The game's details say
+  how many game controls aren't mapped. The PSP's HOME-menu Controls page and the launcher's details editor have
+  the same list: press Select to switch between it and the button map.
+
 ## [0.4.1] — 2026-12-03
 
 ### Fixed

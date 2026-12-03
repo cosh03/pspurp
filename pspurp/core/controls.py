@@ -538,7 +538,7 @@ def write_to_card(lib, card_root: Path, game_ids: Optional[Iterable[str]] = None
 AUTO_FILE = "controls-auto.cfg"      # the game's detected mapping ("Reset to Auto")
 RMP_LIST_FILE = "controls-rmp.txt"   # RetroArch games: card paths of the .rmp files the menu rewrites
 USED_FILE = "controls-used.txt"      # actions detection says the game reads: listed first in the PSP pickers
-MENU_FILES = (AUTO_FILE, RMP_LIST_FILE, USED_FILE)
+MENU_FILES = (AUTO_FILE, RMP_LIST_FILE, USED_FILE, "controls-game.txt")
 USED_MAX = 24                        # the PSP editor keeps 24 entries of at most 24 characters
 _ASCII = str.maketrans({"↑": " Up", "↓": " Down", "←": " Left", "→": " Right", "—": "-", "·": "/", "…": "..."})
 
@@ -565,6 +565,9 @@ def _write_menu_files(card_root: Path, lib, rec, cg, res: CardResult) -> None:
     used = [a for a in used_actions(rec) if len(a) <= 24 and a.isascii()][:USED_MAX]
     if used:
         want[USED_FILE] = "# PSPURP: actions the game reads (detected by the app)\n" + "".join(a + "\n" for a in used)
+    rows = game_controls(lib, rec, resolve(lib, rec))
+    if rows:
+        want[GAME_FILE] = game_file_text(rows)
     rmps = rmp_paths(card_root, rec, cg)
     if rmps:
         want[RMP_LIST_FILE] = "".join(_rel(card_root, rp) + "\n" for rp in rmps)
@@ -1093,3 +1096,257 @@ def use_public(lib, game_id: str, engine: str, controls: dict) -> None:
         m.inputs = {k: v for k, v in m.inputs.items() if not k.startswith("mouse.")}
         m.inputs.update(mouse)
     set_mapping(lib, game_id, m, base.id)
+
+
+# ---- the game's controls, action by action (editor "Game controls" view, PSP Select view) ---------------------
+# One row per thing the game expects: itch "Controls:" labels grouped by verb ("Arrow keys — move"), what detection
+# says the game reads, and what the player saw it poll while playing; each with the PSP buttons sending it now.
+GAME_FILE = "controls-game.txt"      # card: games/<id>/controls-game.txt, read by the PSP editors' game view
+GAME_ROWS_MAX = 24
+SRC_ITCH, SRC_DETECTED, SRC_SEEN = "itch", "detected", "seen"
+SRC_TEXT = {SRC_ITCH: "itch page", SRC_DETECTED: "detected", SRC_SEEN: "seen in play"}
+_DIRS = ("up", "down", "left", "right")
+_WASD = {"w": "up", "s": "down", "a": "left", "d": "right"}
+
+
+def _dir_of(action: str, row_actions: Iterable[str] = ()) -> str:
+    """"up"/"down"/"left"/"right" for a directional action ("key:up", "tic:left", "key:w" in a WASD row), else ""."""
+    kind, _, arg = action.lstrip("~").partition(":")
+    if arg in _DIRS and kind != "wheel":
+        return arg
+    if arg.startswith("dp") and arg[2:] in _DIRS:
+        return arg[2:]
+    if kind == "key" and arg in _WASD and all(f"key:{k}" in row_actions for k in _WASD):
+        return _WASD[arg]
+    return ""
+
+
+@dataclass
+class GameControl:
+    actions: list                       # alternatives / the 4 directions, directions first (up, down, left, right)
+    name: str = ""                      # "Arrow keys", "Z / Space", "Left click"
+    verb: str = ""                      # the game's word ("jump"), from the itch page / the code
+    sources: list = field(default_factory=list)      # SRC_* in order
+    buttons: list = field(default_factory=list)      # inputs sending it ("CROSS", "mouse.CROSS")
+    need: int = 1                       # slots: 4 directions (+1 other), else 1
+    have: int = 0                       # slots some button sends
+
+    @property
+    def status(self) -> str:
+        return "ok" if self.have >= self.need else ("partial" if self.have else "none")
+
+    @property
+    def directional(self) -> bool:
+        return all(any(_dir_of(a, self.actions) == d for a in self.actions) for d in _DIRS)
+
+
+def _dir_name(prefix: str, wasd: bool = False) -> str:
+    if wasd:
+        return "WASD"
+    return {"key": "Arrow keys", "pad": "Pad d-pad", "cursor": "Cursor keys"}.get(prefix, "D-pad")
+
+
+def _group_name(actions: list[str]) -> str:
+    """"Arrow keys", "WASD", "Z / Space", "Arrow keys / WASD"."""
+    parts, done = [], set()
+    for a in actions:
+        if a in done:
+            continue
+        d = _dir_of(a, actions)
+        kind = a.partition(":")[0]
+        if d:
+            arg = a.partition(":")[2]
+            wasd = kind == "key" and arg in _WASD and arg not in _DIRS
+            mates = [x for x in actions if x.partition(":")[0] == kind and _dir_of(x, actions)
+                     and ((x.partition(":")[2] in _WASD) == wasd or kind != "key")]
+            if len({_dir_of(x, actions) for x in mates}) == 4:
+                parts.append(_dir_name(kind, wasd))
+                done.update(mates)
+                continue
+        parts.append(action_label(a, short=len(actions) > 1))
+        done.add(a)
+    return " / ".join(parts)
+
+
+def _sent_by(m: Optional[Mapping]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    if m is None:
+        return out
+    for k, v in m.ordered_inputs():
+        for a in value_actions(v):
+            out.setdefault(a.lstrip("~"), []).append(k)
+    return out
+
+
+def _slots(row: GameControl, sent: dict) -> tuple[int, int]:
+    need, have = set(), set()
+    for a in row.actions:
+        slot = _dir_of(a, row.actions) or "other"
+        need.add(slot)
+        if a in sent:
+            have.add(slot)
+    return len(need), len(have)
+
+
+def game_controls(lib, rec, m: Optional[Mapping] = None) -> list[GameControl]:
+    """The game's controls as rows (see GameControl), ``m`` = the mapping being edited (default: the game's own,
+    else the player's default preset). Rows nothing knows about are left out ([] for a game never scanned)."""
+    eng = engine_for_system(getattr(rec, "system", ""))
+    if not eng:
+        return []
+    if m is None:
+        m = resolve(lib, rec)
+        if m is None:
+            m = find_preset(DEFAULT_PRESET[eng], lib, eng)
+    info = auto_info(rec)
+    page = dict(info.get("page_labels") or {})
+    labels = {**{k: v for k, v in (info.get("labels") or {}).items()}, **page}
+    used = [a.lstrip("~") for a in used_actions(rec)]
+    seen = seen_actions(rec)
+    known = set(used) | set(seen)
+    # an itch label names a key; TIC-80 / PICO-8 / Bitsy / EasyRPG games read it through their own buttons: keep
+    # the key form only when the game is known to read it
+    keymap = {}
+    if eng in ("tic80", "pico8", "bitsy", "easyrpg"):
+        from . import controls_detect
+        keymap = controls_detect._ENGINE_KEYMAP.get(eng, {})
+    for a in list(page):
+        k = a.partition(":")[2]
+        if a.startswith("key:") and k in keymap and keymap[k] in page and a not in known:
+            page.pop(a)
+            labels.pop(a, None)
+    valid = set(actions_for(eng))
+    rows: list[GameControl] = []
+    by_verb: dict[str, GameControl] = {}
+    placed: set[str] = set()
+
+    def src_of(a: str) -> list[str]:
+        return ([SRC_ITCH] if a in page else []) + ([SRC_DETECTED] if a in used or (a in labels and a not in page)
+                                                     else []) + ([SRC_SEEN] if a in seen else [])
+
+    for a, verb in page.items():                 # itch labels, grouped by the game's word
+        if a in placed:
+            continue
+        row = by_verb.get(verb)
+        if row is None:
+            row = by_verb[verb] = GameControl(actions=[], verb=verb)
+            rows.append(row)
+        row.actions.append(a)
+        placed.add(a)
+    rest = [a for a in used + seen if a not in placed and (a in valid or ":" in a) and not a.startswith("sys:")]
+    seen_once: list[str] = []
+    for a in rest:
+        if a not in seen_once:
+            seen_once.append(a)
+    # unlabeled directions of one kind become one row ("Arrow keys", "D-pad")
+    by_kind: dict[str, list[str]] = {}
+    for a in seen_once:
+        if _dir_of(a):
+            by_kind.setdefault(a.partition(":")[0], []).append(a)
+    for a in seen_once:
+        if a in placed:
+            continue
+        kind = a.partition(":")[0]
+        grp = by_kind.get(kind, [])
+        if _dir_of(a) and len({_dir_of(x) for x in grp}) == 4:
+            row = GameControl(actions=list(grp))
+            placed.update(grp)
+        else:
+            row = GameControl(actions=[a], verb=labels.get(a, ""))
+            placed.add(a)
+        rows.append(row)
+    sent = _sent_by(m)
+    for row in rows:
+        row.actions.sort(key=lambda a: (_DIRS.index(_dir_of(a, row.actions)) if _dir_of(a, row.actions) else 9))
+        row.name = _group_name(row.actions)
+        src: list[str] = []
+        for a in row.actions:
+            for s in src_of(a):
+                if s not in src:
+                    src.append(s)
+        row.sources = sorted(src, key=[SRC_ITCH, SRC_DETECTED, SRC_SEEN].index)
+        row.buttons = []
+        for a in row.actions:
+            for k in sent.get(a, []):
+                if k not in row.buttons:
+                    row.buttons.append(k)
+        row.need, row.have = _slots(row, sent)
+    return rows[:GAME_ROWS_MAX]
+
+
+def game_controls_unmapped(lib, rec, m: Optional[Mapping] = None) -> list[GameControl]:
+    """Rows of game_controls that no button (or not every direction) sends."""
+    return [r for r in game_controls(lib, rec, m) if r.status != "ok"]
+
+
+def game_controls_line(lib, rec) -> str:
+    """Compact line for the game details: "2 game controls not mapped: Space, Z (jump)" ("" when all are)."""
+    try:
+        bad = game_controls_unmapped(lib, rec)
+    except (OSError, ValueError, KeyError):
+        return ""
+    if not bad:
+        return ""
+    names = ", ".join(r.name + (f" ({r.verb})" if r.verb else "") for r in bad[:3]) + (" …" if len(bad) > 3 else "")
+    n = len(bad)
+    return f"{n} game control{'s' if n != 1 else ''} not mapped: {names}"
+
+
+def buttons_text(buttons: list[str], stick: str = "") -> str:
+    """"Cross", "D-pad", "Cross · Square (mouse on)"."""
+    main = [b for b in buttons if not b.startswith("mouse.")]
+    mouse = [b[6:] for b in buttons if b.startswith("mouse.")]
+    names = {"UP": "Up", "DOWN": "Down", "LEFT": "Left", "RIGHT": "Right", "CROSS": "Cross", "CIRCLE": "Circle",
+             "SQUARE": "Square", "TRIANGLE": "Triangle", "START": "Start", "SELECT": "Select"}
+
+    def words(bs: list[str]) -> list[str]:
+        out = []
+        if all(d in bs for d in ("UP", "DOWN", "LEFT", "RIGHT")):
+            out.append("D-pad" + (" + stick" if stick == "dpad" else ""))
+            bs = [b for b in bs if b not in ("UP", "DOWN", "LEFT", "RIGHT")]
+        return out + [names.get(b, b) for b in bs]
+    w = words(main)
+    if mouse:
+        w.append(" · ".join(words(mouse)) + " (mouse on)")
+    return " · ".join(w)
+
+
+def bind_game_control(m: Mapping, row: GameControl, target: str, keep: bool = False) -> None:
+    """Make ``target`` send the row: a button ("CROSS"), "DPAD" (the 4 directions of a directional row) or "" (no
+    button sends it any more). ``keep``: add to what the button does instead of replacing it."""
+    acts = set(row.actions)
+    if target == "":
+        for k, v in list(m.inputs.items()):
+            left = [a for a in value_actions(v) if a.lstrip("~") not in acts]
+            if left != value_actions(v):
+                m.inputs[k] = " ".join(left) if left else ("" if k.startswith("mouse.") else "none")
+                if not m.inputs[k]:
+                    m.inputs.pop(k)
+        return
+    if target == "DPAD":
+        for d, inp in zip(_DIRS, ("UP", "DOWN", "LEFT", "RIGHT")):
+            a = next((x for x in row.actions if _dir_of(x, row.actions) == d), None)
+            if a:
+                old = [x for x in value_actions(m.inputs.get(inp, "")) if x.lstrip("~") != a] if keep else []
+                m.set(inp, " ".join(old + [a]))
+        return
+    # one button: the first action the game is known to read (an alternative is enough), all of a direction set's
+    # would make no sense on one button, so it gets the first
+    a = row.actions[0]
+    old = [x for x in value_actions(m.inputs.get(target, "")) if x.lstrip("~") != a] if keep else []
+    m.set(target, " ".join(old + [a]))
+
+
+def game_file_text(rows: list[GameControl]) -> str:
+    """games/<id>/controls-game.txt: "<actions>\\t<sources>\\t<name>\\t<verb>" per row; sources = letters i (itch
+    page), d (detected), p (seen in play). ASCII, ≤ 24 rows, name / verb ≤ 23 characters."""
+    out = ["# PSPURP: the game's controls (app detection, itch page, seen in play); format 1"]
+    for r in rows[:GAME_ROWS_MAX]:
+        acts = [a for a in r.actions if a.isascii() and len(a) <= 24][:8]
+        while acts and len(" ".join(acts)) > 63:
+            acts.pop()
+        if not acts:
+            continue
+        src = "".join({SRC_ITCH: "i", SRC_DETECTED: "d", SRC_SEEN: "p"}[s] for s in r.sources) or "d"
+        out.append("\t".join([" ".join(acts), src, card_label(r.name)[:23] or "-", card_label(r.verb)[:23]]))
+    return "\n".join(out) + "\n"

@@ -271,6 +271,139 @@ class ActionPicker(QDialog):
         return " ".join(self.order) if self.order else "none"
 
 
+# ---- the game's controls, action by action --------------------------------------------------------------------
+class GameControlsPanel(QWidget):
+    """What the game expects (itch labels, detection, seen in play) and the PSP button sending each one now."""
+    bind_requested = Signal(object)
+    row_selected = Signal(object)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(section_label("Game controls"))
+        self.summary = QLabel("")
+        self.summary.setWordWrap(True)
+        lay.addWidget(self.summary)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["The game expects", "PSP button now", "From"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tree.setColumnWidth(0, 170)
+        self.tree.setColumnWidth(1, 120)
+        self.tree.itemActivated.connect(lambda it, _c: self.bind_requested.emit(it.data(0, Qt.ItemDataRole.UserRole)))
+        self.tree.itemClicked.connect(lambda it, _c: self.row_selected.emit(it.data(0, Qt.ItemDataRole.UserRole)))
+        lay.addWidget(self.tree, 1)
+        foot = QHBoxLayout()
+        self.hint = muted_label("Double-click a control to choose the PSP button that sends it.")
+        foot.addWidget(self.hint, 1)
+        self.bind_btn = button("Set button…")
+        self.bind_btn.clicked.connect(self._bind_current)
+        foot.addWidget(self.bind_btn)
+        lay.addLayout(foot)
+        self.rows: list = []
+
+    def _bind_current(self) -> None:
+        it = self.tree.currentItem() or self.tree.topLevelItem(0)
+        if it is not None:
+            self.bind_requested.emit(it.data(0, Qt.ItemDataRole.UserRole))
+
+    def set_rows(self, rows: list, stick: str = "") -> None:
+        self.rows = rows
+        t = theme.tokens()
+        sel = self.tree.currentIndex().row()
+        self.tree.clear()
+        for r in rows:
+            what = r.name + (f" — {r.verb.capitalize()}" if r.verb else "")
+            if r.status == "ok":
+                now = C.buttons_text(r.buttons, stick)
+            elif r.status == "partial":
+                now = f"{C.buttons_text(r.buttons, stick)} ({r.need - r.have} of {r.need} not mapped)"
+            else:
+                now = "⚠ not mapped"
+            src = " · ".join(C.SRC_TEXT[s] for s in r.sources)
+            it = QTreeWidgetItem([what, now, src])
+            it.setData(0, Qt.ItemDataRole.UserRole, r)
+            it.setToolTip(0, ", ".join(C.action_label(a) for a in r.actions))
+            it.setToolTip(2, {"itch": "Named on the game's itch.io page", "detected": "Found in the game's code",
+                              "seen": "The game asked for it while you played on the PSP"}.get(r.sources[0], "")
+                          if r.sources else "")
+            it.setForeground(2, QColor(t.text_muted))
+            f = it.font(2)
+            f.setPointSizeF(max(7.0, f.pointSizeF() * 0.85))
+            it.setFont(2, f)
+            if r.status != "ok":
+                it.setForeground(1, QColor(t.warn))
+            self.tree.addTopLevelItem(it)
+        if 0 <= sel < self.tree.topLevelItemCount():
+            self.tree.setCurrentItem(self.tree.topLevelItem(sel))
+        bad = [r for r in rows if r.status != "ok"]
+        if not rows:
+            self.summary.setText("Nothing known yet. Press Detect, or play the game on the PSP and sync: "
+                                 "the keys it asks for show up here.")
+            self.summary.setStyleSheet(f"color: {t.text_muted};")
+        elif bad:
+            n = len(bad)
+            self.summary.setText(f"⚠ {n} control{'s' if n != 1 else ''} the game uses "
+                                 f"{'have' if n != 1 else 'has'} no PSP button.")
+            self.summary.setStyleSheet(f"color: {t.warn};")
+        else:
+            self.summary.setText(f"All {len(rows)} controls the game uses have a PSP button.")
+            self.summary.setStyleSheet(f"color: {t.text_muted};")
+        self.hint.setVisible(bool(rows))
+        self.bind_btn.setVisible(bool(rows))
+
+
+class BindGameControlDialog(QDialog):
+    """Pick the PSP button that sends one of the game's controls."""
+
+    def __init__(self, engine: str, row, m: C.Mapping, labels: dict, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.target: Optional[str] = None
+        self.setWindowTitle("Choose a PSP button")
+        self.resize(420, 480)
+        lay = QVBoxLayout(self)
+        lay.addWidget(section_label(row.name + (f" — {row.verb.capitalize()}" if row.verb else "")))
+        now = C.buttons_text(row.buttons, m.stick)
+        lay.addWidget(muted_label(f"Sent now by: {now}" if now else "No PSP button sends it now."))
+        self.list = QListWidget()
+        lay.addWidget(self.list, 1)
+        if row.directional:
+            self._add("D-pad (Up / Down / Left / Right)", "DPAD")
+        for inp in C.INPUTS:
+            v = m.inputs.get(inp, "")
+            self._add(f"{INPUT_NAMES[inp]} — now: {C.value_label(v, labels)}", inp)
+        self._add("No button (stop sending it)", "")
+        cur = next((i for i in range(self.list.count())
+                    if self.list.item(i).data(Qt.ItemDataRole.UserRole) in row.buttons), 0)
+        self.list.setCurrentRow(cur)
+        self.list.itemActivated.connect(lambda _it: self._ok())
+        self.keep = QCheckBox("Keep what the button already does (send both)")
+        lay.addWidget(self.keep)
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        cancel = button("Cancel")
+        cancel.clicked.connect(self.reject)
+        ok = primary_button("Use")
+        ok.clicked.connect(self._ok)
+        foot.addWidget(cancel)
+        foot.addWidget(ok)
+        lay.addLayout(foot)
+
+    def _add(self, text: str, target: str) -> None:
+        it = QListWidgetItem(text)
+        it.setData(Qt.ItemDataRole.UserRole, target)
+        self.list.addItem(it)
+
+    def _ok(self) -> None:
+        it = self.list.currentItem()
+        if it is None:
+            return
+        self.target = it.data(Qt.ItemDataRole.UserRole)
+        self.accept()
+
+
 # ---- the editor -----------------------------------------------------------------------------------------------------
 class ControlsEditorDialog(QDialog):
     """Edit a game's controls (``game_id``) or one preset (``preset_id``)."""
@@ -301,7 +434,7 @@ class ControlsEditorDialog(QDialog):
         self.read_only = self.rec is None and not self.m.id.startswith(C.USER_PREFIX)
         self.labels = C.labels_for(self.rec) if self.rec is not None else {}
         self.setWindowTitle(title)
-        self.resize(1000, 760)
+        self.resize(1000 if self.rec is None else 1280, 760)
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
         head = QHBoxLayout()
@@ -348,7 +481,18 @@ class ControlsEditorDialog(QDialog):
 
         self.drawing = PspDrawing()
         self.drawing.clicked.connect(self._clicked)
-        lay.addWidget(self.drawing, 3)
+        mid = QHBoxLayout()
+        mid.setSpacing(12)
+        left = QVBoxLayout()
+        left.addWidget(self.drawing, 3)
+        mid.addLayout(left, 3)
+        self.game_panel = None
+        if self.rec is not None:   # the action-centric view: what the game expects, and what sends it now
+            self.game_panel = GameControlsPanel(self)
+            self.game_panel.bind_requested.connect(self._bind_game_control)
+            self.game_panel.row_selected.connect(self._game_row_selected)
+            mid.addWidget(self.game_panel, 2)
+        lay.addLayout(mid, 3)
         self.note = muted_label("")
         self.note.setWordWrap(True)
         lay.addWidget(self.note)
@@ -471,12 +615,14 @@ class ControlsEditorDialog(QDialog):
             it = QTreeWidgetItem([combo, does, "Locked (PSPURP system shortcut)"])
             it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsSelectable & ~Qt.ItemFlag.ItemIsEnabled)
             self.tree.addTopLevelItem(it)
+        if self.game_panel is not None:
+            self.game_panel.set_rows(C.game_controls(self.lib, self.rec, m), m.stick)
         notes = []
         if self.rec is not None:
             info = C.auto_info(self.rec)
             notes += info.get("notes") or []
             seen = C.seen_unmapped(m, self.rec)
-            if seen:
+            if seen and self.game_panel is None:
                 notes.append("Asked for while playing, but no button sends it: "
                              + ", ".join(C.action_label(a, True) for a in seen)
                              + ". Click a button to give it one (they're at the top of its list).")
@@ -520,6 +666,23 @@ class ControlsEditorDialog(QDialog):
             self.preset_combo.blockSignals(True)
             self.preset_combo.setCurrentIndex(max(self.preset_combo.findData(self.choice), 0))
             self.preset_combo.blockSignals(False)
+
+    def _game_row_selected(self, row) -> None:
+        main = [b for b in row.buttons if not b.startswith("mouse.")]
+        self.drawing.select(main[0] if main else "")
+
+    def _bind_game_control(self, row) -> None:
+        if self.read_only:
+            return
+        dlg = BindGameControlDialog(self.engine, row, self.m, self.labels, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.target is not None:
+            self.bind_game_control(row, dlg.target, dlg.keep.isChecked())
+
+    def bind_game_control(self, row, target: str, keep: bool = False) -> None:
+        """Make a PSP button (or "DPAD", "" = none) send one of the game's controls (also used by tests)."""
+        C.bind_game_control(self.m, row, target, keep)
+        self._mark_custom()
+        self._refresh()
 
     def _stick_changed(self, _i: int) -> None:
         self.m.stick = self.stick_combo.currentData()
