@@ -1646,7 +1646,8 @@ class EnginePicker(QWidget):
         lay.addLayout(top)
         self.boxes: dict[str, QCheckBox] = {}
         group = None
-        for src in itch.SOURCES:
+        # every list, the experimental engines' too: those boxes are hidden while the setting is off
+        for src in itch.STABLE_SOURCES + itch.EXPERIMENTAL_SOURCES:
             if src.group != group:
                 group = src.group
                 gl = QLabel(group)
@@ -1659,13 +1660,24 @@ class EnginePicker(QWidget):
             cb.toggled.connect(lambda *_: self.changed.emit())
             lay.addWidget(cb)
             self.boxes[src.key] = cb
+        self.sync_experimental()
+
+    def sync_experimental(self) -> None:
+        """Show the experimental engines' boxes only while they are listed (itch.SOURCES)."""
+        listed = {s.key for s in itch.SOURCES}
+        for k, cb in self.boxes.items():
+            cb.setVisible(k in listed)
 
     def selected(self) -> list[str]:
-        return [k for k, cb in self.boxes.items() if cb.isChecked()]
+        listed = {s.key for s in itch.SOURCES}
+        return [k for k, cb in self.boxes.items() if cb.isChecked() and k in listed]
 
     def set_selected(self, keys) -> None:
         keys = set(keys)
+        listed = {s.key for s in itch.SOURCES}
         for k, cb in self.boxes.items():
+            if k not in listed:
+                continue          # a hidden experimental list keeps its box as it is
             cb.blockSignals(True)
             cb.setChecked(k in keys)
             cb.blockSignals(False)
@@ -1967,6 +1979,8 @@ class DiscoverPage(QWidget):
             b.setChecked(k == self.view_key)
         self._restore_filters()
         self._restore_engines()
+        self._exp_shown = itch.experimental_on()
+        self.ctx.settings_changed.connect(self._experimental_changed)
         self.stack.setCurrentWidget(self.loading)
 
     def _build_api_box(self) -> QWidget:
@@ -2117,6 +2131,18 @@ class DiscoverPage(QWidget):
         self._filters_changed()
 
     # --- engines ----------------------------------------------------------------
+    def _experimental_changed(self) -> None:
+        """Settings › Experimental engines switched: its lists (Ren'Py) appear, selected, or go away."""
+        on = bool(self.ctx.settings.experimental_engines)
+        if on == getattr(self, "_exp_shown", None):
+            return
+        self._exp_shown = on
+        itch.set_experimental(on)
+        self.engine_picker.sync_experimental()
+        exp = [s.key for s in itch.EXPERIMENTAL_SOURCES]
+        keys = [k for k in self.engine_keys if k not in exp] + (exp if on else [])
+        self.set_engines(keys)
+
     def _restore_engines(self) -> None:
         saved = (self.ctx.settings.extra or {}).get(self.ENGINES_SETTING)
         known = [s.key for s in itch.SOURCES]

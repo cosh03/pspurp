@@ -432,7 +432,23 @@ SOURCES = (
 )
 
 
-SOURCES_BY_KEY = {s.key: s for s in SOURCES}
+# experimental engines: listed only while Settings › Experimental engines is on (set_experimental)
+EXPERIMENTAL_SOURCES = (
+    FeedSource("renpy", "Ren'Py (experimental)", "made-with-renpy", "renpy", "Other systems", "Ren'Py",
+               extra=("tag-renpy",)),
+)
+STABLE_SOURCES = SOURCES
+SOURCES_BY_KEY = {s.key: s for s in SOURCES + EXPERIMENTAL_SOURCES}
+
+
+def set_experimental(on: bool) -> None:
+    """Show or hide the experimental engines' lists (``SOURCES``; ``SOURCES_BY_KEY`` always knows them)."""
+    global SOURCES
+    SOURCES = STABLE_SOURCES + (EXPERIMENTAL_SOURCES if on else ())
+
+
+def experimental_on() -> bool:
+    return len(SOURCES) > len(STABLE_SOURCES)
 
 
 FEED_GAP = 0.35   # seconds between two lists of one source (same pause the Discover page keeps between requests)
@@ -1036,6 +1052,7 @@ PICO8_TAGS = {"pico8", "madewithpico8"}
 TIC80_TAGS = {"tic80", "madewithtic80"}
 LOVE_TAGS = {"love2d", "löve", "madewithlove2d"}     # not "love": on itch that is as often a romance tag
 AGS_TAGS = {"adventuregamestudio", "ags", "madewithadventuregamestudio"}
+RENPY_TAGS = {"renpy", "ren'py", "madewithrenpy", "madewithren'py"}
 _NATIVE_NAME = re.compile(r"(?:^|[_\-. ])(?:win|win32|win64|windows|osx|mac|macos|linux|linux64|raspi|rpi|pi)(?:[_\-. ]|$)",
                           re.I)
 CART_EXTS = (".p8", ".p8.png")
@@ -1048,7 +1065,7 @@ def _tag_key(t: str) -> str:
 def guess_system(uploads: list[Upload], tags=(), hint: str = "") -> str:
     """"pico8" / "love" when the game is one (the list it came from, its itch tags, or what itch found inside
     its uploads), else "" (RPG Maker or a ROM: the usual Windows-first choice)."""
-    if hint in ("pico8", "love", "tic80", "ags"):
+    if hint in ("pico8", "love", "tic80", "ags", "renpy"):
         return hint
     keys = {_tag_key(t) for t in tags or ()}
     if keys & PICO8_TAGS or any("pico8" in u.engines or "pico8-cart" in u.flavors or u.ext in CART_EXTS
@@ -1060,6 +1077,8 @@ def guess_system(uploads: list[Upload], tags=(), hint: str = "") -> str:
         return "love"
     if keys & AGS_TAGS or any(u.ext == ".ags" for u in uploads):
         return "ags"
+    if keys & RENPY_TAGS or any("renpy" in u.engines for u in uploads):
+        return "renpy"
     return ""
 
 
@@ -1131,6 +1150,8 @@ def pick_uploads(uploads: list[Upload], system: str = "") -> list[Upload]:
         return sorted(picked, key=lambda u: (u.ext != ".tic", u.demo, u.rank))
     if system == "ags":
         return pick_ags_uploads(uploads)
+    if system == "renpy":
+        return pick_renpy_uploads(uploads)
     if system == "love":
         picked = [u for u in uploads if u.suitable]
         picked += [u for u in uploads if u.is_html and u.ext == ".zip" and _hosted(u) and u not in picked]
@@ -1186,6 +1207,29 @@ def pick_ags_uploads(uploads: list[Upload]) -> list[Upload]:
             continue
         out.append(u)
     return sorted(out, key=_ags_rank)
+
+
+def _renpy_rank(u: Upload) -> tuple:
+    """PC (Windows / Linux) builds, then Mac, then the Android .apk: each holds the whole game/ folder."""
+    if u.ext == ".apk" or "android" in u.platforms and not ({"windows", "linux", "osx"} & set(u.platforms)):
+        plat = 2
+    elif "osx" in u.platforms and not ({"windows", "linux"} & set(u.platforms)):
+        plat = 1
+    else:
+        plat = 0
+    return (u.demo, plat, ARCHIVE_PREFERENCE.index(u.ext) if u.ext in ARCHIVE_PREFERENCE else 8, u.size)
+
+
+def pick_renpy_uploads(uploads: list[Upload]) -> list[Upload]:
+    """Ren'Py games: the PC, Mac or Android build (all carry the same game/ folder; the converter reads it).
+    Browser builds are left out (their game data is packed for the web player)."""
+    out = []
+    for u in uploads:
+        if not _hosted(u) or u.is_html or (u.type and u.type != "default" and u.type in UPLOAD_TYPE_SKIP):
+            continue
+        if u.ext == ".apk" or u.ext in ARCHIVE_PREFERENCE and u.ext != ".exe":
+            out.append(u)
+    return sorted(out, key=_renpy_rank)
 
 
 PLATFORM_LABELS = (("windows", "Windows"), ("linux", "Linux"), ("osx", "Mac"), ("android", "Android"))
@@ -1244,6 +1288,8 @@ def upload_kind(u: Upload, system: str = "") -> str:
         kind = _TYPE_NAMES[u.type]
     elif system == "love" and "love" in u.engines:
         kind = "LÖVE game (Windows build)"
+    elif u.ext == ".apk":
+        kind = "Android version"
     else:
         kind = "Game"
     if u.demo:
@@ -1276,6 +1322,9 @@ def recommend_reason(u: Upload, system: str = "") -> str:
         if u.is_html:
             return "The browser version carries the LÖVE game; PSPURP takes it out for the PSP."
         return "The Windows build carries the LÖVE game; PSPURP takes it out of the .exe."
+    if system == "renpy":
+        return ("The game's Ren'Py scripts, pictures and sounds are inside; PSPURP checks them and converts the "
+                "story for its own PSP player.")
     if u.is_html:
         return "Only the browser version is offered: it works when it is an EasyRPG web build of the game."
     if u.ext in GAME_FILE_EXTS:
@@ -1297,6 +1346,9 @@ def pick_hint(system: str = "") -> str:
     if system == "love":
         return ("This is a LÖVE game. The .love file is best: it is the game itself, the same on every system. A "
                 "Windows zip also works (PSPURP takes the game out of the .exe).")
+    if system == "renpy":
+        return ("This is a Ren'Py visual novel (experimental). Any PC, Mac or Android version works: PSPURP checks "
+                "it first, then converts the story for its own PSP player.")
     return "Pick the full Windows version of the game. The recommended one is listed first."
 
 
@@ -1548,6 +1600,7 @@ RUNNABLE_TAGS = {
     "bitsy": "Bitsy", "madewithbitsy": "Bitsy",
     "love2d": "LÖVE", "löve": "LÖVE", "madewithlove2d": "LÖVE",
     "adventuregamestudio": "AGS", "madewithadventuregamestudio": "AGS", "ags": "AGS",
+    "renpy": "Ren'Py", "ren'py": "Ren'Py", "madewithrenpy": "Ren'Py",
     "gbstudio": "Game Boy", "madewithgbstudio": "Game Boy", "gameboy": "Game Boy", "gbc": "Game Boy",
     "gameboycolor": "Game Boy",
     "gba": "Game Boy Advance", "gameboyadvance": "Game Boy Advance",
@@ -1563,7 +1616,7 @@ def runnable_system(tags=(), uploads: list[Upload] = ()) -> str:
     """The system an itch game runs on in PSPURP, from its tags or what itch found in its files; "" = none."""
     for t in tags or ():
         s = RUNNABLE_TAGS.get(_tag_key(t))
-        if s:
+        if s and (s != "Ren'Py" or experimental_on()):
             return s
     for u in uploads or ():
         if "pico8" in u.engines or "pico8-cart" in u.flavors:
@@ -1688,6 +1741,9 @@ def prepare_download(client: ItchClient, game: ItchGame, progress: Optional[Prog
         raise ItchError("This game isn't free and you don't own it yet. Buy it on itch.io first, then come back.")
     ups = client.uploads(game.game_id, game.download_key_id)
     sysid, picked = plan_uploads(ups, game.tags, system)
+    if sysid == "renpy" and not experimental_on():
+        from .systems.renpy import DISABLED_MSG
+        raise UnsupportedGameError(DISABLED_MSG, "Ren'Py")
     if sysid == "tic80" and not picked:
         emb = embedded_cart_upload(game.url, client.http)
         if emb is not None:

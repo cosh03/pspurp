@@ -1,0 +1,5 @@
+EBOOT.PBP: PSPURP Ren'Py player (EXPERIMENTAL) = an own native C player (sceGu, sceMp3; MIT) for games converted by
+the app's Ren'Py converter (pspurp/third_party/renpy_converter, same commit). No Ren'Py or Python code runs on the PSP.
+Built from renpy-study commit 0ac2413139ef (proto/, `proto/build.sh VERSION=0ac2413`): data.pak, saves/ folder,
+6 save slots, history, preferences, skip, voice stream, sleep/resume of the MP3 streams, PSPURP launch protocol.
+Source: renpy-study repository (not public yet; to be published as cosh03/pspurp-renpy).

@@ -1,6 +1,7 @@
 # runtime
 PySide6>=6.7        # UI (task 2); core does not import it
 Pillow>=10.0
+numpy>=1.26         # Ren'Py converter (pspurp/third_party/renpy_converter)
 py7zr>=0.21
 rarfile>=4.1        # needs an unrar or 7z helper binary for compressed RAR data
 # dev

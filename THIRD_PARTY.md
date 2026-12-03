@@ -20,6 +20,7 @@ with the repository that holds the exact source.
 | `pspurp/runtimes/bitsy/EBOOT.PBP` | Bitsy player (native reimplementation) | MIT | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) |
 | `pspurp/runtimes/bitsy/fonts/ascii_small.txt` | Bitsy's default font | MIT | [le-doux/bitsy](https://github.com/le-doux/bitsy) |
 | `pspurp/runtimes/ags/EBOOT.PBP`, `exception.prx` | Adventure Game Studio 3.6 engine, PSP port | Artistic License 2.0 (+ parts in its `LICENSE.md`) | [cosh03/pspurp-ags, branch psp](https://github.com/cosh03/pspurp-ags/tree/psp), upstream [adventuregamestudio/ags](https://github.com/adventuregamestudio/ags) |
+| `pspurp/runtimes/renpy/EBOOT.PBP` | Ren'Py subset player (experimental; plays games converted by the app, no Ren'Py or Python on the PSP) | MIT | renpy-study `proto/` (commit in its `SOURCE.txt`; to be published as cosh03/pspurp-renpy) |
 | `pspurp/runtimes/retro-launcher/EBOOT.PBP` | retro loader (starts a RetroArch core and returns to the launcher) | MIT | [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) |
 | `pspurp/runtimes/retroarch/official/*` | RetroArch 1.21.0 PSP release, unmodified | GPL-3.0-or-later | [libretro/RetroArch, tag v1.21.0](https://github.com/libretro/RetroArch/tree/v1.21.0) |
 | `pspurp/runtimes/retroarch/cores/gpsp_libretro.PBP` | RetroArch 1.21.0 + gpSP core, PSPURP patches | GPL-3.0-or-later (gpSP: GPL-2.0-or-later) | patches + build script: [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) (`retroarch/`); core [libretro/gpsp](https://github.com/libretro/gpsp) at b0d5d27 |
@@ -28,6 +29,14 @@ with the repository that holds the exact source.
 
 The exact commit each binary was built from is in its `SOURCE.txt` (or `engine.json`). The GPL source offer for
 the patched RetroArch cores is in `pspurp/runtimes/retroarch/LICENCE.txt`.
+
+## Ren'Py converter (Python, runs on the PC)
+
+| Files in the app | What it is | Licence | Source |
+|---|---|---|---|
+| `pspurp/third_party/renpy_converter/proto/`, `survey/analyze.py` | PSPURP Ren'Py converter and compatibility analyzer, a pinned copy (`PIN.json`; refreshed by `packaging/sync_renpy_converter.py`) | MIT (`LICENSE`) | renpy-study (to be published with the player) |
+| `pspurp/third_party/renpy_converter/third_party/unrpyc/` | unrpyc, the Ren'Py script decompiler (reads `.rpyc` with a stub unpickler; never runs game code) | MIT (`LICENSE` there) | [CensoredUsername/unrpyc](https://github.com/CensoredUsername/unrpyc) at the commit in `PIN.json` |
+| NumPy (Python package, release builds) | array maths for the texture conversion | BSD-3-Clause | [numpy/numpy](https://github.com/numpy/numpy) |
 
 ## Fonts and other bundled files
 

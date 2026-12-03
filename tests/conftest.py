@@ -155,6 +155,16 @@ def rar4_stored(files: dict) -> bytes:
 
 
 @pytest.fixture(autouse=True)
+def _experimental_engines_reset():
+    """Ren'Py / the experimental Discover lists: every AppContext switches them; no test leaks its choice."""
+    yield
+    from pspurp.core import itch
+    from pspurp.core.systems import renpy
+    renpy.set_enabled(None)
+    itch.set_experimental(False)
+
+
+@pytest.fixture(autouse=True)
 def _community_offline(monkeypatch):
     """No test talks to the real community server: unmocked calls behave like being offline."""
     from pspurp.core import community

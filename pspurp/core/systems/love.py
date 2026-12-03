@@ -1219,6 +1219,7 @@ class LoveSystem(GameSystem):
     label = "LÖVE (experimental)"
     long_label = "LÖVE"
     experimental = True
+    experimental_note = EXPERIMENTAL_NOTE
     standalone_only = True
     # its in-game pictures are only guesses by file name: the itch cover, when there is one, wins
     prefers_store_cover = True

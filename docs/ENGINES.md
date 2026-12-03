@@ -21,6 +21,7 @@ limited (or won't start) on a PSP-1000.
 | [TIC-80](#tic-80) | TIC-80 core + PSP front end | Experimental |
 | [LÖVE (love2d)](#löve-love2d) | LOVE-WrapLua + native engine | Experimental |
 | [Adventure Game Studio](#adventure-game-studio-ags) | AGS 3.6.3 fork | Experimental |
+| [Ren'Py](#renpy) | own subset player + PC converter | Experimental, off by default |
 
 All players share the PSPURP launch protocol: the launcher starts a player with the game folder and its own
 EBOOT, and the player returns there on quit. **L + R + Start** quits any game; **HOME → Yes** goes to the XMB.
@@ -126,3 +127,24 @@ Player: [cosh03/pspurp-ags, branch psp](https://github.com/cosh03/pspurp-ags/tre
 If a game doesn't work, open an [issue](https://github.com/cosh03/pspurp/issues) with the game's name and link,
 the engine, your PSP model, and the `lastrun.log` from the game's folder on the memory stick (the app also
 shows it on the game's page). Fixes go into the engines, not into individual games.
+
+## Ren'Py
+
+Player: an own native C player (MIT) for visual novels converted on the PC; nothing of Ren'Py or Python runs on
+the PSP. Switched off until **Settings › Experimental engines › Ren'Py visual novels** is on.
+
+- At import the app checks the game (scripts read without running any game code: RPA archives with a restricted
+  unpickler, `.rpyc` files through [unrpyc](https://github.com/CensoredUsername/unrpyc)) and rates it
+  **Full**, **Mostly** (some parts left out or simplified, listed in the game's details) or **No**.
+  Games rated No are refused with the reason: gameplay built on custom interactive screens, a lot of own
+  Python code, Live2D, drag and drop, custom displayables.
+- The converter compiles the story to a small bytecode and stores pictures as 16-bit textures, music as MP3 and
+  sounds as PCM in one `data.pak` (for example Syrup and the Ultimate Sweet: 58.6 MB → 8 MB, 2442 of 2443
+  statements). Windows, Linux, Mac and Android builds all work.
+- Player: dialogue with history and skip, choices, the standard menus (6 save slots, preferences), music, sound
+  and voice, dissolve and fade transitions, layered character images. Emulator: four test games played to their
+  end on PSP-2000 and PSP-1000 models at 60 fps transitions.
+- Limits: custom screens, Python beyond simple assignments, shaders and complex animation (it jumps to the final
+  position); the text box is laid out for the PSP screen, so line breaks differ from the PC version. Movies are
+  shown as still pictures for now.
+

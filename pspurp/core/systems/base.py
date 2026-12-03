@@ -197,6 +197,7 @@ class GameSystem:
     label: str = ""              # chip text: "GBA", "PICO-8", "LÖVE (experimental)"
     long_label: str = ""         # "Game Boy Advance" (the record's ``kind``)
     experimental: bool = False
+    experimental_note: str = ""     # shown first in the game's details when ``experimental``
     standalone_only: bool = False   # the player is the EBOOT: own XMB icon even in the launcher layout
     runtime: Optional[str] = None   # shared runtime the card needs ("retroarch")
     extensions: tuple = ()          # main-file extensions this system imports as a single file

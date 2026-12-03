@@ -29,7 +29,7 @@ LINK_ITCH = "pspurp:link-itch"
 
 def systems_experimental_note(rec: GameRecord) -> str:
     from pspurp.core.systems import love
-    return love.EXPERIMENTAL_NOTE
+    return getattr(rec.sys, "experimental_note", "") or love.EXPERIMENTAL_NOTE
 
 
 class GameDetailDialog(QDialog):
@@ -453,9 +453,9 @@ class GameDetailDialog(QDialog):
         issues = list(rec.compat.issues)
         if rec.experimental:
             # the "experimental" note always comes first, clearly visible
-            exp = next((i for i in issues if getattr(i, "code", "") == "love_experimental"), None)
+            exp = next((i for i in issues if getattr(i, "code", "").endswith("_experimental")), None)
             rows.append(("warn", exp.message if exp else systems_experimental_note(rec), ""))
-            issues = [i for i in issues if getattr(i, "code", "") != "love_experimental"]
+            issues = [i for i in issues if not getattr(i, "code", "").endswith("_experimental")]
         if rec.needs_rtp and is_rpgmaker:
             rows.append(("warn", "This game needs the free RPG Maker RTP files (shared pictures and music it doesn't "
                                  "include). Press “Add RTP files” below; PSPURP downloads the standard files if "

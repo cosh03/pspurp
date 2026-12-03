@@ -21,6 +21,8 @@ datas = [
     (str(PKG / "assets"), "pspurp/assets"),
     (str(PKG / "core" / "data"), "pspurp/core/data"),
     (str(PKG / "runtimes"), "pspurp/runtimes"),   # PSP players + RetroArch cores (+ licences), ~15 MB
+    # the pinned Ren'Py converter + unrpyc: run as source by the worker process (PSPURP --renpy-worker)
+    (str(PKG / "third_party" / "renpy_converter"), "pspurp/third_party/renpy_converter"),
 ] + [(str(p), "pspurp/bin") for p in bin_files if p.suffix in (".txt",)]
 binaries = [(str(p), "pspurp/bin") for p in bin_files if p.suffix not in (".txt",)]
 
@@ -37,15 +39,19 @@ QT_UNUSED = [
     "QtAxContainer",
 ]
 excludes = ["PySide6." + m for m in QT_UNUSED] + [
-    "tkinter", "unittest", "pytest", "pytestqt", "pydoc", "numpy", "IPython", "matplotlib", "PyInstaller",
+    "tkinter", "unittest", "pytest", "pytestqt", "pydoc", "IPython", "matplotlib", "PyInstaller",
 ]
+
+# UTF-8 mode: the Ren'Py converter (run by this exe as its worker) writes report.txt with the default encoding
+UTF8 = [("X utf8", None, "OPTION")]
 
 a = Analysis(
     [str(PKG / "__main__.py")],
     pathex=[str(ROOT)],
     binaries=binaries,
     datas=datas,
-    hiddenimports=["py7zr", "rarfile"],
+    hiddenimports=["py7zr", "rarfile", "numpy", "pickletools", "codecs", "ast", "argparse", "concurrent.futures",
+                   "multiprocessing", "inspect", "glob", "pspurp.core.renpy_worker"],
     excludes=excludes,
     noarchive=False,
 )
@@ -77,8 +83,8 @@ pyz = PYZ(a.pure)
 icon = str(PKG / "assets" / "icon.ico")
 
 if ONEDIR:
-    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="pspurp", console=False, strip=False, upx=False)
+    exe = EXE(pyz, a.scripts, UTF8, exclude_binaries=True, name="pspurp", console=False, strip=False, upx=False)
     coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="pspurp")
 else:
-    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="PSPURP", console=False, icon=icon,
+    exe = EXE(pyz, a.scripts, a.binaries, a.datas, UTF8, name="PSPURP", console=False, icon=icon,
               strip=False, upx=False, runtime_tmpdir=None)

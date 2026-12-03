@@ -188,11 +188,11 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    724603,
-    "dbe6f8c36c13f8d7f204550ffcaf9c8f135474b37b54758c78d9838fa0df0aa0"
+    724731,
+    "d2dea76d834f9098313de9a4a8a1fe3080dd4e85974d62822eafca67e5728805"
    ]
   },
-  "version": "4b6a3f6c9db8"
+  "version": "f094edaf4f7b"
  },
  "tic80": {
   "files": {
@@ -233,5 +233,14 @@
    ]
   },
   "version": "e165e1e0285f"
+ },
+ "renpy": {
+  "files": {
+   "EBOOT.PBP": [
+    245100,
+    "f5f27c370eb8021fb8a75f8638525590930ffd580d4e4d88c5519523caf24af8"
+   ]
+  },
+  "version": "5ce249268c08"
  }
 }

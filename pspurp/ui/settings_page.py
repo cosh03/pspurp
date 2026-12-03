@@ -44,6 +44,7 @@ SYSTEM_HOW = {
     "bitsy": "with our Bitsy player.",
     "love": "experimental — may need fixes.",
     "ags": "with our Adventure Game Studio player (AGS 2.5 – 3.6 games).",
+    "renpy": "experimental — converted for our own Ren'Py player (classic visual novels).",
 }
 
 
@@ -52,6 +53,8 @@ def system_lines() -> list[str]:
     out: list[str] = []
     retro = [systems.get(i).long_label for i in systems.RETRO_IDS]
     for sid, sys_ in systems.SYSTEMS.items():
+        if sid == "renpy" and not systems.renpy.enabled():
+            continue
         if sid in systems.RETRO_IDS:
             if sid == systems.RETRO_IDS[0]:
                 out.append(", ".join(retro[:-1]) + " and " + retro[-1] + " ROMs: " + SYSTEM_HOW["retro"])
@@ -263,6 +266,18 @@ class SettingsPage(QWidget):
                                         "its own switch in its Settings."))
         lay.addWidget(card)
 
+        # --- experimental engines ---
+        card = Card()
+        card.body.addWidget(section_label("Experimental engines"))
+        self.experimental_cb = QCheckBox("Ren'Py visual novels")
+        self.experimental_cb.setChecked(s.experimental_engines)
+        self.experimental_cb.toggled.connect(self._experimental_toggled)
+        card.body.addWidget(self.experimental_cb)
+        card.body.addWidget(muted_label("Adds Ren'Py games: PSPURP checks each game, converts the story (dialogue, "
+                                        "pictures, music, choices) for its own PSP player and refuses games built on "
+                                        "custom screens or Python. Discover gets a Ren'Py list. Still being tested."))
+        lay.addWidget(card)
+
         # --- updates ---
         card = Card()
         card.body.addWidget(section_label("Updates"))
@@ -372,6 +387,9 @@ class SettingsPage(QWidget):
         self.show_logo_cb.blockSignals(True)
         self.show_logo_cb.setChecked(s.show_logo)
         self.show_logo_cb.blockSignals(False)
+        self.experimental_cb.blockSignals(True)
+        self.experimental_cb.setChecked(s.experimental_engines)
+        self.experimental_cb.blockSignals(False)
         downloading = self.ctx.rtp_job is not None
         for key, row in self.pack_rows.items():
             row.refresh(rtp_install.installed_pack(key), downloading)
@@ -512,6 +530,12 @@ class SettingsPage(QWidget):
     def _show_logo_toggled(self, on: bool) -> None:
         self.ctx.settings.show_logo = on      # the sidebar header follows settings_changed right away
         self.ctx.save_settings()
+
+    def _experimental_toggled(self, on: bool) -> None:
+        self.ctx.settings.experimental_engines = on
+        self.ctx.settings.save()      # first: switched off, the core reads the saved setting again
+        self.ctx.apply_experimental()
+        self.ctx.save_settings()      # Discover shows / hides its Ren'Py list on settings_changed
 
     def _updates_toggled(self, on: bool) -> None:
         self.ctx.settings.check_updates = on

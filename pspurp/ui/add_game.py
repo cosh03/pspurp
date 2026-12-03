@@ -24,8 +24,8 @@ def describe_result(rec: GameRecord) -> tuple[str, str, str]:
     """(kind, headline, text) for a freshly imported game."""
     st = rec.status
     if rec.experimental:
-        notes = [i.message for i in rec.compat.warnings if getattr(i, "code", "") != "love_experimental"]
-        body = EXPERIMENTAL_NOTE + ("\n" + "\n".join(f"• {n}" for n in notes) if notes else "")
+        notes = [i.message for i in rec.compat.warnings if not getattr(i, "code", "").endswith("_experimental")]
+        body = (getattr(rec.sys, "experimental_note", "") or EXPERIMENTAL_NOTE) + ("\n" + "\n".join(f"• {n}" for n in notes) if notes else "")
         return ("warn", f"“{rec.title}” was added — {rec.sys.long_label or 'LÖVE'} support is experimental", body)
     if st == GameStatus.NEEDS_RTP and rec.system == "rpgmaker":
         return ("warn", f"“{rec.title}” was added, but it needs RTP files",

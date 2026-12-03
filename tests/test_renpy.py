@@ -1,0 +1,260 @@
+"""Ren'Py (experimental): detection, the compatibility check's plain reasons, refusal, conversion through the pinned
+converter, the PSPURP launcher / per-game card layouts, the itch.io list and the experimental switch."""
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from conftest import make_fake_engine
+from pspurp.core import Layout, import_game, itch, pspurp, renpy_convert as RC, sync
+from pspurp.core.errors import UnsupportedGameError
+from pspurp.core.systems import renpy as R
+
+SCRIPT = '''define e = Character("Eileen", color="#c8ffc8")
+image bg room = "room.png"
+label start:
+    scene bg room
+    with dissolve
+    e "Hello from the PSP."
+    menu:
+        "Go left":
+            jump left
+        "Go right":
+            e "Right it is."
+    return
+label left:
+    e "Left."
+    return
+'''
+OPTIONS = 'define config.name = _("Tiny Novel")\n'
+
+
+@pytest.fixture
+def on():
+    R.set_enabled(True)
+    itch.set_experimental(True)
+    yield
+    R.set_enabled(None)
+    itch.set_experimental(False)
+
+
+def make_novel(root: Path, gamedir: str = "game") -> Path:
+    g = root / gamedir
+    (g / "gui").mkdir(parents=True)
+    (g / "images").mkdir()
+    (g / "script.rpy").write_text(SCRIPT, encoding="utf-8")
+    (g / "options.rpy").write_text(OPTIONS, encoding="utf-8")
+    Image.new("RGB", (1280, 720), (40, 90, 160)).save(g / "images" / "room.png")
+    Image.new("RGB", (1280, 720), (200, 60, 80)).save(g / "gui" / "main_menu.png")
+    (root / "renpy").mkdir(exist_ok=True)
+    return g
+
+
+# ---- detection ---------------------------------------------------------------------------------------------
+def test_find_game_dir_pc_mac_android(tmp_path):
+    pc = make_novel(tmp_path / "pc" / "Novel-1.0-pc")
+    assert RC.find_game_dir(tmp_path / "pc") == pc
+    mac = tmp_path / "mac" / "Novel.app" / "Contents" / "Resources" / "autorun" / "game"
+    mac.mkdir(parents=True)
+    (mac / "scripts.rpa").write_bytes(b"RPA-3.0 0000000000000000 00000000\n")
+    assert RC.find_game_dir(tmp_path / "mac") == mac
+    apk = tmp_path / "apk" / "assets" / "x-game"
+    apk.mkdir(parents=True)
+    (apk / "x-script.rpyc").write_bytes(b"RENPY RPC2")
+    assert RC.find_game_dir(tmp_path / "apk") == apk
+    assert RC.find_game_dir(tmp_path / "nothing") is None
+    assert RC.looks_like_renpy_names(["Novel-1.0-pc/game/archive.rpa", "Novel-1.0-pc/renpy/__init__.py"])
+    assert not RC.looks_like_renpy_names(["game/data.win", "game.exe"])
+
+
+def test_switched_off_explains_the_setting(tmp_path):
+    R.set_enabled(False)
+    try:
+        make_novel(tmp_path / "n")
+        with pytest.raises(UnsupportedGameError) as e:
+            R.RENPY.detect(tmp_path / "n")
+        assert "Experimental engines" in str(e.value)
+        assert not R.RENPY.detect_names(["x/game/script.rpyc"])
+    finally:
+        R.set_enabled(None)
+
+
+# ---- the check's verdicts in plain language ------------------------------------------------------------------
+def test_check_result_no_and_mostly_in_plain_words():
+    no = RC.CheckResult.from_analysis({"verdict": "NO", "reasons": [
+        "custom-screen driven gameplay (31 call screen, 34 interactive custom screens)",
+        "heavy Python (16 classes, 1214 py lines)", "shader/blur/matrixcolor (360)"],
+        "scan": {"resolution": [1920, 1080], "script_lines": 900}, "assets": {"game_mb": 12}})
+    assert not no.ok and len(no.blockers) == 2
+    assert "31 calls, 34 screens" in no.blockers[0] and "16 classes, 1214 lines" in no.blockers[1]
+    msg = no.refusal("Big Game")
+    assert msg.startswith("“Big Game” can't run on the PSP") and "custom" in msg
+    mostly = RC.CheckResult.from_analysis({"verdict": "MOSTLY", "reasons": [
+        "movies (2 files, 0 MB; needs PSP AVC re-encode)", "fancy ATL (27)", "libs: Kinetic Text Tags (text effects)"]})
+    assert mostly.ok and mostly.blockers == []
+    assert mostly.degraded == ["Movies (2 files) are shown as still pictures.",
+                               "Complex animations (27) jump straight to where they end.",
+                               "Add-on libraries (Kinetic Text Tags (text effects)) don't run; their effects are left out."]
+    assert mostly.resolution == ""
+
+
+def test_parse_report():
+    text = ("game: Tiny Novel  (/x/game)\nscreen 1280x720 -> scale 0.375\n"
+            "statements in labels: 120, compiled fully: 118 (98.3%)\nconvert time 2.5 s\n\n"
+            "unsupported / approximated (count, first example):\n     67  transition approximated by dissolve: vpunch\n"
+            "      2  ATL parallel: parallel:\n\nimage tags (entries):\n  bg(1)\n")
+    r = RC.parse_report(text)
+    assert (r.name, r.statements, r.compiled, r.seconds) == ("Tiny Novel", 120, 118, 2.5)
+    assert r.unsupported == [[67, "transition approximated by dissolve", "vpunch"], [2, "ATL parallel", "parallel:"]]
+    assert round(r.coverage, 1) == 98.3
+
+
+# ---- import → convert → card ---------------------------------------------------------------------------------
+@pytest.fixture
+def novel_zip(tmp_path):
+    src = tmp_path / "src"
+    make_novel(src / "TinyNovel-1.0-pc")
+    z = tmp_path / "TinyNovel-1.0-pc.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        for p in sorted(src.rglob("*")):
+            if p.is_file():
+                zf.write(p, p.relative_to(src).as_posix())
+    return z
+
+
+def test_import_converts_and_syncs_to_both_layouts(tmp_path, lib, card, on, novel_zip, monkeypatch):
+    rec = import_game(novel_zip, lib)
+    assert (rec.system, rec.title, rec.rom) == ("renpy", "Tiny Novel", "data.pak")
+    gdir = lib.game_dir(rec.id)
+    assert {p.name for p in gdir.iterdir()} == {"data.pak", "title.png", RC.INFO_FILE}
+    assert (gdir / "data.pak").read_bytes()[:3] == b"RPK"
+    codes = [i.code for i in rec.compat.issues]
+    assert codes[0] == "renpy_experimental" and "renpy_verdict" in codes and "renpy_coverage" in codes
+    assert rec.experimental and R.RENPY.title_screen(gdir).name == "title.png"
+    info = json.loads((gdir / RC.INFO_FILE).read_text())
+    assert info["check"]["verdict"] == "FULL" and info["convert"]["statements"] > 0
+
+    # the same download again: converted once, taken from the cache
+    rec2 = import_game(novel_zip, lib)
+    assert any("from the cache" in n for n in rec2.import_notes)
+
+    # PSPURP launcher layout: shared player + index entry that starts it with the game folder
+    eb = make_fake_engine(tmp_path / "fake-launcher" / "EBOOT.PBP")
+    monkeypatch.setattr(pspurp, "launcher_eboot", lambda: eb)
+    res = sync.run_sync(sync.plan_sync(lib, card, Layout.PSPURP, [rec.id], []))
+    assert not res.failed, res.failed
+    base = card / "PSP" / "GAME" / "PSPURP"
+    assert (base / "players" / "renpy" / "EBOOT.PBP").read_bytes() == R.RENPY.engine_eboot().read_bytes()
+    entry = next(e for e in json.loads((base / "library" / "index.json").read_text())["games"]
+                 if e["system"] == "renpy")
+    gid = entry["id"]
+    assert entry["launch"] == {"eboot": "ms0:/PSP/GAME/PSPURP/players/renpy/EBOOT.PBP",
+                               "argv0": "ms0:/PSP/GAME/PSPURP/players/renpy/EBOOT.PBP",
+                               "args": [f"ms0:/PSP/GAME/PSPURP/games/{gid}"]}
+    assert entry["saves_hint"].endswith(f"games/{gid}/saves")
+    gfolder = base / "games" / gid
+    assert (gfolder / "data.pak").is_file() and (gfolder / "saves").is_dir()
+    info = R.RENPY.detect_card_folder(gfolder)
+    assert info is not None and info.title == "Tiny Novel" and info.rom == "data.pak"
+
+    # a save the player wrote is the player's: backed up, never deleted
+    (gfolder / "saves" / "1.sav").write_bytes(b"save")
+    assert [s.label for s in R.RENPY.save_files(gfolder, card)] == ["saves/1.sav"]
+    assert R.RENPY.is_user_file("saves/1.sav") and R.RENPY.is_user_file("lastrun.log")
+
+    # per-game layout: the player is the game's own EBOOT
+    res = sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [rec2.id], []))
+    assert not res.failed, res.failed
+    folder = card / "PSP" / "GAME" / lib.get(rec2.id).folder
+    assert (folder / "EBOOT.PBP").is_file() and (folder / "data.pak").is_file()
+
+
+def test_no_games_are_refused_with_the_reason(tmp_path, lib, on, novel_zip, monkeypatch):
+    no = RC.CheckResult.from_analysis({"verdict": "NO", "reasons": ["Live2D"]})
+    monkeypatch.setattr(RC, "check", lambda *a, **k: no)
+    converted = []
+    monkeypatch.setattr(RC, "convert", lambda *a, **k: converted.append(a))
+    with pytest.raises(UnsupportedGameError) as e:
+        import_game(novel_zip, lib)
+    assert "Live2D" in str(e.value) and "can't run on the PSP" in str(e.value)
+    assert converted == [] and lib.games() == []
+
+
+# ---- itch.io --------------------------------------------------------------------------------------------------
+def test_itch_renpy_list_and_uploads(on):
+    assert "renpy" in {s.key for s in itch.SOURCES}
+    U = itch.Upload
+    ups = [U(1, "novel-web.zip", 9, type="html"), U(2, "novel.apk", 50, platforms=["android"]),
+           U(3, "novel-mac.zip", 40, platforms=["osx"]), U(4, "novel-pc.zip", 60, platforms=["windows", "linux"]),
+           U(5, "ost.zip", 30, type="soundtrack")]
+    sysid, picked = itch.plan_uploads(ups, ["Ren'Py", "Visual Novel"])
+    assert sysid == "renpy"
+    assert [u.id for u in picked][:3] == [4, 3, 2] and 5 not in [u.id for u in picked]
+    assert itch.runnable_system(["renpy"]) == "Ren'Py"
+    itch.set_experimental(False)
+    assert "renpy" not in {s.key for s in itch.SOURCES} and itch.runnable_system(["renpy"]) == ""
+    assert "renpy" in itch.SOURCES_BY_KEY      # games already tagged with the list still show their chip
+
+
+def test_settings_switch_reaches_core(qtbot):
+    from pspurp.core.settings import Settings
+    from pspurp.ui.context import AppContext
+    from pspurp.ui.settings_page import SettingsPage
+    ctx = AppContext(Settings())
+    try:
+        page = SettingsPage(ctx)
+        qtbot.addWidget(page)
+        assert not page.experimental_cb.isChecked() and not R.enabled() and not itch.experimental_on()
+        page.experimental_cb.setChecked(True)
+        assert ctx.settings.experimental_engines and R.enabled() and itch.experimental_on()
+        assert Settings.load().experimental_engines
+        page.experimental_cb.setChecked(False)
+        assert not R.enabled() and not itch.experimental_on()
+    finally:
+        R.set_enabled(None)
+        itch.set_experimental(False)
+
+
+def test_converted_folder_comes_back_from_the_card(tmp_path, lib, on, novel_zip):
+    rec = import_game(novel_zip, lib)
+    folder = tmp_path / "card-copy" / "414308560f6d"
+    folder.mkdir(parents=True)
+    for p in lib.game_dir(rec.id).iterdir():
+        (folder / p.name).write_bytes(p.read_bytes())
+    (folder / "saves").mkdir()
+    back = import_game(folder, lib)
+    assert (back.system, back.title, back.rom) == ("renpy", "Tiny Novel", "data.pak")
+    assert (lib.game_dir(back.id) / "data.pak").read_bytes() == (folder / "data.pak").read_bytes()
+
+
+def test_archive_names_outside_the_game_are_refused(tmp_path, lib, on):
+    import pickle
+    import zlib
+    root = tmp_path / "Evil-1.0-pc"
+    g = make_novel(root)
+    idx = zlib.compress(pickle.dumps({"../../escape.rpyc": [(0, 4, "")]}, protocol=2))
+    head = b"RPA-3.0 %016x %08x\n" % (60, 0)
+    (g / "archive.rpa").write_bytes(head.ljust(60, b"\0") + idx)
+    with pytest.raises(Exception) as e:
+        import_game(root, lib)
+    assert "unsafe file name" in str(e.value)
+    assert not (tmp_path / "escape.rpyc").exists() and lib.games() == []
+
+
+def test_cache_keeps_few_paks_and_drops_stale_work(tmp_path, monkeypatch):
+    import os
+    import time
+    root = RC.cache_root()
+    for i in range(5):
+        d = root / f"k{i}"
+        (d / "out-dead").mkdir(parents=True)
+        (d / RC.PAK).write_bytes(b"RPK2")
+        old = time.time() - 10 * 3600
+        os.utime(d / "out-dead", (old, old))
+        os.utime(d, (time.time() - i, time.time() - i))
+    RC._prune_cache(keep=2, entries=4)
+    assert sorted(p.name for p in root.iterdir()) == ["k0", "k1", "k2", "k3"]
+    assert [d.name for d in sorted(root.iterdir()) if (d / RC.PAK).exists()] == ["k0", "k1"]
+    assert not any((root / f"k{i}" / "out-dead").exists() for i in range(4))

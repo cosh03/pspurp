@@ -2,7 +2,7 @@
 
 Ids: ``rpgmaker`` (RPG Maker 2000/2003 through EasyRPG), ``gba`` / ``gb`` / ``gbc`` / ``nes`` (RetroArch),
 ``pico8`` (FAKE-08), ``bitsy`` (our Bitsy player), ``love`` (LOVE-WrapLua, experimental), ``tic80`` (our TIC-80
-player, Lua carts), ``ags`` (our Adventure Game Studio player).
+player, Lua carts), ``ags`` (our Adventure Game Studio player), ``renpy`` (our Ren'Py subset player, experimental).
 """
 from __future__ import annotations
 
@@ -19,20 +19,23 @@ from .pico8 import Pico8System
 from .retro import GB, GBA, GBC, NES, RetroSystem
 from .rpgmaker import RpgMakerSystem
 from .tic80 import Tic80System
+from .renpy import RENPY, RenpySystem
 
 RPGMAKER = RpgMakerSystem()
 PICO8 = Pico8System()
 BITSY = BitsySystem()
 TIC80 = Tic80System()
 
-SYSTEMS: dict[str, GameSystem] = {s.id: s for s in (RPGMAKER, GBA, GB, GBC, NES, PICO8, TIC80, BITSY, LOVE, AGS)}
+SYSTEMS: dict[str, GameSystem] = {s.id: s for s in (RPGMAKER, GBA, GB, GBC, NES, PICO8, TIC80, BITSY, LOVE, AGS,
+                                                   RENPY)}
 RETRO_IDS = ("gba", "gb", "gbc", "nes")
 MANIFEST_KINDS = {s.manifest_kind: s.id for s in SYSTEMS.values()}   # "game" → rpgmaker, "gba" → gba …
 
 NO_GAME_MSG = ("No game PSPURP knows was found here. It takes RPG Maker 2000/2003 games (RPG_RT.ldb + "
                "RPG_RT.lmt), Game Boy / Game Boy Color / Game Boy Advance / NES ROMs, PICO-8 carts (.p8 / .p8.png), "
                "TIC-80 carts (.tic, Lua), Bitsy games (the exported .html page), LÖVE games (.love, a folder with main.lua, or the game's .exe) "
-               "and Adventure Game Studio games (the game's .exe or .ags with its files).")
+               "and Adventure Game Studio games (the game's .exe or .ags with its files). With Settings › "
+               "Experimental engines on: Ren'Py visual novels (the downloaded game).")
 
 
 def get(system_id: str) -> GameSystem:
@@ -106,8 +109,8 @@ def single_file_extensions() -> tuple:
     return tuple(dict.fromkeys(out))
 
 
-__all__ = ["SYSTEMS", "RETRO_IDS", "RPGMAKER", "GBA", "GB", "GBC", "NES", "PICO8", "TIC80", "BITSY", "LOVE", "AGS", "GameSystem",
+__all__ = ["SYSTEMS", "RETRO_IDS", "RPGMAKER", "GBA", "GB", "GBC", "NES", "PICO8", "TIC80", "BITSY", "LOVE", "AGS", "RENPY", "GameSystem",
            "Detected", "Prepared", "SaveFile", "CardFolderInfo", "LAUNCH_FILE", "CARD_EXTRAS", "EXPERIMENTAL_NOTE",
            "get", "by_manifest_kind", "labels", "detect", "detect_from_names", "detect_card_folder",
            "single_file_extensions", "bundled_runtime", "humanise_name", "read_launch_file", "walk_files",
-           "RetroSystem", "LoveSystem", "AgsSystem", "Pico8System", "Tic80System", "BitsySystem", "RpgMakerSystem"]
+           "RetroSystem", "LoveSystem", "AgsSystem", "RenpySystem", "Pico8System", "Tic80System", "BitsySystem", "RpgMakerSystem"]

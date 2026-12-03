@@ -25,6 +25,7 @@ class AppContext(QObject):
     def __init__(self, settings: Optional[Settings] = None, library: Optional[Library] = None) -> None:
         super().__init__()
         self.settings = settings or Settings.load()
+        self.apply_experimental()
         self.library = library or Library(self.settings.library_path)
         self.card: Optional[Card] = None
         self.card_layout = None          # Layout used on the connected stick (None until it has been read)
@@ -149,6 +150,14 @@ class AppContext(QObject):
         self.rtp_changed.emit()
 
     # --- settings ---------------------------------------------------------
+    def apply_experimental(self) -> None:
+        """Settings › Experimental engines: Ren'Py import + its Discover list follow the setting."""
+        from pspurp.core.systems import renpy
+        on = bool(self.settings.experimental_engines)
+        renpy.set_enabled(on or None)       # off: None, so PSPURP_EXPERIMENTAL=1 still switches it on
+        on = renpy.enabled()
+        itch.set_experimental(on)
+
     def save_settings(self) -> None:
         self.settings.save()
         self.settings_changed.emit()

@@ -20,7 +20,7 @@ def main(args: list[str]) -> int:
         print("engine:", paths.engine_eboot(), paths.engine_eboot().is_file())
         ok = bool(ff and sz and paths.engine_eboot().is_file())
         from pspurp.core import systems
-        players = {sid: systems.get(sid).engine_eboot().is_file() for sid in ("gba", "pico8", "tic80", "bitsy", "love", "ags")}
+        players = {sid: systems.get(sid).engine_eboot().is_file() for sid in ("gba", "pico8", "tic80", "bitsy", "love", "ags", "renpy")}
         print("players:", players)
         ok = ok and all(players.values())
         from PySide6.QtNetwork import QSslSocket

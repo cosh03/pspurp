@@ -1,0 +1,467 @@
+"""The app's side of the Ren'Py converter boundary. No Qt.
+
+The converter itself (``proto/convert.py`` + its modules) and the survey analyzer (``survey/analyze.py``) live in
+the renpy-study repo and keep changing there; the app runs a pinned copy in ``pspurp/third_party/renpy_converter``
+(``packaging/sync_renpy_converter.py`` refreshes it, ``PIN.json`` names the commits) and never edits it. Both run in
+a worker process (``renpy_worker.py``). This module is the stable API the rest of the app uses:
+
+* :func:`find_game_dir` — the Ren'Py ``game/`` folder (``x-game`` in Android builds) of an unpacked download,
+* :func:`check` — the compatibility verdict ``FULL`` / ``MOSTLY`` / ``NO`` with plain-language reasons and what will
+  be degraded (the analyzer's rules),
+* :func:`convert` — ``convert(src, dst, options) -> ConvertReport``: the PSP game folder (``data.pak``).
+
+Results are cached by a fingerprint of the game's files + the converter commit + the options.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from . import paths
+from .errors import Cancelled, PSPURPError, ToolMissingError
+from .jobs import CancelToken, ProgressFn, Reporter
+
+SCRIPT_EXTS = (".rpy", ".rpyc", ".rpa", ".rpyb")
+CACHE_KEEP = 3                       # converted games kept in the cache (each is the full data.pak)
+CHECK_TIMEOUT = 15 * 60
+CONVERT_TIMEOUT = 3 * 60 * 60
+PAK = "data.pak"
+INFO_FILE = "pspurp-renpy.json"      # check + conversion summary, next to data.pak in the game folder
+TITLE_FILE = "title.png"             # the game's main-menu picture (cover source), 480 px wide
+
+
+def vendor_dir() -> Path:
+    return paths.package_dir() / "third_party" / "renpy_converter"
+
+
+def pin() -> dict:
+    try:
+        return json.loads((vendor_dir() / "PIN.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def converter_version() -> str:
+    return (pin().get("converter_commit") or "")[:12]
+
+
+# ---------------------------------------------------------------------------------------------- detection
+def find_game_dir(root: Path) -> Optional[Path]:
+    """The shallowest ``game`` / ``x-game`` folder holding Ren'Py scripts or archives (analyze.find_gamedir's rule):
+    a Windows / Linux / Mac (``.app/Contents/Resources/autorun/game``) or Android (``assets/x-game``) build."""
+    best: Optional[Path] = None
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if x.lower() not in ("__macosx", ".git")]
+        if os.path.basename(d) in ("game", "x-game") and any(
+                f.lower().endswith(SCRIPT_EXTS) or f.startswith("x-") for f in files):
+            if best is None or len(d) < len(str(best)):
+                best = Path(d)
+    return best
+
+
+def looks_like_renpy_names(names) -> bool:
+    """A zip listing of a Ren'Py game: ``…/game/*.rpa|rpyc|rpy`` or the ``renpy/`` engine folder."""
+    for n in names:
+        low = n.lower().replace("\\", "/")
+        parts = low.split("/")
+        if len(parts) >= 2 and parts[-2] in ("game", "x-game") and low.endswith(SCRIPT_EXTS):
+            return True
+    return False
+
+
+def game_name(gamedir: Path) -> str:
+    """``config.name`` from options.rpy when the game ships its sources (else "")."""
+    for name in ("options.rpy", "x-options.rpy"):
+        p = Path(gamedir) / name
+        try:
+            m = re.search(r'define\s+config\.name\s*=\s*_?\(?\s*["\'](.+?)["\']', p.read_text("utf-8", "replace"))
+        except OSError:
+            continue
+        if m:
+            return m.group(1).strip()
+    return ""
+
+
+# ---------------------------------------------------------------------------------------------- the worker
+def _worker_cmd() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--renpy-worker"]
+    # -I: isolated (implies -P, so the script's own folder is not put on sys.path either); -X utf8: the converter
+    # writes report.txt with the default encoding (game text in any language; cp1252 on Windows otherwise)
+    return [sys.executable, "-I", "-X", "utf8", str(Path(__file__).with_name("renpy_worker.py"))]
+
+
+def _env() -> dict:
+    env = dict(os.environ)
+    from .audio import find_ffmpeg
+    ff = find_ffmpeg()
+    if ff:
+        env["PATH"] = str(Path(ff).parent) + os.pathsep + env.get("PATH", "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """The worker and the ffmpeg processes it started (they would keep writing, and lock files on Windows)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True,
+                           creationflags=0x08000000, timeout=30)
+        else:
+            os.killpg(proc.pid, 9)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
+def _run(args: list[str], cwd: Path, timeout: float, cancel: Optional[CancelToken], tick=None) -> str:
+    """Run the worker; ``tick()`` is called about twice a second. Returns its output; raises on failure."""
+    log = cwd / f"worker-{uuid.uuid4().hex[:8]}.log"
+    kw: dict = {}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
+    else:
+        kw["start_new_session"] = True        # its own process group: cancel stops ffmpeg too
+    with open(log, "wb") as lf:
+        proc = subprocess.Popen(_worker_cmd() + [str(vendor_dir())] + args, cwd=str(cwd), stdout=lf,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=_env(), **kw)
+        t0 = time.monotonic()
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if cancel is not None and cancel.cancelled:
+                    raise Cancelled()
+                if time.monotonic() - t0 > timeout:
+                    raise PSPURPError("The Ren'Py converter took too long and was stopped.")
+                if tick is not None:
+                    tick()
+        finally:
+            if proc.poll() is None:
+                _kill_tree(proc)
+    out = log.read_text("utf-8", "replace")
+    log.unlink(missing_ok=True)
+    if proc.returncode != 0:
+        last = [ln for ln in out.strip().splitlines() if ln.strip()][-1:] or ["no output"]
+        raise PSPURPError(f"The Ren'Py converter stopped with an error: {last[0][:300]}")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- cache
+def cache_root() -> Path:
+    return paths.app_cache_dir() / "renpy"
+
+
+def fingerprint(gamedir: Path, options: Optional[dict] = None) -> str:
+    """Files (path + size) of the game folder, the content of its small script files, the converter commit and
+    the options. Unpacking the same download again gives the same key."""
+    h = hashlib.sha256()
+    h.update((pin().get("converter_commit", "") + json.dumps(options or {}, sort_keys=True)).encode())
+    for p in sorted(Path(gamedir).rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(gamedir).as_posix()
+        size = p.stat().st_size
+        h.update(f"{rel}\0{size}\0".encode())
+        if rel.lower().endswith((".rpy", ".rpyc")) and size < (1 << 20):
+            h.update(p.read_bytes())
+    return h.hexdigest()[:32]
+
+
+CACHE_ENTRIES = 40                   # cache folders kept (checks are small; only CACHE_KEEP keep their data.pak)
+STALE_WORK = 6 * 3600                # leftovers of a crashed run (out-*, check-work-*, worker-*.log)
+
+
+def _mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _prune_cache(keep: int = CACHE_KEEP, entries: int = CACHE_ENTRIES) -> None:
+    root = cache_root()
+    try:
+        dirs = sorted((d for d in root.iterdir() if d.is_dir()), key=_mtime, reverse=True)
+    except OSError:
+        return
+    now = time.time()
+    for d in dirs[entries:]:
+        shutil.rmtree(d, ignore_errors=True)
+    for d in dirs[:entries]:
+        for junk in list(d.glob("out-*")) + list(d.glob("check-work-*")) + list(d.glob("worker-*.log")):
+            if now - _mtime(junk) > STALE_WORK:
+                shutil.rmtree(junk, ignore_errors=True) if junk.is_dir() else junk.unlink(missing_ok=True)
+    for d in [d for d in dirs[:entries] if (d / PAK).is_file()][keep:]:
+        (d / PAK).unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------------------------- check
+NO_TEXT = [   # analyze.classify reasons that make a game NO → plain language
+    (r"^Live2D", "It uses Live2D animated characters, which the PSP player can't draw."),
+    (r"^drag&drop \((\d+)\)", "It has drag-and-drop parts ({0}), which need a mouse."),
+    (r"^custom-screen driven gameplay \((\d+) call screen, (\d+) interactive",
+     "Its gameplay runs on its own interactive screens ({0} calls, {1} screens). The PSP player has only "
+     "the standard Ren'Py screens."),
+    (r"^heavy Python \((\d+) classes, (\d+) py lines\)",
+     "It runs a lot of its own Python code ({0} classes, {1} lines), which the PSP player can't run."),
+    (r"^heavy Python \((\d+) py lines\)", "It runs a lot of its own Python code ({0} lines), which the PSP player "
+                                         "can't run."),
+    (r"^custom Displayables \((\d+)\)", "It draws parts of the screen with its own Python code ({0} displayables)."),
+    (r"^no script could be read", "Its scripts couldn't be read (they may be protected or obfuscated)."),
+    (r"^no game folder", "No Ren'Py game folder was found."),
+]
+DEGRADED_TEXT = [   # MOSTLY reasons → what will be left out or simplified
+    (r"^script-driven custom screens \((\d+): ([^)]*)\)",
+     "Custom screens the story opens ({1}) are skipped."),
+    (r"^shader/blur/matrixcolor \((\d+)\)", "Shader, blur and colour effects ({0}) are left out; plain pictures "
+                                            "are shown."),
+    (r"^fancy ATL \((\d+)\)", "Complex animations ({0}) jump straight to where they end."),
+    (r"^movies \((\d+) files", "Movies ({0} files) are shown as still pictures."),
+    (r"^3D stage/camera \((\d+)\)", "3D camera moves ({0}) are left out."),
+    (r"^libs: (.*)", "Add-on libraries ({0}) don't run; their effects are left out."),
+    (r"^renpy\.input \((\d+)\)", "Typing text ({0} places) is skipped: the default answer is used."),
+    (r"^timers \((\d+)\)", "Timed parts ({0}) don't time out."),
+    (r"^layeredimage \((\d+)\)", "Layered character pictures ({0}) work, without their conditions."),
+    (r"^custom text tags (.*)", "Custom text effects ({0}) show as plain text."),
+    (r"^file/os access \((\d+)\)", "Python file access ({0} places) is skipped."),
+    (r"^moderate Python \((\d+) lines\)", "It has some Python code of its own ({0} lines); only simple "
+                                          "assignments run."),
+    (r"^DynamicDisplayable \((\d+)\)", "Pictures that change by code ({0}) show their first state."),
+]
+
+
+def _plain(reason: str, table) -> str:
+    for rx, text in table:
+        m = re.match(rx, reason)
+        if m:
+            return text.format(*m.groups())
+    return reason
+
+
+@dataclass
+class CheckResult:
+    verdict: str = "UNKNOWN"            # FULL / MOSTLY / NO / UNKNOWN
+    reasons: list = field(default_factory=list)       # analyzer's reasons (raw)
+    blockers: list = field(default_factory=list)      # plain: why it can't run (NO)
+    degraded: list = field(default_factory=list)      # plain: what is left out / simplified (MOSTLY)
+    renpy_version: str = ""
+    resolution: str = ""
+    game_mb: float = 0.0
+    images: int = 0
+    audio: int = 0
+    movies: int = 0
+    script_lines: int = 0
+    converter: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.verdict in ("FULL", "MOSTLY")
+
+    def summary(self) -> str:
+        if self.verdict == "FULL":
+            return "Everything this game uses is supported by the PSP's Ren'Py player."
+        if self.verdict == "MOSTLY":
+            return "Runs on the PSP's Ren'Py player with some parts left out or simplified."
+        return "Can't run on the PSP's Ren'Py player."
+
+    def refusal(self, title: str) -> str:
+        why = " ".join(self.blockers) or "Its scripts couldn't be read."
+        return (f"“{title}” can't run on the PSP: {why} PSPURP's Ren'Py player plays classic visual novels "
+                "(dialogue, pictures, music, choices), not games built on custom screens or Python.")
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "CheckResult":
+        return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+
+    @classmethod
+    def from_analysis(cls, r: dict) -> "CheckResult":
+        verdict = r.get("verdict", "UNKNOWN")
+        reasons = list(r.get("reasons") or [])
+        no_rx = [rx for rx, _ in NO_TEXT]
+        blockers = [_plain(x, NO_TEXT) for x in reasons if any(re.match(rx, x) for rx in no_rx)]
+        degraded = [_plain(x, DEGRADED_TEXT) for x in reasons if not any(re.match(rx, x) for rx in no_rx)]
+        scan, a = r.get("scan") or {}, r.get("assets") or {}
+        res = scan.get("resolution")
+        return cls(verdict, reasons, blockers if verdict in ("NO", "UNKNOWN") else [], degraded,
+                   str(r.get("renpy_version") or ""),
+                   f"{res[0]}x{res[1]}" if res else str(scan.get("resolution_guess") or ""),
+                   float(a.get("game_mb") or 0), int(a.get("images") or 0), int(a.get("audio") or 0),
+                   int(a.get("movie_files") or 0), int(scan.get("script_lines") or 0), converter_version())
+
+
+def check(root: Path, cancel: Optional[CancelToken] = None, progress: Optional[ProgressFn] = None) -> CheckResult:
+    """Compatibility check of the Ren'Py game in ``root`` (the unpacked download; cached)."""
+    root = Path(root)
+    gamedir = find_game_dir(root)
+    if gamedir is None:
+        return CheckResult.from_analysis({"verdict": "UNKNOWN", "reasons": ["no game folder"]})
+    rep = Reporter(progress)
+    rep(-1, "Checking the Ren'Py game…")
+    key = fingerprint(gamedir)
+    cdir = cache_root() / key
+    cached = cdir / "check.json"
+    if cached.is_file():
+        try:
+            return CheckResult.from_analysis(json.loads(cached.read_text("utf-8")))
+        except (OSError, ValueError):
+            pass
+    cdir.mkdir(parents=True, exist_ok=True)
+    work = cdir / f"check-work-{uuid.uuid4().hex[:8]}"
+    tmp = cdir / f"check-{uuid.uuid4().hex[:8]}.json"
+    try:
+        _run(["check", str(root), str(work), str(tmp), str(gamedir)], cdir, CHECK_TIMEOUT, cancel)
+        r = json.loads(tmp.read_text("utf-8"))
+        os.replace(tmp, cached)
+    except (OSError, ValueError) as e:
+        raise PSPURPError(f"The Ren'Py game couldn't be checked: {e}") from e
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        tmp.unlink(missing_ok=True)
+    return CheckResult.from_analysis(r)
+
+
+# ---------------------------------------------------------------------------------------------- convert
+@dataclass
+class ConvertReport:
+    name: str = ""                                    # config.name as the converter read it
+    statements: int = 0
+    compiled: int = 0
+    source_bytes: int = 0
+    pak_bytes: int = 0
+    seconds: float = 0.0
+    unsupported: list = field(default_factory=list)   # [count, what, first example]
+    converter: str = ""
+    cached: bool = False
+    text: str = ""
+
+    @property
+    def coverage(self) -> float:
+        return 100.0 * self.compiled / self.statements if self.statements else 100.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ConvertReport":
+        return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+
+
+def parse_report(text: str) -> ConvertReport:
+    r = ConvertReport(text=text, converter=converter_version())
+    m = re.match(r"game: (.*?)  \(", text)
+    if m and m.group(1).strip() not in ("", "Ren'Py game"):
+        r.name = m.group(1).strip()
+    m = re.search(r"statements in labels: (\d+), compiled fully: (\d+)", text)
+    if m:
+        r.statements, r.compiled = int(m.group(1)), int(m.group(2))
+    m = re.search(r"convert time ([\d.]+) s", text)
+    if m:
+        r.seconds = float(m.group(1))
+    sect = text.split("unsupported / approximated", 1)[1] if "unsupported / approximated" in text else ""
+    for ln in sect.splitlines()[1:]:
+        m = re.match(r"\s+(\d+)\s+([^:]+): ?(.*)$", ln)
+        if not m:
+            if ln.strip() == "" and r.unsupported:
+                break
+            continue
+        r.unsupported.append([int(m.group(1)), m.group(2).strip(), m.group(3).strip()[:120]])
+    return r
+
+
+def _options_args(options: Optional[dict]) -> list[str]:
+    """``{"set": {name: value}, "layers": [..], "args": [..]}`` → converter command line."""
+    o = options or {}
+    args: list[str] = []
+    for k, v in (o.get("set") or {}).items():
+        args += ["--set", f"{k}={v}"]
+    if o.get("layers"):
+        args += ["--layers", ",".join(o["layers"])]
+    args += [str(a) for a in o.get("args") or []]
+    return args
+
+
+def convert(src: Path, dst: Path, options: Optional[dict] = None, progress: Optional[ProgressFn] = None,
+            cancel: Optional[CancelToken] = None, expected_files: int = 0) -> ConvertReport:
+    """Convert the Ren'Py game in ``src`` (a ``game/`` folder or the folder holding one) into the PSP game folder
+    ``dst``: ``data.pak`` (+ ``title.png``). ``expected_files`` (images + sounds, from the check) drives the
+    progress bar. Cached: the same game, converter and options are converted once."""
+    from .audio import find_ffmpeg
+    src, dst = Path(src), Path(dst)
+    gamedir = src if (src.name in ("game", "x-game")) else (find_game_dir(src) or src)
+    rep = Reporter(progress)
+    key = fingerprint(gamedir, options)
+    cdir = cache_root() / key
+    cdir.mkdir(parents=True, exist_ok=True)
+    dst.mkdir(parents=True, exist_ok=True)
+    cached = (cdir / PAK).is_file() and (cdir / "report.txt").is_file()
+    if not cached:
+        if not find_ffmpeg():
+            raise ToolMissingError("The audio converter (ffmpeg) is missing. Please reinstall PSPURP.")
+        out = cdir / f"out-{uuid.uuid4().hex[:8]}"     # one per run: two imports of one game never share it
+        state = {"n": 0}
+
+        def tick():
+            n = 0
+            for d in ("img", "aud"):
+                try:
+                    n += sum(1 for _ in (out / d).iterdir())
+                except OSError:
+                    pass
+            if n == 0:
+                rep(0.05 if (out / "work").is_dir() else 0.02, "Reading the game's scripts…")
+            elif n != state["n"]:
+                state["n"] = n
+                total = max(expected_files, n + 1)
+                rep(0.1 + 0.85 * min(n / total, 1.0), f"Converting pictures and sounds… ({n})")
+
+        rep(0.0, "Starting the Ren'Py converter…")
+        try:
+            _run(["convert", str(gamedir), str(out), "--title-png", str(out / TITLE_FILE)] + _options_args(options),
+                 cdir, CONVERT_TIMEOUT, cancel, tick)
+            if not (out / PAK).is_file():
+                raise PSPURPError("The Ren'Py converter finished without making the game data.")
+            for name in ("report.txt", TITLE_FILE):
+                if (out / name).is_file():
+                    os.replace(out / name, cdir / name)
+            os.replace(out / PAK, cdir / PAK)      # last: a pak in the cache means the entry is complete
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+        _prune_cache()
+    else:
+        os.utime(cdir)                             # recently used (the pak's own date is shared with the library)
+    rep(0.96, "Copying the converted game…")
+    for name in (PAK, TITLE_FILE):
+        if not (cdir / name).is_file():
+            continue
+        tmp = dst / (name + ".pspurp-part")
+        tmp.unlink(missing_ok=True)
+        try:
+            os.link(cdir / name, tmp)
+        except OSError:
+            shutil.copyfile(cdir / name, tmp)
+        os.replace(tmp, dst / name)
+    report = parse_report((cdir / "report.txt").read_text("utf-8", "replace"))
+    report.cached = cached
+    report.pak_bytes = (dst / PAK).stat().st_size
+    report.source_bytes = sum(p.stat().st_size for p in gamedir.rglob("*") if p.is_file())
+    rep(1.0, "Converted.")
+    return report
