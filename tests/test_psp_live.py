@@ -1,0 +1,183 @@
+"""LivePspModel: core.pending.PendingChanges -> the PSP page's model (a stand-in core, no card)."""
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from pspurp.core import Settings  # noqa: E402
+from pspurp.ui.psp_live import LivePspModel  # noqa: E402
+from pspurp.ui.psp_model import DONE, FAILED, LINK, NOT_CONNECTED, RUNNING, WAITING  # noqa: E402
+
+
+@dataclass
+class Running:
+    kind: str = ""
+    dir: str = ""
+    title: str = ""
+
+
+@dataclass
+class Hello:
+    battery: Optional[int] = 80
+    charging: bool = False
+    free_bytes: Optional[int] = 5 << 30
+    total_bytes: Optional[int] = 16 << 30
+    running: Running = field(default_factory=Running)
+
+
+@dataclass
+class Conn:
+    state: str = "disconnected"
+    label: str = ""
+    last_seen: float = 0.0
+    hello: Optional[Hello] = None
+    card_root: Optional[Path] = None
+
+    @property
+    def running(self):
+        return self.hello.running if self.hello else Running()
+
+
+@dataclass
+class Item:
+    key: str
+    group: str
+    title: str
+    detail: str = ""
+    subtitle: str = ""
+    bytes: int = 1 << 20
+    selected: bool = True
+    can_toggle: bool = True
+    blocked: str = ""
+    icon_png: bytes = b""
+    icon_path: Optional[Path] = None
+
+
+@dataclass
+class Progress:
+    phase: str = "idle"
+    fraction: float = 0.0
+    message: str = ""
+
+
+@dataclass
+class Outcome:
+    done: list = field(default_factory=list)
+    failed: dict = field(default_factory=dict)
+    cancelled: bool = False
+    finished_at: float = 1000.0
+
+
+class FakeCore:
+    def __init__(self):
+        self.on_change = lambda w: None
+        self.connection = Conn()
+        self.progress = Progress()
+        self.known = False
+        self.last_outcome = None
+        self._items = [Item("game:a", "new", "Alpha"), Item("game:b", "updates", "Beta"),
+                       Item("save:c", "saves-from-psp", "Gamma")]
+        self.calls = []
+
+    def items(self):
+        return list(self._items)
+
+    def set_selected(self, key, on):
+        self.calls.append(("sel", key, on))
+        self._items = [Item(**{**i.__dict__, "selected": on}) if i.key == key else i for i in self._items]
+        self.on_change("items")
+
+    def sync(self, keys=None):
+        self.calls.append(("sync", keys))
+        self.progress = Progress("syncing", 0.0, "Starting…")
+        self.on_change("progress")
+        return True
+
+    def cancel(self):
+        self.calls.append(("cancel",))
+
+    def verify_now(self):
+        self.calls.append(("verify",))
+
+    def library_changed(self, *a):
+        self.calls.append(("replan",))
+
+
+@pytest.fixture
+def setup(qapp, qtbot, tmp_path, monkeypatch):
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path))
+    core, s = FakeCore(), Settings()
+    saved = []
+    m = LivePspModel(core, s, save_settings=lambda: saved.append(1))
+    return core, s, m, saved
+
+
+def flush(qapp):
+    qapp.processEvents()
+
+
+def test_status_and_items_map(setup, qapp):
+    core, s, m, _ = setup
+    assert m.status.connection == NOT_CONNECTED and not m.status.ever_connected
+    assert [c.group for c in m.changes] == ["new", "updates", "saves-from-psp"]
+    core.connection = Conn("link", "PSP", 50.0, Hello(running=Running("game", "PSP/GAME/X", "Xeno")))
+    core.on_change("connection")
+    flush(qapp)
+    st = m.status
+    assert st.connection == LINK and st.battery == 80 and st.running == "Xeno" and st.total_bytes == 16 << 30
+    core.connection = Conn("disconnected", "PSP", 60.0)
+    core.on_change("connection")
+    flush(qapp)
+    assert m.status.ever_connected and m.status.last_seen == 60.0 and m.status.total_bytes == 16 << 30
+
+
+def test_sync_rows_follow_progress_and_outcome(setup, qapp):
+    core, s, m, saved = setup
+    m.sync()
+    flush(qapp)
+    assert m.syncing and {c.key: c.state for c in m.changes} == {k: WAITING for k in ("game:a", "game:b", "save:c")}
+    core.progress = Progress("syncing", 0.3, "Copying Alpha…")
+    core.on_change("progress")
+    flush(qapp)
+    assert m.change("game:a").state == RUNNING and m.change("game:a").progress == pytest.approx(0.3)
+    core.progress = Progress("syncing", 0.6, "Copying Beta…")
+    core.on_change("progress")
+    flush(qapp)
+    assert m.change("game:a").state == DONE and m.change("game:b").state == RUNNING
+    core.last_outcome = Outcome(done=["x"], failed={"Beta": "The PSP stopped answering."})
+    core.progress = Progress("idle", 1.0, "Sync finished.")
+    core.on_change("result")
+    flush(qapp)
+    assert not m.syncing
+    assert m.change("game:b").state == FAILED and "stopped answering" in m.change("game:b").message
+    assert m.history[0].count == 2 and m.history[0].failed == 1
+    assert s.extra["psp_history"][0][1:] == [2, 1, False] and saved
+    # the next plan drops the copied rows
+    core._items = [i for i in core._items if i.key == "game:b"]
+    core.on_change("items")
+    flush(qapp)
+    assert [c.key for c in m.changes] == ["game:b"]
+    m.retry("game:b")
+    assert core.calls[-1] == ("sync", {"game:b"})
+
+
+def test_general_failure_is_an_error_and_auto_sync_setting(setup, qapp):
+    core, s, m, _ = setup
+    m.sync()
+    flush(qapp)
+    core.last_outcome = Outcome(failed={"Sync": "Writing to the PSP failed. Is it still connected?"})
+    core.on_change("result")
+    flush(qapp)
+    assert "Writing to the PSP failed" in m.error
+    m.retry("")
+    assert m.error == "" and ("replan",) in core.calls
+    m.set_auto_sync(True)
+    assert s.auto_sync_on_connect is True
+    m.check_card()
+    assert ("verify",) in core.calls

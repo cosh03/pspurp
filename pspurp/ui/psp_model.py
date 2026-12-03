@@ -14,12 +14,14 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 NOT_CONNECTED, LINK, USB = "none", "link", "usb"
 
-# the Changes list's groups, in display order
+# the Changes list's groups, in display order (ids = core.pending.Group values)
 GROUPS = (
     ("new", "New games"),
-    ("update", "Updates"),
-    ("saves", "Saves from the PSP"),
+    ("updates", "Updates"),
+    ("saves-from-psp", "Saves from the PSP"),
+    ("saves-to-psp", "Saves from the PC"),
     ("removed", "Removed"),
+    ("games-from-psp", "Games only on the PSP"),
     ("players", "Players & launcher"),
 )
 GROUP_LABEL = dict(GROUPS)
@@ -54,6 +56,7 @@ class Change:
     selected: bool = True
     cover: bytes | str = b""          # PNG bytes or an image path
     blocked: str = ""                 # why it can't sync right now ("" = it can)
+    can_toggle: bool = True
     state: str = IDLE                 # IDLE / WAITING / RUNNING / DONE / FAILED
     progress: float = 0.0             # 0..1 while RUNNING
     message: str = ""                 # the running step, or why it failed
@@ -248,8 +251,8 @@ def demo_changes() -> list[Change]:
     return [
         Change("g:yume", "new", "Yume Nikki", 38 * mb, "Added to your library today"),
         Change("g:syrup", "new", "Syrup and the Ultimate Sweet", 112 * mb, "Downloaded from itch.io"),
-        Change("g:mountain", "update", "The Mountain", 3 * mb, "New version on itch.io (1.2 → 1.3)"),
-        Change("s:pines", "saves", "In the Pines", 24 * 1024, "Saved on the PSP 2 h ago"),
+        Change("g:mountain", "updates", "The Mountain", 3 * mb, "New version on itch.io (1.2 → 1.3)"),
+        Change("s:pines", "saves-from-psp", "In the Pines", 24 * 1024, "Saved on the PSP 2 h ago"),
         Change("r:oldgame", "removed", "Ib (demo)", 61 * mb, "No longer in your library", selected=False),
         Change("p:launcher", "players", "PSPURP launcher", 2 * mb, "Newer launcher (76d8e58)"),
     ]

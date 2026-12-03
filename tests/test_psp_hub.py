@@ -52,7 +52,7 @@ def test_connected_groups_rows_and_sync_button(page_for):
     assert visible(p.status_card) and not visible(p.howto)
     assert p.conn.text() == "Connected via link" and "72%" in p.battery.text()
     assert set(p.rows) == {c.key for c in m.changes}
-    for gid in ("new", "update", "saves", "removed", "players"):
+    for gid in ("new", "updates", "saves-from-psp", "removed", "players"):
         assert visible(p.groups[gid])
     # "Removed" starts unticked: 5 of 6 selected
     assert p.sync_btn.text().startswith("Sync 5 items") and "MB" in p.sync_btn.text() and "min" in p.sync_btn.text()

@@ -1,0 +1,218 @@
+"""The real PSP page model: ``core.pending.PendingChanges`` (plan always ready, connection, sync) in the page's
+``PspModel`` shape.
+
+The core calls ``on_change(what)`` from its worker threads; a queued signal brings it to the UI thread. The core
+reports one progress line for the whole sync, so the row being copied is the one named in that line; rows before it
+show Done, and the outcome corrects any that failed. The recent-sync history is kept in ``settings.extra``.
+"""
+from __future__ import annotations
+
+import shutil
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+from PySide6.QtCore import QObject, QUrl, Signal, Qt
+from PySide6.QtGui import QDesktopServices
+
+from .psp_model import (DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HistoryEntry,
+                        PspModel, PspStatus)
+
+HISTORY_KEY = "psp_history"
+HISTORY_MAX = 10
+
+
+class _Bridge(QObject):
+    changed = Signal(str)
+
+
+class LivePspModel(PspModel):
+    def __init__(self, core, settings, save_settings: Callable[[], None] = lambda: None,
+                 actions: Optional[dict] = None, parent: QObject | None = None) -> None:
+        """``core``: a PendingChanges (its ``on_change`` is taken over). ``actions``: optional callables for what
+        the core doesn't do itself — "connect_usb", "disconnect", "choose_folder", "manage"."""
+        super().__init__(parent)
+        self.core = core
+        self.settings = settings
+        self.save_settings = save_settings
+        self.actions = dict(actions or {})
+        self._bridge = _Bridge(self)
+        self._bridge.changed.connect(self._on_core, Qt.ConnectionType.QueuedConnection)
+        core.on_change = self._bridge.changed.emit
+        self.auto_sync = bool(getattr(settings, "auto_sync_on_connect", False))
+        self.history = [HistoryEntry(*h) for h in settings.extra.get(HISTORY_KEY, [])][:HISTORY_MAX]
+        self._run: dict[str, str] = {}        # key -> state for the sync in flight (or the one just finished)
+        self._run_titles: dict[str, str] = {}
+        self._progress = (0.0, "")
+        self._ever = False
+        self._pull_status()
+        self._pull_changes()
+
+    # --- core -> model --------------------------------------------------------
+    def _on_core(self, what: str) -> None:
+        if what == "connection":
+            self._pull_status()
+            self.status_changed.emit()
+        elif what == "items":
+            self._pull_changes()
+            self.changes_changed.emit()
+        elif what == "progress":
+            self._on_progress()
+        elif what == "result":
+            self._on_result()
+
+    def _pull_status(self) -> None:
+        core = self.core
+        c = core.connection
+        state = getattr(c.state, "value", c.state)
+        conn = {"link": LINK, "usb-storage": USB}.get(state, NOT_CONNECTED)
+        hello = c.hello
+        free = total = 0
+        if hello is not None and hello.free_bytes is not None:
+            free, total = hello.free_bytes, hello.total_bytes or 0
+        elif conn == USB and c.card_root is not None:
+            try:
+                du = shutil.disk_usage(c.card_root)
+                free, total = du.free, du.total
+            except OSError:
+                pass
+        if not total and self.status.total_bytes:        # keep the last known numbers while away
+            free, total = self.status.free_bytes, self.status.total_bytes
+        self._ever = self._ever or conn != NOT_CONNECTED or bool(c.last_seen) or bool(core.known)
+        phase = getattr(core.progress.phase, "value", core.progress.phase)
+        running = c.running if conn == LINK else None
+        self.status = PspStatus(
+            connection=conn, ever_connected=self._ever, last_seen=c.last_seen or None,
+            battery=hello.battery if hello is not None else None,
+            charging=bool(hello.charging) if hello is not None else False,
+            free_bytes=free, total_bytes=total,
+            running=(running.title or Path(running.dir).name) if running is not None and running.kind == "game" else "",
+            card_label=c.label or "",
+            card_folder=str(c.card_root) if conn == USB and c.card_root is not None else "",
+            busy="Checking the memory stick…" if phase == "verifying" else "")
+
+    def _pull_changes(self) -> None:
+        out = []
+        for it in self.core.items():
+            state = self._run.get(it.key, IDLE)
+            frac, msg = (self._progress if state == RUNNING else (0.0, ""))
+            if state == FAILED:
+                msg = self._run.get(it.key + "#msg", "")
+            out.append(Change(
+                key=it.key, group=getattr(it.group, "value", it.group), title=it.title, size_bytes=it.bytes,
+                reason=it.detail or it.subtitle, selected=it.selected, cover=it.icon_png or (it.icon_path or b""),
+                blocked=it.blocked, can_toggle=it.can_toggle, state=state, progress=frac, message=msg))
+        # rows the finished sync copied stay as Done until the next plan drops them
+        if not self.syncing:
+            live = {c.key for c in out}
+            for k in [k for k, v in self._run.items() if v == DONE and k not in live]:
+                self._run.pop(k, None)
+        self.changes = out
+
+    def _on_progress(self) -> None:
+        p = self.core.progress
+        phase = getattr(p.phase, "value", p.phase)
+        if phase == "syncing" and not self.syncing:
+            self.syncing = True
+            self._run = {c.key: WAITING for c in self.changes if c.selected and not c.blocked}
+            self._run_titles = {c.key: c.title for c in self.changes if c.key in self._run}
+            self.error = ""
+            self.error_changed.emit()
+            self.sync_changed.emit()
+        if self.syncing:
+            self._progress = (max(0.0, min(1.0, p.fraction)), p.message)
+            hit = next((k for k, t in self._run_titles.items() if t and t in (p.message or "")), None)
+            if hit is not None and self._run.get(hit) != RUNNING:
+                for k, v in self._run.items():
+                    if v == RUNNING:
+                        self._run[k] = DONE
+                self._run[hit] = RUNNING
+            self._pull_changes()
+            for c in self.changes:
+                if c.key in self._run:
+                    self.item_changed.emit(c.key)
+        if phase == "verifying" or (phase == "idle" and self.status.busy):
+            self._pull_status()
+            self.status_changed.emit()
+
+    def _on_result(self) -> None:
+        out = self.core.last_outcome
+        if out is None:
+            return
+        by_title = {t: k for k, t in self._run_titles.items()}
+        failed_keys = {by_title[t] for t in out.failed if t in by_title}
+        for k in list(self._run):
+            if "#" in k:
+                continue
+            if k in failed_keys:
+                self._run[k] = FAILED
+                self._run[k + "#msg"] = out.failed[self._run_titles[k]]
+            elif out.cancelled and self._run[k] != DONE:
+                self._run.pop(k)
+            else:
+                self._run[k] = DONE
+        general = [m for t, m in out.failed.items() if t not in by_title]
+        self.error = " ".join(general)
+        n_done = sum(1 for k, v in self._run.items() if v == DONE)
+        if n_done or out.failed or out.cancelled:
+            self.history.insert(0, HistoryEntry(out.finished_at or time.time(), n_done, len(out.failed),
+                                                out.cancelled))
+            self.history = self.history[:HISTORY_MAX]
+            self.settings.extra[HISTORY_KEY] = [[h.when, h.count, h.failed, h.stopped] for h in self.history]
+            self.save_settings()
+        self.syncing = False
+        self._pull_changes()
+        self.sync_changed.emit()
+        self.changes_changed.emit()
+        self.history_changed.emit()
+        self.error_changed.emit()
+
+    # --- actions ----------------------------------------------------------------
+    def set_selected(self, key: str, on: bool) -> None:
+        self.core.set_selected(key, on)
+
+    def sync(self) -> None:
+        self._run = {k: v for k, v in self._run.items() if v not in (DONE, FAILED) and "#" not in k}
+        if not self.core.sync():
+            self.error = "The sync can't start right now. Is the PSP still connected?"
+            self.error_changed.emit()
+
+    def cancel(self) -> None:
+        self.core.cancel()
+
+    def set_auto_sync(self, on: bool) -> None:
+        self.auto_sync = on
+        self.settings.auto_sync_on_connect = on
+        self.save_settings()
+
+    def _action(self, name: str, *a) -> None:
+        fn = self.actions.get(name)
+        if fn is not None:
+            fn(*a)
+
+    def connect_usb(self) -> None:
+        self._action("connect_usb")
+
+    def disconnect(self) -> None:
+        self._action("disconnect")
+
+    def choose_folder(self, path: str) -> None:
+        self._action("choose_folder", path)
+
+    def open_card_folder(self) -> None:
+        if self.status.card_folder:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.status.card_folder))
+
+    def check_card(self) -> None:
+        self.core.verify_now()
+
+    def retry(self, key: str = "") -> None:
+        if not key:
+            self.error = ""
+            self.error_changed.emit()
+            self.core.library_changed()
+            return
+        self._run.pop(key, None)
+        self._run.pop(key + "#msg", None)
+        self.core.set_selected(key, True)
+        self.core.sync(keys={key})

@@ -115,7 +115,8 @@ def cover_pixmap(cover) -> QPixmap:
     return pm
 
 
-PLACEHOLDER_ICON = {"saves": "save", "players": "psp", "removed": "trash"}
+PLACEHOLDER_ICON = {"saves-from-psp": "save", "saves-to-psp": "save", "players": "psp", "removed": "trash",
+                    "games-from-psp": "psp"}
 
 
 def placeholder_cover(group: str) -> QPixmap:
@@ -192,7 +193,7 @@ class ChangeRow(QWidget):
         self.check.blockSignals(True)
         self.check.setChecked(c.selected and not c.blocked)
         self.check.blockSignals(False)
-        self.check.setEnabled(not c.blocked)
+        self.check.setEnabled(not c.blocked and c.can_toggle)
         self.check.setVisible(not syncing)   # (keeps its room) a ticked box can't change mid-sync
         self.check.setAccessibleName(f"Sync {c.title}")
         self.size.setText(human_size(c.size_bytes) if c.size_bytes else "")
