@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -924,7 +925,16 @@ def _runtime_action(card_root: Path) -> Optional[SyncAction]:
     return a
 
 
+# A sync run against the shadow card (core/shadow.py) records big copies instead of making them: the shadow sets
+# this for its own thread only, so a USB-storage sync running at the same time copies as always.
+_COPY_REDIRECT = threading.local()
+
+
 def _copy_verified(sf: StagedFile, dst: Path, cancel: Optional[CancelToken], on_bytes) -> None:
+    redirect = getattr(_COPY_REDIRECT, "fn", None)
+    if redirect is not None:
+        redirect(sf, Path(dst), cancel, on_bytes)
+        return
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.name + PART_SUFFIX)
     import hashlib

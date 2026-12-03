@@ -1,0 +1,112 @@
+"""Sync core: the shadow card + CardFS replay give the same card as the classic USB sync."""
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from pspurp.core import cardfs, saves, shadow as shadowmod, sync, sync_core, twoway
+from pspurp.core.library import Library
+from pspurp.core.settings import Layout
+from pspurp.core.twoway import Selection
+
+from test_twoway import world  # noqa: F401 - fixture
+
+PG, LA = Layout.PER_GAME, Layout.PSPURP
+VOLATILE = {"updated", "time", "stamp", "synced_at", "free_mb", "free_before_mb", "free_after_mb", "app_version"}
+
+
+def _norm(p: Path):
+    data = p.read_bytes()
+    if p.suffix.lower() == ".json":
+        try:
+            d = json.loads(data)
+        except ValueError:
+            return data
+
+        def strip(x):
+            if isinstance(x, dict):
+                return {k: strip(v) for k, v in x.items() if k not in VOLATILE}
+            if isinstance(x, list):
+                return [strip(v) for v in x]
+            return x
+        return strip(d)
+    return data
+
+
+def tree(root: Path) -> dict:
+    out = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if rel.lower().endswith("last_sync.json"):
+            continue
+        out[rel] = None if p.is_dir() else _norm(p)
+    return out
+
+
+def clone(lib: Library, card: Path, tmp: Path) -> tuple[Library, Path]:
+    shutil.copytree(lib.root, tmp / "lib2", symlinks=True)
+    shutil.copytree(card, tmp / "card2", symlinks=True)
+    return Library(tmp / "lib2"), tmp / "card2"
+
+
+def shadow_sync(lib2, card2, layout, tmp, select=Selection.proposed, home_menu=None):
+    fs = cardfs.MountedCardFS(card2)
+    sh = sync_core.shadow_for(lib2, "t")
+    sh.verify(fs)
+    p = sync_core.plan(lib2, sh, layout, free=fs.free_bytes(), total=fs.free_bytes(), home_menu=home_menu)
+    return sh, sync_core.run(lib2, sh, fs, p, select(p), layout=layout, home_menu=home_menu)
+
+
+def test_shadow_sync_equals_classic_sync(lib, card, world, tmp_path):
+    lib2, card2 = clone(lib, card, tmp_path)
+    plan = twoway.plan_two_way(lib, card, PG)
+    res = twoway.run_two_way(plan, Selection.proposed(plan), lib=lib)
+    assert not res.failed
+    sh, out = shadow_sync(lib2, card2, PG, tmp_path)
+    assert not out.failed and not out.cancelled, out.failed
+    assert tree(card2) == tree(card)
+    # the shadow mirrors the card it wrote (sizes); the next plan has nothing left but the new hand copy
+    p2 = sync_core.plan(lib2, sh, PG)
+    left = [it for it in p2.items if it.game_action or it.save_action]
+    assert len(left) == 1 and left[0].hand_copied
+
+
+def test_shadow_sync_pspurp_layout_and_saves(lib, card, world, tmp_path):
+    lib2, card2 = clone(lib, card, tmp_path)
+    plan = twoway.plan_two_way(lib, card, LA)
+    res = twoway.run_two_way(plan, Selection.proposed(plan), lib=lib)
+    assert not res.failed
+    sh, out = shadow_sync(lib2, card2, LA, tmp_path)
+    assert not out.failed, out.failed
+    t1, t2 = tree(card), tree(card2)
+    assert {k for k in t1 if t1[k] != t2.get(k)} | {k for k in t2 if k not in t1} == set()
+    # the hand copy moved as one folder rename, not a copy
+    assert any(o.kind == "move" for o in out.ops.moves)
+    # placeholders never reached the card
+    for p in card2.rglob("*"):
+        if p.is_file():
+            assert shadowmod.placeholder_info(p) is None, p
+
+
+def test_shadow_placeholders_and_seeded_hashes(lib, card, world, tmp_path):
+    fs = cardfs.MountedCardFS(card)
+    sh = sync_core.shadow_for(lib, "x")
+    sh.verify(fs)
+    ad = sh.path("PSP/GAME/AlphaGame")
+    assert (ad / "Save01.lsd").read_bytes() == b"alpha-new"           # saves are real
+    assert json.loads((ad / "pspurp.json").read_text())["game_id"] == world["a"].id
+    rel = next(r for r, e in sh.entries.items() if r.startswith("PSP/GAME/AlphaGame/") and not e[3])
+    big = sh.path(rel)
+    assert shadowmod.placeholder_info(big) is not None and big.stat().st_size == (card / rel).stat().st_size
+    e = sh.entries[rel]
+    assert e[2] and not e[3]                                           # sha from the manifest, placeholder
+    sh.seed_caches()
+    assert sync._cached_sha(big) == e[2] == sync.file_sha256(card / rel)
+    # a plan on the shadow equals the plan on the card
+    # (hand copies: their files' hashes are unknown in the shadow, so the plan rewrites all of them)
+    a = {it.key: (it.game_action, it.save_action, it.hand_copied or it.game_bytes)
+         for it in twoway.plan_two_way(lib, card, PG).items}
+    b = {it.key: (it.game_action, it.save_action, it.hand_copied or it.game_bytes)
+         for it in sync_core.plan(lib, sh, PG).items}
+    assert {k: v for k, v in a.items() if k in b} == {k: v for k, v in b.items() if k in a}

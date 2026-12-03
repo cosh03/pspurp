@@ -161,10 +161,24 @@ def card_from_path(root: Path, require_psp: bool = True) -> Card:
             raise CardError("This doesn't look like a PSP memory stick: there is no PSP folder in it. "
                             "Pick the top folder of the memory stick.")
     try:
-        du = shutil.disk_usage(root)
+        free, total = disk_usage(root)
     except OSError as e:
         raise CardError("PSPURP can't read this memory stick.") from e
-    return Card(root, _label(root), du.free, du.total)
+    return Card(root, _label(root), free, total)
+
+
+# The shadow card (core/shadow.py) is a folder on this computer standing in for the PSP's stick: its free space is
+# the PSP's (from pspurp-link's hello), not this disk's. {str(root): (free, total)}
+SPACE_OVERRIDES: dict[str, tuple[int, int]] = {}
+
+
+def disk_usage(root: Path) -> tuple[int, int]:
+    """(free, total) bytes of the memory stick at ``root``."""
+    o = SPACE_OVERRIDES.get(str(Path(root)))
+    if o is not None:
+        return o
+    du = shutil.disk_usage(root)
+    return du.free, du.total
 
 
 def find_cards(search_roots: Optional[Iterable[Path]] = None) -> list[Card]:

@@ -50,7 +50,8 @@ def action_note(label: str) -> str:
 
 def free_mb(card_root: Path) -> Optional[int]:
     try:
-        return int(shutil.disk_usage(card_root).free // (1024 * 1024))
+        from .card import disk_usage
+        return int(disk_usage(card_root)[0] // (1024 * 1024))
     except OSError:
         return None
 

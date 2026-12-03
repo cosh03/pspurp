@@ -1,0 +1,422 @@
+"""The PSP's memory stick as a transport-neutral file system (no Qt).
+
+The sync core (``shadow`` + ``pending``) never opens card paths itself: it asks a :class:`CardFS` for listings and
+small files, and hands it batches of writes. Two backends:
+
+* :class:`MountedCardFS` – the stick mounted on this computer (USB storage: the launcher's "Connect to PC" or the
+  XMB's USB Connection).
+* :class:`LinkCardFS` – the PSP connected through pspurp-link (the default): every call goes to a
+  :class:`LinkTransport`, which ``psplink_transfer`` (fast batch transfer over the link) implements.
+
+Paths are card-relative POSIX strings without a device ("PSP/GAME/PSPURP/games/abc/pspurp.json"); ``ms0:/`` paths
+from the PSP are turned into these with :func:`card_rel`.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Optional, Protocol, Union, runtime_checkable
+
+from .errors import Cancelled, PSPURPError
+
+PART_SUFFIX = ".pspurp-part"
+
+
+class CardFSError(PSPURPError):
+    pass
+
+
+def card_rel(path: str) -> str:
+    """"ms0:/PSP/GAME/X/" / "/PSP/GAME/X" / "PSP\\GAME\\X" → "PSP/GAME/X"."""
+    p = str(path).replace("\\", "/")
+    if ":" in p.split("/", 1)[0]:
+        p = p.split(":", 1)[1]
+    return "/".join(s for s in p.split("/") if s and s != ".")
+
+
+def ms0(rel: str) -> str:
+    return "ms0:/" + card_rel(rel)
+
+
+@dataclass(frozen=True)
+class FileInfo:
+    size: int
+    mtime: float                 # seconds since the epoch (FAT: 2-second steps)
+    is_dir: bool = False
+    sha: str = ""                # SHA-256 when the backend knows it without reading the file ("" otherwise)
+
+
+@dataclass
+class PushItem:
+    rel: str                                 # where it goes on the card
+    src: Union[Path, bytes]                  # a local file or the bytes themselves
+    size: int = -1
+    sha: str = ""                            # SHA-256 of the content; checked after writing
+    mtime: Optional[float] = None            # set on the card file when the backend can (saves keep their dates)
+
+    def data(self) -> bytes:
+        return self.src if isinstance(self.src, (bytes, bytearray)) else Path(self.src).read_bytes()
+
+    def resolved(self) -> "PushItem":
+        """size + sha filled in (hashes the source when they are missing)."""
+        if self.size >= 0 and self.sha:
+            return self
+        if isinstance(self.src, (bytes, bytearray)):
+            return PushItem(self.rel, self.src, len(self.src), hashlib.sha256(self.src).hexdigest(), self.mtime)
+        h = hashlib.sha256()
+        n = 0
+        with open(self.src, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+                n += len(b)
+        return PushItem(self.rel, self.src, n, h.hexdigest(), self.mtime)
+
+
+@dataclass
+class BatchResult:
+    done: list[str] = field(default_factory=list)            # rels written / deleted
+    failed: dict[str, str] = field(default_factory=dict)     # rel -> plain message
+    cancelled: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return not self.failed and not self.cancelled
+
+
+ProgressBytes = Callable[[int], None]           # called with bytes just written
+CancelCheck = Callable[[], bool]                # True: stop at the next file boundary
+
+
+@runtime_checkable
+class CardFS(Protocol):
+    kind: str            # "usb-storage" | "link"
+    label: str
+
+    def manifest(self, prefix: str = "PSP") -> dict[str, FileInfo]: ...
+    def stat(self, rel: str) -> Optional[FileInfo]: ...
+    def read_bytes(self, rel: str) -> bytes: ...
+    def pull(self, rels: Iterable[str], dest_root: Path) -> BatchResult: ...
+    def push_batch(self, items: list[PushItem], on_bytes: Optional[ProgressBytes] = None,
+                   cancelled: Optional[CancelCheck] = None) -> BatchResult: ...
+    def delete_batch(self, rels: Iterable[str]) -> BatchResult: ...
+    def mkdirs(self, rels: Iterable[str]) -> None: ...
+    def rmdirs(self, rels: Iterable[str]) -> None: ...
+    def rename(self, old: str, new: str) -> None: ...
+    def copy(self, src: str, dst: str) -> None: ...
+    def free_bytes(self) -> Optional[int]: ...
+    def flush(self) -> None: ...
+
+
+# ----------------------------------------------------------------------------------------------- mounted stick
+class MountedCardFS:
+    """USB storage: plain file operations on the mounted stick (copy to a temporary name, fsync, rename, verify)."""
+    kind = "usb-storage"
+
+    def __init__(self, root: Path, label: str = "") -> None:
+        self.root = Path(root)
+        self.label = label or self.root.name
+
+    # FAT is case-insensitive; the mount may show other case than our rel: resolve each part
+    def _path(self, rel: str, create_parents: bool = False) -> Path:
+        cur = self.root
+        parts = card_rel(rel).split("/") if rel else []
+        for i, part in enumerate(parts):
+            nxt = cur / part
+            if not nxt.exists() and cur.is_dir():
+                try:
+                    hit = next((c for c in cur.iterdir() if c.name.lower() == part.lower()), None)
+                except OSError:
+                    hit = None
+                if hit is not None:
+                    nxt = hit
+            if create_parents and i < len(parts) - 1:
+                nxt.mkdir(exist_ok=True)
+            cur = nxt
+        return cur
+
+    def manifest(self, prefix: str = "PSP") -> dict[str, FileInfo]:
+        out: dict[str, FileInfo] = {}
+        top = self._path(prefix)
+        if not top.is_dir():
+            return out
+        base = card_rel(prefix)
+        stack = [(top, base)]
+        while stack:
+            d, rel = stack.pop()
+            try:
+                entries = list(os.scandir(d))
+            except OSError:
+                continue
+            for e in entries:
+                r = f"{rel}/{e.name}" if rel else e.name
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    out[r] = FileInfo(0, st.st_mtime, True)
+                    stack.append((Path(e.path), r))
+                elif e.is_file(follow_symlinks=False) and not e.name.endswith(PART_SUFFIX):
+                    out[r] = FileInfo(st.st_size, st.st_mtime)
+        return out
+
+    def stat(self, rel: str) -> Optional[FileInfo]:
+        p = self._path(rel)
+        try:
+            st = p.stat()
+        except OSError:
+            return None
+        return FileInfo(0 if p.is_dir() else st.st_size, st.st_mtime, p.is_dir())
+
+    def read_bytes(self, rel: str) -> bytes:
+        try:
+            return self._path(rel).read_bytes()
+        except OSError as e:
+            raise CardFSError(f"“{rel}” couldn't be read from the memory stick.") from e
+
+    def pull(self, rels: Iterable[str], dest_root: Path) -> BatchResult:
+        res = BatchResult()
+        for rel in rels:
+            dst = Path(dest_root) / card_rel(rel)
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(dst.name + PART_SUFFIX)
+                shutil.copy2(self._path(rel), tmp)
+                os.replace(tmp, dst)
+                res.done.append(rel)
+            except OSError as e:
+                res.failed[rel] = str(e)
+        return res
+
+    def push_batch(self, items: list[PushItem], on_bytes: Optional[ProgressBytes] = None,
+                   cancelled: Optional[CancelCheck] = None) -> BatchResult:
+        res = BatchResult()
+        for it in items:
+            if cancelled is not None and cancelled():
+                res.cancelled = True
+                break
+            try:
+                self._push_one(it.resolved(), on_bytes)
+                res.done.append(it.rel)
+            except Cancelled:
+                res.cancelled = True
+                break
+            except (OSError, CardFSError) as e:
+                res.failed[it.rel] = str(e) if isinstance(e, CardFSError) else \
+                    "Writing to the memory stick failed. Is it still connected and not write-protected?"
+        return res
+
+    def _push_one(self, it: PushItem, on_bytes: Optional[ProgressBytes]) -> None:
+        dst = self._path(it.rel, create_parents=True)
+        tmp = dst.with_name(dst.name + PART_SUFFIX)
+        h = hashlib.sha256()
+        try:
+            with open(tmp, "wb") as out:
+                if isinstance(it.src, (bytes, bytearray)):
+                    out.write(it.src)
+                    h.update(it.src)
+                    if on_bytes:
+                        on_bytes(len(it.src))
+                else:
+                    with open(it.src, "rb") as f:
+                        for b in iter(lambda: f.read(1 << 20), b""):
+                            out.write(b)
+                            h.update(b)
+                            if on_bytes:
+                                on_bytes(len(b))
+                out.flush()
+                os.fsync(out.fileno())
+            if h.hexdigest() != it.sha:
+                raise CardFSError(f"“{Path(it.rel).name}” changed on the PC while copying. Please try again.")
+            os.replace(tmp, dst)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        if it.mtime is not None:
+            try:
+                os.utime(dst, (it.mtime, it.mtime))
+            except OSError:
+                pass
+        if dst.stat().st_size != it.size:
+            raise CardFSError(f"“{dst.name}” didn't copy correctly to the memory stick. "
+                              "The memory stick may be full or damaged.")
+
+    def delete_batch(self, rels: Iterable[str]) -> BatchResult:
+        res = BatchResult()
+        for rel in rels:
+            p = self._path(rel)
+            try:
+                if p.is_file():
+                    p.unlink()
+                res.done.append(rel)
+            except OSError as e:
+                res.failed[rel] = str(e)
+        return res
+
+    def mkdirs(self, rels: Iterable[str]) -> None:
+        for rel in sorted(rels, key=lambda r: r.count("/")):
+            p = self._path(rel, create_parents=True)
+            p.mkdir(exist_ok=True)
+
+    def rmdirs(self, rels: Iterable[str]) -> None:
+        for rel in sorted(rels, key=lambda r: r.count("/"), reverse=True):
+            try:
+                self._path(rel).rmdir()
+            except OSError:
+                pass      # not empty (the PSP wrote something since): it stays
+
+    def rename(self, old: str, new: str) -> None:
+        src, dst = self._path(old), self._path(new, create_parents=True)
+        try:
+            os.rename(src, dst)
+        except OSError as e:
+            raise CardFSError(f"“{Path(old).name}” couldn't be moved on the memory stick.") from e
+
+    def copy(self, src: str, dst: str) -> None:
+        d = self._path(dst, create_parents=True)
+        shutil.copyfile(self._path(src), d)
+
+    def free_bytes(self) -> Optional[int]:
+        try:
+            return shutil.disk_usage(self.root).free
+        except OSError:
+            return None
+
+    def flush(self) -> None:
+        from . import card as cardmod
+        cardmod._sync_card(self.root, "end of sync")
+
+
+# ----------------------------------------------------------------------------------------------- pspurp-link
+@runtime_checkable
+class LinkTransport(Protocol):
+    """What the sync core needs from pspurp-link's host side (``psplink_transfer``). Remote paths are ms0:/ paths.
+
+    push_batch: every item is written to "<path>.pspurp-part", verified (size + SHA-256, computed on the PSP or read
+    back) and renamed over "<path>"; a batch that stops part-way can be sent again and skips files already complete
+    (resumable). mtime (seconds, or None) is set on the written file when given.
+    manifest: {ms0 path: {"size": int, "mtime": float, "dir": bool, "sha": str?}} for everything under a folder.
+    """
+    def push_batch(self, items: list[tuple], on_bytes=None, cancelled=None) -> dict: ...
+    def pull(self, paths: list[str], dest_dir: Path) -> dict: ...
+    def delete_batch(self, paths: list[str]) -> dict: ...
+    def manifest(self, path: str) -> dict: ...
+
+
+class LinkCardFS:
+    """The card through pspurp-link. ``transport`` is ``psplink_transfer``'s connection object (or a fake in tests);
+    ``hello`` gives free space when the transport can't."""
+    kind = "link"
+
+    def __init__(self, transport, label: str = "PSP (link)", free: Optional[Callable[[], Optional[int]]] = None) -> None:
+        self.t = transport
+        self.label = label
+        self._free = free
+
+    @staticmethod
+    def _result(raw, rels: list[str]) -> BatchResult:
+        """psplink_transfer results → BatchResult. Accepts {"done": [...], "failed": {...}, "cancelled": bool}
+        with ms0:/ or card-relative paths, or None (= all done)."""
+        res = BatchResult()
+        if raw is None:
+            res.done = list(rels)
+            return res
+        if not isinstance(raw, dict):
+            raw = {"done": getattr(raw, "done", []), "failed": getattr(raw, "failed", {}),
+                   "cancelled": getattr(raw, "cancelled", False)}
+        res.done = [card_rel(p) for p in raw.get("done", [])]
+        res.failed = {card_rel(p): str(m) for p, m in (raw.get("failed") or {}).items()}
+        res.cancelled = bool(raw.get("cancelled"))
+        return res
+
+    def manifest(self, prefix: str = "PSP") -> dict[str, FileInfo]:
+        raw = self.t.manifest(ms0(prefix)) or {}
+        out = {}
+        for p, v in raw.items():
+            if isinstance(v, (list, tuple)):
+                v = {"size": v[0], "mtime": v[1] if len(v) > 1 else 0, "dir": bool(v[2]) if len(v) > 2 else False}
+            rel = card_rel(p)
+            if not rel or rel.endswith(PART_SUFFIX):
+                continue
+            out[rel] = FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)), bool(v.get("dir")), str(v.get("sha", "")))
+        return out
+
+    def stat(self, rel: str) -> Optional[FileInfo]:
+        parent = card_rel(rel).rsplit("/", 1)[0] if "/" in card_rel(rel) else ""
+        stat = getattr(self.t, "stat", None)
+        if stat is not None:
+            v = stat(ms0(rel))
+            if v is None:
+                return None
+            return FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)), bool(v.get("dir")), str(v.get("sha", "")))
+        return self.manifest(parent).get(card_rel(rel))
+
+    def read_bytes(self, rel: str) -> bytes:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="pspurp-pull-") as d:
+            res = self.pull([rel], Path(d))
+            p = Path(d) / card_rel(rel)
+            if not res.ok or not p.is_file():
+                raise CardFSError(f"“{rel}” couldn't be read from the PSP.")
+            return p.read_bytes()
+
+    def pull(self, rels: Iterable[str], dest_root: Path) -> BatchResult:
+        rels = [card_rel(r) for r in rels]
+        if not rels:
+            return BatchResult()
+        return self._result(self.t.pull([ms0(r) for r in rels], Path(dest_root)), rels)
+
+    def push_batch(self, items: list[PushItem], on_bytes: Optional[ProgressBytes] = None,
+                   cancelled: Optional[CancelCheck] = None) -> BatchResult:
+        items = [it.resolved() for it in items]
+        if not items:
+            return BatchResult()
+        raw = self.t.push_batch([(it.src, ms0(it.rel), it.size, it.sha, it.mtime) for it in items],
+                                on_bytes=on_bytes, cancelled=cancelled)
+        return self._result(raw, [it.rel for it in items])
+
+    def delete_batch(self, rels: Iterable[str]) -> BatchResult:
+        rels = [card_rel(r) for r in rels]
+        if not rels:
+            return BatchResult()
+        return self._result(self.t.delete_batch([ms0(r) for r in rels]), rels)
+
+    def mkdirs(self, rels: Iterable[str]) -> None:
+        rels = sorted({card_rel(r) for r in rels}, key=lambda r: r.count("/"))
+        if rels:
+            self.t.mkdirs([ms0(r) for r in rels])
+
+    def rmdirs(self, rels: Iterable[str]) -> None:
+        rels = sorted({card_rel(r) for r in rels}, key=lambda r: r.count("/"), reverse=True)
+        if rels:
+            self.t.rmdirs([ms0(r) for r in rels])
+
+    def rename(self, old: str, new: str) -> None:
+        self.t.rename(ms0(old), ms0(new))
+
+    def copy(self, src: str, dst: str) -> None:
+        cp = getattr(self.t, "copy", None)
+        if cp is not None:
+            cp(ms0(src), ms0(dst))
+            return
+        data = self.read_bytes(src)
+        r = self.push_batch([PushItem(dst, data)])
+        if not r.ok:
+            raise CardFSError(f"“{dst}” couldn't be written on the PSP.")
+
+    def free_bytes(self) -> Optional[int]:
+        f = getattr(self.t, "free_bytes", None)
+        if f is not None:
+            try:
+                return f()
+            except Exception:  # noqa: BLE001 - the link went away: fall back to the hello's number
+                pass
+        return self._free() if self._free else None
+
+    def flush(self) -> None:
+        f = getattr(self.t, "flush", None)
+        if f is not None:
+            f()
