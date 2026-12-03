@@ -338,6 +338,18 @@ def test_settings_has_itch_account_card(ctx, qtbot):
     qtbot.addWidget(win)
     assert win.settings.itch_account.sign_in.isVisibleTo(win.settings)
     assert [b.text().strip() for b in win.nav][1] == "Discover"
+def test_settings_hides_phoenix_logo_live(ctx, qtbot):
+    from pspurp.core.settings import Settings
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    assert win.brand_logo.isVisibleTo(win)
+    win.settings.show_logo_cb.setChecked(False)
+    assert not win.brand_logo.isVisibleTo(win)
+    assert Settings.load().show_logo is False
+    win.settings.show_logo_cb.setChecked(True)
+    assert win.brand_logo.isVisibleTo(win) and ctx.settings.show_logo
+
+
 def test_psp_page_offers_to_open_unmounted_stick(ctx, qtbot, monkeypatch):
     from pspurp.core.card import UnmountedDrive
     import pspurp.ui.psp_page as P

@@ -198,10 +198,14 @@ class MainWindow(QMainWindow):
         logo = QLabel()
         logo.setPixmap(brandmark.phoenix(32))   # pixel phoenix; looks the same in every theme
         brand.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
+        self.brand_logo = logo   # Settings › Theme › "Show the phoenix logo"; hidden = wordmark alone at the same left edge
+        logo.setVisible(ctx.settings.show_logo)
+        ctx.settings_changed.connect(lambda: self.brand_logo.setVisible(self.ctx.settings.show_logo))
         name = QLabel()
         name.setObjectName("AppTitle")
         name.setPixmap(brandmark.wordmark(1))   # brand pixel wordmark (own colours + outline: reads in both themes)
         name.setContentsMargins(0, 6, 0, 0)    # its 17 px letters centred on the phoenix, like the launcher
+        name.setMinimumHeight(32)              # header keeps the phoenix's height when the phoenix is hidden
         name.setAccessibleName(APP_NAME)
         name.setToolTip(APP_FULL_NAME)
         brand.addWidget(name, 0, Qt.AlignmentFlag.AlignTop)

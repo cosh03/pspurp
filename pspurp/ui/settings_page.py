@@ -255,6 +255,12 @@ class SettingsPage(QWidget):
         row.addStretch(1)
         card.body.addLayout(row)
         card.body.addWidget(muted_label("The PSPURP pixel look, dark like the PSP menu. Changes right away."))
+        self.show_logo_cb = QCheckBox("Show the phoenix logo")
+        self.show_logo_cb.setChecked(s.show_logo)
+        self.show_logo_cb.toggled.connect(self._show_logo_toggled)
+        card.body.addWidget(self.show_logo_cb)
+        card.body.addWidget(muted_label("The phoenix next to “PSPURP” at the top of the sidebar. The PSP launcher has "
+                                        "its own switch in its Settings."))
         lay.addWidget(card)
 
         # --- updates ---
@@ -363,6 +369,9 @@ class SettingsPage(QWidget):
         self.home_menu_cb.blockSignals(True)
         self.home_menu_cb.setChecked(s.home_menu)
         self.home_menu_cb.blockSignals(False)
+        self.show_logo_cb.blockSignals(True)
+        self.show_logo_cb.setChecked(s.show_logo)
+        self.show_logo_cb.blockSignals(False)
         downloading = self.ctx.rtp_job is not None
         for key, row in self.pack_rows.items():
             row.refresh(rtp_install.installed_pack(key), downloading)
@@ -499,6 +508,10 @@ class SettingsPage(QWidget):
         self.ctx.settings.extra["theme"] = m
         self.ctx.settings.save()
         theme.set_mode(m, QApplication.instance())
+
+    def _show_logo_toggled(self, on: bool) -> None:
+        self.ctx.settings.show_logo = on      # the sidebar header follows settings_changed right away
+        self.ctx.save_settings()
 
     def _updates_toggled(self, on: bool) -> None:
         self.ctx.settings.check_updates = on
