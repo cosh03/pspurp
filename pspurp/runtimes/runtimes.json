@@ -188,11 +188,11 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    707243,
-    "d5af071d2fb4b3eb34f45e13eba8e09396f379a21a4644d5370df13130dab9ce"
+    707531,
+    "a669621160d3d3116c6df94967927c7a378e20b6157b67fc74fd9326d1531e39"
    ]
   },
-  "version": "87d23916450a"
+  "version": "13f71b22dcaf"
  },
  "tic80": {
   "files": {
@@ -219,11 +219,11 @@
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    88870,
-    "48451af0d584c41f51da9e3dc9deb183d016c95712ebae160241f1f01a1b9d7c"
+    89226,
+    "235a0a4e5dc35a60937ba8e2e515f73facd46510cffbc6084bb2abc10e2ba5a6"
    ]
   },
-  "version": "48451af0d584"
+  "version": "235a0a4e5dc3"
  },
  "love-physics": {
   "files": {
