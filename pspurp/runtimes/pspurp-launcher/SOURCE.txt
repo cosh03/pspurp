@@ -1,6 +1,6 @@
 EBOOT.PBP: the PSPURP launcher (one XMB icon with a cover home screen that starts every system's game and comes
 back to it when the game quits). MIT, LICENSE. Source: https://github.com/cosh03/pspurp-launcher, design brief
 DESIGN.md in that repository. Card layout and launch protocol: pspurp/core/pspurp.py.
-Built from commit 110df3a (hello: card_free_mb fresh, -1 when the FAT driver says 0; PC link for everyone; link missing or failing -> USB storage fallback + NO PC LINK hint; pspurp-link loaded when the cable is in, change journal
+Built from commit a082282 (stale *.new removed at boot, pending copy via .new + rename; hello: card_free_mb fresh, -1 when the FAT driver says 0; PC link for everyone; link missing or failing -> USB storage fallback + NO PC LINK hint; pspurp-link loaded when the cable is in, change journal
 PSP/PSPURP/journal.txt, host0:/pspurp-hello + pspurp-journal, USB storage only on request, Sync clock with PC;
 DESIGN.md section 8), laptop pspdev, 2026-12-03. HW-tested on the PSP Street incl. sleep in launcher + game.
