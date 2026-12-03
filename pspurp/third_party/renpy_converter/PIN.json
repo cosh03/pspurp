@@ -1,10 +1,12 @@
 {
  "converter_repo": "renpy-study (PSPURP Ren'Py subset player, MIT)",
- "converter_commit": "0ac2413139ef3d6cb9799b96e733af078a9c9f63",
+ "converter_commit": "866c21f35b9033167b9ae032493178580d9c46af",
  "unrpyc_repo": "https://github.com/CensoredUsername/unrpyc (MIT)",
  "unrpyc_commit": "3ae8334ed71a05535927dcc559663d3aca51215b",
  "files": [
   "proto/convert.py",
+  "proto/psmf.py",
+  "proto/screens.py",
   "survey/analyze.py"
  ]
 }

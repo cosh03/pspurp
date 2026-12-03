@@ -51,7 +51,7 @@ def sync(repo: Path, commit: str) -> dict:
     # the whole converter package: every .py under proto/ except the PSP player's tools (new modules such as
     # psmf.py come along without changing this script)
     listed = [n for n in git(repo, "ls-tree", "-r", "-z", "--name-only", sha, "proto/").decode().split("\0") if n]
-    files = [r for r in listed if r.endswith(".py") and not r.startswith(("proto/tools/", "proto/psp/"))]
+    files = [r for r in listed if r.endswith(".py") and not r.startswith(("proto/tools/", "proto/psp/", "proto/tests/"))]
     for rel in files + list(FIXED_FILES):
         out = DEST / rel
         out.parent.mkdir(parents=True, exist_ok=True)
