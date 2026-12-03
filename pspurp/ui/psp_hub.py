@@ -215,6 +215,8 @@ class ChangeRow(QWidget):
         elif c.blocked:
             chip, chip_kind = "In use on the PSP", "warn"
             reason, reason_kind = c.blocked, "warn"
+        elif syncing:
+            chip = "Not this time"
         self.reason.setText(reason)
         self.reason.setStyleSheet(f"color: {chip_colors(reason_kind)[0]};" if reason_kind else "")
         self.chip.set(chip, chip_kind)
