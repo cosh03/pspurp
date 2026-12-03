@@ -262,11 +262,14 @@ def test_settings_switch_reaches_core(qtbot):
         qtbot.addWidget(page)
         # on by default (labelled experimental), the setting hides it
         assert page.experimental_cb.isChecked() and R.enabled() and itch.experimental_on()
+        assert page.share_compat_cb.isChecked()
         page.experimental_cb.setChecked(False)
         assert not ctx.settings.renpy_games and not R.enabled() and not itch.experimental_on()
         assert not Settings.load().renpy_games
         page.experimental_cb.setChecked(True)
         assert R.enabled() and itch.experimental_on() and Settings.load().renpy_games
+        page.share_compat_cb.setChecked(False)
+        assert Settings.load().share_compat is False
     finally:
         R.set_enabled(None)
         itch.set_experimental(False)

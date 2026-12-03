@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 from pspurp.core import GameRecord, ItchAuthError, ItchGame, human_size, itch
 from pspurp.core import detect
 from pspurp.core import game_index, game_info
-from pspurp.core import upload_sizes
+from pspurp.core import compat_cache, upload_sizes
 from pspurp.core.discover_merge import MergedFeed
 from pspurp.core.lists import GameRef
 from pspurp.core.settings import RENPY_UPGRADE
@@ -236,6 +236,88 @@ class SizeLoader(QObject):
             self._dispatch()
 
 
+class _CompatTask(QRunnable):
+    def __init__(self, loader: "CompatLoader", paths: list, ids: list) -> None:
+        super().__init__()
+        self.loader, self.paths, self.ids = loader, paths, ids
+        self.setAutoDelete(True)
+
+    def run(self) -> None:
+        try:
+            found = compat_cache.lookup(self.paths, self.ids)
+        except Exception:  # noqa: BLE001 - offline / server trouble: no chip (not "Not checked yet")
+            found = None
+        self.loader.loaded.emit(self.paths, found)
+
+
+class CompatLoader(QObject):
+    """Shared compatibility verdicts (core/compat_cache.py) for the Ren'Py cards on screen: asked for when a card
+    paints, fetched in batches off the UI thread, kept for half an hour. ``loaded(paths, found)`` arrives on the
+    UI thread (found None = the lookup failed)."""
+
+    loaded = Signal(object, object)
+    ENGINES = frozenset({"renpy"})
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.cache = compat_cache.LookupCache()
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self.queue: dict[str, int] = {}          # path → itch game id (0 unknown)
+        self.running: set[str] = set()
+        self.failed_at: dict[str, float] = {}
+        self.loaded.connect(self._done)
+        self.changed = None                      # callback(paths) set by the model
+        self._kick = QTimer(self)
+        self._kick.setSingleShot(True)
+        self._kick.setInterval(250)
+        self._kick.timeout.connect(self._dispatch)
+
+    def wants(self, g: ItchGame) -> bool:
+        return bool(self.ENGINES & set(g.engines or ())) or any(
+            t in ("renpy", "made-with-renpy") for t in (g.index_tags or ()))
+
+    def entries_for(self, g: ItchGame) -> Optional[list]:
+        """The cached verdicts, or None while unknown (the lookup is queued)."""
+        path = compat_cache.itch_path(g.url)
+        if not path or not self.wants(g):
+            return None
+        hit = self.cache.get(path)
+        if hit is not None:
+            return hit
+        if path not in self.running and time.monotonic() - self.failed_at.get(path, -1e9) > 300:
+            self.queue[path] = int(g.game_id or 0)
+            if not self._kick.isActive():
+                self._kick.start()
+        return None
+
+    def forget(self, g: ItchGame) -> None:
+        self.cache.forget(compat_cache.itch_path(g.url))
+
+    def _dispatch(self) -> None:
+        if not self.queue or self.running:
+            return
+        batch = list(self.queue.items())[-compat_cache.LOOKUP_BATCH:]
+        for p, _ in batch:
+            self.queue.pop(p, None)
+        paths = [p for p, _ in batch]
+        self.running.update(paths)
+        self.pool.start(_CompatTask(self, paths, [i for _, i in batch if i]))
+
+    def _done(self, paths, found) -> None:
+        self.running.difference_update(paths)
+        if found is None:
+            now = time.monotonic()
+            for p in paths:
+                self.failed_at[p] = now
+        else:
+            self.cache.put({p: found.get(p, []) for p in paths})
+            if self.changed is not None:
+                self.changed(set(paths))
+        if self.queue:
+            self._kick.start()
+
+
 # ---------------------------------------------------------------- model + delegate
 class GamesModel(QAbstractListModel):
     def __init__(self, ctx: AppContext, covers: CoverLoader, sizes: Optional[SizeLoader] = None) -> None:
@@ -251,6 +333,8 @@ class GamesModel(QAbstractListModel):
         self.in_library: dict[str, GameRecord] = {}
         self.verdicts: dict = itch.load_verdicts()   # games known not to run on the PSP (engine per game)
         self.dimmed: dict[str, str] = {}   # url -> short reason, shown greyed (itch search results we can't run)
+        self.compat = CompatLoader(self)    # shared Ren'Py verdicts: chips before download
+        self.compat.changed = self._compat_loaded
         covers.loaded.connect(self._cover_loaded)
         if sizes is not None:
             sizes.loaded.connect(self._size_loaded)
@@ -290,6 +374,22 @@ class GamesModel(QAbstractListModel):
     def verdict(self, game: ItchGame) -> str:
         """Engine name when this game was found not to run on the PSP, else ""."""
         return itch.verdict_for(game, self.verdicts)
+
+    def compat_status(self, game: ItchGame, uploads=None) -> tuple:
+        """``(level, verdict)`` from the shared verdict cache for a Ren'Py game (core/compat_cache.py), or
+        ``("", None)`` while unknown / not a Ren'Py game / switched off."""
+        if not self.ctx.settings.renpy_games:
+            return "", None
+        entries = self.compat.entries_for(game)
+        if entries is None:
+            return "", None
+        from pspurp.core.renpy_convert import analyzer_version
+        return compat_cache.status(entries, analyzer_version(), game.updated, uploads)
+
+    def _compat_loaded(self, paths: set) -> None:
+        for i, g in enumerate(self.games):
+            if compat_cache.itch_path(g.url) in paths:
+                self.dataChanged.emit(self.index(i), self.index(i))
 
     def refresh_verdicts(self) -> None:
         self.verdicts = itch.load_verdicts()
@@ -544,7 +644,8 @@ class GameCardDelegate(QStyledItemDelegate):
                           t.edge if selected else t.border, theme.SP["frame"] if selected else theme.SP["border"])
         verdict = self.model.verdict(g)
         dimmed = self.model.dimmed.get(g.url, "")
-        dim = bool(verdict) or not g.downloadable or bool(dimmed)
+        compat, _cv = self.model.compat_status(g) if not verdict else ("", None)
+        dim = bool(verdict) or not g.downloadable or bool(dimmed) or compat == compat_cache.NO
         if dim:
             p.setOpacity(0.55)
         cr = QRect(QPoint(r.x() + self.PAD, r.y() + self.PAD), self.cover_size(r.width()))
@@ -586,6 +687,8 @@ class GameCardDelegate(QStyledItemDelegate):
             chips.append((dl.badge(), "danger" if dl.state == FAILED else "info"))
         elif verdict:
             chips.append((itch.verdict_chip(verdict), "neutral"))
+        elif compat == compat_cache.NO:
+            chips.append(compat_cache.chip(compat))
         elif dimmed:
             chips.append((dimmed, "neutral"))
         elif dim:
@@ -598,6 +701,8 @@ class GameCardDelegate(QStyledItemDelegate):
                 chips.append(("In library", "info"))
             elif g.owned and not g.is_free:
                 chips.append(("You own this", "info"))
+            elif compat:
+                chips.append(compat_cache.chip(compat))
         for text, kind in chips:
             x += self._chip(p, x, cy, text, kind, option.font, r.right() - x) + 6
         p.restore()
@@ -1324,6 +1429,7 @@ class GameDetails(QWidget):
         busy = self._show_download_state()
         self.support_btn.setVisible(g.is_free and g.can_be_bought)
         self.state_chip.setVisible(False)
+        self.state_chip.setToolTip("")
         self.note.setText("")
         self.primary.setVisible(not busy)
         self.primary.setEnabled(True)
@@ -1367,6 +1473,17 @@ class GameDetails(QWidget):
                 self.state_chip.setVisible(True)
             self.primary.setText("Download && add")
             self.primary.setIcon(icons.icon("download", 18, theme.tokens().accent_text))
+        if rec is None and not verdict:
+            level, cv = self.model.compat_status(g)
+            if level:
+                text, kind = compat_cache.chip(level)
+                if level == compat_cache.NO or not self.state_chip.isVisible():
+                    self.state_chip.set(text, kind)
+                    self.state_chip.setVisible(True)
+                    self.state_chip.setToolTip(compat_cache.TIPS.get(level, ""))
+                why = compat_cache.explain(cv)
+                if why:
+                    self.note.setText(why + ("\n\n" + self.note.text() if self.note.text() else ""))
         if g.browser_only and not verdict and rec is None:
             web_system = self.web_export_system(g)
             if web_system:

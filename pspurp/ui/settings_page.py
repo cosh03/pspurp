@@ -282,6 +282,13 @@ class SettingsPage(QWidget):
         card.body.addWidget(muted_label("PSPURP checks each Ren'Py game, converts the story (dialogue, pictures, music, "
                                         "choices) for its own PSP player and refuses games that can't work. Discover "
                                         "gets a Ren'Py list. Switch it off to hide Ren'Py games."))
+        self.share_compat_cb = QCheckBox("Share compatibility results")
+        self.share_compat_cb.setChecked(getattr(s, "share_compat", True))
+        self.share_compat_cb.toggled.connect(self._share_compat_toggled)
+        card.body.addWidget(self.share_compat_cb)
+        card.body.addWidget(muted_label("When PSPURP checks a game, it sends the result (the itch.io game and file, "
+                                        "the verdict and its reasons; nothing about you) so Discover can show "
+                                        "“Won't run on PSP” before anyone downloads it."))
         lay.addWidget(card)
 
         # --- updates ---
@@ -406,6 +413,9 @@ class SettingsPage(QWidget):
         self.experimental_cb.blockSignals(True)
         self.experimental_cb.setChecked(s.renpy_games)
         self.experimental_cb.blockSignals(False)
+        self.share_compat_cb.blockSignals(True)
+        self.share_compat_cb.setChecked(getattr(s, "share_compat", True))
+        self.share_compat_cb.blockSignals(False)
         downloading = self.ctx.rtp_job is not None
         for key, row in self.pack_rows.items():
             row.refresh(rtp_install.installed_pack(key), downloading)
@@ -556,6 +566,10 @@ class SettingsPage(QWidget):
         self.ctx.settings.save()      # first: switched off, the core reads the saved setting again
         self.ctx.apply_experimental()
         self.ctx.save_settings()      # Discover shows / hides its Ren'Py list on settings_changed
+
+    def _share_compat_toggled(self, on: bool) -> None:
+        self.ctx.settings.share_compat = on
+        self.ctx.save_settings()
 
     def _updates_toggled(self, on: bool) -> None:
         self.ctx.settings.check_updates = on

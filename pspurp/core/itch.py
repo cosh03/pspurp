@@ -1841,6 +1841,15 @@ def _better_pico8_upload(client: ItchClient, game: ItchGame, current: Upload,
     return None
 
 
+def _share_check(game: ItchGame, upload: Upload, chk) -> None:
+    """The import's compatibility check → the shared verdict cache (background, opt-out; core/compat_cache.py)."""
+    if chk is None or not getattr(chk, "analyzer", ""):
+        return
+    from . import compat_cache
+    compat_cache.report_in_background(compat_cache.report_payload(
+        game.url, game.game_id, "renpy", upload.id, upload.build_id, chk.analyzer, chk.verdict, chk.codes))
+
+
 def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, library: Library,
                         rtp_dir: Optional[Path] = None, progress: Optional[ProgressFn] = None, auto_rtp: bool = False,
                         cancel: Optional[CancelToken] = None, _tried: bool = False, _url: str = "") -> GameRecord:
@@ -1872,6 +1881,7 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
             rec = import_game(file, library, rtp_dir=rtp_dir, progress=rep.sub(0.45, 1.0), cancel=cancel,
                               auto_rtp=auto_rtp)
         except UnsupportedGameError as e:
+            _share_check(game, upload, getattr(e, "check", None))
             if e.engine:
                 remember_verdict(game, e.engine)
                 raise UnsupportedGameError(detect.engine_message(e.engine, game.title), e.engine) from e
@@ -1894,6 +1904,10 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
         rec.itch_url = game.url
         if game.game_id:
             rec.itch_game_id = int(game.game_id)
+        if rec.system == "renpy":
+            from .systems.renpy import read_info
+            from .renpy_convert import CheckResult
+            _share_check(game, upload, CheckResult.from_dict(read_info(library.game_dir(rec.id)).get("check") or {}))
         rec.source = f"itch.io: {upload.filename}"
         # enough to download the same files again after "Free up space on PC" (core/storage.py)
         rec.origin.update(itch_url=game.url, upload_id=upload.id, filename=upload.filename,
