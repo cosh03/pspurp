@@ -36,6 +36,9 @@ from pspurp.core.errors import Cancelled, PSPURPError
 
 TUNNEL_HOST = "127.0.0.1"
 TUNNEL_PORT = 10008          # usbhostfs_pc base port (10000) + 8
+# The PSP starts a session on the relay's wake; if it missed the wake it probes for a waiting client every 5 s.
+# HELLO must wait longer than that: with 4 s every attempt gave up (and reconnected) just before the probe.
+HELLO_WAIT = 6.5
 MAGIC = 0x31465850           # "PXF1"
 VERSION = 1
 HDR = struct.Struct("<IHHII")  # magic, type, flags, seq, payload length
@@ -338,7 +341,7 @@ class PspTransfer:
 
     # -- connect / close --
     @classmethod
-    def connect(cls, connector: Optional[Connector] = None, hello_timeout: float = 4.0,
+    def connect(cls, connector: Optional[Connector] = None, hello_timeout: float = HELLO_WAIT,
                 timeout: float = 20.0) -> "PspTransfer":
         """Open a session. LinkUnavailable when the relay or the PSP's engine does not answer."""
         connector = connector or tcp_connector()
@@ -920,7 +923,7 @@ class _Cancel(Exception):
 def available(connector: Optional[Connector] = None) -> tuple:
     """(True, Hello) or (False, plain-language reason). Opens and closes a session."""
     try:
-        t = PspTransfer.connect(connector, hello_timeout=3.0)
+        t = PspTransfer.connect(connector)
     except LinkUnavailable as e:
         return False, str(e)
     h = t.hello
