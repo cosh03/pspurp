@@ -66,3 +66,25 @@ def test_link_folder_is_never_swapped_and_goes_first(lib, card, world, monkeypat
     data = next(c[1] for c in calls if c[0] == "push" and any(r.endswith("pspurp_link.prx") for r in c[1]))
     first_other = next(i for i, r in enumerate(data) if "PSPURPLINK" not in r)
     assert all("PSPURPLINK" in r for r in data[:first_other]) and first_other >= 2      # the link's files first
+
+
+def test_new_users_first_usb_drive_sync_sets_up_the_user_mode_link(lib, card, world):
+    """A brand-new user (empty stick, default settings, no dev.txt) syncs once in USB drive mode: the stick then has
+    everything the launcher needs to load pspurp-link in user mode when the cable is in."""
+    from pspurp.core.settings import Settings
+    from test_sync_core import shadow_sync
+    s = Settings()
+    assert s.layout == LA
+    _sh, out = shadow_sync(lib, card, s.layout, None, home_menu=s.home_menu)
+    assert not out.failed, out.replay.failed
+    d = card / LINK
+    src = link_runtime.bundled()
+    for name in ("EBOOT.PBP", "pspurp_link.prx", "link.ini"):      # where the launcher loads it (DEVLINK_OURS_DIR)
+        assert (d / name).read_bytes() == src[name].read_bytes()
+    ini = dict(line.split("=", 1) for line in (d / "link.ini").read_text().splitlines() if "=" in line
+               and not line.startswith("#"))
+    assert ini["usb"] == "1" and ini["powercb"] == "1" and ini["xfer"] == "1"
+    assert (card / "PSP/GAME/PSPURP/EBOOT.PBP").is_file()          # the launcher that loads it
+    # nothing turns the link off: no launcher state (link_auto defaults to on), no developer mode
+    assert not (card / "PSP/GAME/PSPURP/state.txt").exists() and not (card / "PSP/GAME/PSPURP/dev.txt").exists()
+    assert not link_runtime.plan(card).needed
