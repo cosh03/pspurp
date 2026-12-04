@@ -80,9 +80,11 @@ def newer_build(card_info: dict, lib_info: dict) -> bool:
 
 
 def outdated_build(info: dict) -> bool:
-    """The library's build predates the app's pinned converter."""
+    """The library's build predates the app's pinned converter (PIN.json ``output_since``: the oldest commit whose
+    builds already look like the pinned one's, when only speed / internals changed since)."""
     r = build_rank(info_converter(info))
-    return 0 <= r < build_rank(converter_version())
+    base = build_rank(str(pin().get("output_since") or "")) if pin().get("output_since") else -1
+    return 0 <= r < (base if base >= 0 else build_rank(converter_version()))
 
 
 # ---------------------------------------------------------------------------------------------- detection

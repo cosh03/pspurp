@@ -460,3 +460,14 @@ def test_asset_cache_limit_follows_free_space(monkeypatch):
     monkeypatch.setattr(RC.shutil, "disk_usage", lambda p: DU(100 << 30, 0, 1 << 30))
     assert RC.asset_cache_limit() == 0 and "RENPY_ASSET_CACHE" not in RC._env()
     assert RC.asset_cache_bytes() == 1 << 20 and RC.clear_asset_cache() == 1 << 20 and RC.asset_cache_bytes() == 0
+
+
+def test_speed_only_pin_does_not_ask_for_rebuilds(monkeypatch):
+    hist = RC.pin()["history"]
+    old, mid = hist[-3], hist[-2]
+    info = lambda c: {"convert": {"converter": c}}         # noqa: E731
+    assert RC.outdated_build(info(old)) and RC.outdated_build(info(mid))
+    pin = dict(RC.pin(), output_since=mid)
+    monkeypatch.setattr(RC, "pin", lambda: pin)
+    assert RC.outdated_build(info(old)) and not RC.outdated_build(info(mid))
+    assert not RC.outdated_build(info(RC.converter_version()))

@@ -45,7 +45,7 @@ def git(repo: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
 
 
-def sync(repo: Path, commit: str) -> dict:
+def sync(repo: Path, commit: str, same_output_as: str = "") -> dict:
     sha = git(repo, "rev-parse", commit).decode().strip()
     if DEST.exists():
         shutil.rmtree(DEST)
@@ -76,6 +76,8 @@ def sync(repo: Path, commit: str) -> dict:
            "files": sorted(files + list(FIXED_FILES)),
            # every converter commit up to this one, oldest first (12 characters): newer / older builds tell apart
            "history": [h[:12] for h in git(repo, "log", "--topo-order", "--reverse", "--format=%H", sha).decode().split()]}
+    if same_output_as:   # speed-only / internal changes: builds from that commit on are as good as this one's
+        pin["output_since"] = git(repo, "rev-parse", same_output_as).decode().strip()[:12]
     (DEST / "PIN.json").write_text(json.dumps(pin, indent=1) + "\n", encoding="utf-8")
     return pin
 
@@ -84,5 +86,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=str(Path.home() / "renpy-study"))
     ap.add_argument("--commit", default="HEAD")
+    ap.add_argument("--same-output-as", default="", help="older commit whose builds need no rebuild (the converter's "
+                                                          "PSP result did not change since)")
     a = ap.parse_args()
-    print(json.dumps(sync(Path(a.repo).expanduser(), a.commit), indent=1))
+    print(json.dumps(sync(Path(a.repo).expanduser(), a.commit, a.same_output_as), indent=1))
