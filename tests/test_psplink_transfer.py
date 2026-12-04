@@ -370,8 +370,7 @@ def test_relay_starts_ours_and_stops_it(monkeypatch, tmp_path: Path) -> None:
     assert not link_relay.ours_running()
 
 
-def test_usb_setup_needed_from_sysfs(tmp_path: Path) -> None:
-    from pspurp.core import link_relay
+def _fake_link(tmp_path: Path, mode: int = 0o664, age: float = 60.0):
     sysd, dev = tmp_path / "sys", tmp_path / "dev"
     d = sysd / "3-1"
     d.mkdir(parents=True)
@@ -380,13 +379,138 @@ def test_usb_setup_needed_from_sysfs(tmp_path: Path) -> None:
     node = dev / "003" / "007"
     node.parent.mkdir(parents=True)
     node.write_text("")
-    if not link_relay.LINUX:
-        return
-    node.chmod(0o444)
+    node.chmod(mode)
+    now = node.stat().st_ctime + age
+    return sysd, dev, node, now
+
+
+def _needed(link_relay, sysd, dev, now, relay_up=False, rule_dirs=()):
+    return link_relay.usb_setup_needed(sysd, dev, relay_up=relay_up, rule_dirs=rule_dirs, now=now)
+
+
+root_only = pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root can open anything")
+
+
+@root_only
+def test_usb_no_access_prompts(monkeypatch, tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    sysd, dev, node, now = _fake_link(tmp_path, 0o444)
     assert link_relay.link_device_nodes(sysd, dev) == [node]
-    assert link_relay.usb_setup_needed(sysd, dev) is (os.geteuid() != 0)
+    assert link_relay.usb_access(sysd, dev, now) == link_relay.ACCESS_DENIED
+    assert _needed(link_relay, sysd, dev, now) is True
+    monkeypatch.setattr(link_relay, "port_open", lambda port, host="127.0.0.1": True)
+    monkeypatch.setattr(link_relay, "ours_running", lambda: True)   # only our own relay listens: proves nothing
+    assert link_relay.usb_setup_needed(sysd, dev, rule_dirs=(), now=now) is True
+
+
+@root_only
+def test_usb_fresh_node_is_settling_not_denied(monkeypatch, tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    sysd, dev, node, now = _fake_link(tmp_path, 0o444, age=1.0)   # udev hasn't applied MODE / ACL yet
+    assert link_relay.usb_access(sysd, dev, now) == link_relay.ACCESS_SETTLING
+    assert _needed(link_relay, sysd, dev, now) is False
+    node.unlink()   # sysfs entry ahead of the /dev node
+    assert link_relay.usb_access(sysd, dev, now) == link_relay.ACCESS_SETTLING
+
+
+def test_usb_busy_device_is_not_no_permission(monkeypatch, tmp_path: Path) -> None:
+    """A relay holding the device (an open would give EBUSY): we never open it, only look at its permissions."""
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    sysd, dev, node, now = _fake_link(tmp_path, 0o666)
+    real_open = os.open
+    monkeypatch.setattr(os, "open", lambda p, *a, **k: (_ for _ in ()).throw(OSError(16, "busy"))
+                        if str(p) == str(node) else real_open(p, *a, **k))
+    assert link_relay.usb_access(sysd, dev, now) == link_relay.ACCESS_OK
+    assert _needed(link_relay, sysd, dev, now) is False
+
+
+@root_only
+def test_usb_relay_answering_never_prompts(monkeypatch, tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    sysd, dev, node, now = _fake_link(tmp_path, 0o444)
+    assert _needed(link_relay, sysd, dev, now, relay_up=True) is False
+    monkeypatch.setattr(link_relay, "port_open", lambda port, host="127.0.0.1": True)   # devhost.sh's relay
+    monkeypatch.setattr(link_relay, "ours_running", lambda: False)
+    assert link_relay.usb_setup_needed(sysd, dev, rule_dirs=(), now=now) is False
+
+
+def test_usb_acl_or_mode_ok(monkeypatch, tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    sysd, dev, node, now = _fake_link(tmp_path, 0o664)   # owner rw (here: us, like a uaccess ACL entry)
+    assert link_relay.usb_access(sysd, dev, now) == link_relay.ACCESS_OK
+    monkeypatch.setattr(link_relay.os, "access", lambda p, m: False)   # access(2) says no, but o+rw is set
     node.chmod(0o666)
-    assert link_relay.usb_setup_needed(sysd, dev) is False
+    assert link_relay.usb_access(sysd, dev, now) == link_relay.ACCESS_OK
+    monkeypatch.undo()
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    monkeypatch.setattr(link_relay.os, "access", lambda p, m: True)    # an ACL grants rw on a 0664 root node
+    node.chmod(0o444)
+    assert link_relay.usb_access(sysd, dev, now) == link_relay.ACCESS_OK
+    assert _needed(link_relay, sysd, dev, now) is False
+
+
+@root_only
+def test_usb_existing_rule_means_no_prompt(monkeypatch, tmp_path: Path) -> None:
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", True)
+    sysd, dev, node, now = _fake_link(tmp_path, 0o444)
+    rules = tmp_path / "rules.d"
+    rules.mkdir()
+    (rules / "50-psplink.rules").write_text("# PSPLink 054c 01c9\n")
+    assert not link_relay.rule_installed((rules,))   # a comment isn't a rule
+    (rules / "50-psplink.rules").write_text('SUBSYSTEM=="usb", ATTR{idVendor}=="054c", ATTR{idProduct}=="01c9", '
+                                           'SYMLINK+="psp", MODE="0666", TAG+="uaccess"\n')
+    assert link_relay.rule_installed((rules,))
+    assert _needed(link_relay, sysd, dev, now, rule_dirs=(rules,)) is False
+
+
+def test_usb_prompt_waits_and_never_while_connected(monkeypatch) -> None:
+    """The controller: never asks while a relay is connected or the link is up; asks once after 3 denied ticks."""
+    import types
+    import PySide6.QtWidgets as qw
+    from pspurp.core import link_relay
+    from pspurp.core import psp_link as pl
+    from pspurp.ui.psp_link_ui import PspLinkController
+    shown = []
+
+    class Box:
+        Question = Yes = No = 0
+
+        def __init__(self, *a):
+            shown.append(a)
+
+        def button(self, _b):
+            return types.SimpleNamespace(setText=lambda _t: None)
+
+        def exec(self):
+            return 1   # "Not now"
+
+    monkeypatch.setattr(qw, "QMessageBox", Box)
+    monkeypatch.setattr(link_relay, "usb_setup_needed", lambda *a, **k: True)
+    c = types.SimpleNamespace(_asked_usb=False, _usb_denied_ticks=0, USB_DENIED_TICKS=3, page=None,
+                              m=types.SimpleNamespace(state=pl.NOT_CONNECTED))
+    for _ in range(5):
+        PspLinkController._usb_setup(c, connected=True)
+    c.m.state = pl.CONNECTED
+    for _ in range(5):
+        PspLinkController._usb_setup(c)
+    assert not shown and not c._asked_usb
+    c.m.state = pl.NOT_CONNECTED
+    PspLinkController._usb_setup(c)
+    PspLinkController._usb_setup(c)
+    PspLinkController._usb_setup(c, connected=True)   # a relay connects: the count starts over
+    PspLinkController._usb_setup(c)
+    PspLinkController._usb_setup(c)
+    assert not shown
+    PspLinkController._usb_setup(c)
+    assert len(shown) == 1 and c._asked_usb
+    PspLinkController._usb_setup(c)
+    assert len(shown) == 1
 
 
 def test_batch_totals_go_first_to_a_v3_link(tmp_path: Path) -> None:

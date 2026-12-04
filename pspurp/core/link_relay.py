@@ -6,7 +6,8 @@ used as it is and never stopped by us. ``stop_relay()`` (app exit) ends only the
 Windows / macOS: nothing here starts anything (0.5: USB storage mode only).
 
 USB access: the PSP's link device (054c:01c9) needs a udev rule for a normal user to open it.
-``usb_setup_needed()`` says when (the link is on the bus but its device node isn't writable);
+``usb_setup_needed()`` says when (the link is on the bus, its device node stays non-writable for this user, no relay
+answers and no installed rule covers it);
 ``install_usb_rule()`` installs ``/etc/udev/rules.d/60-pspurp-link.rules`` through ``pkexec`` (the desktop's own
 password prompt) and re-triggers the rules.
 """
@@ -163,12 +164,76 @@ def link_device_nodes(devices: Path = Path("/sys/bus/usb/devices"), dev: Path = 
     return out
 
 
-def usb_setup_needed(devices: Path = Path("/sys/bus/usb/devices"), dev: Path = Path("/dev/bus/usb")) -> bool:
-    """The PSP's link is on the bus but this user can't open it (no udev rule yet)."""
+RULE_DIRS = (Path("/etc/udev/rules.d"), Path("/run/udev/rules.d"), Path("/usr/lib/udev/rules.d"),
+             Path("/lib/udev/rules.d"))
+SETTLE_S = 5.0   # a node this fresh may still be waiting for udev's MODE / uaccess ACL (re-enumeration)
+
+ACCESS_NONE, ACCESS_OK, ACCESS_SETTLING, ACCESS_DENIED = "none", "ok", "settling", "denied"
+
+
+def node_access(node: Path, now: Optional[float] = None, settle: float = SETTLE_S) -> str:
+    """One device node: "ok" (this user may read+write it: owner / group / other bits or a uaccess ACL, which
+    ``access(2)`` honours), "settling" (missing or changed in the last few seconds: udev may not have applied the
+    rule yet) or "denied". Never opens the node: an open would fail with EBUSY while a relay holds the PSP."""
+    import time
+    try:
+        st = node.stat()
+    except OSError:
+        return ACCESS_SETTLING
+    if os.access(node, os.R_OK | os.W_OK) or (st.st_mode & 0o006) == 0o006:
+        return ACCESS_OK
+    if (now if now is not None else time.time()) - max(st.st_ctime, st.st_mtime) < settle:
+        return ACCESS_SETTLING
+    return ACCESS_DENIED
+
+
+def usb_access(devices: Path = Path("/sys/bus/usb/devices"), dev: Path = Path("/dev/bus/usb"),
+               now: Optional[float] = None) -> str:
+    """The PSP's link nodes as a whole: "none" (no link on the bus), "ok" (any node usable), "settling", "denied"."""
+    nodes = link_device_nodes(devices, dev)
+    if not nodes:
+        return ACCESS_NONE
+    states = [node_access(n, now) for n in nodes]
+    for s in (ACCESS_OK, ACCESS_SETTLING):
+        if s in states:
+            return s
+    return ACCESS_DENIED
+
+
+def rule_installed(dirs=RULE_DIRS) -> bool:
+    """Some udev rule (ours, an older psplink one, a distro's) already grants the PSP's link (054c:01c9)."""
+    for d in dirs:
+        try:
+            files = sorted(d.glob("*.rules"))
+        except OSError:
+            continue
+        for f in files:
+            try:
+                text = f.read_text(errors="replace").lower()
+            except OSError:
+                continue
+            for line in text.splitlines():
+                line = line.strip()
+                if not line.startswith("#") and "054c" in line and "01c9" in line and \
+                        ("mode" in line or "uaccess" in line or "group" in line):
+                    return True
+    return False
+
+
+def usb_setup_needed(devices: Path = Path("/sys/bus/usb/devices"), dev: Path = Path("/dev/bus/usb"),
+                     relay_up: Optional[bool] = None, rule_dirs=RULE_DIRS, now: Optional[float] = None) -> bool:
+    """The PSP's link is on the bus and this user really can't open it: the node stays non-writable past udev's
+    settle time, no relay of another tool answers on port 10000 (devhost.sh & co. run with access that works;
+    our own bundled relay listens on 10000 even without USB access, so it alone proves nothing; the UI also
+    never asks while any relay is connected to the PSP), and no installed rule covers 054c:01c9 already (then a
+    re-plug, not another rule, is the fix)."""
     if not LINUX:
         return False
-    nodes = link_device_nodes(devices, dev)
-    return bool(nodes) and not any(os.access(n, os.R_OK | os.W_OK) for n in nodes)
+    if usb_access(devices, dev, now) != ACCESS_DENIED:
+        return False
+    if relay_up if relay_up is not None else (port_open(BASE_PORT) and not ours_running()):
+        return False
+    return not rule_installed(rule_dirs)
 
 
 def install_usb_rule() -> tuple:

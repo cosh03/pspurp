@@ -24,6 +24,7 @@ class PspLinkController(QObject):
         self.cmd_line = ""
         self._started_host = -1e9
         self._asked_usb = False
+        self._usb_denied_ticks = 0   # the prompt needs the "no access" verdict on a few ticks in a row
         self.requested = False   # the open storage now was asked for by us (the PSP returns to PSPLink after the eject)
         self._last = ("", "", "")
         page.open_storage_requested.connect(self.open_storage)
@@ -47,10 +48,20 @@ class PspLinkController(QObject):
             self.root = pl.start_host()
         return self.root
 
-    def _usb_setup(self) -> None:
-        """Linux, first time: the PSP's link is on the bus but this user can't open it -> offer the udev rule."""
+    USB_DENIED_TICKS = 3
+
+    def _usb_setup(self, connected: bool = False) -> None:
+        """Linux, first time: the PSP's link is on the bus but this user can't open it -> offer the udev rule.
+        Never while a relay talks to the PSP (``connected``: its status file answers), and only after the
+        verdict held for a few ticks (a re-enumerating PSP briefly has a root-only node until udev runs)."""
         from pspurp.core import link_relay
-        if self._asked_usb or not link_relay.usb_setup_needed():
+        if self._asked_usb:
+            return
+        if connected or self.m.state != pl.NOT_CONNECTED or not link_relay.usb_setup_needed():
+            self._usb_denied_ticks = 0
+            return
+        self._usb_denied_ticks += 1
+        if self._usb_denied_ticks < self.USB_DENIED_TICKS:
             return
         self._asked_usb = True
         from PySide6.QtWidgets import QMessageBox
@@ -65,9 +76,9 @@ class PspLinkController(QObject):
 
     def tick(self) -> None:
         usb = pl.usb_mode()
-        if usb == pl.USB_LINK:
-            self._usb_setup()
         status = pl.read_status(self._host0()) if usb == pl.USB_LINK else None
+        if usb == pl.USB_LINK:
+            self._usb_setup(connected=status is not None)
         snap = pl.Snapshot(usb=usb, status=status, card_mounted=self.ctx.card is not None)
         for act in self.m.update(snap):
             self._do(act)
