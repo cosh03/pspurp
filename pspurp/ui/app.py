@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     except PSPURPError as e:
         show_error(None, str(e), title="PSPURP can't start")
         return 1
+    from pspurp.core import cardfs
+    cardfs.TITLE_OF = lambda gid: getattr(ctx.library.get(gid), "title", "") or ""   # the PSP's transfer window
     win = MainWindow(ctx)
     win.show()
     if onboarding_needed(ctx.settings):

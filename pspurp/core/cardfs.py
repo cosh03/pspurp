@@ -588,6 +588,36 @@ class NoSpace(CardFSError):
 RESUME_MIN = 16 << 20       # only batches with files this big keep half-sent .part files for resuming
 
 
+# the PSP's transfer window names a batch: a game's title for its folder (the app sets this lookup at start)
+TITLE_OF: Optional[Callable[[str], str]] = None
+
+
+def batch_label(dests) -> str:
+    """"ARR World" (one game's folder), "2 games", "PSPURP players" or "PSPURP files"."""
+    games, other, players = set(), False, False
+    for d in dests:
+        rel = card_rel(d)
+        parts = rel.split("/")
+        if len(parts) > 4 and parts[:4] == ["PSP", "GAME", "PSPURP", "games"]:
+            games.add(parts[4])
+        elif len(parts) > 3 and parts[:4] == ["PSP", "GAME", "PSPURP", "players"]:
+            players = True
+        else:
+            other = True
+    if len(games) == 1 and not players and not other:
+        gid = next(iter(games))
+        try:
+            t = TITLE_OF(gid) if TITLE_OF is not None else ""
+        except Exception:  # noqa: BLE001 - a label is a nicety
+            t = ""
+        return t or "Game files"
+    if games and not players and not other:
+        return f"{len(games)} games"
+    if players and not games and not other:
+        return "PSPURP players"
+    return "PSPURP files"
+
+
 class PspTransferLink:
     """:class:`LinkTransport` over ``psplink_transfer.PspTransfer`` (pspurp-link's batch transfer engine)."""
     ENOENT = 0x80010002
@@ -625,7 +655,7 @@ class PspTransferLink:
         big = any((n or 0) >= RESUME_MIN for _s, _d, n, _h, _m in items)
         try:
             r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare, resume=big,
-                                  reconnect_wait=self.reconnect_wait)
+                                  reconnect_wait=self.reconnect_wait, label=batch_label(b.dest for b in batch))
         except Cancelled:
             return {"done": [], "failed": {}, "cancelled": True}
         except pt.TransferError as e:

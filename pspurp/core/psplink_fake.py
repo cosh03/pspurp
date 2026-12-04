@@ -8,6 +8,8 @@ CRC + rename, resume by offset, busy folder, mtime, manifest/stat/get/delete/ren
 ``fake.drop_after = n`` closes the link after n more data bytes of PUTs (an unplug mid-transfer)."""
 from __future__ import annotations
 
+import struct
+
 import os
 import socket
 import threading
@@ -33,6 +35,8 @@ class FakePsp:
         self.slow = 0.0               # seconds of sleep per 64 KB of PUT data (a slow memory stick)
         self.log: list = []          # (type, path) of every command seen
         self.sessions = 0
+        self.version = 3                      # the link's xfer version (3: BATCH; 2: an older link that stops on it)
+        self.batches: list = []               # (files, bytes, label) of every BATCH
         self._threads: list = []
 
     # ms0:/a/b -> root/a/b
@@ -125,7 +129,7 @@ class FakePsp:
     def _cmd(self, typ, flags, seq, pl):
         if typ == pt.T_HELLO:
             b = self.busy_path or ("" if self.in_launcher else "ms0:/PSP/GAME/PSPURP/games")
-            self._msg(pt.R_HELLO, seq, pt._HELLO2.pack(2, 256 * 1024, 3, 1 if self.in_launcher else 0, self.free_bytes,
+            self._msg(pt.R_HELLO, seq, pt._HELLO2.pack(self.version, 256 * 1024, 3, 1 if self.in_launcher else 0, self.free_bytes,
                                                        16 << 30, self.cluster) + b.encode())
         elif typ == pt.T_STATFS:
             self._msg(pt.R_STATFS, seq, pt._STATFS.pack(0, self.free_bytes, 16 << 30, self.cluster))
@@ -263,6 +267,10 @@ class FakePsp:
                     f.unlink()
                     n += 1
             self._result(seq, 0, 0, n, p)
+        elif typ == pt.T_BATCH and self.version >= 3:
+            files, nbytes = struct.unpack_from("<IQ", pl)
+            self.batches.append((files, nbytes, pl[12:].decode(errors="replace")))
+            self._result(seq, 0)
         elif typ == pt.T_BYE:
             self._result(seq, 0)
             return "stop"

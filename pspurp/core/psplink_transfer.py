@@ -41,7 +41,8 @@ VERSION = 1
 HDR = struct.Struct("<IHHII")  # magic, type, flags, seq, payload length
 MAX_PAYLOAD = 4096
 
-T_HELLO, T_PUT, T_DELETE, T_MKDIR, T_RENAME, T_MANIFEST, T_STAT, T_GET, T_SYNC, T_CLEAN, T_BYE, T_PING, T_CLOCK, T_STATFS = range(1, 15)
+T_HELLO, T_PUT, T_DELETE, T_MKDIR, T_RENAME, T_MANIFEST, T_STAT, T_GET, T_SYNC, T_CLEAN, T_BYE, T_PING, T_CLOCK, T_STATFS, \
+    T_BATCH = range(1, 16)
 R_HELLO, R_RESULT, R_ENTRY, R_DONE, R_DATA, R_CLOCK, R_STATFS = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
 
 PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC, PF_NEW, PF_KEEP = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
@@ -614,7 +615,7 @@ class PspTransfer:
     def push_batch(self, items: Sequence[PushItem], progress: Optional[Progress] = None,
                    cancel: Optional[threading.Event] = None, compare: str = "mtime+hash", resume: bool = False,
                    set_mtime: bool = True, readback: bool = False, direct: bool = False,
-                   reconnect_wait: float = 0.0) -> BatchResult:
+                   reconnect_wait: float = 0.0, label: str = "") -> BatchResult:
         """Send many files in one stream.
 
         compare: "none" (always send), "mtime" (skip when size + mtime match), "hash" (skip when size + CRC
@@ -626,7 +627,9 @@ class PspTransfer:
         Before sending, the card's free space is checked (cluster-rounded sizes + 1 MiB): TransferError
         XE_SPACE if the batch does not fit, nothing is sent.
         reconnect_wait > 0: on LinkLost wait that long for the PSP to come back and continue (e.g. after sleep).
-        Cancel: set the event; Cancelled is raised (finished files stay)."""
+        Cancel: set the event; Cancelled is raised (finished files stay).
+        label: what the PSP's progress window calls the batch (e.g. the game's title); links from version 3 on get
+        the batch's file count and size first (BATCH), so the PSP shows file N of M and the total."""
         t0 = time.monotonic()
         res = BatchResult()
         prep = []
@@ -652,6 +655,7 @@ class PspTransfer:
             try:
                 plan = self._plan(prep, todo, results, compare, resume, direct)
                 self._check_space(prep, plan)
+                self._announce(len(plan), sum(prep[i][1] - off for i, off in plan.items()), label)
                 self._stream(prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct,
                              res, resume)
                 # CRC failures: one more try from scratch
@@ -674,6 +678,16 @@ class PspTransfer:
         return res
 
     SPACE_MARGIN = 1 << 20
+
+    def _announce(self, files: int, nbytes: int, label: str) -> None:
+        """BATCH (link version 3+): the totals for the PSP's progress window. Older links would end the session on
+        an unknown message, so they get nothing."""
+        if not files or (self.hello.version or 0) < 3:
+            return
+        seq = self._next()
+        lab = (label or "").encode("utf-8", "replace")[:63]
+        self._w.send(T_BATCH, seq, struct.pack("<IQ", files, max(0, nbytes)) + lab)
+        self._wait_result(seq)
 
     def _check_space(self, prep, plan) -> None:
         if not plan or (self.hello.version or 0) < 2:

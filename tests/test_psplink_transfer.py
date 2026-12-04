@@ -30,7 +30,7 @@ def mk(tmp: Path, n: int = 20, size: int = 3000) -> list:
 def test_hello_and_ping(tmp_path: Path) -> None:
     fake = FakePsp(tmp_path / "card")
     with pt.PspTransfer.connect(fake.connector) as t:
-        assert t.hello.version == 2 and t.hello.in_launcher and t.hello.busy_path == ""
+        assert t.hello.version == 3 and t.hello.in_launcher and t.hello.busy_path == ""
         assert t.ping() < 1
 
 
@@ -387,3 +387,38 @@ def test_usb_setup_needed_from_sysfs(tmp_path: Path) -> None:
     assert link_relay.usb_setup_needed(sysd, dev) is (os.geteuid() != 0)
     node.chmod(0o666)
     assert link_relay.usb_setup_needed(sysd, dev) is False
+
+
+def test_batch_totals_go_first_to_a_v3_link(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=5, size=1000)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items, label="ARR World")
+        assert all(f.status == "ok" for f in r.files)
+        again = t.push_batch(items, label="ARR World")      # nothing to send: no BATCH either
+        assert all(f.status != "error" for f in again.files)
+    sizes = sum(os.path.getsize(i.src) for i in items)
+    assert fake.batches == [(5, sizes, "ARR World")]
+    types = [ty for ty, _ in fake.log]
+    assert types.index(pt.T_BATCH) < types.index(pt.T_PUT)
+
+
+def test_no_batch_for_an_older_link(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    fake.version = 2                                         # it would end the session on an unknown message
+    items = mk(tmp_path, n=3, size=500)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items, label="x")
+        assert all(f.status == "ok" for f in r.files)
+    assert fake.batches == [] and pt.T_BATCH not in [ty for ty, _ in fake.log]
+
+
+def test_batch_label_names_the_game(monkeypatch) -> None:
+    from pspurp.core import cardfs
+    monkeypatch.setattr(cardfs, "TITLE_OF", lambda gid: {"e67": "ARR World"}.get(gid, ""))
+    g = "ms0:/PSP/GAME/PSPURP/games"
+    assert cardfs.batch_label([f"{g}/e67/game/data.pak", f"{g}/e67/cover.png"]) == "ARR World"
+    assert cardfs.batch_label([f"{g}/zz/a"]) == "Game files"
+    assert cardfs.batch_label([f"{g}/e67/a", f"{g}/zz/b"]) == "2 games"
+    assert cardfs.batch_label(["ms0:/PSP/GAME/PSPURP/players/love/EBOOT.PBP"]) == "PSPURP players"
+    assert cardfs.batch_label(["ms0:/PSP/PSPURP/x.txt", f"{g}/e67/a"]) == "PSPURP files"
