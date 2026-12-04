@@ -55,6 +55,10 @@ def _love_sources(game_dir: Path) -> list[str]:
     game_dir = Path(game_dir)
     if (game_dir / "game").is_dir():
         game_dir = game_dir / "game"          # a library copy: the wrapper sits beside the game's own folder
+    # older library copies carry the wrapper's own Lua (love_psp.lua, extras.lua, LOVE-WrapLua/) one level up from
+    # the game: its file-mode compares (mode == "r") were counted as keys. Only the game's own folder is scanned.
+    while (game_dir / "game").is_dir() and any((game_dir / n).exists() for n in ("love_psp.lua", "extras.lua", "boot.lua")):
+        game_dir = game_dir / "game"
     for p in love.lua_files(game_dir):
         if p.name in (love.GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or p.name.startswith("psp_shims") \
                 or love.is_luajit_bytecode(p):
@@ -639,10 +643,40 @@ def detect_game(lib, rec, page_text: Optional[str] = None) -> dict:
         info["labels"] = {**info.get("labels", {}), **page}
     if old.get("seen"):
         info["seen"] = list(old["seen"])
-    info["version"] = 1
+    info["version"] = DETECT_VERSION
     rec.controls_auto = info
     lib.save()
     return info
+
+
+DETECT_VERSION = 2   # 2: LÖVE library copies scanned without the wrapper's own Lua (it gave false keys: r, /, -)
+
+
+def ensure_detected(lib, rec) -> bool:
+    """A game never scanned (imported before detection existed): scan it now, offline (labels from the itch page
+    come with the next import / Detect), and give it its Auto mapping when it has no controls of its own yet, as an
+    import does. True when it scanned. Never fails."""
+    if rec is None or not C.engine_for_system(getattr(rec, "system", "")):
+        return False
+    if (C.auto_info(rec).get("version") or 0) >= DETECT_VERSION:
+        return False
+    detect_at_import(lib, rec)
+    return (C.auto_info(lib.get(rec.id)).get("version") or 0) >= DETECT_VERSION
+
+
+def backfill(lib, progress=None, cancel=None) -> int:
+    """Once at app start (a background job): every library game that was never scanned. Returns how many."""
+    todo = [r for r in list(lib.games()) if C.engine_for_system(r.system)
+            and (C.auto_info(r).get("version") or 0) < DETECT_VERSION]
+    n = 0
+    for i, rec in enumerate(todo):
+        if cancel is not None:
+            cancel.check()
+        if progress is not None:
+            progress(i / max(1, len(todo)), f"Detecting controls: {rec.title}")
+        if ensure_detected(lib, rec):
+            n += 1
+    return n
 
 
 def page_text(url: str, http=None) -> str:

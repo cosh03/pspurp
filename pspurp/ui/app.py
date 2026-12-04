@@ -82,9 +82,23 @@ def main(argv: list[str] | None = None) -> int:
     win.automatch.schedule()                                  # itch.io pages for games added by hand
     win.game_updates.start()                                  # quiet daily check for newer itch.io versions
     QTimer.singleShot(5000, lambda: ctx.refresh_liked_lists(force=True))   # Liked lists (Game lists page)
+    QTimer.singleShot(8000, lambda: _backfill_controls(ctx))  # games imported before controls detection
     from .list_sync import attach
     attach(ctx)                                               # shared lists: pending changes go up (retries too)
     return _run(app)
+
+
+def _backfill_controls(ctx) -> None:
+    """Controls detection for library games imported before it existed (once: scanned games are skipped), in the
+    background; the next sync then carries their Auto controls and detected keys to the PSP."""
+    from pspurp.core import controls_detect
+    from pspurp.core.controls import auto_info as C_auto
+    from .jobs import run_job
+    try:
+        if any((C_auto(r).get("version") or 0) < controls_detect.DETECT_VERSION for r in ctx.library.games()):
+            run_job(controls_detect.backfill, ctx.library)
+    except Exception:  # noqa: BLE001 - a nicety, never in the way of the app
+        pass
 
 
 def _quit_on_signals(app) -> None:

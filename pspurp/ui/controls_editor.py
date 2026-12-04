@@ -412,6 +412,10 @@ class ControlsEditorDialog(QDialog):
         super().__init__(parent)
         self.ctx, self.lib = ctx, ctx.library
         self.gid, self.rec = game_id, (ctx.library.get(game_id) if game_id else None)
+        if self.rec is not None:   # a game imported before detection existed: scan it now (and give it Auto)
+            from ..core import controls_detect
+            if controls_detect.ensure_detected(ctx.library, self.rec):
+                self.rec = ctx.library.get(game_id)
         self.mouse_layer = False
         self.dirty = False
         if self.rec is not None:
