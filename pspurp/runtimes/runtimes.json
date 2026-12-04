@@ -59,20 +59,20 @@
   }
  },
  "pico8": {
-  "version": "e7121350d508",
+  "version": "8202ef610919",
   "files": {
    "EBOOT.PBP": [
-    2093068,
-    "8f40e524856a4b1707003b38019d77b2157924fa58519dae1d9cef230951f705"
+    2093116,
+    "8d5ddc65c530026d92604d96c2b6470cdad602cbd918d6e95f729322f31f056b"
    ]
   }
  },
  "bitsy": {
-  "version": "2e80610b29ee",
+  "version": "d186571f799c",
   "files": {
    "EBOOT.PBP": [
-    286424,
-    "6625b4a37df21371216e7578b857a4eb5f57675a0e8bd94c31ae0f84adce3942"
+    286552,
+    "12e308f8fc30acfdc796b52e22a2f07714df6e052cceb10e1f4b98934737b7c0"
    ],
    "fonts/ascii_small.txt": [
     16556,
@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "de7fe5a55e28",
+  "version": "d897d422e384",
   "files": {
    "EBOOT.PBP": [
-    915110,
-    "58d35196b7e23abb387ea046eeb8572061241075775e92a10ccc4a8865daa0ca"
+    915278,
+    "129295cb0c9e05772bedc7054535c77fe1394db1a3c37c2bf422faff3601a859"
    ],
    "default.ttf": [
     65932,
@@ -197,24 +197,24 @@
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    908432,
-    "663f8a2a85dd2ed7e1a32b92aecc9564dfb0891943bbfc0aef664e7b95161234"
+    877456,
+    "0c114508ae8f9f8f7f4894037e6f3438aaa48229c312d657d2a00ae5489322c6"
    ]
   },
-  "version": "692512cfa676"
+  "version": "25b677e09977"
  },
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6700504,
-    "42f73f75959b0e97d4162828c67a825d0faaf8773a857f0adaa699eddfdb5a59"
+    6700632,
+    "85a4c29033353f4341e97d2cc4f5a82f50b7f9984d2a02d349fbc872f14fe936"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "bfd46146aaae"
+  "version": "5253d70d29eb"
  },
  "pspurp-menu": {
   "files": {
@@ -228,11 +228,11 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1473914,
-    "fb3f2d4e9a0969dce358de5f012b3f0d91df2f5016a43fc27938829eccb45a0e"
+    1474114,
+    "78e02daf7059682e1b4d98b090122d7373f396b4a3bbf8003c06d8eaf0457f3b"
    ]
   },
-  "version": "e165e1e0285f"
+  "version": "a5226f1eb34d"
  },
  "renpy": {
   "files": {
