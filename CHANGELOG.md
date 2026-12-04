@@ -33,7 +33,10 @@ bundled; their own histories live in their repositories. Engine-only updates are
   lists. Falls back to itch.io's own lists when the index can't be reached.
 - **Ren'Py visual novels (experimental):** import a Ren'Py game and the app converts it for PSPURP's own Ren'Py
   player (video, text effects, the game's own look, text size, animated pictures, an on-screen keyboard when a
-  game asks for your name, scenes built on their own layers, named menus; pictures convert on several threads).
+  game asks for your name, scenes built on their own layers, named menus, title movies, pictures that change with
+  the story, mouths that move while a character speaks; pictures convert on several threads). A game converted by
+  an older PSPURP shows a *Rebuild for the PSP* note, and a newer build already on the PSP is never replaced by an
+  older one.
   Discover shows a compatibility verdict on each Ren'Py game (*Works*, *Mostly works*, *May not work*, *Won't run on
   PSP*); results are shared anonymously (opt out in Settings). Hide the engine in Settings › Ren'Py visual novels.
 - **Game controls view** in the controls editor (desktop, HOME menu and launcher): every control the game expects
@@ -56,6 +59,7 @@ bundled; their own histories live in their repositories. Engine-only updates are
 - A second sync right after a sync now finds nothing to do.
 - Windows: no console window flashes while converting Bitsy / LÖVE audio.
 - Dates read correctly on PCs set to a language other than English.
+- Quitting the app while it's still checking for updates or downloading no longer ends in a crash report.
 
 ### Known limits
 - Tested on a PSP Street (E1000) with PRO 6.60 only. Other models and ARK-4 should work but are untested.
