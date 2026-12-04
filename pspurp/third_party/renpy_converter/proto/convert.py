@@ -2669,7 +2669,12 @@ def say_styles(g):
         wxs = max(140, px(xs, ww)) if isinstance(xs, (int, float)) else 0
         # the column's left edge: xpos minus the anchor's share of its width (xanchor / xalign of the style, else the
         # say_dialogue anchor it inherits); the x stored is the left edge, as for dialogue_xpos
-        xa_ = kv('what_xanchor', kv('what_xalign', xanc if isinstance(xanc, (int, float)) else 0))
+        # a what_style replaces say_dialogue (its own parent chain, default anchor 0), so say_dialogue's anchor is
+        # inherited only without one (STP's Princess: xpos 100 is her column's left edge)
+        ws = kw.get('what_style', '').strip('"\'') if kw.get('what_style') else ''
+        tp = ws and any(k == 'properties' and 'text_properties' in str(v) for sn in SCR.style_chain(ws) for k, v in SCR.STYLES.get(sn, {}).get('props', []))
+        dflt_xa = 0 if ws and not tp else (xanc if isinstance(xanc, (int, float)) else 0)     # gui.text_properties brings the dialogue xalign
+        xa_ = kv('what_xanchor', kv('what_xalign', dflt_xa))
         xa_ = xa_ if isinstance(xa_, float) else (xa_ / (wxs or dw) if isinstance(xa_, int) and (wxs or dw) else 0.0)
         wxp = wx + px(xp, ww) - int(round(xa_ * (wxs or dw))) if isinstance(xp, (int, float)) else -99999
         wyp = px(yp, wh or H) if isinstance(yp, (int, float)) else -99999
