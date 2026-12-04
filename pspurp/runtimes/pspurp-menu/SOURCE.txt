@@ -3,7 +3,6 @@ pspurp_menu.prx: the PSPURP menu, a CFW game plugin (kernel PRX) that replaces t
 Source: https://github.com/cosh03/pspurp-menu Installed at sync to SEPLUGINS/pspurp_menu.prx and registered in
 SEPLUGINS/game.txt (PRO / ME) or SEPLUGINS/PLUGINS.TXT (ARK-4 / ARK-5) by pspurp/core/menu_plugin.py.
 After dropping in a new build, run: python packaging/refresh_runtimes.py pspurp-menu
-Built from commit 65576f3 (branch release-0.5.1 = 7f2f8b2 + menu.log written by one thread at a time (semaphore; the PSP FAT driver corrupts the card with two handles on one file) + menu.log rotation (the run before kept as menu.prev.log) + Back to PSPURP asks our players to quit themselves first
-(L+R+Start held up to 4 s, forced LoadExec only after that: the Ren'Py quit freeze; HW-tested 2026-12-04), without the
-unreleased sleep-timer change bdefb31; 7f2f8b2: in-game hello card_free_mb=-1 when 0; loads pspurp-link "user" into games when the launcher left PSP/PSPURP/link.txt,
+Built from commit bf0de3a (branch release-0.5.1 = 7f2f8b2 + the sleep-timer fix bdefb31 (signed timer compares: the link-settle / after-wake waits ended at once) + menu.log written by one thread at a time (semaphore; the PSP FAT driver corrupts the card with two handles on one file) + menu.log rotation (the run before kept as menu.prev.log) + Back to PSPURP asks our players to quit themselves first
+(L+R+Start held up to 4 s, forced LoadExec only after that: the Ren'Py quit freeze; HW-tested 2026-12-04); 7f2f8b2: in-game hello card_free_mb=-1 when 0; loads pspurp-link "user" into games when the launcher left PSP/PSPURP/link.txt,
 in-game host0:/pspurp-hello, journal entries for Controls / Text size edits), laptop pspdev, 2026-12-04. HW-tested.
