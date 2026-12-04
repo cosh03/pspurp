@@ -566,7 +566,7 @@ def disp_file(disp, depth=0):
             a = call.args
             pairs = [(ast.unparse(a[i]) if not isinstance(a[i], ast.Constant) else a[i].value, a[i + 1]) for i in range(0, len(a) - 1, 2)]
             for k, (cond, disp_node) in enumerate(pairs):
-                v = static_eval(cond)
+                v = static_eval(cond, runtime=not getattr(G, 'assets_phase', False))
                 if v is None:      # decided at run time: the player evaluates the conditions (CSW1 section)
                     sw = cswitch(pairs[k:], depth)
                     if sw is not None: return sw
@@ -721,7 +721,7 @@ def cswitch(pairs, depth):
     rows = []
     for cond, node in pairs:
         f = disp_file(ast.unparse(node), depth + 1)
-        if f is None or f[0] == 'cswitch': return None
+        if f is None: return None             # (a branch that is itself a switch: the player follows the chain)
         try:
             tree = ast.parse(str(cond), mode='eval').body
             out = []; emit_e(tree, out); out.append(E_END)
@@ -735,8 +735,10 @@ def cswitch(pairs, depth):
     if key not in idx: idx[key] = len(sw); sw.append(rows)
     return ('cswitch', idx[key])
 
-def static_eval(cond):
-    """evaluate a condition from --set overrides and default/define literals; None = unknown"""
+def static_eval(cond, runtime=False):
+    """evaluate a condition from --set overrides and default/define literals; None = unknown. runtime: game
+    variables (default / assigned, persistent) count as unknown — they change while the game runs; only --set
+    values and define constants are known (ConditionSwitch pictures decided by the player)"""
     if isinstance(cond, bool): return cond
     try: tree = ast.parse(str(cond), mode='eval').body
     except SyntaxError: return None
@@ -745,6 +747,7 @@ def static_eval(cond):
         if isinstance(n, (ast.Name, ast.Attribute)):
             nm = ast.unparse(n)
             if nm in ('True', 'False', 'None'): return {'True': True, 'False': False, 'None': None}[nm]
+            if runtime and nm not in G.overrides and nm in G.vars: raise KeyError(nm)
             src = G.overrides.get(nm, G.vars.get(nm) or G.defines.get(nm))
             if src is None: raise KeyError(nm)
             return ast.literal_eval(src) if isinstance(src, str) else src
