@@ -1,6 +1,6 @@
 {
  "converter_repo": "renpy-study (PSPURP Ren'Py subset player, MIT; public: https://github.com/cosh03/pspurp-renpy)",
- "converter_commit": "e41ee7d7dc22186c13f492560eb8a3fed6d1a37b",
+ "converter_commit": "7ee68086f0e2508881f3ddefb4d153fa4f7e87a1",
  "unrpyc_repo": "https://github.com/CensoredUsername/unrpyc (MIT)",
  "unrpyc_commit": "3ae8334ed71a05535927dcc559663d3aca51215b",
  "files": [
@@ -8,6 +8,7 @@
   "proto/DejaVuSans.ttf",
   "proto/convert.py",
   "proto/psmf.py",
+  "proto/pycompile.py",
   "proto/screens.py",
   "survey/analyze.py"
  ],
@@ -70,6 +71,13 @@
   "41de3f7d8a37",
   "b6a4742c56ec",
   "66dd4afcd673",
-  "e41ee7d7dc22"
+  "e41ee7d7dc22",
+  "bd4fb3c5b469",
+  "64af05b5d124",
+  "67db641ffb82",
+  "9a3f3cbd3d40",
+  "a00714b84f2f",
+  "9479743c4feb",
+  "7ee68086f0e2"
  ]
 }

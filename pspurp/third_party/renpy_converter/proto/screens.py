@@ -27,13 +27,15 @@ USED_UNSUP = set()
 OP_SCREEN = 64
 NONE = -0x7fffffff
 FRAC = 0x10000000              # fraction f is stored as FRAC + round(f * 10000)
+DYN = 0x30000000               # DYN + expression id: a position the player evaluates (int = game px, float = fraction)
 T = dict(FIXED=1, VBOX=2, HBOX=3, GRID=4, FRAME=5, TEXT=6, TEXTBUTTON=7, IMAGEBUTTON=8, BUTTON=9, IMAGE=10, NULL=11,
          IMAGEMAP=12, HOTSPOT=13, TIMER=14, KEY=15, BAR=16)
 FIELDS = ('type cond kid0 nkids xpos ypos xanchor yanchor xoff yoff w h xmax ymax xmin ymin xfill yfill spacing cols '
           'padx pady text font color hcolor scolor icolor idle hover sidle shover insens bg hbg action sensitive selected '
           'hx hy hw hh timer repeat key bval brange bdelay bold flags').split()
 A = dict(NULL=0, JUMP=1, JUMPX=2, CALL=3, RETURN=4, SETVAR=5, TOGGLE=6, SHOW=7, HIDE=8, TOGGLESCREEN=9, IF=10, PLAY=11,
-         STOP=12, START=13, SHOWMENU=14, MAINMENU=15, QUIT=16)
+         STOP=12, START=13, SHOWMENU=14, MAINMENU=15, QUIT=16,
+         CODE=17)    # CODE pc: game code compiled by pycompile.py (Action subclasses, Function(game_fn))
 MENUS = {'save': 1, 'load': 2, 'preferences': 3, 'history': 4}
 # PSP buttons (psp ctrl bits) for `key` statements
 KEYS = {'K_LEFT': 0x80, 'input_left': 0x80, 'focus_left': 0x80, 'K_RIGHT': 0x20, 'input_right': 0x20, 'focus_right': 0x20,
@@ -282,8 +284,15 @@ def apply_prop(n, k, v, ctx, quiet=False):
             if not quiet: U('dynamic property ' + k, v)
             raise
     try:
-        if k in ('xpos', 'ypos', 'xanchor', 'yanchor'): n[k] = pos_val(sv())
-        elif k in ('xalign', 'yalign'): n[k[0] + 'pos'] = n[k[0] + 'anchor'] = pos_val(float(sv()))
+        if k in ('xpos', 'ypos', 'xanchor', 'yanchor') and try_sval(v) is None and re.match(r'[A-Za-z_(]', v.strip()):
+            before = cv.LOG.get('expression', 0); e = expr(v)       # xpos cup_positions[0]: evaluated by the player
+            if cv.LOG.get('expression', 0) != before: U('dynamic property ' + k, v)
+            else: n[k] = DYN + e; n.setdefault('_ex', set()).add(k)
+        elif k in ('xpos', 'ypos', 'xanchor', 'yanchor'): n[k] = pos_val(sv()); n.setdefault('_ex', set()).add(k)
+        elif k in ('xalign', 'yalign'):        # Ren'Py: an explicit xpos / xanchor on the same node beats xalign
+            v_ = pos_val(float(sv())); ex = n.get('_ex', set())
+            if k[0] + 'pos' not in ex: n[k[0] + 'pos'] = v_
+            if k[0] + 'anchor' not in ex: n[k[0] + 'anchor'] = v_
         elif k in ('xcenter', 'ycenter'): n[k[0] + 'pos'] = pos_val(sv()); n[k[0] + 'anchor'] = pos_val(0.5)
         elif k in ('align', 'pos', 'anchor', 'offset', 'xysize', 'maximum', 'minimum', 'xycenter'):
             a, b = sv()
@@ -656,6 +665,8 @@ def act_node(n, out):
         else: U('ShowMenu ' + str(name), src(n))
     elif fn == 'MainMenu': out.append((A['MAINMENU'],))
     elif fn == 'Quit': out.append((A['QUIT'],))
+    elif (fn in cv.G.pyclasses or fn == 'Function') and cv.PY.action_sub(n) is not None:
+        out.append((A['CODE'], cv.PY.LAST_SUB[0]))
     elif fn in ('NullAction', 'Notify', 'With', 'Function', 'OpenURL', 'Help', 'Rollback', 'RollForward', 'Skip',
                 'SetMixer', 'Preference', 'Confirm', 'Language', 'FileSave', 'FileLoad', 'FileAction', 'QuickSave',
                 'QuickLoad', 'HideInterface', 'Screenshot', 'Scroll', 'SelectedIf', 'SensitiveIf', 'renpy.restart_interaction'):
