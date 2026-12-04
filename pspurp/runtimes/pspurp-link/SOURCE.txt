@@ -3,5 +3,6 @@ host0:, the xfer transfer engine, clock command; shell / tty / crash capture in 
 PSPLink's). Source: https://github.com/cosh03/pspurp-link. Card: PSP/GAME/PSPURPLINK/ (the launcher loads
 pspurp_link.prx from there in "user" mode when the cable is in; developer mode = "dev"). link.ini: keep the user's
 copy if present (flags), else install this one.
-Built from commit 90ea8c5 (cut-off writes deleted, HELLO v2 card free/total), laptop pspdev, 2026-12-04. HW-tested with launcher 7b0ab52 / menu c19be99 (LoadExec,
-game launch/return, user + dev mode, USB storage swap, sleep in launcher and in a game).
+Built from commit c21ba93 (transfer progress for the PSP's window, xfer writer at prio 0x21 in the launcher; earlier: cut-off
+writes deleted, HELLO v2 card free/total), laptop pspdev, 2026-12-04. HW-tested with launcher a2c6f1e (shell exit/LoadExec,
+user + dev mode, USB storage swap, 3 x 300 MB pushes at 3.2 MB/s without a drop).
