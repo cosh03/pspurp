@@ -173,7 +173,9 @@ the 64 MB models (everything except the PSP-1000).
 **Does it work with PPSSPP?** Yes: export or sync to PPSSPP's memory stick folder. PPSSPP is faster than a real PSP,
 so speed there is a best case.
 
-**Can it run RPG Maker XP/VX/MV/MZ, Unity, Godot or Ren'Py games?** No; those engines can't run on the PSP.
+**Can it run RPG Maker XP/VX/MV/MZ, Unity or Godot games?** No; those engines can't run on the PSP. Ren'Py visual
+novels can, experimentally, as long as they don't rely on their own interfaces or
+heavy Python.
 
 **Will a sync delete my saves?** No. Saves are never deleted by PSPURP.
 

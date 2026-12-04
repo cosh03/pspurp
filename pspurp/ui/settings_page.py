@@ -44,7 +44,7 @@ SYSTEM_HOW = {
     "bitsy": "with our Bitsy player.",
     "love": "experimental — may need fixes.",
     "ags": "with our Adventure Game Studio player (AGS 2.5 – 3.6 games).",
-    "renpy": "experimental — converted for our own Ren'Py player (classic visual novels; games that can't work are refused).",
+    "renpy": "experimental — converted for PSPURP's own Ren'Py player (classic visual novels; games that can't work are refused).",
 }
 
 

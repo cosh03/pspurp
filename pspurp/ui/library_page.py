@@ -469,7 +469,7 @@ class LibraryPage(QWidget):
         self.empty = EmptyState("library", "No games yet",
                                 "Add a game and PSPURP will prepare it for your PSP: RPG Maker 2000/2003, "
                                 "Game Boy / GBC / GBA and NES ROMs, PICO-8 carts, Bitsy games, and (experimentally) "
-                                "LÖVE games. You can also drop a game file, folder or archive anywhere in this window.",
+                                "TIC-80 carts, LÖVE and AGS games and Ren'Py visual novels. You can also drop a game file, folder or archive anywhere in this window.",
                                 "Add game")
         self.empty.button.clicked.connect(self.add_requested)
         self.no_match = EmptyState("search", "Nothing matches", "Try another word, or clear the search. "

@@ -3,7 +3,8 @@
 # PSPURP – PSP Ultimate Revival Project
 
 **Play itch.io games on your PSP.** Games made with RPG Maker 2000/2003 (EasyRPG), PICO-8, TIC-80, LÖVE (love2d),
-Bitsy and Adventure Game Studio (AGS), plus GBA/GB/NES homebrew, on a custom-firmware PSP. A free Windows/Linux app
+Bitsy, Adventure Game Studio (AGS) and Ren'Py (visual novels, experimental), plus GBA/GB/NES homebrew, on a
+custom-firmware PSP. A free Windows/Linux app
 that finds and downloads the games, converts them, syncs your memory stick and backs up your saves.
 
 Website: **https://pspurp.quire-studio.com** · Download: **[latest release](https://github.com/cosh03/pspurp/releases/latest)**
@@ -24,9 +25,11 @@ volume and "back to PSPURP" inside every game. Your saves stay safe and can be b
 | LÖVE (love2d) 11.x / 0.10 | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love) | [LOVE-WrapLua](https://github.com/LukeeGD/LOVE-WrapLua) + [LÖVE](https://love2d.org/)'s love.physics and [Box2D](https://box2d.org/) | Experimental, 2D games only |
 | Bitsy 6.x – 8.x | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) | [Bitsy](https://github.com/le-doux/bitsy) by Adam Le Doux (own native player) | Works on hardware |
 | Adventure Game Studio 2.5 – 3.6 | [cosh03/pspurp-ags (psp)](https://github.com/cosh03/pspurp-ags/tree/psp) | [AGS](https://github.com/adventuregamestudio/ags) 3.6.3 | Experimental, tested on hardware with a few games |
+| Ren'Py visual novels | [cosh03/pspurp-renpy](https://github.com/cosh03/pspurp-renpy) | own native player + PC converter (no Ren'Py or Python code runs on the PSP) | Experimental (on by default; Settings › Ren'Py visual novels); Slay the Princess – The Pristine Cut plays through |
 | GBA, Game Boy / Color, NES | [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) | [RetroArch](https://www.retroarch.com/) 1.21.0 + gpSP, Gambatte, QuickNES | Works on hardware (GBA sound can stutter) |
 
-Games made with RPG Maker XP, VX, VX Ace, MV or MZ, Unity, Godot, GameMaker or Ren'Py can't run on the PSP. Details
+Games made with RPG Maker XP, VX, VX Ace, MV or MZ, Unity, Godot or GameMaker can't run on the PSP; Ren'Py games
+that are built around their own interfaces or heavy Python won't either. Details
 per engine, known limits and compatibility numbers: **[docs/ENGINES.md](docs/ENGINES.md)**.
 
 ## Features
