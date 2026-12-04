@@ -6,6 +6,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-04
+
 ### Fixed
 - **Memory stick corruption from PSPURP's own logs:** the PSP's FAT driver damages the card (lost lines, leaked
   clusters, stray directory entries, another file's data freed) when two threads write one file at once. Every PSP
@@ -13,6 +15,40 @@ bundled; their own histories live in their repositories. Engine-only updates are
   file commands), HOME menu, and the Ren'Py, LÖVE, PICO-8, TIC-80, Bitsy and AGS players (EasyRPG in engine-11).
 - **Wrong free space after USB-drive mode:** the PSP kept its old view of the card after the PC changed it; the
   launcher now restarts itself when USB-drive mode ends, before writing anything.
+- **HOME menu › Back to PSPURP** asks the game to quit by itself first, so games close cleanly (this fixes the
+  Ren'Py quit freeze).
+- The HOME menu always has room to open: every player and the launcher keep 3 MB free for it, instead of falling
+  back to the system "Quit the game?" dialog.
+- Link transfers no longer drop files: the PSP shows a transfer window with the game's name and does no other card
+  work while the PC copies.
+- Controls detection reaches every game, and LÖVE keys reach the game.
+- The USB permission prompt only shows when it's really needed (it could appear on a working setup).
+- USB-drive mode: the launcher and players are no longer offered again until you eject; a newer Ren'Py build on the
+  PSP is never "repaired" back to an older one.
+- Windows: the PSP page says plainly that Windows syncs in USB-drive mode for now.
+
+### Changed
+- **Ren'Py (experimental) got a lot better** (Ren'Py games need one *Rebuild for the PSP*):
+  - saves survive game updates and rebuilds;
+  - text sizes scale with the game's own sizes, so special text keeps its look and stays readable;
+  - credits screens and style tags show correctly;
+  - a choice panel never covers text on screen;
+  - `extend` shows the line that was said last;
+  - the game's own main menu is used;
+  - quitting no longer freezes;
+  - Ren'Py games with simple Python (e.g. minigames that compute their own numbers) now work.
+- Faster Ren'Py conversion with a cache (a rebuild takes about a quarter of the first conversion's time). The cache
+  uses at most 1 GB and steps aside when your disk is nearly full; Settings › Storage shows its size.
+- **Memory stick check over the link:** *Check memory stick* finds missing, emptied or unreadable game files without
+  USB-drive mode (USB-drive mode adds the file-system check).
+- Games whose check says *may not work* or *won't run* are listed but not ticked for sync; the PSP page's space line
+  shows how much the card really grows.
+
+### Known limits
+- Tested on a PSP Street (E1000) with PRO 6.60 only. Other models and ARK-4 should work but are untested.
+- The PSPURP link is still Linux-only; Windows syncs through USB-drive mode.
+- Ren'Py support is experimental: simple Python and small minigames work, but games built around their own
+  interfaces or heavy Python won't.
 
 ## [0.5.0] — 2026-12-04
 
