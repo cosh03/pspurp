@@ -242,11 +242,17 @@ _keep_height: _KeepHeight | None = None
 
 
 def fit_control(*widgets: QWidget) -> None:
-    """Toolbar controls share one height (theme.control_height): line edits, combos, buttons, chips."""
+    """Toolbar controls share one height: theme.control_height (the UI font's line plus the pad), raised to the
+    tallest natural height in the group (icon + padding + border can need more than the font line when the system
+    font is small, e.g. DejaVu Sans on Ubuntu), rounded up to the spacing scale."""
     global _keep_height
     if _keep_height is None:
         _keep_height = _KeepHeight()
     h = theme.control_height()
+    for w in widgets:
+        w.ensurePolished()   # the style sheet's padding / min-height count in the size hint
+        h = max(h, w.sizeHint().height())
+    h = -(-h // theme.UNIT) * theme.UNIT
     for w in widgets:
         w.setFixedHeight(h)
         if isinstance(w, QToolButton):
@@ -310,7 +316,7 @@ class ResponsiveRow(QWidget):
                 continue
             n += 1
             if compact and w in self._compactable:
-                total += theme.control_height() + theme.sp(1)
+                total += (w.property("control_h") or theme.control_height()) + theme.sp(1)
             else:
                 total += self._full_width(w)
         return total + max(0, n - 1) * self.lay.spacing()
@@ -325,7 +331,7 @@ class ResponsiveRow(QWidget):
             b.setText("" if compact else full)
             b.setToolTip(full if compact else (b.property("tip") or ""))
             if compact:
-                b.setMinimumWidth(theme.control_height() + theme.sp(1))
+                b.setMinimumWidth((b.property("control_h") or theme.control_height()) + theme.sp(1))
             else:
                 b.setMinimumWidth(0)
 
