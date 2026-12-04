@@ -160,3 +160,18 @@ def test_eject_failure_and_eject_timeout() -> None:
     c.t += pl.EJECT_TIMEOUT + 1
     m.update(snap(pl.USB_NONE))
     assert m.state == pl.NOT_CONNECTED
+
+
+def test_compile_input_script():
+    from pspurp.core.psp_link import compile_input, input_duration_ms
+    t = compile_input("cross*20@1s, start; wait 2s, analog 255 128 500ms, hold r, cross:300, release, home, 1.5s, cross+r*3")
+    assert t == ["p4000/100/20/1000", "p8/100/1/0", "w2000", "a255/128/500", "h200", "p4000/300/1/0", "r",
+                 "p10000/100/1/0", "w1500", "p4200/100/3/200"]
+    assert input_duration_ms(["p4000/100/20/1000", "w500"]) == 20500
+
+
+def test_compile_input_rejects_unknown():
+    import pytest
+    from pspurp.core.psp_link import compile_input
+    with pytest.raises(ValueError):
+        compile_input("crass")

@@ -1,6 +1,6 @@
 {
  "converter_repo": "renpy-study (PSPURP Ren'Py subset player, MIT; public: https://github.com/cosh03/pspurp-renpy)",
- "converter_commit": "af2d601ce5b499ebae668bc10bf6f505d5520cae",
+ "converter_commit": "8ad0bf86236ced98367ef05c702566d9e54517b2",
  "unrpyc_repo": "https://github.com/CensoredUsername/unrpyc (MIT)",
  "unrpyc_commit": "3ae8334ed71a05535927dcc559663d3aca51215b",
  "files": [
@@ -115,7 +115,10 @@
   "a904f3399716",
   "8cd92f3246ac",
   "e22af14ff178",
-  "af2d601ce5b4"
+  "af2d601ce5b4",
+  "7f6554f20c19",
+  "2f3e550b935a",
+  "8ad0bf86236c"
  ],
  "output_since": "2e599873bcf1"
 }

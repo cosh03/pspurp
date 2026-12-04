@@ -237,11 +237,11 @@
  "renpy": {
   "files": {
    "EBOOT.PBP": [
-    405892,
-    "a418baf012ff4bf72a5a25d2033edb3e36eb0e6012a45e8dfeb0836672d4e86e"
+    412036,
+    "8aa254c2517eedc175e78baf0e35fea3b47949fadd5ce263063b67700bfa2ee6"
    ]
   },
-  "version": "e127311dd1fa"
+  "version": "a3b60bde41fc"
  },
  "pspurp-link": {
   "files": {
@@ -254,10 +254,10 @@
     "deb83d149db521d14690f44c599be9f2481bab158fd3e99c4a9c18d294b92a63"
    ],
    "pspurp_link.prx": [
-    81010,
-    "57b28ae852651e68edd220bd0d0a97faf463bd1ed4acbbc69251e60bdb02786e"
+    92278,
+    "16be2ab54486ca4bae50ccbd7cd56eddc4dbeda2a6503a92525f10680894f891"
    ]
   },
-  "version": "57b28ae85265"
+  "version": "16be2ab54486"
  }
 }

@@ -292,3 +292,148 @@ class LinkMachine:
 
     def icon(self) -> str:
         return "psp"   # the PSP in every state; the label says whether its storage is open
+
+
+# ---- remote input (pspurp-link developer shell: press / play / input, see pspurp-link link/remote.c) ----------
+# Readable scripts for agents: items separated by "," ";" or new lines:
+#   cross   cross+r   home   cross:300ms (hold)   cross*20 (20 presses)   cross*20@1s (one a second)
+#   wait 2s | 2s | 500ms      analog 255 128 [500ms] (0-255, 128 = centre; 0 = keep)
+#   hold r | hold none | release
+# compile_input() turns them into the link's compact `play` tokens:
+#   p<hex>/<hold>/<n>/<period>   w<ms>   a<x>/<y>/<ms>   h<hex>   r
+
+BUTTONS = {"select": 0x1, "start": 0x8, "up": 0x10, "right": 0x20, "down": 0x40, "left": 0x80, "l": 0x100,
+           "r": 0x200, "triangle": 0x1000, "circle": 0x2000, "o": 0x2000, "cross": 0x4000, "x": 0x4000,
+           "square": 0x8000, "home": 0x10000, "volup": 0x100000, "voldown": 0x200000, "screen": 0x400000,
+           "note": 0x800000}
+DEFAULT_HOLD_MS = 100
+MIN_GAP_MS = 50          # the link keeps every release at least this long (link/remote.c)
+PLAY_TOKENS_MAX = 15     # pspsh passes at most 16 argv
+
+
+def _ms(text: str) -> int:
+    t = text.strip().lower()
+    if t.endswith("ms"):
+        return int(float(t[:-2]))
+    if t.endswith("s"):
+        return int(float(t[:-1]) * 1000)
+    return int(float(t))
+
+
+def _is_duration(text: str) -> bool:
+    try:
+        _ms(text)
+        return True
+    except ValueError:
+        return False
+
+
+def button_mask(text: str) -> int:
+    mask = 0
+    for name in text.lower().split("+"):
+        if name not in BUTTONS:
+            raise ValueError(f"unknown button {name!r} (known: {', '.join(sorted(BUTTONS))})")
+        mask |= BUTTONS[name]
+    return mask
+
+
+def compile_input(script: str) -> list[str]:
+    """A readable input script -> the link's play tokens. ValueError on anything it doesn't understand."""
+    import re
+    tokens: list[str] = []
+    for raw in re.split(r"[,;\n]", script):
+        item = raw.strip().lower()
+        if not item:
+            continue
+        words = item.split()
+        if words[0] in ("wait", "w") and len(words) == 2:
+            tokens.append(f"w{_ms(words[1])}")
+        elif len(words) == 1 and _is_duration(item):
+            tokens.append(f"w{_ms(item)}")
+        elif words[0] in ("analog", "stick") and len(words) in (3, 4):
+            x, y = (max(0, min(255, int(v))) for v in words[1:3])
+            tokens.append(f"a{x}/{y}/{_ms(words[3]) if len(words) == 4 else 300}")
+        elif words[0] == "hold" and len(words) == 2:
+            tokens.append("h0" if words[1] == "none" else f"h{button_mask(words[1]):x}")
+        elif item == "release":
+            tokens.append("r")
+        else:
+            m = re.fullmatch(r"([a-z+]+)(?::([\d.]+m?s?))?(?:\*(\d+))?(?:@([\d.]+m?s?))?", item.replace(" ", ""))
+            if not m:
+                raise ValueError(f"can't read {raw.strip()!r}")
+            mask = button_mask(m.group(1))
+            hold = _ms(m.group(2)) if m.group(2) else DEFAULT_HOLD_MS
+            count = int(m.group(3) or 1)
+            period = _ms(m.group(4)) if m.group(4) else (hold + 100 if count > 1 else 0)
+            tokens.append(f"p{mask:x}/{hold}/{count}/{period}")
+    return tokens
+
+
+def input_duration_ms(tokens: list[str]) -> int:
+    """How long the PSP takes to play the tokens (as link/remote.c times them)."""
+    total = 0
+    for t in tokens:
+        if t[0] == "p":
+            _, hold, n, period = (t[1:].split("/") + ["100", "1", "0"])[:4]
+            hold, n, period = max(34, int(hold)), int(n), int(period)
+            total += n * (hold + max(period - hold, MIN_GAP_MS))
+        elif t[0] == "w":
+            total += int(t[1:])
+        elif t[0] == "a":
+            total += int(t[1:].split("/")[2]) if t.count("/") == 2 else 0
+    return total
+
+
+def send_input(script: str, wait: bool = True, pspcmd: Optional[Path] = None,
+               log: Callable[[str], None] = print) -> bool:
+    """Queue a script on the PSP through pspcmd.sh (developer mode, pspurp-link shell); with wait, return when
+    the PSP has played it. False when the PSP refused (old link, queue full for 30 s, no link)."""
+    tools = psplink_host_dir()
+    pspcmd = pspcmd or (tools / "pspcmd.sh" if tools else None)
+    if not pspcmd:
+        log("no psplink-host tools")
+        return False
+    tokens = compile_input(script)
+    chunks = [tokens[i:i + PLAY_TOKENS_MAX] for i in range(0, len(tokens), PLAY_TOKENS_MAX)]
+    start = time.monotonic()
+    for chunk in chunks:
+        deadline = time.monotonic() + 30
+        while True:
+            out = subprocess.run([str(pspcmd), "play " + " ".join(chunk)], capture_output=True, text=True,
+                                 timeout=60).stdout
+            if "input: queued" in out:
+                break
+            if "queue full" in out and time.monotonic() < deadline:
+                time.sleep(1)
+                continue
+            log("PSP refused: " + " ".join(l for l in out.splitlines() if not l.startswith("HOST0=")).strip())
+            return False
+    if wait:
+        time.sleep(max(0.0, input_duration_ms(tokens) / 1000 - (time.monotonic() - start)))
+        for _ in range(40):
+            out = subprocess.run([str(pspcmd), "input"], capture_output=True, text=True, timeout=60).stdout
+            if "input: idle" in out or "input:" not in out:
+                break
+            time.sleep(0.25)
+    return True
+
+
+if __name__ == "__main__":   # psplink-host/pspress.sh: python3 -I psp_link.py input [--nowait] <script>
+    import sys
+    a = sys.argv[1:]
+    if a[:1] == ["compile"]:
+        print(" ".join(compile_input(" ".join(a[1:]))))
+        sys.exit(0)
+    if a[:1] == ["duration"]:
+        print(input_duration_ms(compile_input(" ".join(a[1:]))))
+        sys.exit(0)
+    if a[:1] == ["input"]:
+        nowait = "--nowait" in a
+        try:
+            ok = send_input(" ".join(x for x in a[1:] if x != "--nowait"), wait=not nowait)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)
+        sys.exit(0 if ok else 1)
+    print("usage: psp_link.py input [--nowait] <script> | compile <script> | duration <script>", file=sys.stderr)
+    sys.exit(2)
