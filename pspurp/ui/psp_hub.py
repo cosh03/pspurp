@@ -743,7 +743,11 @@ class PspHubPage(QWidget):
             return
         sel = m.selected()
         removing = {c.key[len("psprm:"):] for c in sel if c.key.startswith("psprm:")}
-        added = sum(c.size_bytes for c in sel if not c.key.startswith("psprm:") and c.group != "removed")
+        # what the PSP holds MORE afterwards (a file replaced by one of the same size adds nothing), plus the room
+        # the biggest file needs while it is written next to its old version
+        grows = [c for c in sel if not c.key.startswith("psprm:") and c.group != "removed"]
+        net = [(c.net_bytes if c.net_bytes is not None else c.size_bytes) for c in grows]
+        added = max(0, sum(net)) + max((c.headroom for c in grows), default=0)
         sizes = {r.key: r.size_bytes for r in m.on_psp}
         freed = sum(sizes.get(k, 0) for k in removing | self.psp_picked)
         if m.syncing:

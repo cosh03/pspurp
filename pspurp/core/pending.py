@@ -104,6 +104,8 @@ class PendingItem:
     icon_path: Optional[Path] = None
     icon_png: bytes = b""
     ready: bool = True           # its payload is staged (always true for items of a finished plan)
+    net_bytes: Optional[int] = None    # how much more the PSP holds afterwards (None = ``bytes``)
+    headroom: int = 0            # room needed while it's written (a file written beside its old version)
 
 
 @dataclass(frozen=True)
@@ -819,8 +821,25 @@ class PendingChanges:
         self.on_change("items")
 
     # ---- plan -> items -------------------------------------------------------------------------------------
+    def _doubtful(self, it) -> str:
+        """A new game the check says may not work / won't run: listed, never pre-ticked."""
+        if not it.game_id or it.game_id not in self.lib:
+            return ""
+        rec = self.lib.get(it.game_id)
+        if rec.system != "renpy":
+            return ""
+        try:
+            from .systems import renpy as R
+            return R.doubtful(self.lib.game_dir(rec.id))
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _base_selection(self, p: twoway.TwoWayPlan) -> Selection:
         sel = Selection.proposed(p)
+        for it in p.items:
+            if it.game_action == Direction.TO_PSP and (it.card_game is None or it.card_game.removed) \
+                    and self._doubtful(it):
+                sel.games[it.key] = False
         for it in p.items:
             if self._is_removed_game(it):
                 sel.games[it.key] = False      # a game deleted from the library is never re-imported unasked
@@ -941,8 +960,12 @@ class PendingChanges:
                 on = sel.game_on(it)
                 room = " Left out for now: it doesn't fit on the PSP with the rest (tick it to copy anyway)." \
                     if it.key in getattr(self, "_space_unticked", ()) else ""
+                why = self._doubtful(it) if group == Group.NEW else ""
+                if why:
+                    room += f" Not ticked: its check says it {why} (tick it to copy anyway)."
                 out.append(PendingItem(f"game:{it.key}", group, detail=(it.game_detail() or it.game_label) + room,
                                        bytes=it.game_bytes, files=it.game_files, selected=on,
+                                       net_bytes=it.game_net_bytes, headroom=it.game_headroom,
                                        deferred=bool(blocked) and on, **base))
             elif it.game_action == Direction.TO_PC:
                 if self._is_removed_game(it):

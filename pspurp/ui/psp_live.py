@@ -130,7 +130,8 @@ class LivePspModel(PspModel):
             out.append(Change(
                 key=it.key, group=getattr(it.group, "value", it.group), title=it.title, size_bytes=it.bytes,
                 reason=it.detail or it.subtitle, selected=it.selected, cover=it.icon_png or (it.icon_path or b""),
-                blocked=it.blocked, can_toggle=it.can_toggle, deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg))
+                blocked=it.blocked, can_toggle=it.can_toggle, net_bytes=getattr(it, "net_bytes", None),
+                headroom=int(getattr(it, "headroom", 0) or 0), deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg))
         # rows the finished sync copied show Done until a new plan arrives; a new plan starts every row clean
         if not self.syncing and self._run and getattr(self.core, "plan", None) is not self._result_plan:
             self._run.clear()

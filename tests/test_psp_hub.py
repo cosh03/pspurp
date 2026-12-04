@@ -276,3 +276,15 @@ def test_on_psp_disconnected_shows_last_known_list_greyed(page_for):
     assert not visible(p.psp_remove_btn)
     assert not p.psp_rows["PSP/GAME/Hand"].menu_btn.isEnabled()
     assert not visible(p.psp_rows["PSP/GAME/Hand"].check)
+
+
+def test_space_bar_shows_net_growth_not_bytes_copied(page_for):
+    from pspurp.ui.psp_model import Change
+    MB = 1024 ** 2
+    repair = Change(key="game:stp", group="updates", title="Slay the Princess", size_bytes=800 * MB, reason="",
+                    selected=True, net_bytes=0, headroom=0)
+    new = Change(key="game:x", group="new", title="X", size_bytes=10 * MB, reason="", selected=True)
+    m = FakePspModel(linked(free_bytes=462 * MB), [repair, new])
+    p = page_for(m)
+    txt = p.space.label.text()
+    assert "adds 10" in txt and "800" not in txt.split("adds")[1]

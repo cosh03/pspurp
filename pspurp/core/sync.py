@@ -478,9 +478,30 @@ def _newer_build_on_card(lib: Library, rec: GameRecord, cg: CardGame) -> bool:
                 return i
         return {}
     try:
-        return RC.newer_build(info(cg.path), info(lib.game_dir(rec.id)))
+        if RC.newer_build(info(cg.path), info(lib.game_dir(rec.id))):
+            return True
     except OSError:
         return False
+    # data.pak replaced on the card by a newer conversion that didn't rewrite pspurp-renpy.json / pspurp.json:
+    # its size differs from what we wrote and it was written AFTER both our copy and the library's build (damage -
+    # a lost cluster chain, a cut copy - changes the size, never makes the file newer)
+    return _replaced_after(lib, rec, cg, "data.pak")
+
+
+def _replaced_after(lib: Library, rec: GameRecord, cg: CardGame, name: str) -> bool:
+    from .game_updates import parse_time
+    want = (cg.manifest.get("files") or {}).get(name)
+    on = plancache.stat(cg.path / name)
+    if not want or on is None or on.st_size == 0 or on.st_size == want[0]:
+        return False
+    wrote = parse_time(str(cg.manifest.get("updated", ""))) or 0
+    lib_pak = next((p for p in (lib.game_dir(rec.id) / name, *lib.game_dir(rec.id).glob(f"*/{name}")) if p.is_file()),
+                   None)
+    try:
+        built = lib_pak.stat().st_mtime if lib_pak is not None else 0
+    except OSError:
+        built = 0
+    return bool(wrote) and on.st_mtime > max(wrote, built) + 120
 
 
 def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[Path] = None) -> CardStatus:

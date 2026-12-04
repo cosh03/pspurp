@@ -375,3 +375,52 @@ def test_newer_build_on_the_card_is_never_replaced_and_old_builds_get_a_rebuild_
     info["convert"]["converter"] = RC.converter_version()
     (gdir / RC.INFO_FILE).write_text(json.dumps(info))
     assert R.rebuild_hint(rec, gdir) == ""
+
+
+def test_data_pak_replaced_on_the_card_by_a_newer_build_is_not_damage(tmp_path, lib, card, on, novel_zip,
+                                                                      monkeypatch):
+    """A newer conversion put on the card replaced only data.pak (pspurp.json / pspurp-renpy.json untouched): it is
+    not "1 damaged file" to repair with the older library build. A cut file (same old time) still is damage."""
+    import os
+    import time as _t
+    rec = import_game(novel_zip, lib)
+    eb = make_fake_engine(tmp_path / "fake-launcher" / "EBOOT.PBP")
+    monkeypatch.setattr(pspurp, "launcher_eboot", lambda: eb)
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.PSPURP, [rec.id], [])).failed
+    pak = card / "PSP/GAME/PSPURP/games" / pspurp.card_id(rec.id) / "data.pak"
+    old = pak.read_bytes()
+    # damage: cut short, its time unchanged
+    st = pak.stat()
+    pak.write_bytes(old[: len(old) // 2])
+    os.utime(pak, (st.st_atime, st.st_mtime))
+    gs = sync.card_status(lib, card, Layout.PSPURP).games[rec.id]
+    assert gs.state == sync.SyncState.OUTDATED and gs.damaged == 1
+    # a newer build written later (bigger, newer time): in sync, never replaced by the library's copy
+    pak.write_bytes(old + b"newer build" * 100)
+    later = _t.time() + 600
+    os.utime(pak, (later, later))
+    st = sync.card_status(lib, card, Layout.PSPURP)
+    assert st.games[rec.id].state == sync.SyncState.SYNCED and rec.id in st.newer_on_card
+    assert not [a for a in sync.plan_sync(lib, card, Layout.PSPURP, [rec.id], []).actions if a.game_id == rec.id]
+
+
+def test_risky_new_games_are_listed_but_not_pre_ticked(tmp_path, lib, card, on, novel_zip):
+    from pspurp.core import pending as P
+    from pspurp.core.settings import Settings
+    rec = import_game(novel_zip, lib)
+    gdir = lib.game_dir(rec.id)
+    info = json.loads((gdir / RC.INFO_FILE).read_text())
+    info["check"]["verdict"], info["check"]["codes"] = "MOSTLY", ["screen_gameplay"]
+    (gdir / RC.INFO_FILE).write_text(json.dumps(info))
+    assert R.doubtful(gdir) == "may not work on the PSP"
+    (card / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+    s = Settings()
+    s.layout, s.home_menu = Layout.PSPURP, None
+    m = P.PendingChanges(lib, s)
+    try:
+        m.usb_connected(card, "STICK")
+        assert m.wait_idle(60)
+        it = m.item(f"game:{rec.id}")
+        assert it is not None and not it.selected and "may not work" in it.detail
+    finally:
+        m.close()

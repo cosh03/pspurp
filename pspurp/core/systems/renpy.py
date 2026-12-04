@@ -75,6 +75,18 @@ def library_info(gdir: Path) -> dict:
     return {}
 
 
+def doubtful(gdir: Path) -> str:
+    """Why a converted game shouldn't be copied to the PSP unasked ("" = fine): its check said it won't run, or
+    that its gameplay is built on things the PSP player can't do ("May not work")."""
+    chk = RC.CheckResult.from_dict(library_info(gdir).get("check") or {})
+    if chk.verdict == "NO":
+        return "won't run on the PSP"
+    from ..compat_cache import RISKY
+    if chk.verdict == "MOSTLY" and RISKY & set(chk.codes or chk.reasons or []):
+        return "may not work on the PSP"
+    return ""
+
+
 def rebuild_hint(rec, gdir: Path) -> str:
     """"Rebuild for the PSP" note when the library's build predates this app's converter ("" otherwise). Nothing is
     converted by itself: the original download isn't kept, so the owner adds the game again."""

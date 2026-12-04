@@ -59,6 +59,8 @@ class Change:
     cover: bytes | str = b""          # PNG bytes or an image path
     blocked: str = ""                 # why it can't sync right now ("" = it can)
     can_toggle: bool = True
+    net_bytes: Optional[int] = None   # what the PSP holds more afterwards (None = size_bytes; < 0 frees room)
+    headroom: int = 0                 # room needed while it's written
     deferred: bool = False            # ticked but blocked: syncs by itself once the running game quits
     state: str = IDLE                 # IDLE / WAITING / RUNNING / DONE / FAILED
     progress: float = 0.0             # 0..1 while RUNNING
