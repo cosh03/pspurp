@@ -466,8 +466,10 @@ def test_speed_only_pin_does_not_ask_for_rebuilds(monkeypatch):
     hist = RC.pin()["history"]
     old, mid = hist[-3], hist[-2]
     info = lambda c: {"convert": {"converter": c}}         # noqa: E731
+    full = {k: v for k, v in RC.pin().items() if k != "output_since"}     # the real pin may itself be speed-only
+    monkeypatch.setattr(RC, "pin", lambda: full)
     assert RC.outdated_build(info(old)) and RC.outdated_build(info(mid))
-    pin = dict(RC.pin(), output_since=mid)
+    pin = dict(full, output_since=mid)
     monkeypatch.setattr(RC, "pin", lambda: pin)
     assert RC.outdated_build(info(old)) and not RC.outdated_build(info(mid))
     assert not RC.outdated_build(info(RC.converter_version()))
