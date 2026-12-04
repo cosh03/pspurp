@@ -540,6 +540,8 @@ class Library:
         if ts is not None:
             try:
                 img = rec.sys.load_cover(ts)
+                if images.is_flat(img):
+                    raise ValueError("a blank picture")     # the title card says more
                 images.make_icon0(img).save(self.icon0_path(rec.id))
                 images.make_pic1(img).save(self.pic1_path(rec.id))
                 rec.icon_source = rec.background_source = str(ts.relative_to(self.game_dir(rec.id)).as_posix())

@@ -151,6 +151,12 @@ def make_pic1(img: Image.Image) -> Image.Image:
     return bg
 
 
+def is_flat(img: Image.Image, spread: int = 6) -> bool:
+    """One colour all over (a blank main menu whose real picture is a movie or a shader): no use as a cover."""
+    small = img.convert("RGB").resize((32, 18))
+    return all(hi - lo <= spread for lo, hi in small.getextrema())
+
+
 def text_card(title: str, size: tuple[int, int]) -> Image.Image:
     """Plain fallback picture with the game title, when the game has no title screen."""
     img = Image.new("RGB", size, (24, 28, 48))

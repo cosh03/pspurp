@@ -164,6 +164,7 @@ def test_index_json_schema_and_content(lib, card, mixed, launcher):
 def test_cover_prefers_wide_art_over_the_square_icon(lib, mixed):
     rec = mixed["bitsy"]
     wide = Image.new("RGB", (630, 354), (10, 200, 10))
+    wide.paste((250, 250, 250), (0, 0, 630, 20))                  # not one flat colour (those are skipped)
     wide.save(lib.entry_dir(rec.id) / "cover.png")
     with Image.open(pspurp.cover_path(lib, rec)) as im:
         assert im.size == (144, 80) and im.convert("RGB").getpixel((72, 40)) == (10, 200, 10)
@@ -512,3 +513,31 @@ def test_launcher_usb_session_reads_the_waiting_manifest(lib, card, mixed, launc
     assert rel not in pspurp.plan_base(card, needs, eng, lib).files
     (pend / pspurp.MANIFEST).unlink()                     # no waiting manifest: the card file itself is looked at
     assert rel not in pspurp.plan_base(card, needs, eng, lib).files
+
+
+def test_itch_cover_after_a_late_match_reaches_the_card_without_recopying(lib, card, mixed, launcher):
+    """A game synced with its automatic cover, then matched to itch: the next sync rewrites only the launcher
+    cover + index (the game is Outdated through its meta hash; no game file is copied again)."""
+    import io
+    from pspurp.core import itch, itch_automatch as am
+    rec = mixed["love"]
+    ids = [r.id for r in mixed.values()]
+    _sync(lib, card, TU, ids)
+    cov = _base(card) / "library" / "covers" / f"{rec.id}.png"
+    before = cov.read_bytes()
+    buf = io.BytesIO()
+    pic = Image.new("RGB", (315, 250), (220, 40, 160))     # itch covers are 315x250: not wide
+    pic.paste((255, 255, 255), (0, 0, 315, 30))
+    pic.save(buf, "PNG")
+    link = am.ManualLink(itch.ItchGame(url="https://x.itch.io/love-test", title="Love Test", game_id=3), buf.getvalue())
+    assert am.apply_manual(lib, rec.id, link)
+    assert sync.card_status(lib, card, TU).games[rec.id].state == sync.SyncState.OUTDATED
+    plan = sync.plan_sync(lib, card, TU, ids)
+    assert [a.game_id for a in plan.actions if a.game_id] == [rec.id] and not plan.actions[-1].copy
+    assert plan.bytes_to_write < 50_000
+    _sync(lib, card, TU, ids)
+    after = cov.read_bytes()
+    assert after != before
+    with Image.open(io.BytesIO(after)) as im:
+        assert im.convert("RGB").getpixel((72, 40)) == (220, 40, 160)
+    assert sync.plan_sync(lib, card, TU, ids).is_empty

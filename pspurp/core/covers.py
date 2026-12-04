@@ -229,6 +229,10 @@ def match_names(rec: GameRecord, game_root: Optional[Path] = None) -> list[str]:
         from .systems.love import conf_values
         conf = conf_values(Path(game_root))
         names += [conf.get("title") or "", conf.get("identity") or ""]
+    if rec.system == "renpy" and game_root is not None:
+        from .systems.renpy import read_info     # config.name as the converter read it (options.rpy)
+        info = read_info(Path(game_root))
+        names += [str((info.get("check") or {}).get("title") or ""), str(info.get("title") or "")]
     out, seen = [], set()
     for n in names:
         k = norm_title(n)
@@ -236,6 +240,31 @@ def match_names(rec: GameRecord, game_root: Optional[Path] = None) -> list[str]:
             seen.add(k)
             out.append(n)
     return out
+
+
+_SUBTITLE = re.compile(r"\s+[-\u2013\u2014:|~]\s+|:\s+")
+MIN_BASE = 6            # a title shorter than this (normalised) is too common to match on with a subtitle
+
+
+def _base(title: str) -> str:
+    """The title before its subtitle ("Slay the Princess - The Pristine Cut" -> "Slay the Princess"), or ""."""
+    parts = _SUBTITLE.split(title or "", maxsplit=1)
+    return parts[0] if len(parts) == 2 else ""
+
+
+def title_fit(names: list[str], itch_title: str) -> int:
+    """2 = a name equals the itch title (normalised); 1 = equal once a subtitle is dropped on one side (an edition
+    name like "– The Pristine Cut", "Chapter 1: …"), the shared part long enough to be distinctive; 0 = no."""
+    wanted = {norm_title(n) for n in names}
+    it = norm_title(itch_title)
+    if it in wanted:
+        return 2
+    b = norm_title(_base(itch_title))
+    if len(b) >= MIN_BASE and b in wanted:
+        return 1
+    if len(it) >= MIN_BASE and any(norm_title(_base(n)) == it for n in names):
+        return 1
+    return 0
 
 
 def _system_matches(rec_system: str, label: str) -> bool:
@@ -260,6 +289,7 @@ def _made_with(url: str, http) -> str:
 
 
 _ANY_RPGMAKER = {"rpgmaker", "madewithrpgmaker"}
+_UPLOAD_ENGINES = {"renpy": {"renpy"}, "love": {"love"}, "pico8": {"pico8"}}   # itch's upload "engines" per system
 
 
 def _engine_agrees(rec: GameRecord, g, data: dict, client, http) -> bool:
@@ -270,6 +300,8 @@ def _engine_agrees(rec: GameRecord, g, data: dict, client, http) -> bool:
     tags = [str(t) for t in (data.get("tags") or [])]
     if _system_matches(rec.system, itch.runnable_system(tags)):
         return True
+    if any(_system_matches(rec.system, itch.RUNNABLE_TAGS.get(itch._tag_key(t), "")) for t in tags):
+        return True     # also a tag runnable_system skips (Ren'Py while experimental is off): the game is here already
     if rec.system == "rpgmaker" and {itch._tag_key(t) for t in tags} & _ANY_RPGMAKER:
         return True     # a plain "rpgmaker" tag: not enough to offer a download, enough for a game we already have
     if _system_matches(rec.system, _made_with(g.url, http)):
@@ -282,6 +314,8 @@ def _engine_agrees(rec: GameRecord, g, data: dict, client, http) -> bool:
             return False
         if rec.system == "love" and any("love" in u.engines or u.ext == ".love" for u in uploads):
             return True
+        if any(set(u.engines) & _UPLOAD_ENGINES.get(rec.system, set()) for u in uploads):
+            return True     # what itch found inside a file (a paid game's free demo counts: same engine)
         return _system_matches(rec.system, itch.runnable_system((), uploads))
     return False
 
@@ -305,28 +339,43 @@ def _search(client, http, q: str) -> list:
 def find_itch_match(rec: GameRecord, client, http=None, game_root: Optional[Path] = None,
                     max_queries: int = 3) -> Optional[tuple[object, dict]]:
     """(ItchGame, data.json) of the itch page this game is, or None. Confident only: a searched name equals the
-    itch title once both are normalised, and the page's tags, "Made with" row or files say the same engine."""
+    itch title once both are normalised (or once an edition subtitle is dropped, when exactly one page fits that
+    way), and the page's tags, "Made with" row or files say the same engine."""
     from . import itch
     http = http or client.http
     names = match_names(rec, game_root)
-    wanted = {norm_title(n) for n in names}
     seen: set[str] = set()
+    loose: dict[str, object] = {}
+
+    def check(g):
+        try:
+            data = itch.game_page_data(g.url, http)
+        except (itch.ItchError, ValueError, AttributeError):
+            return None
+        if not _engine_agrees(rec, g, data, client, http):
+            return None
+        if g.game_id is None and isinstance(data.get("id"), int):
+            g.game_id = data["id"]
+        if not g.cover_url:
+            g.cover_url = str(data.get("cover_image") or "")
+        return g, data
+
     for q in names[:max_queries]:
         for g in _search(client, http, q)[:30]:
             key = g.url.rstrip("/").lower()
-            if key in seen or norm_title(g.title) not in wanted:
+            fit = title_fit(names, g.title)
+            if key in seen or not fit:
+                continue
+            if fit == 1:
+                loose.setdefault(key, g)
                 continue
             seen.add(key)
-            try:
-                data = itch.game_page_data(g.url, http)
-            except (itch.ItchError, ValueError, AttributeError):
-                continue
-            if _engine_agrees(rec, g, data, client, http):
-                if g.game_id is None and isinstance(data.get("id"), int):
-                    g.game_id = data["id"]
-                if not g.cover_url:
-                    g.cover_url = str(data.get("cover_image") or "")
-                return g, data
+            m = check(g)
+            if m is not None:
+                return m
+    loose = {k: g for k, g in loose.items() if k not in seen}
+    if len(loose) == 1:          # two editions / chapters fit loosely: not sure which, leave it
+        return check(next(iter(loose.values())))
     return None
 
 

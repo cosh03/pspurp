@@ -18,7 +18,7 @@ from . import covers
 from .library import GameRecord, Library
 
 DELAY = 4.0             # seconds between itch.io requests
-MATCH_VERSION = 2       # bump when the matcher finds more: games tried by an older one are tried again
+MATCH_VERSION = 3       # bump when the matcher finds more: games tried by an older one are tried again
 UNDO_DIR = "pre-itch"   # entry/pre-itch/ICON0.PNG + PIC1.PNG: the pictures before the auto cover
 
 

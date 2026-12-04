@@ -323,7 +323,7 @@ def make_cover(lib, rec):
             img = rec.sys.load_cover(p)
         except (OSError, ValueError):
             continue
-        if img.height and img.width / img.height >= WIDE_ENOUGH:
+        if img.height and img.width / img.height >= WIDE_ENOUGH and not images.is_flat(img):
             return images.make_icon0(img)
     if icon0.is_file():
         try:

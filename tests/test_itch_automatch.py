@@ -217,3 +217,55 @@ def test_link_by_hand_checks_the_page_and_only_replaces_an_automatic_cover(tmp_p
     hand = Library(tmp_path / "lib").get("bbbbbbbbbbbb")
     assert hand.itch_url == "https://d.itch.io/hand-cover" and hand.itch_game_id == 5
     assert hand.icon_source == "/abs/pic.png"                       # chosen by hand: stays
+
+
+def test_edition_subtitle_matches_once_and_paid_demo_files_say_the_engine(home):
+    """Slay the Princess: the library title is config.name, the itch page is "Slay the Princess - The Pristine
+    Cut", a paid game whose only visible upload is the Ren'Py demo; Ren'Py tags count with experimental off."""
+    from pspurp.core import covers
+    rec = GameRecord(id="x", title="Slay the Princess", folder="X", launcher_folder="", system="renpy", source="folder: x")
+    stp = itch.ItchGame(url="https://b.itch.io/slay-the-princess", title="Slay the Princess - The Pristine Cut", game_id=7)
+
+    class C(Client):
+        def uploads(self, gid):
+            return [itch.Upload(id=1, filename="Demo.zip", size=1, engines=["renpy"])] if gid == 7 else []
+
+    http = Http({"https://b.itch.io/slay-the-princess/data.json": (200, {"id": 7, "tags": ["visual-novel"],
+                                                                          "cover_image": "https://img/s.png"}),
+                 "https://b.itch.io/slay-the-princess": (200, b"<html></html>")})
+    m = covers.find_itch_match(rec, C(http, {rec.title: [stp]}), http)
+    assert m is not None and m[0].url == stp.url and m[0].cover_url == "https://img/s.png"
+    # two editions fit loosely: unsure -> nothing
+    other = itch.ItchGame(url="https://f.itch.io/stp-fan", title="Slay the Princess: Fan Route", game_id=8)
+    http.routes["https://f.itch.io/stp-fan/data.json"] = (200, {"id": 8, "tags": ["renpy"]})
+    assert covers.find_itch_match(rec, C(http, {rec.title: [stp, other]}), http) is None
+    # an exact title wins over a loose one
+    exact = itch.ItchGame(url="https://g.itch.io/slay", title="Slay the Princess", game_id=9)
+    http.routes["https://g.itch.io/slay/data.json"] = (200, {"id": 9, "tags": ["Ren'Py"]})
+    assert covers.find_itch_match(rec, C(http, {rec.title: [stp, other, exact]}), http)[0].url == exact.url
+    # the engine still has to agree, and a short shared part is not enough
+    http.routes["https://b.itch.io/slay-the-princess/data.json"] = (200, {"id": 70, "tags": ["unity"]})
+    unity = itch.ItchGame(url=stp.url, title=stp.title, game_id=70)
+    assert covers.find_itch_match(rec, C(http, {rec.title: [unity]}), http) is None
+    assert covers.title_fit(["Doom"], "Doom - The Dark Ages") == 0
+    assert covers.title_fit(["Slay the Princess"], "Slay the Princess 2") == 0
+    assert covers.title_fit(["Moon Trip: Director's Cut"], "Moon Trip") == 1
+
+
+def test_renpy_config_name_is_searched_and_a_blank_title_screen_is_no_cover(tmp_path, home):
+    from pspurp.core import covers, pspurp
+    lib = Library(tmp_path / "lib")
+    rec = GameRecord(id="dddddddddddd", title="Princess (PC)", folder="D", launcher_folder="", system="renpy")
+    lib._games[rec.id] = rec
+    g = lib.game_dir(rec.id)
+    g.mkdir(parents=True)
+    (g / "pspurp-renpy.json").write_text(json.dumps({"title": "Slay the Princess"}))
+    Image.new("RGB", (480, 270), (127, 95, 95)).save(g / "title.png")       # main menu was a movie
+    assert covers.match_names(rec, g) == ["Princess (PC)", "Slay the Princess"]
+    lib.make_default_images(rec.id)
+    assert rec.icon_source == ""                                           # title card, not a blank box
+    assert len(set(Image.open(lib.icon0_path(rec.id)).convert("RGB").getdata())) > 1
+    rec.icon_source = rec.background_source = "title.png"                 # made by an older version
+    assert am.auto_cover(lib, rec)
+    with Image.open(pspurp.cover_path(lib, rec)) as im:                     # launcher cover skips the blank picture
+        assert len(set(im.convert("RGB").getdata())) > 1
