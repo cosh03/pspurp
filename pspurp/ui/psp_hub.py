@@ -5,6 +5,7 @@ widgets across updates (a tick or a progress step never rebuilds the list), so f
 """
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
 from typing import Optional
@@ -419,8 +420,13 @@ class PspHubPage(QWidget):
         self.status_card.body.addLayout(facts)
         self.space = SpaceBar()
         self.status_card.body.addWidget(self.space)
-        self.no_link_note = edge_note("info", "Your PSP isn't using the PSPURP link yet. Syncing works in USB drive "
-                                              "mode, and the next sync installs the link so the PSP stays connected.")
+        if sys.platform.startswith("win"):   # the link's PC side is Linux-only for now
+            no_link = ("Your PSP isn't using the PSPURP link. The link works on Linux for now; on Windows, "
+                       "syncing works in USB drive mode.")
+        else:
+            no_link = ("Your PSP isn't using the PSPURP link yet. Syncing works in USB drive mode, and the next "
+                       "sync installs the link so the PSP stays connected.")
+        self.no_link_note = edge_note("info", no_link)
         self.status_card.body.addWidget(self.no_link_note)
         # PSP clock: one quiet line; Fix… only when it's wrong and the PSP allows it (home screen)
         self.clock_row = QWidget()
