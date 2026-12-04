@@ -6,6 +6,16 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.3] — 2026-12-05
+
+### Fixed
+- **Sync no longer freezes the window:** with many changes, every progress step redrew the whole Changes list,
+  which froze PSPURP and starved the transfer to about 1 KB/s until it failed. Progress now updates only the rows
+  that changed, at most 10 times a second.
+- **"The PSP did not answer on the transfer link":** after one missed reply the PC link and the PSP could keep
+  missing each other forever, so every file failed. The link now recovers on its own (relay from pspurp-link
+  19d732e, and PSPURP waits a little longer for the PSP's first answer).
+
 ## [0.5.2] — 2026-12-04
 
 ### Fixed
