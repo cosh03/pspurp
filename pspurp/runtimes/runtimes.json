@@ -237,11 +237,11 @@
  "renpy": {
   "files": {
    "EBOOT.PBP": [
-    351988,
-    "e1c8f12a454c799ab9767193d509c146d3fd774d7033103c5349482cb570d668"
+    399860,
+    "374c0ae1dc74d2ca44f9d8fc6bbbcce169da0346f58f724f58a69a881c5b7b48"
    ]
   },
-  "version": "cdcf2b649871"
+  "version": "193f95d7ab15"
  },
  "pspurp-link": {
   "files": {

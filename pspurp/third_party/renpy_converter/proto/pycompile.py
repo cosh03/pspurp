@@ -52,14 +52,26 @@ class Py2Names(ast.NodeTransformer):
         return n
 
 # ----------------------------------------------------------------------------------------------- collect (init python)
+BUILTIN_NAMES = {'_', '__', '_p', 'len', 'min', 'max', 'abs', 'int', 'str', 'float', 'bool', 'unicode', 'range', 'isinstance',
+                 'hasattr', 'getattr', 'setattr', 'sorted', 'sum', 'any', 'all', 'print', 'round', 'enumerate', 'zip'}
+ENGINE = set()          # classes from Ren'Py's own scripts (an APK's x-renpy/x-common): never compiled as game classes
+def engine_file(f):
+    p = '/'.join(c[2:] if c.startswith('x-') else c for c in (f or '').lower().split('/'))
+    return p.startswith('renpy/') or '/renpy/common/' in p or p.startswith('common/')
+
 def collect_block(ln):
     """init python / python early block: remember game functions and classes (ast) for inlining"""
     tree = parse(block_source(ln.kids))
     if tree is None: return
     tree = Py2Names().visit(tree)
+    eng = engine_file(getattr(ln, 'file', ''))
     for st in tree.body:
-        if isinstance(st, ast.FunctionDef): cv.G.pyfuncs[st.name] = st
-        elif isinstance(st, ast.ClassDef): cv.G.pyclasses[st.name] = st
+        if isinstance(st, ast.FunctionDef):
+            cv.G.pyfuncs[st.name] = st
+            if eng: ENGINE.add(st.name)
+        elif isinstance(st, ast.ClassDef):
+            cv.G.pyclasses[st.name] = st
+            if eng: ENGINE.add(st.name)
 
 # ----------------------------------------------------------------------------------------------- compiler
 class Ctx:
@@ -70,6 +82,7 @@ class Ctx:
         self.loops = []                 # [(continue pc or fixup list, break fixups)]
         self.ret = None                 # fixups of `return` (inlined functions)
         self.fname = fname
+        self.sub = False                # compiling a subroutine body (return -> OP_PRET)
 
 class Subst(ast.NodeTransformer):
     def __init__(self, ctx): self.ctx = ctx
@@ -114,14 +127,23 @@ def leaf(st, ctx, src_line):
         return ok
     if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
         c = st.value; fn = _src(c.func)
+        if CUR[0] is not None and fn in INTERACTIVE and not CUR[0].get('inter'):   # called inside expressions: no interactions
+            cv.unsup('python interaction inside a function (%s)' % fn, _src(st)[:100]); return False
+        if fn == 'renpy.run' and len(c.args) == 1:
+            return run_actions(c.args[0], ctx)
         if fn in ('renpy.jump', 'renpy.call') and c.args:
             if ctx.action: cv.emit(cv.OP['LEAVE'])
+            if CUR[0] is not None: cv.emit(cv.OP['FRCLR'])        # Ren'Py leaves the Python frames
             a = c.args[0]
             if isinstance(a, ast.Constant) and isinstance(a.value, str):
                 cv.emit(cv.OP['JUMP' if fn == 'renpy.jump' else 'CALL']); cv.target(a.value); return True
             cv.emit(cv.OP['JUMPV'], cv.compile_expr(_src(a)), int(fn == 'renpy.call')); return True
         if fn == 'renpy.return_statement' or fn == 'renpy.end_interaction':
             return True
+        if fn == 'renpy.say' and len(c.args) >= 2 and (CUR[0] is not None or not isinstance(c.args[1], ast.Constant)):
+            return say_expr(c.args[0], c.args[1])
+        if isinstance(c.func, ast.Name) and is_char_name(c.func.id) and c.args and not is_local(c.func.id):
+            return say_expr(c.func, c.args[0])
         if fn in ('renpy.show_screen', 'renpy.hide_screen', 'renpy.call_screen'):
             t = '$ ' + _src(c)
             r = cv.SCR.stmt('$', cv.lex(t), t)
@@ -131,8 +153,9 @@ def leaf(st, ctx, src_line):
                 tgt = _src(c.args[0]); e = cv.compile_expr(tgt, extra=[cv.E_SHUFFLE])
                 cv.emit(cv.OP['SET'], cv.var_id(tgt), e); return True
             return False
-        if isinstance(c.func, ast.Name) and c.func.id in cv.G.pyfuncs:
-            return inline_func(cv.G.pyfuncs[c.func.id], c.args, c.keywords, ctx)
+        if isinstance(c.func, ast.Name) and c.func.id in cv.G.pyfuncs and c.func.id not in cv.G.pyclasses:
+            if inline_func(cv.G.pyfuncs[c.func.id], c.args, c.keywords, ctx): return True
+            return not ctx.action and call_stmt_sub(c, ctx)        # all of it or none inline -> a subroutine call
     if isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant): return True       # docstrings
     return cv.compile_python(_src(st), quiet=True)
 
@@ -181,10 +204,18 @@ def compile_stmt(st, ctx):
         else: cv.emit(OP['JUMP'], top)
         return True
     if isinstance(st, ast.Return):
+        if ctx.sub and ctx.ret is None:
+            if st.value is None: cv.emit(OP['PRET'], -1); return True
+            before = cv.LOG.get('expression', 0); e = cv.compile_expr(_src(S(ctx, st.value)))
+            cv.emit(OP['PRET'], e); return cv.LOG.get('expression', 0) == before
         if ctx.ret is None: return st.value is None
         if st.value is not None and ctx.fname:
             leaf(ast.Assign([ast.Name('pyc__ret_' + ctx.fname, ast.Store())], S(ctx, st.value)), ctx, '')
         ctx.ret.append(emit_jump_fix()); return True
+    if isinstance(st, ast.Raise):                      # raise renpy.IgnoreEvent() / errors: the function ends there
+        if ctx.sub and ctx.ret is None: cv.emit(OP['PRET'], -1); return True
+        if ctx.ret is not None: ctx.ret.append(emit_jump_fix()); return True
+        cv.unsup('python raise'); return False
     if isinstance(st, (ast.FunctionDef, ast.ClassDef)):
         (G.pyfuncs if isinstance(st, ast.FunctionDef) else G.pyclasses)[st.name] = st; return True
     if isinstance(st, ast.Try):
@@ -204,9 +235,15 @@ def compile_stmt(st, ctx):
 def compile_for(st, ctx):
     OP = cv.OP; G = cv.G
     tg = S(ctx, st.target)
-    if not isinstance(tg, ast.Name): cv.unsup('python for target', _src(tg)); return False
-    x = tg.id; it = S(ctx, st.iter); ok = True
-    rng = isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id in ('range', 'xrange') and 1 <= len(it.args) <= 3
+    it = S(ctx, st.iter); ok = True
+    enum = None
+    if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == 'enumerate' and len(it.args) == 1 \
+            and isinstance(tg, ast.Tuple) and len(tg.elts) == 2 and isinstance(tg.elts[0], ast.Name):
+        enum = tg.elts[0]; tg = tg.elts[1]; it = it.args[0]
+    if not isinstance(tg, (ast.Name, ast.Tuple, ast.List)) or (isinstance(tg, (ast.Tuple, ast.List)) and not all(isinstance(x, ast.Name) for x in tg.elts)):
+        cv.unsup('python for target', _src(tg)); return False
+    x = tg.id if isinstance(tg, ast.Name) else tmp_var('x')
+    rng = isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id in ('range', 'xrange') and 1 <= len(it.args) <= 3 and isinstance(tg, ast.Name) and enum is None
     if rng:
         a = it.args
         start, stop = (ast.Constant(0), a[0]) if len(a) == 1 else (a[0], a[1])
@@ -227,14 +264,16 @@ def compile_for(st, ctx):
         cv.emit(OP['JUMP'], top); G.code[fix] = len(G.code)
     else:
         if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) and it.func.attr == 'keys' and not it.args: it = it.func.value
-        lst = tmp_var('it'); idx = tmp_var('i')
+        lst = tmp_var('it'); idx = enum.id if enum is not None else tmp_var('i')
         if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == 'enumerate':
             cv.unsup('python for enumerate', _src(it)); return False
-        ok = leaf(ast.Assign([ast.Name(lst, ast.Store())], it), ctx, '') and ok     # a copy: the body may change the list
+        # a copy (dict: its keys): the body may change the list
+        ok = leaf(ast.Assign([ast.Name(lst, ast.Store())], ast.Call(ast.Name('list', ast.Load()), [it], [])), ctx, '') and ok
         ok = leaf(ast.Assign([ast.Name(idx, ast.Store())], ast.Constant(0)), ctx, '') and ok
         top = len(G.code)
         cv.emit(OP['JMPF'], cv.compile_expr('%s < len(%s)' % (idx, lst))); fix = len(G.code); cv.emit(-1)
         ok = leaf(ast.parse('%s = %s[%s]' % (x, lst, idx)).body[0], ctx, '') and ok
+        if not isinstance(tg, ast.Name): ok = leaf(ast.Assign([tg], ast.Name(x, ast.Load())), ctx, '') and ok
         cont = []; brk = []; ctx.loops.append((cont, brk))
         ok = compile_stmts(st.body, ctx) and ok
         ctx.loops.pop()
@@ -343,24 +382,836 @@ def class_action(name, call):
     return bind, meth['__call__']
 
 def action_sub(n):
-    """screen action calling game code (Action subclass, Function(game_fn, ...)) -> code pc of a native
-    subroutine (ends with ARET) or None"""
+    """screen action calling game code (Action subclass, Function(game_fn, ...), Function(obj.method, ...)) -> code
+    pc of a native subroutine (ends with ARET) or None"""
     fn = _src(n.func)
-    if fn in cv.G.pyclasses:
+    G = cv.G
+    call = None
+    if fn in cv.G.pyclasses and class_idx(fn) is None:
         r = class_action(fn, n)
         if r is None: return None
         bind, body, args, kws = r[0], r[1], [], []
     elif fn == 'Function' and n.args and isinstance(n.args[0], ast.Name) and n.args[0].id in cv.G.pyfuncs:
         bind, body, args, kws = None, cv.G.pyfuncs[n.args[0].id], n.args[1:], [k for k in n.keywords if not (k.arg or '').startswith('_')]
+        call = ast.Call(n.args[0], list(args), list(kws))
+    elif fn in cv.G.pyclasses and class_idx(fn) is not None and find_method(fn, '__call__'):        # a plain game class with __call__: made, then called
+        bind = body = None; call = ast.Call(ast.Attribute(n, '__call__', ast.Load()), [], [])
+    elif isinstance(n.func, ast.Attribute) and n.func.attr in game_methods() and method_in_game('__call__'):
+        bind = body = None; call = ast.Call(ast.Attribute(n, '__call__', ast.Load()), [], [])   # value.Toggle(): an action object, called
+    elif fn == 'Function' and n.args and isinstance(n.args[0], ast.Attribute):
+        bind = body = None; call = ast.Call(n.args[0], n.args[1:], [k for k in n.keywords if not (k.arg or '').startswith('_')])
     else:
         return None
-    G = cv.G
     skip = emit_jump_fix(); pc = len(G.code)
-    before = cv.LOG.copy()
-    ok = inline_func(body, args, kws, Ctx(action=True), action=bind if bind is not None else None)
+    ok = False
+    if body is not None:
+        with Attempt() as at:
+            ok = inline_func(body, args, kws, Ctx(action=True), action=bind if bind is not None else None)
+            if not ok and call is not None: at.undo()
+    if not ok and call is not None:              # a subroutine call (method, or a function the inliner can't take)
+        out = []
+        try: ok = emit_obj(call, out)
+        except Exception: ok = False
+        if ok:
+            out.append(cv.E_END); i = len(G.exprs); G.exprs.extend(out); cv.emit(cv.OP['EVAL'], i)
+        elif body is not None:
+            ok = inline_func(body, args, kws, Ctx(action=True), action=bind)
     cv.emit(cv.OP['ARET'])
     G.code[skip] = len(G.code)
     if not ok: cv.unsup('screen: action partly compiled', fn)
     LAST_SUB[0] = pc
     return pc
+
+_GM = []
+def game_methods():
+    if not _GM: _GM.append({st.name for cd in cv.G.pyclasses.values() for st in cd.body if isinstance(st, ast.FunctionDef)})
+    return _GM[0]
 LAST_SUB = [0]
+
+# ----------------------------------------------------------------------------------------------- classes and objects
+# Game classes become class records (PYC1 section), their methods and expression-level game functions subroutines
+# (OP_PRET ends one; locals live in a call frame: E_LOC / OP_SETL). Lists, dicts and instances are heap objects in the
+# player (pyobj.c); docs/PYTHON.md "Classes and objects".
+DATA_BASES = {'object', 'NoRollback', 'renpy.store.object', 'store.object', 'python_object', 'RevertableObject',
+              'renpy.python.RevertableObject', 'renpy.revertable.RevertableObject', 'renpy.store.NoRollback'}
+CHAR_BASES = {'Character', 'ADVCharacter', 'NVLCharacter', 'renpy.character.ADVCharacter', 'store.ADVCharacter'}
+BUILTIN_METHODS = ['', 'append', 'pop', 'remove', 'index', 'count', 'insert', 'extend', 'get', 'keys', 'values', 'items',
+                   'copy', 'clear', 'update', 'setdefault', 'add', 'discard', 'reverse', 'sort', 'startswith', 'endswith']
+TYPES = {'int': 1, 'long': 1, 'str': 2, 'unicode': 2, 'basestring': 2, 'list': 3, 'tuple': 3, 'set': 3, 'dict': 4, 'float': 5, 'bool': 6}
+# names whose dotted forms stay plain store variables (persistent.x, gui.x, ...), never objects
+NAMESPACES = {'persistent', 'config', 'gui', 'style', 'preferences', '_preferences', 'renpy', 'build', 'achievement',
+              'audio', 'im', 'ui', 'layeredimage', 'math', 'random', 'time', 'datetime', 'os', 're', 'store', 'director',
+              'iap', 'updater', 'sys', 'copy', 'json', 'string', 'collections', 'itertools', 'functools', '_window'}
+INTERACTIVE = {'renpy.pause', 'renpy.say', 'renpy.input', 'renpy.call_screen', 'renpy.jump', 'renpy.call',
+               'renpy.with_statement', 'renpy.transition', 'renpy.movie_cutscene', 'renpy.display_menu', 'narrator'}
+
+CLASSES = {}          # name -> record dict, or None (not compilable)
+CLIST = []
+SUBS = []             # dict(fd, name, cls, pc, np, nl, defaults, self_)
+SUBKEY = {}
+CUR = [None]          # the subroutine being compiled: {'locals': {name: slot}, 'cls': record or None}
+INIT = []             # (order, var name, ast expr, persistent?) object-valued defaults / defines
+INIT_SUBS = []        # (order, sub index) compiled init pieces
+INIT_DONE = set()
+
+def E(name): return getattr(cv, name)
+
+def _root(n):
+    while isinstance(n, ast.Attribute): n = n.value
+    return n.id if isinstance(n, ast.Name) else None
+
+def is_local(name): return CUR[0] is not None and name in CUR[0]['locals']
+
+def class_idx(name, depth=0):
+    """game class -> its class index (registers it and its methods); None when it is not plain data + methods"""
+    if name in CLASSES: return CLASSES[name]['idx'] if CLASSES[name] else None
+    cd = cv.G.pyclasses.get(name)
+    if cd is None or depth > 16 or name in ENGINE: return None
+    CLASSES[name] = None
+    base = None; char = False
+    for b in cd.bases:
+        bn = ast.unparse(b)
+        if bn in cv.G.pyclasses and bn != name:
+            if class_idx(bn, depth + 1) is None: return None
+            if base is None: base = bn
+            if CLASSES[bn]['char']: char = True
+        elif bn in CHAR_BASES: char = True
+        elif bn in DATA_BASES: pass
+        else: return None
+    if cd.keywords: return None
+    methods = {}; attrs = []
+    for st in cd.body:
+        if isinstance(st, ast.FunctionDef):
+            decs = [ast.unparse(d) for d in st.decorator_list]
+            if any(d.endswith(('.setter', '.deleter')) for d in decs): continue
+            kind = 1 if 'property' in decs else 2 if ('staticmethod' in decs or 'classmethod' in decs) else 0
+            if 'classmethod' in decs: st = copy.copy(st); st.args = copy.copy(st.args); st.args.args = st.args.args[1:]
+            methods[st.name] = (st, kind)
+        elif isinstance(st, ast.Assign) and all(isinstance(t, ast.Name) for t in st.targets):
+            for t in st.targets: attrs.append((t.id, st.value))
+        elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
+            attrs.append((st.target.id, st.value))
+    c = dict(idx=len(CLIST), name=name, base=base, methods=methods, attrs=attrs, char=char, subs={})
+    CLASSES[name] = c; CLIST.append(c)
+    for m, (fd, kind) in methods.items(): c['subs'][m] = sub_idx(('m', name, m), fd, c, kind)
+    return c['idx']
+
+def find_method(cname, meth):
+    """(sub index, kind, class record) of a method through the base chain, or None"""
+    while cname:
+        c = CLASSES.get(cname)
+        if not c: return None
+        if meth in c['subs']: return c['subs'][meth], c['methods'][meth][1], c
+        cname = c['base']
+    return None
+
+def sub_idx(key, fd, cls=None, kind=0):
+    if key in SUBKEY: return SUBKEY[key]
+    i = len(SUBS); SUBKEY[key] = i
+    SUBS.append(dict(fd=fd, name='%s.%s' % (cls['name'], fd.name) if cls else fd.name, cls=cls, kind=kind, pc=None))
+    return i
+
+def func_sub(name):
+    fd = cv.G.pyfuncs.get(name)
+    return sub_idx(('f', name), fd) if fd is not None else None
+
+FUNC_OK = {}
+def func_ok(name):
+    """a game function compiles as a subroutine with every statement (all or none, like the inliner: half a function
+    computes junk); a dry run whose code, report lines and registrations are thrown away"""
+    if name in FUNC_OK: return FUNC_OK[name]
+    FUNC_OK[name] = True                      # (recursion: assumed fine while it is being checked)
+    G = cv.G; fd = G.pyfuncs[name]
+    snap = (G.code, len(G.exprs), list(G.vars), cv.LOG.copy(), dict(cv.EXAMPLES), set(REPORTED), len(SUBS), dict(SUBKEY),
+            dict(CLASSES), len(CLIST), len(INIT), G.inline_depth, CUR[0], dict(FUNC_OK))
+    G.code = []
+    ok = True
+    try:
+        ps = params_of(fd) + ([fd.args.vararg.arg] if fd.args.vararg else []) + ([fd.args.kwarg.arg] if fd.args.kwarg else [])
+        loc = {p: i for i, p in enumerate(ps)}
+        for nm in sorted(assigned_names(fd.body)): loc.setdefault(nm, len(loc))
+        CUR[0] = {'locals': loc, 'cls': None, 'inter': fd_interactive(fd, ('f', name))}; G.inline_depth = 0
+        ctx = Ctx(fname=name); ctx.sub = True
+        for st in Py2Names().visit(ast.Module(copy.deepcopy(fd.body), [])).body:
+            if not compile_stmt(st, ctx): ok = False; break
+    except Exception:
+        ok = False
+    finally:
+        G.code = snap[0]; del G.exprs[snap[1]:]
+        for k in list(G.vars)[len(snap[2]):]: del G.vars[k]
+        cv.LOG.clear(); cv.LOG.update(snap[3]); cv.EXAMPLES.clear(); cv.EXAMPLES.update(snap[4]); REPORTED.clear(); REPORTED.update(snap[5])
+        del SUBS[snap[6]:]; SUBKEY.clear(); SUBKEY.update(snap[7]); CLASSES.clear(); CLASSES.update(snap[8]); del CLIST[snap[9]:]
+        del INIT[snap[10]:]; G.inline_depth = snap[11]; CUR[0] = snap[12]
+        FUNC_OK.clear(); FUNC_OK.update(snap[13])
+    FUNC_OK[name] = ok
+    return ok
+
+def params_of(fd):
+    a = fd.args
+    return [x.arg for x in getattr(a, 'posonlyargs', [])] + [x.arg for x in a.args]
+
+def order_args(fd, args, keywords, skip=0):
+    """call arguments -> positional ast list in the def's parameter order; parameters after the last given one are
+    left to the callee's defaults, gaps before it get the def's default expression (or None)"""
+    allp = params_of(fd); ps = allp[skip:]; nd = len(fd.args.defaults)
+    out = list(args[:len(ps)])
+    kw = {k.arg: k.value for k in keywords if k.arg}
+    last = len(out)
+    for i in range(len(out), len(ps)):
+        if ps[i] in kw: last = i + 1
+    for i in range(len(out), last):
+        if ps[i] in kw: out.append(kw[ps[i]])
+        else:
+            j = i + skip - (len(allp) - nd)
+            out.append(fd.args.defaults[j] if 0 <= j < nd else ast.Constant(None))
+    return out
+
+def method_sig(meth):
+    """a FunctionDef of some game class's method of that name (keyword arguments of obj.meth(k=v) calls)"""
+    for c in CLIST:
+        if meth in c['methods']: return c['methods'][meth][0]
+    for cd in cv.G.pyclasses.values():
+        for st in cd.body:
+            if isinstance(st, ast.FunctionDef) and st.name == meth: return st
+    return None
+
+def enclosing_base():
+    c = CUR[0] and CUR[0].get('cls')
+    return c['base'] if c else None
+
+def emit_obj(n, out):
+    """object / call / attribute expressions (called by convert.emit_e); False when not one of them"""
+    e = lambda x: cv.emit_e(x, out)
+    if isinstance(n, ast.Name):
+        if is_local(n.id): out += [E('E_LOC'), CUR[0]['locals'][n.id]]; return True
+        if n.id in cv.G.pyclasses and class_idx(n.id) is not None: out += [E('E_CLASS'), class_idx(n.id)]; return True
+        return False
+    if isinstance(n, ast.Attribute):
+        root = _root(n)
+        if root == 'store' and isinstance(n.value, ast.Name):
+            return emit_obj(ast.Name(n.attr, ast.Load()), out) or (out.extend([E('E_VAR'), cv.var_id(n.attr)]) or True)
+        if root == 'persistent' and isinstance(n.value, ast.Attribute) and not is_local(root):    # persistent.obj.attr
+            e(n.value); out += [E('E_GETATTR'), cv.G.s(n.attr), cv.var_id(ast.unparse(n))]; return True
+        if root in NAMESPACES and not is_local(root): return False
+        sid = cv.G.s(n.attr)
+        if root is not None and not is_local(root) and root != 'self' and not (root in cv.G.pyclasses and class_idx(root) is not None):
+            fb = cv.var_id(ast.unparse(n))            # a dotted store name when the value is not an object
+        else: fb = -1
+        e(n.value); out += [E('E_GETATTR'), sid, fb]; return True
+    if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice):
+        s = n.slice
+        if s.step is not None: raise ValueError
+        e(n.value); e(s.lower if s.lower is not None else ast.Constant(0)); e(s.upper if s.upper is not None else ast.Constant(0))
+        out += [E('E_SLICE'), (s.lower is not None) | (s.upper is not None) << 1]; return True
+    if isinstance(n, ast.IfExp):                       # lazy: only the chosen branch runs
+        e(n.test); out += [E('E_JF'), 0]; a = len(out) - 1
+        e(n.body); out += [E('E_JMP'), 0]; b = len(out) - 1
+        out[a] = len(out) - a - 1
+        e(n.orelse); out[b] = len(out) - b - 1
+        return True
+    if not isinstance(n, ast.Call): return False
+    top = STMT_TOP[0]; STMT_TOP[0] = False           # only the statement's own call may interact (OP_SCALL)
+    f = n.func; fs = ast.unparse(f)
+    def inter(si):                                   # (inside an expression it stays a nested call, as before)
+        if top and call_interactive(si): SCALL[0] = True
+    if isinstance(f, ast.Attribute) and f.attr == '__init__':     # Base.__init__(self, *a, **kw): the spread parts are dropped
+        n = ast.Call(f, [a for a in n.args if not isinstance(a, ast.Starred)], [k for k in n.keywords if k.arg])
+    if any(k.arg is None for k in n.keywords) or any(isinstance(a, ast.Starred) for a in n.args): return False
+    if isinstance(f, ast.Name):
+        nm = f.id
+        if is_local(nm): return False
+        if nm in cv.G.pyclasses and class_idx(nm) is not None:
+            ci = class_idx(nm); r = find_method(nm, '__init__')
+            args = order_args(r[2]['methods']['__init__'][0], n.args, n.keywords, skip=1) if r else []
+            for a in args: e(a)
+            out += [E('E_NEW'), ci, len(args), r[0] if r else -1]; return True
+        if nm in ('list', 'tuple', 'set', 'dict') and len(n.args) == 1 and not n.keywords:
+            e(n.args[0]); out.append(E('E_COPY') if nm == 'dict' else E('E_LISTOF')); return True
+        if nm in cv.G.pyfuncs and nm not in cv.G.pyclasses and nm not in ENGINE and nm not in BUILTIN_NAMES:
+            if not func_ok(nm): raise ValueError
+            si = func_sub(nm); args = order_args(cv.G.pyfuncs[nm], n.args, n.keywords)
+            for a in args: e(a)
+            inter(si)
+            out += [E('E_CALL'), si, len(args)]; return True
+        if nm in ('list', 'tuple', 'set', 'dict') and len(n.args) == 1 and not n.keywords:
+            e(n.args[0]); out.append(E('E_COPY') if nm == 'dict' else E('E_LISTOF')); return True
+        if nm == 'isinstance' and len(n.args) == 2:
+            ts = n.args[1].elts if isinstance(n.args[1], ast.Tuple) else [n.args[1]]
+            for k, t in enumerate(ts):
+                tn = ast.unparse(t)
+                e(n.args[0])
+                if tn in TYPES: out += [E('E_TYPEIS'), TYPES[tn]]
+                elif tn in cv.G.pyclasses and class_idx(tn) is not None: out += [E('E_ISINST'), class_idx(tn)]
+                elif tn in CHAR_BASES: out += [E('E_ISINST'), -1]
+                else: raise ValueError
+                if k: out += [cv.E_BIN, 13]
+            return True
+        if nm in ('hasattr', 'getattr') and len(n.args) in (2, 3) and isinstance(n.args[1], ast.Constant) and isinstance(n.args[1].value, str):
+            e(n.args[0]); sid = cv.G.s(n.args[1].value)
+            if nm == 'hasattr': out += [E('E_HASATTR'), sid]
+            elif len(n.args) == 3: e(n.args[2]); out += [E('E_GETATTRD'), sid]
+            else: out += [E('E_GETATTR'), sid, -1]
+            return True
+        if nm == 'setattr' and len(n.args) == 3 and isinstance(n.args[1], ast.Constant) and isinstance(n.args[1].value, str):
+            e(n.args[0]); e(n.args[2]); out += [E('E_SETATTR'), cv.G.s(n.args[1].value), -1]; return True
+        if nm == 'super': return False
+        # obj(...) on a store variable holding a game object with __call__ (chat speakers: mc("text", channel=c))
+        if nm in cv.G.decls and not is_char_name(nm) and nm not in BUILTIN_NAMES and method_in_game('__call__') \
+                and not any(k.arg is None for k in n.keywords):
+            return emit_obj(ast.Call(ast.Attribute(ast.Name(nm, ast.Load()), '__call__', ast.Load()), n.args, n.keywords), out) if not top \
+                else (STMT_TOP.__setitem__(0, True) or emit_obj(ast.Call(ast.Attribute(ast.Name(nm, ast.Load()), '__call__', ast.Load()), n.args, n.keywords), out))
+        return False
+    if not isinstance(f, ast.Attribute): return False
+    meth = f.attr
+    # super().m(...) / super(C, self).m(...) / Base.m(self, ...): a static call into the base class
+    recv = f.value
+    if isinstance(recv, ast.Call) and isinstance(recv.func, ast.Name) and recv.func.id == 'super':
+        base = enclosing_base(); cls = CUR[0] and CUR[0].get('cls')
+        if cls is None: raise ValueError
+        if base is None:
+            if cls['char'] or meth == '__init__': out += [cv.E_INT, 0]; return True     # Character / object base: data only
+            raise ValueError
+        r = find_method(base, meth)
+        if r is None: out += [cv.E_INT, 0]; return True
+        e(ast.Name('self', ast.Load()))
+        args = order_args(r[2]['methods'][meth][0], n.args, n.keywords, skip=1)
+        for a in args: e(a)
+        out += [E('E_CALL'), r[0], len(args) + 1]; return True
+    rn = ast.unparse(recv)
+    if rn in CHAR_BASES or rn in DATA_BASES:
+        if meth == '__init__': out += [cv.E_INT, 0]; return True
+        return False
+    if isinstance(recv, ast.Name) and recv.id in cv.G.pyclasses and not is_local(recv.id) and class_idx(recv.id) is not None:
+        r = find_method(recv.id, meth)
+        if r is None: raise ValueError
+        fd = r[2]['methods'][meth][0]
+        args = order_args(fd, n.args, n.keywords)
+        for a in args: e(a)
+        inter(r[0])
+        out += [E('E_CALL'), r[0], len(args)]; return True
+    root = _root(recv)
+    if root in NAMESPACES and not is_local(root) and not fs.startswith(('persistent.', 'store.')): return False
+    if fs.startswith(('renpy.', 'config.', 'gui.')): return False
+    if meth not in BUILTIN_METHODS and not method_in_game(meth): raise ValueError     # str.format, ...: not in the VM
+    sig = method_sig(meth)
+    args = order_args(sig, n.args, n.keywords, skip=1) if sig is not None and n.keywords else list(n.args)
+    if n.keywords and sig is None: raise ValueError
+    e(recv)
+    for a in args: e(a)
+    if top and method_in_game(meth) and meth_interactive(meth): SCALL[0] = True
+    out += [E('E_MCALL'), cv.G.s(meth), len(args), BUILTIN_METHODS.index(meth) if meth in BUILTIN_METHODS else 0]
+    return True
+
+# ---- statements on objects (called by convert.compile_python before its own cases); None = not ours
+def obj_stmt(st, src):
+    OP = cv.OP
+    def ex(node, extra=None):
+        out = []; cv.emit_e(node, out); out += (extra or []) + [cv.E_END]
+        i = len(cv.G.exprs); cv.G.exprs.extend(out); return i
+    try:
+        if isinstance(st, ast.AugAssign):
+            tgt = st.target
+            load = copy.deepcopy(tgt); load.ctx = ast.Load()
+            if isinstance(tgt, ast.Name) and is_local(tgt.id) or isinstance(tgt, ast.Attribute) and obj_attr(tgt):
+                return obj_stmt(ast.Assign([tgt], ast.BinOp(load, st.op, st.value)), src)
+            return None
+        if isinstance(st, ast.Assign) and len(st.targets) == 1:
+            t = st.targets[0]
+            if isinstance(t, ast.Name) and is_local(t.id):
+                cv.emit(OP['SETL'], CUR[0]['locals'][t.id], ex(st.value)); return True
+            if isinstance(t, ast.Attribute) and _root(t) == 'store' and isinstance(t.value, ast.Name):
+                return obj_stmt(ast.Assign([ast.Name(t.attr, ast.Store())], st.value), src) or \
+                    (cv.emit(OP['SET'], cv.var_id(t.attr), ex(st.value)) or True)
+            if isinstance(t, ast.Attribute) and obj_attr(t):
+                root = _root(t)
+                fb = cv.var_id(ast.unparse(t)) if root and not is_local(root) and root != 'self' and not (root in cv.G.pyclasses and class_idx(root) is not None) else -1
+                out = []; cv.emit_e(t.value, out); cv.emit_e(st.value, out); out += [E('E_SETATTR'), cv.G.s(t.attr), fb, cv.E_END]
+                i = len(cv.G.exprs); cv.G.exprs.extend(out); cv.emit(OP['EVAL'], i); pers_touch(t.value); return True
+            if isinstance(t, ast.Subscript) and not isinstance(t.slice, ast.Slice) and not plain_global(t.value):
+                out = []; cv.emit_e(t.value, out); cv.emit_e(t.slice, out); cv.emit_e(st.value, out); out += [cv.E_SETITEM, cv.E_END]
+                i = len(cv.G.exprs); cv.G.exprs.extend(out); cv.emit(OP['EVAL'], i); pers_touch(t.value); return True
+            return None
+        if isinstance(st, ast.Delete) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Subscript):
+            t = st.targets[0]
+            out = []; cv.emit_e(t.value, out); cv.emit_e(t.slice, out); out += [E('E_MCALL'), cv.G.s('pop'), 1, BUILTIN_METHODS.index('pop'), cv.E_END]
+            i = len(cv.G.exprs); cv.G.exprs.extend(out); cv.emit(OP['EVAL'], i); return True
+        if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
+            c = st.value; fn = ast.unparse(c.func)
+            if fn in ('print', 'renpy.log') and len(c.args) <= 1:
+                cv.emit(OP['LOG'], ex(c.args[0]) if c.args else -1); return True
+            if isinstance(c.func, ast.Attribute):
+                root = _root(c.func.value)
+                if plain_global(c.func.value) and c.func.attr in ('append', 'add', 'remove', 'discard', 'clear') \
+                        and not any(c.func.attr in cc['methods'] for cc in CLIST) and not method_in_game(c.func.attr):
+                    return None              # the list-variable statement of compile_python (None -> a new list)
+                if fn.startswith(('renpy.', 'config.', 'gui.', 'achievement.', 'random.')): return None
+                if root in NAMESPACES and not is_local(root) and not fn.startswith(('persistent.', 'store.')): return None
+            elif isinstance(c.func, ast.Name):
+                if c.func.id in cv.G.pyfuncs or c.func.id in cv.G.funcs: return None    # the inliners first
+                if c.func.id not in cv.G.pyclasses and c.func.id not in ('setattr', '_pspurp_focus') and not (
+                        c.func.id in cv.G.decls and not is_char_name(c.func.id) and method_in_game('__call__')): return None
+            out = []
+            STMT_TOP[0] = True; SCALL[0] = False
+            try:
+                if not emit_more(c, out) and not emit_obj(c, out): return None
+            finally: STMT_TOP[0] = False
+            out.append(cv.E_END); i = len(cv.G.exprs); cv.G.exprs.extend(out); cv.emit(OP['SCALL' if SCALL[0] else 'EVAL'], i)
+            if isinstance(c.func, ast.Attribute): pers_touch(c.func.value)
+            return True
+    except (ValueError, KeyError, IndexError, AttributeError, TypeError):
+        return False
+    return None
+
+def pers_touch(node):
+    """a statement changed an object inside persistent.x: re-set persistent.x so persistent.bin is written"""
+    while isinstance(node, (ast.Attribute, ast.Subscript, ast.Call)):
+        inner = node.func if isinstance(node, ast.Call) else node.value
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'persistent':
+            v = cv.var_id('persistent.' + node.attr); i = len(cv.G.exprs); cv.G.exprs.extend([cv.E_VAR, v, cv.E_END])
+            cv.emit(cv.OP['SET'], v, i); return
+        node = inner
+
+def speaker_character(cname, src):
+    if cname in ENGINE: return None
+    """`define r = ChatCharacter(id="r", name="Ronin", username_color="#de2814", ...)` used as a speaker: the
+    Character(...) source that shows its lines with that name and colour (the class's own chat display is not run)"""
+    try: call = ast.parse(src.strip(), mode='eval').body
+    except SyntaxError: return None
+    fd = None; c = cname
+    while c in cv.G.pyclasses and fd is None:
+        cd = cv.G.pyclasses[c]
+        fd = next((st for st in cd.body if isinstance(st, ast.FunctionDef) and st.name == '__init__'), None)
+        c = ast.unparse(cd.bases[0]) if cd.bases else None
+    bound = {}
+    if fd is not None:
+        for p, a in zip(params_of(fd)[1:], call.args): bound[p] = a
+    bound.update({k.arg: k.value for k in call.keywords if k.arg})
+    nm = bound.get('name')
+    if isinstance(nm, ast.Call) and ast.unparse(nm.func) in ('_', '__') and nm.args: nm = nm.args[0]
+    if not (isinstance(nm, ast.Constant) and isinstance(nm.value, str)): return None
+    out = 'Character(%r' % nm.value
+    col = next((v for k, v in bound.items() if k.endswith('color') and isinstance(v, ast.Constant) and isinstance(v.value, str) and v.value.startswith('#')), None)
+    if col is not None: out += ', who_color=%r' % col.value
+    return out + ')'
+
+def method_in_game(m):
+    return any(isinstance(st, ast.FunctionDef) and st.name == m for cd in cv.G.pyclasses.values() for st in cd.body)
+
+def plain_global(n):
+    """a store name / dotted store name (the list-variable statements and item assignment keep working on it)"""
+    if isinstance(n, ast.Name): return not is_local(n.id)
+    if isinstance(n, ast.Attribute): return _root(n) in NAMESPACES and _root(n) != 'store' and not is_local(_root(n))
+    return False
+
+def obj_attr(t):
+    """an attribute target that is an object attribute (not persistent.x / config.x / _x.y ...)"""
+    root = _root(t)
+    if root and root.startswith('_') and not is_local(root): return False
+    if root == 'persistent' and isinstance(t.value, ast.Attribute): return True
+    return not (root in NAMESPACES and not is_local(root))
+
+def call_stmt_sub(c, ctx):
+    """statement-level call of a game function the inliner could not take: a subroutine call (OP_EVAL)"""
+    if not (isinstance(c.func, ast.Name) and c.func.id in cv.G.pyfuncs): return False
+    out = []
+    STMT_TOP[0] = not ctx.action; SCALL[0] = False
+    try:
+        if not emit_obj(c, out): return False
+    except ValueError:
+        return False
+    finally: STMT_TOP[0] = False
+    out.append(cv.E_END); i = len(cv.G.exprs); cv.G.exprs.extend(out); cv.emit(cv.OP['SCALL' if SCALL[0] else 'EVAL'], i); return True
+
+# ---- subroutine bodies (compiled after the script and the screens, appended to the code)
+def compile_sub(si):
+    s = SUBS[si]; fd = s['fd']
+    ps = params_of(fd)
+    if fd.args.vararg: ps = ps + [fd.args.vararg.arg]
+    if fd.args.kwarg: ps = ps + [fd.args.kwarg.arg]
+    loc = {p: i for i, p in enumerate(ps)}
+    for nm in sorted(assigned_names(fd.body)):
+        if nm not in loc: loc[nm] = len(loc)
+    G = cv.G
+    s['pc'] = len(G.code); s['np'] = len(params_of(fd)); s['nl'] = max(len(loc), 1)
+    if len(loc) > 255: cv.unsup('python function with too many locals', s['name']); s['nl'] = 255
+    s['defaults'] = [cv.compile_expr(_src(d)) for d in fd.args.defaults]
+    prev = CUR[0]; CUR[0] = {'locals': loc, 'cls': s['cls'], 'inter': call_interactive(si)}
+    ctx = Ctx(fname=s['name']); ctx.sub = True
+    saved_depth = G.inline_depth; G.inline_depth = 0
+    try:
+        body = fd.body
+        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant): body = body[1:]
+        for st in Py2Names().visit(ast.Module(body, [])).body: compile_stmt(st, ctx)
+    finally:
+        CUR[0] = prev; G.inline_depth = saved_depth
+    s['nl'] = min(max(len(loc), 1), 255)              # comprehension variables became locals too
+    cv.emit(cv.OP['PRET'], -1)
+
+def init_expr(order, name, src, pers=False):
+    """`default x = Cls(...)` / `define x = [obj, ...]`: set by the init subroutine (new game, load, boot); False when
+    the expression is not one the VM can compute"""
+    try: tree = Py2Names().visit(ast.parse(src.strip(), mode='eval').body)
+    except SyntaxError: return False
+    out = []
+    try:
+        cv.emit_e(tree, out)
+    except Exception:
+        return False
+    INIT.append((order, name, tree, pers)); return True
+
+def compile_pending():
+    """compile every registered but uncompiled subroutine and init piece (they may register more)"""
+    again = True
+    while again:
+        again = False
+        for si in range(len(SUBS)):
+            if SUBS[si]['pc'] is None: compile_sub(si); again = True
+        for k, (order, name, tree, pers) in enumerate(INIT):
+            if k in INIT_DONE: continue
+            INIT_DONE.add(k); again = True
+            fd = ast.FunctionDef('__init_%s' % name, ast.arguments([], [], None, [], [], None, []), [], [])
+            si = len(SUBS); SUBS.append(dict(fd=fd, name='init ' + name, cls=None, kind=0, pc=len(cv.G.code), np=0, nl=1, defaults=[]))
+            e = cv.compile_expr(_src(tree))
+            if pers:
+                cv.emit(cv.OP['JMPF'], cv.compile_expr('%s is None' % name)); fix = len(cv.G.code); cv.emit(-1)
+                cv.emit(cv.OP['SET'], cv.var_id(name), e); cv.G.code[fix] = len(cv.G.code)
+            else: cv.emit(cv.OP['SET'], cv.var_id(name), e)
+            cv.emit(cv.OP['PRET'], -1)
+            INIT_SUBS.append((order, si))
+
+def finish():
+    """PYC1 words: subroutines, classes, the init subroutine (calls every init piece in definition order)"""
+    compile_pending()
+    for c in CLIST: c['attr_exprs'] = [(cv.G.s(a), cv.compile_expr(_src(v))) for a, v in c['attrs']]
+    compile_pending()
+    init = -1
+    if INIT_SUBS:
+        init = len(SUBS); SUBS.append(dict(fd=None, name='init', cls=None, kind=0, pc=len(cv.G.code), np=0, nl=1, defaults=[]))
+        for order, si in sorted(INIT_SUBS):
+            cv.emit(cv.OP['EVAL'], _call_expr(si))
+        cv.emit(cv.OP['PRET'], -1)
+    w = [len(SUBS)]
+    for s in SUBS:
+        w += [s['pc'], s['np'], s['nl'], len(s['defaults']), cv.G.s(s['name'])] + s['defaults']
+    w.append(len(CLIST))
+    for c in CLIST:
+        ms = [(cv.G.s(m), si, c['methods'][m][1]) for m, si in c['subs'].items()]
+        w += [cv.G.s(c['name']), CLASSES[c['base']]['idx'] if c['base'] else -1, len(ms)] + [x for m in ms for x in m]
+        w += [len(c['attr_exprs'])] + [x for a in c['attr_exprs'] for x in a]
+    w.append(init)
+    return w
+
+def _call_expr(si):
+    i = len(cv.G.exprs); cv.G.exprs.extend([E('E_CALL'), si, 0, cv.E_END]); return i
+
+# ----------------------------------------------------------------------------------------------- round 2
+# run-time strings (str/int/float, f-strings, .format, % at run time in the player), comprehensions and list
+# builtins (any/all/sum/sorted/next/min/max/enumerate/zip/range), getattr/setattr with run-time names,
+# renpy.run(<actions>), screen inputs (the InputValue prelude below), calls that interact (OP_SCALL)
+STR_METHODS = ['lower', 'upper', 'capitalize', 'title', 'strip', 'lstrip', 'rstrip', 'replace', 'split', 'join', 'find',
+               'rfind', 'isdigit', 'isalpha', 'isalnum', 'zfill', 'swapcase', 'isupper', 'islower', 'ljust', 'rjust',
+               'center', 'splitlines', 'rsplit', 'isspace', 'casefold']
+BUILTIN_METHODS += STR_METHODS
+AGG = {'any': 1, 'all': 2, 'sum': 3, 'sorted': 4, 'reversed': 6, 'enumerate': 7, 'min': 9, 'max': 10}
+
+SPEC_RE = re.compile(r'^(?:(.)?([<>=^]))?([+\- ])?(#)?(0)?(\d+)?(,)?(?:\.(\d+))?([bcdeEfFgGnosxX%])?$')
+def c_format(spec):
+    """Python format spec -> C printf format (None: not one the player can do, the value is printed plainly)"""
+    m = SPEC_RE.match(spec)
+    if not m: return None
+    fill, align, sign, alt, zero, width, comma, prec, typ = m.groups()
+    if comma or typ in ('b', 'n', '%') or align in ('^', '=') or (fill not in (None, ' ') and not (fill == '0' and align == '>')): return None
+    f = '%' + ('-' if align == '<' else '') + (sign or '').strip() + ('#' if alt else '') + ('0' if zero or fill == '0' else '') + (width or '')
+    if prec: f += '.' + prec
+    return f + ({None: 's' if not prec else 'f', 's': 's'}.get(typ, typ))
+
+def emit_fmt_value(val, conv, spec, out):
+    cv.emit_e(val, out)
+    if conv == 'r': out += [E('E_FMT'), cv.G.s('%r')]; return
+    cf = c_format(spec) if spec else None
+    if cf: out += [E('E_FMT'), cv.G.s(cf)]
+    else: out.append(E('E_STROF'))
+
+def emit_cat(parts, out):
+    """parts: ast values, each made a string; one E_CAT"""
+    if not parts: out += [cv.E_STR, cv.G.s('')]; return
+    for p in parts:
+        if isinstance(p, list): out.extend(p)
+        else: cv.emit_e(p, out)
+    if len(parts) > 1: out += [E('E_CAT'), len(parts)]
+    elif not (isinstance(parts[0], ast.Constant) and isinstance(parts[0].value, str)): out.append(E('E_STROF'))
+
+def format_call(fmt, args, kws, out):
+    import string
+    pieces = []; auto = 0; kw = {k.arg: k.value for k in kws if k.arg}
+    if any(k.arg is None for k in kws) or any(isinstance(a, ast.Starred) for a in args): raise ValueError
+    for lit, field, spec, conv in string.Formatter().parse(fmt):
+        if lit: pieces.append(ast.Constant(lit))
+        if field is None: continue
+        m = re.match(r'^(\w*)(.*)$', field); base, rest = m.group(1), m.group(2)
+        if base == '': base_v = args[auto]; auto += 1
+        elif base.isdigit(): base_v = args[int(base)]
+        else: base_v = kw[base]
+        if rest:
+            t = ast.parse('_pspurp_x' + re.sub(r'\[([A-Za-z_]\w*)\]', r'["\1"]', rest), mode='eval').body
+            class Sub_(ast.NodeTransformer):
+                def visit_Name(s, n): return base_v if n.id == '_pspurp_x' else n
+            base_v = Sub_().visit(t)
+        if spec and '{' in spec: raise ValueError
+        o = []; emit_fmt_value(base_v, conv, spec, o); pieces.append(o)
+    emit_cat(pieces, out)
+
+class _Ren(ast.NodeTransformer):
+    def __init__(self, m): self.m = m
+    def visit_Name(self, n): return ast.copy_location(ast.Name(self.m[n.id], n.ctx), n) if n.id in self.m else n
+    def visit_Lambda(self, n): return n
+
+def comprehension(n, out):
+    """[elt for x in it if c] / {k: v for ...} / generator: one generator, run in the expression (E_ITER loop)"""
+    if len(n.generators) != 1 or n.generators[0].is_async: raise ValueError
+    g = n.generators[0]
+    names = [g.target.id] if isinstance(g.target, ast.Name) else [x.id for x in g.target.elts] if isinstance(g.target, (ast.Tuple, ast.List)) and all(isinstance(x, ast.Name) for x in g.target.elts) else None
+    if names is None: raise ValueError
+    TMP[0] += 1; ren = {nm: 'pyc__c%d_%s' % (TMP[0], nm) for nm in names}
+    whole = 'pyc__c%d__' % TMP[0]
+    def store(nm):
+        if CUR[0] is not None:
+            loc = CUR[0]['locals']
+            if nm not in loc: loc[nm] = len(loc)
+            return [E('E_STORE'), 1, loc[nm]]
+        return [E('E_STORE'), 0, cv.var_id(nm)]
+    def load(nm, o):
+        if CUR[0] is not None: o += [E('E_LOC'), CUR[0]['locals'][nm]]
+        else: o += [cv.E_VAR, cv.var_id(nm)]
+    cv.emit_e(g.iter, out); out.append(E('E_LISTOF'))
+    out += [cv.E_DICT if isinstance(n, ast.DictComp) else cv.E_LIST, 0, cv.E_INT, 0]
+    top = len(out); out += [E('E_ITER'), 0]; fix_end = len(out) - 1
+    if isinstance(g.target, ast.Name): out += store(ren[g.target.id])
+    else:
+        out += store(whole)
+        for k, nm in enumerate(names):
+            load(whole, out); out += [cv.E_INT, k, cv.E_INDEX]; out += store(ren[nm])
+    R = _Ren(ren); skips = []
+    for c in g.ifs:
+        cv.emit_e(R.visit(copy.deepcopy(c)), out); out += [E('E_JF'), 0]; skips.append(len(out) - 1)
+    if isinstance(n, ast.DictComp):
+        cv.emit_e(R.visit(copy.deepcopy(n.key)), out); cv.emit_e(R.visit(copy.deepcopy(n.value)), out); out.append(E('E_CSET'))
+    else:
+        cv.emit_e(R.visit(copy.deepcopy(n.elt)), out); out.append(E('E_CAPPEND'))
+    for s_ in skips: out[s_] = len(out) - s_ - 1
+    out += [E('E_JMP'), 0]; out[-1] = top - len(out)
+    out[fix_end] = len(out) - fix_end - 1
+    out.append(E('E_CEND'))
+
+def iter_list(node, out):
+    """an iterable argument as a list value (generators / comprehensions run here)"""
+    if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+        comprehension(node if not isinstance(node, ast.GeneratorExp) else ast.ListComp(node.elt, node.generators), out)
+    else: cv.emit_e(node, out)
+
+STMT_TOP = [False]; SCALL = [False]
+def emit_more(n, out):
+    """round-2 expression forms; True when emitted"""
+    if isinstance(n, ast.JoinedStr):
+        parts = []
+        for v in n.values:
+            if isinstance(v, ast.Constant): parts.append(v)
+            else:
+                spec = ''
+                if v.format_spec is not None:
+                    if not all(isinstance(x, ast.Constant) for x in v.format_spec.values): raise ValueError
+                    spec = ''.join(x.value for x in v.format_spec.values)
+                o = []; emit_fmt_value(v.value, {115: 's', 114: 'r', 97: 'r'}.get(v.conversion), spec, o); parts.append(o)
+        emit_cat(parts, out); return True
+    if isinstance(n, (ast.ListComp, ast.SetComp, ast.DictComp)):
+        comprehension(n, out); return True
+    if isinstance(n, ast.GeneratorExp):
+        comprehension(ast.ListComp(n.elt, n.generators), out); return True
+    if not isinstance(n, ast.Call): return False
+    f = n.func; fs = ast.unparse(f)
+    if any(k.arg is None for k in n.keywords) or any(isinstance(a, ast.Starred) for a in n.args): return False
+    fv_ = f.value if isinstance(f, ast.Attribute) else None
+    if isinstance(fv_, ast.Call) and isinstance(fv_.func, ast.Name) and fv_.func.id in ('_', '__', '_p') and len(fv_.args) == 1: fv_ = fv_.args[0]
+    if isinstance(f, ast.Attribute) and f.attr == 'format' and isinstance(fv_, ast.Constant) and isinstance(fv_.value, str):
+        format_call(fv_.value, n.args, n.keywords, out); return True
+    if not isinstance(f, ast.Name) or is_local(f.id) or f.id in cv.G.pyfuncs or f.id in cv.G.pyclasses: return False
+    nm = f.id; a = n.args; kw = {k.arg: k.value for k in n.keywords}
+    if nm in ('str', 'unicode') and len(a) == 1 and not kw: cv.emit_e(a[0], out); out.append(E('E_STROF')); return True
+    if nm in ('str', 'unicode') and not a and not kw: out += [cv.E_STR, cv.G.s('')]; return True
+    if nm in ('int', 'long') and len(a) == 1 and not kw: cv.emit_e(a[0], out); out.append(E('E_INTOF')); return True
+    if nm == 'float' and len(a) == 1 and not kw: cv.emit_e(a[0], out); out.append(E('E_FLTOF')); return True
+    if nm == 'bool' and len(a) == 1 and not kw: cv.emit_e(a[0], out); out += [cv.E_NOT, cv.E_NOT]; return True
+    if nm == 'round' and len(a) == 1: cv.emit_e(ast.BinOp(a[0], ast.Add(), ast.Constant(0.5)), out); out.append(E('E_INTOF')); return True
+    if nm in ('list', 'tuple', 'set') and len(a) == 1 and not kw and isinstance(a[0], (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+        iter_list(a[0], out); return True
+    if nm in ('any', 'all', 'sum', 'reversed', 'enumerate') and len(a) == 1 and not kw:
+        iter_list(a[0], out); out += [E('E_AGG'), AGG[nm]]; return True
+    if nm in ('min', 'max') and len(a) == 1 and not kw:
+        iter_list(a[0], out); out += [E('E_AGG'), AGG[nm]]; return True
+    if nm == 'sorted' and len(a) == 1 and set(kw) <= {'reverse'}:
+        rv = kw.get('reverse'); rv = rv.value if isinstance(rv, ast.Constant) else (None if rv is not None else False)
+        if rv is None: return False
+        iter_list(a[0], out); out += [E('E_AGG'), 12 if rv else 4]; return True
+    if nm == 'next' and 1 <= len(a) <= 2 and not kw:
+        iter_list(a[0], out); cv.emit_e(a[1] if len(a) > 1 else ast.Constant(None), out); out += [E('E_AGG'), 5]; return True
+    if nm == 'zip' and len(a) == 2 and not kw:
+        iter_list(a[0], out); iter_list(a[1], out); out += [E('E_AGG'), 8]; return True
+    if nm == 'range' and 1 <= len(a) <= 3 and not kw:
+        args = [ast.Constant(0), a[0], ast.Constant(1)] if len(a) == 1 else [a[0], a[1], a[2] if len(a) > 2 else ast.Constant(1)]
+        for x in args: cv.emit_e(x, out)
+        out += [E('E_AGG'), 11]; return True
+    if nm in ('getattr', 'setattr') and len(a) >= 2 and not (isinstance(a[1], ast.Constant) and isinstance(a[1].value, str)):
+        cv.emit_e(a[0], out); cv.emit_e(a[1], out)
+        if nm == 'setattr':
+            if len(a) != 3: return False
+            cv.emit_e(a[2], out); out.append(E('E_SETATTRN'))
+        else: out.append(E('E_GETATTRN'))
+        return True
+    if nm == '_pspurp_focus' and len(a) == 2 and isinstance(a[1], ast.Constant):
+        cv.emit_e(a[0], out); out += [E('E_INFOCUS'), a[1].value]; return True
+    return False
+
+def run_actions(arg, ctx):
+    """renpy.run(x): screen actions built in code (SetScreenVariable, Hide, Show, Return, ...) run like a button's;
+    game-class actions (__call__) are called"""
+    items = arg.elts if isinstance(arg, (ast.List, ast.Tuple)) else [arg]
+    for it in items:
+        if isinstance(it, ast.Constant) and it.value is None: continue
+        fn = ast.unparse(it.func) if isinstance(it, ast.Call) else None
+        if fn and fn in cv.SCR.CODE_ACTIONS and fn not in cv.G.pyclasses:
+            off = cv.SCR.code_actions(it)
+            if off is None: continue                     # nothing that runs on the PSP (Notify, NullAction ...)
+            i = len(cv.G.exprs); cv.G.exprs.extend([E('E_RUNACT'), off, cv.E_END]); cv.emit(cv.OP['EVAL'], i)
+            continue
+        out = []
+        try:
+            if not emit_obj(ast.Call(ast.Attribute(it, '__call__', ast.Load()), [], []), out): return False
+        except Exception:
+            return False
+        out.append(cv.E_END); i = len(cv.G.exprs); cv.G.exprs.extend(out); cv.emit(cv.OP['EVAL'], i)
+    return True
+
+# ---- calls that interact: a function / method whose body (or a game function it calls) says, pauses, calls a
+# screen or jumps runs as a VM-level call (OP_SCALL) from a statement; inside an expression it stays unsupported
+INTER_CALLS = {'renpy.pause', 'renpy.say', 'renpy.input', 'renpy.call_screen', 'renpy.jump', 'renpy.call',
+               'renpy.with_statement', 'renpy.movie_cutscene', 'renpy.display_menu', 'narrator', 'renpy.call_in_new_context'}
+_INTER = {}
+def is_char_name(nm):
+    src = cv.G.defines.get(nm)
+    return isinstance(src, str) and bool(re.match(r'\s*(Character|DynamicCharacter|ADVCharacter|NVLCharacter)\(', src))
+def fd_interactive(fd, key):
+    if key in _INTER: return _INTER[key]
+    _INTER[key] = False
+    r = False
+    for nd in ast.walk(ast.Module(fd.body, [])):
+        if r: break
+        if not isinstance(nd, ast.Call): continue
+        fn = ast.unparse(nd.func)
+        if fn in INTER_CALLS: r = True
+        elif isinstance(nd.func, ast.Name):
+            nm = nd.func.id
+            if is_char_name(nm): r = True
+            elif nm in cv.G.pyfuncs and nm not in ENGINE: r = fd_interactive(cv.G.pyfuncs[nm], ('f', nm))
+        elif isinstance(nd.func, ast.Attribute):
+            r = meth_interactive(nd.func.attr)
+    _INTER[key] = r
+    return r
+def meth_interactive(m):
+    for cn, cd in cv.G.pyclasses.items():
+        if cn in ENGINE: continue
+        for st in cd.body:
+            if isinstance(st, ast.FunctionDef) and st.name == m and fd_interactive(st, ('m', cn, m)): return True
+    return False
+def call_interactive(si):
+    s = SUBS[si]
+    return s.get('fd') is not None and fd_interactive(s['fd'], ('m', s['cls']['name'], s['fd'].name) if s.get('cls') else ('f', s['fd'].name))
+
+# ---- the Ren'Py classes games subclass for screen inputs (FieldInputValue ...), compiled like game classes
+PRELUDE = '''
+class InputValue(object):
+    default = True
+    editable = True
+    returnable = False
+    def get_text(self):
+        return ""
+    def set_text(self, s):
+        pass
+    def enter(self):
+        if self.returnable:
+            renpy.run(Return(self.get_text()))
+    def Enable(self):
+        return _PspurpInputFocus(self, 1)
+    def Disable(self):
+        return _PspurpInputFocus(self, 0)
+    def Toggle(self):
+        return _PspurpInputFocus(self, 2)
+
+class _PspurpInputFocus(object):
+    def __init__(self, value, how):
+        self.value = value
+        self.how = how
+    def __call__(self):
+        if self.how == 1:
+            _pspurp_focus(self.value, 1)
+        elif self.how == 0:
+            _pspurp_focus(self.value, 0)
+        else:
+            _pspurp_focus(self.value, 2)
+
+class FieldInputValue(InputValue):
+    def __init__(self, object, field, default=True, returnable=False):
+        self.object = object
+        self.field = field
+        self.default = default
+        self.returnable = returnable
+    def get_text(self):
+        return getattr(self.object, self.field)
+    def set_text(self, s):
+        setattr(self.object, self.field, s)
+
+class VariableInputValue(InputValue):
+    def __init__(self, variable, default=True, returnable=False):
+        self.variable = variable
+        self.default = default
+        self.returnable = returnable
+    def get_text(self):
+        return getattr(store, self.variable)
+    def set_text(self, s):
+        setattr(store, self.variable, s)
+
+class ScreenVariableInputValue(VariableInputValue):
+    pass
+
+class LocalVariableInputValue(VariableInputValue):
+    pass
+
+class DictInputValue(InputValue):
+    def __init__(self, dict, key, default=True, returnable=False):
+        self.dict = dict
+        self.key = key
+        self.default = default
+        self.returnable = returnable
+    def get_text(self):
+        return self.dict[self.key]
+    def set_text(self, s):
+        self.dict[self.key] = s
+'''
+def add_prelude(srcs):
+    """the prelude's classes the game uses (and does not define itself)"""
+    text = '\n'.join(srcs.values())
+    if not re.search(r'\b(\w*InputValue)\b|\binput\b', text): return
+    for st in ast.parse(PRELUDE).body:
+        if isinstance(st, ast.ClassDef) and st.name not in cv.G.pyclasses: cv.G.pyclasses[st.name] = st
+
+def say_expr(who, what):
+    """renpy.say(who, what) / char(what) with run-time text: the text is one interpolation of the expression"""
+    wn = ast.unparse(who)
+    if wn != 'None' and not (isinstance(who, ast.Name) and (is_char_name(wn) or wn in cv.G.defines)): return False
+    try:
+        out = []; cv.emit_e(what, out); out.append(cv.E_END)
+    except Exception:
+        return False
+    i = len(cv.G.exprs); cv.G.exprs.extend(out)
+    cid = cv.char_id(wn) if wn != 'None' else -1
+    cv.emit(cv.OP['SAY'], cid, cv.G.s('\x01e%d\x02' % i), 0)
+    return True

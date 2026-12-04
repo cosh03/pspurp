@@ -96,7 +96,7 @@ class VFS:
 
 # ----------------------------------------------------------------------------------------------- report
 # script.bin format: 3 = Python path A (floats, dynamic text pictures, new opcodes); the player refuses others
-SCRIPT_VERSION = 3
+SCRIPT_VERSION = 5               # 4: classes / objects (PYC1, heap values); 5: run-time strings, comprehensions, SCALL; the player still reads 3
 LOG = collections.Counter(); EXAMPLES = {}
 PHASE = {}                       # seconds per conversion phase (report: "phases")
 _T = [time.time()]
@@ -179,7 +179,7 @@ class Game:
         self.name = 'Ren\'Py game'
         self.layer_hints = []; self.layerz = {'master': 0}; self.overrides = {}
         self.scene_layers = {}; self.master_scenes = []    # `scene` statements per layer (layer-order guess)
-        self.movies = []; self.movie_music = set(); self.nocrop = set(); self.funcs = {}; self.pyfuncs = {}; self.pyclasses = {}; self.inline_depth = 0; self.list_inits = []
+        self.movies = []; self.movie_music = set(); self.nocrop = set(); self.funcs = {}; self.pyfuncs = {}; self.pyclasses = {}; self.decls = set(); self.inline_depth = 0; self.list_inits = []
         self.atlimg = [];          # image ATL blocks rendered at convert time (atlimg_assets)
         self.atl_src = {}; self.atl_words = []; self.atl_idx = {}
     def s(self, text):
@@ -203,7 +203,7 @@ def collect(lines, in_init=False):
         if w in ('define', 'default'):
             m = re.match(r'(?:define|default)\s+(?:-?\d+\s+)?([\w.]+)\s*(?:\+|\|)?=\s*(.*)$', t)
             if m:
-                G.defines[m.group(1)] = m.group(2)
+                G.defines[m.group(1)] = m.group(2); G.decls.add(m.group(1))
                 if w == 'default' or m.group(1).startswith('persistent.'): G.vars.setdefault(m.group(1), m.group(2))
         elif w == 'image':
             m = re.match(r'image\s+([^=:]+?)\s*(=\s*(.*)|:)$', t)
@@ -222,6 +222,10 @@ def collect(lines, in_init=False):
         elif w == 'label':
             m = re.match(r'label\s+([\w.]+)', t)
             if m: G.labels[m.group(1)] = ln
+            m2 = re.match(r'label\s+([\w.]+)\s*(\(.*\))\s*:', t)
+            if m2:
+                try: G.__dict__.setdefault('label_params', {})[m2.group(1)] = ast.parse('def f%s: pass' % m2.group(2)).body[0].args
+                except SyntaxError: pass
             collect(ln.kids)
         elif w == 'init':
             collect(ln.kids, True)
@@ -236,10 +240,12 @@ def collect(lines, in_init=False):
                 m = re.search(r'gui\.init\(\s*(\d+)\s*,\s*(\d+)', k.text)
                 if m: G.screen_w, G.screen_h = int(m.group(1)), int(m.group(2))
                 m = re.match(r'\$?\s*([A-Za-z_][\w.]*)\s*=\s*(.+)$', k.text)
-                if m and not m.group(1).startswith(('config.', 'gui.', 'style.', 'build.')): G.defines.setdefault(m.group(1), m.group(2))
+                if m and not m.group(1).startswith(('config.', 'gui.', 'style.', 'build.')):
+                    G.defines.setdefault(m.group(1), m.group(2))
+                    if (in_init or not t.startswith('python')) and k in ln.kids: G.decls.add(m.group(1))   # init python: set at init time
         elif in_init and t.startswith('$'):
             m = re.match(r'\$\s*([A-Za-z_][\w.]*)\s*=\s*(.+)$', t)
-            if m: G.defines.setdefault(m.group(1), m.group(2))
+            if m: G.defines.setdefault(m.group(1), m.group(2)); G.decls.add(m.group(1))
         elif w in ('screen', 'style', 'translate', 'testcase', 'init offset', 'python'):
             pass
         elif ln.kids:
@@ -810,6 +816,12 @@ E_INT, E_VAR, E_STR, E_BIN, E_NOT, E_NEG, E_END, E_RAND, E_CHOICE = 1, 2, 3, 4, 
 E_LIST, E_DICT, E_IN, E_LEN, E_INDEX, E_APPEND, E_REMOVE, E_CLEAR, E_SETITEM, E_ADD = 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
 E_PLAYING = 19        # renpy.music.is_playing(channel): 0 music, 2 voice (talking mouths in ConditionSwitch pictures)
 E_TIME, E_SHUFFLE, E_PICK, E_FLT = 20, 21, 22, 23   # E_FLT bits: a float (type 4); time.time() (whole seconds), random.shuffle(list) in place, random.choice(list)
+# classes and objects (pycompile.py, player pyobj.c): copy, frame local, attributes, calls, isinstance, slices, lazy if-else
+E_COPY, E_LOC, E_GETATTR, E_SETATTR, E_NEW, E_CALL, E_MCALL, E_ISINST, E_HASATTR, E_SLICE, E_CLASS, E_TYPEIS, E_LISTOF, \
+    E_GETATTRD, E_JF, E_JMP = range(24, 40)
+# round 2 (pycompile.py "round 2", player pyobj.c): run-time strings, attributes by name, comprehensions, list builtins
+E_STROF, E_INTOF, E_FLTOF, E_CAT, E_FMT, E_GETATTRN, E_SETATTRN, E_STORE, E_ITER, E_CAPPEND, E_CSET, E_CEND, E_AGG, \
+    E_INFOCUS, E_RUNACT = range(40, 55)
 RANDOM_FN = ('renpy.random.', 'random.')
 BINOPS = {ast.Add: 1, ast.Sub: 2, ast.Mult: 3, ast.Div: 4, ast.FloorDiv: 14, ast.Mod: 5, ast.Eq: 6, ast.NotEq: 7, ast.Lt: 8,
           ast.LtE: 9, ast.Gt: 10, ast.GtE: 11, ast.And: 12, ast.Or: 13, ast.Is: 6, ast.IsNot: 7}
@@ -827,6 +839,9 @@ def compile_expr(src, extra=None):
     i = len(G.exprs); G.exprs.extend(out); return i
 
 def emit_e(n, out):
+    if PY.emit_more(n, out): return
+    if isinstance(n, (ast.Name, ast.Attribute, ast.Call, ast.IfExp)) or (isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice)):
+        if PY.emit_obj(n, out): return
     if isinstance(n, ast.Constant):
         v = n.value
         if isinstance(v, bool) or isinstance(v, int): out += [E_INT, int(v)]
@@ -976,6 +991,13 @@ def char_id(name):
     if name in G.charidx: return G.charidx[name]
     src = G.defines.get(name)
     c = dict(name=-1, color=0xffffffff, image=-1, nvl=0)
+    m_ = re.match(r'([A-Za-z_]\w*)\(', src.strip()) if src else None
+    if m_ and m_.group(1) in G.pyclasses and PY.class_idx(m_.group(1)) is not None and PY.CLASSES[m_.group(1)]['char']:
+        src = 'Character(' + src.strip()[len(m_.group(1)) + 1:]     # a game class on Character: its Character arguments
+        G.vars.setdefault(name, None)                                  # ... and an object (its data attributes)
+    elif m_ and m_.group(1) in G.pyclasses:
+        src = PY.speaker_character(m_.group(1), src) or src             # a speaker object (chat systems): name + colour
+        if PY.class_idx(m_.group(1)) is not None: G.vars.setdefault(name, None)
     if src and re.match(r'(Character|DynamicCharacter|ADVCharacter|NVLCharacter)\(', src.strip()):
         try:
             call = ast.parse(src.strip(), mode='eval').body
@@ -1154,7 +1176,7 @@ def text_clean(s):
     # [var] interpolation -> \x01<var index>\x02, expanded by the player at display time; [[ = literal [
     def interp(body):
         name = re.sub(r'![a-z]+$', '', body.strip()); name = re.sub(r':[^\]\[]*$', '', name)
-        if re.fullmatch(r'[A-Za-z_][\w.]*', name): return '\x01%d\x02' % var_id(name)
+        if re.fullmatch(r'[A-Za-z_][\w.]*', name) and ('.' not in name or name.split('.')[0] in PY.NAMESPACES): return '\x01%d\x02' % var_id(name)
         before = LOG.get('expression', 0); e = compile_expr(name)        # [list[0]], [a + b]: an expression
         if LOG.get('expression', 0) != before: return '[' + body + ']'
         return '\x01e%d\x02' % e
@@ -1174,7 +1196,7 @@ def text_clean(s):
 # ----------------------------------------------------------------------------------------------- statement compiler
 OP = dict(SAY=1, SHOW=2, SCENE=3, HIDE=4, WITH=5, PLAY=6, STOP=7, PAUSE=8, MENU=9, JUMP=10, CALL=11, RETURN=12, JMPF=13, SET=14, QUEUE=15, NOP=16,
           MOVIE=17, NVLCLEAR=18, CAMERA=19, INPUT=20,
-          JUMPV=21, LEAVE=22, ARET=23, AUTOSAVE=24)   # AUTOSAVE: renpy.save() -> the last save slot   # pycompile: jump/call to a label named by an expression, leave screen actions       # opcode 64 is reserved for SCREEN (m3-screens)
+          JUMPV=21, LEAVE=22, ARET=23, AUTOSAVE=24, EVAL=25, SETL=26, PRET=27, LOG=28, SCALL=29, FRCLR=30)   # AUTOSAVE: renpy.save() -> the last save slot   # pycompile: jump/call to a label named by an expression, leave screen actions       # opcode 64 is reserved for SCREEN (m3-screens)
 
 def emit(*a): G.code.extend(a)
 
@@ -1406,8 +1428,9 @@ def compile_block(lines, ctx):
         elif kw == 'call':
             if toks[1][1] in ('expression', 'screen'): unsup('call ' + toks[1][1], t); ok = False
             else:
-                n = toks[1][1]; emit(OP['CALL']); target(ctx['global'] + n if n.startswith('.') else n)
-                if len(toks) > 2 and toks[2][1] == '(': unsup('call with arguments', t)
+                n = toks[1][1]; full = ctx['global'] + n if n.startswith('.') else n
+                if len(toks) > 2 and toks[2][1] == '(' and not call_args(full, t): ok = False
+                emit(OP['CALL']); target(full)
         elif kw == 'return':
             emit(OP['RETURN'])
         elif kw == 'if':
@@ -1463,6 +1486,30 @@ def compile_block(lines, ctx):
             unsup('statement ' + kw, t); ok = False
         if ok: G.stmt_ok += 1
 
+def call_args(label, t):
+    """call label(args): the label's parameters are set (as store variables) before the call"""
+    m = re.match(r'call\s+[\w.]+\s*(\(.*\))', t)
+    pa = getattr(G, 'label_params', {}).get(label.split('.')[-1]) or getattr(G, 'label_params', {}).get(label)
+    if not m or pa is None: unsup('call with arguments', t); return False
+    depth = 0
+    for i, ch in enumerate(m.group(1)):            # the argument list ends at its closing parenthesis (then from ...)
+        depth += ch == '('; depth -= ch == ')'
+        if depth == 0: argsrc = m.group(1)[:i + 1]; break
+    try: call = ast.parse('f' + argsrc, mode='eval').body
+    except SyntaxError: unsup('call with arguments', t); return False
+    names = [a.arg for a in pa.args]; dflt = [None] * (len(names) - len(pa.defaults)) + list(pa.defaults)
+    kw = {k.arg: k.value for k in call.keywords if k.arg}
+    vals = {}
+    for i, nm in enumerate(names):
+        v = call.args[i] if i < len(call.args) else kw.get(nm, dflt[i])
+        if v is not None: vals[nm] = v
+    tmps = []
+    for nm, v in vals.items():                     # all values first (an argument may read another parameter)
+        tv = 'pyc__arg_' + nm; tmps.append((nm, tv))
+        if not compile_python('%s = %s' % (tv, ast.unparse(v)), quiet=True): unsup('call with arguments', t); return False
+    for nm, tv in tmps: compile_python('%s = %s' % (nm, tv), quiet=True)
+    return True
+
 def emit_with(expr):
     tr = transition(expr)
     emit(OP['WITH'], *tr)
@@ -1515,6 +1562,7 @@ def compile_menu(ln, ctx):
     if cap:
         before = len(G.code); compile_say(cap, ''); say = G.code[before:]; del G.code[before:]
         cid, sid = say[1], say[2]
+        if cap[0][0] == 'w' and cap[0][1] == 'extend': cid = -3 - cid      # extend: the player re-shows the line said last at run time
     else: cid, sid = -1, -1
     emit(OP['MENU'], cid, sid, len(items)); slots = []
     for text, cond, k in items:
@@ -1619,6 +1667,11 @@ def compile_python(src, quiet=False):
         unsup('python syntax', src); return False
     ok = True
     for st in tree.body:
+        r = PY.obj_stmt(st, src)                # objects: attributes, method calls, locals of a function body
+        if r is True: continue
+        if r is False:
+            if not quiet: unsup('python expression', src)
+            ok = False; continue
         if isinstance(st, (ast.Assign, ast.AugAssign)) and isinstance(st.targets[0] if isinstance(st, ast.Assign) else st.target, (ast.Name, ast.Attribute)):
             tgt = ast.unparse(st.targets[0] if isinstance(st, ast.Assign) else st.target)
             v0 = st.value if isinstance(st, ast.Assign) else None
@@ -2678,6 +2731,7 @@ def say_styles(g):
         xa_ = xa_ if isinstance(xa_, float) else (xa_ / (wxs or dw) if isinstance(xa_, int) and (wxs or dw) else 0.0)
         wxp = wx + px(xp, ww) - int(round(xa_ * (wxs or dw))) if isinstance(xp, (int, float)) else -99999
         wyp = px(yp, wh or H) if isinstance(yp, (int, float)) else -99999
+        if wyp == g.get('dialogue_ypos'): wyp = -99999       # a what_style at the say dialogue's own ypos (STP's voice_style) is box dialogue, not free text
         c['what_spec'] = fi
         rows.append((fi, col, ta, wxp, wyp, wxs, wi))
     G.say_rows = rows
@@ -2710,6 +2764,7 @@ def main():
     trees = {n: blocks(t, n) for n, t in sorted(srcs.items())}
     PY.cv = sys.modules[__name__]
     for n, tr in trees.items(): collect(tr)
+    PY.add_prelude(srcs)
     # show <image> as <tag>: the tag's variants are "<image words>" -> the image's displayables
     for t in srcs.values():
         for m in re.finditer(r'^\s*show\s+([\w ]+?)\s+as\s+(\w+)', t, re.M):
@@ -2741,13 +2796,22 @@ def main():
     phase('screens')
     for n, v in G.overrides.items():
         if not n.startswith('config.'): G.vars[n] = v
-    for n, v in list(G.vars.items()):
-        if v is None and isinstance(G.defines.get(n), str):     # a `define`d (or init python) name the script uses as a variable
-            dv = init_value(G.defines[n])
+    # variable start values; object-valued ones (Cls(...), [obj, ...]) are set by the init subroutine (pycompile), which
+    # may use more variables and subroutines: repeat until nothing new appears
+    order = {k: i for i, k in enumerate(G.defines)}
+    while True:
+        PY.compile_pending()
+        todo = list(G.vars.items())[len(G.var_init):]
+        if not todo: break
+        for n, v in todo:
+            src = v if isinstance(v, str) else G.defines.get(n) if v is None and isinstance(G.defines.get(n), str) else None
+            dv = init_value(src) if src is not None else None
             if dv is not None: G.var_init.append(dv); continue
-        iv = init_value(v) if isinstance(v, str) else None
-        if v is not None and iv is None: unsup('default value not simple', f'{n} = {v}')
-        G.var_init.append(iv or ('i', 0))
+            G.var_init.append(('i', 0))
+            if src is not None and n in G.decls and PY.init_expr(order.get(n, len(order)), n, src, n.startswith('persistent.')): continue
+            if v is not None: unsup('default value not simple', f'{n} = {v}')
+    pyc = PY.finish()
+    while len(G.var_init) < len(G.vars): G.var_init.append(('i', 0))
     # main menu background + music
     mm = vfs.find('gui/main_menu.png') or vfs.find('gui/main_menu.jpg')
     mm_id = file_id('file', mm) if mm else -1
@@ -2839,6 +2903,7 @@ def main():
     csw = [(fi['id'], G.cswitches[fi['src']]) for fi in G.files if fi['kind'] == 'cswitch']
     b += b'CSW1' + struct.pack('<I', len(csw)) + b''.join(struct.pack('<ii', fid, len(rows)) + b''.join(struct.pack('<ii', e, f) for e, f in rows) for fid, rows in csw)
     b += b'FMAP' + sect('<i', [(G.font_map[i],) for i in getattr(G, 'screen_font_spec', [])])    # screen text fonts -> atlas entry
+    b += b'PYC1' + sect('<i', [(x,) for x in pyc])                        # subroutines + classes (pycompile.finish)
     b += b'LFP1' + sect('<I', [(fp,) for fp in label_fingerprints()])     # keep last: older players stop at it
     (out / 'script.bin').write_bytes(b)
     # data.pak: script, font, images and audio in one file (one file to copy to the card; one open + seek per
@@ -2877,7 +2942,7 @@ def main():
     r.append('gui skin: ' + (', '.join(f'{k}={v}' for k, v in sorted(G.gui.items())) if getattr(G, 'gui', None) else 'none'))
     r.append('layers: ' + ', '.join(f'{k}={v}' for k, v in sorted(G.layerz.items(), key=lambda x: x[1])))
     (out / 'report.txt').write_text('\n'.join(r) + '\n')
-    if DUMP_CODE: (out / 'code.json').write_text(__import__('json').dumps(dict(code=G.code, exprs=G.exprs, vars=list(G.vars), strings=G.strings, init=[(k, [y for x in G.list_inits[v][1] for y in [x[1] if x[0] == 0 else G.strings[x[1]]]] if k in 'LD' else (G.strings[v] if k == 's' else v)) for k, v in G.var_init])))
+    if DUMP_CODE: (out / 'code.json').write_text(__import__('json').dumps(dict(code=G.code, exprs=G.exprs, vars=list(G.vars), strings=G.strings, pyc=pyc, init=[(k, [y for x in G.list_inits[v][1] for y in [x[1] if x[0] == 0 else G.strings[x[1]]]] if k in 'LD' else (G.strings[v] if k == 's' and isinstance(v, int) and 0 <= v < len(G.strings) else v)) for k, v in G.var_init])))
     if DUMP_CODE: (out / 'code.txt').write_text(''.join('%6d %s:%d %s\n' % x for x in getattr(G, 'srcmap', [])))
     print('\n'.join(r))
 
