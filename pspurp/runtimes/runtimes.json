@@ -59,20 +59,20 @@
   }
  },
  "pico8": {
-  "version": "f3e7c48fbebf",
+  "version": "e6c9b2ee9bab",
   "files": {
    "EBOOT.PBP": [
-    2093692,
-    "49faf9c2e7cb40b17c12b52b86344461adcd2e119d361ff5d53d8654440d57c3"
+    2100188,
+    "602268b0d77df36fc50a43007e29496bf8e3afe81c2cc8021e5364170802e01e"
    ]
   }
  },
  "bitsy": {
-  "version": "fd2e6a09c057",
+  "version": "0bc5b3e3123b",
   "files": {
    "EBOOT.PBP": [
-    287288,
-    "b978d6b3380922ac84d1e5ca2e225cb637a209d460362e95348d92282d21cf2c"
+    290440,
+    "6dfad433269b568114fbc7fa41d87ecf8ffc76997032a0cba426a72780fae2ba"
    ],
    "fonts/ascii_small.txt": [
     16556,
@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "0f5910cea44e",
+  "version": "b4f827eebc71",
   "files": {
    "EBOOT.PBP": [
-    916858,
-    "eab3a96b03cf5b3a89e1e57556af3da911369a451095c9be212679648415f40f"
+    928738,
+    "7bedb77f34eedfc0f09b0ec710e8689824162f91897c2ac04b85fcf71debdcac"
    ],
    "default.ttf": [
     65932,
@@ -168,12 +168,12 @@
     "27123aef8c3077877fa9bde3c1bcc2d44cb9ee5bae788edeeba22500f5756153"
    ],
    "wrapper/extras.lua": [
-    56497,
-    "07b4fa24741c4f8cf116c8777ce2e205401df466f3c2b74bba1ea007183f9a99"
+    58028,
+    "a32af765c90d34ccac21fca938991aa8af7caba4679f60531d0384b79431b385"
    ],
    "wrapper/love_psp.lua": [
-    125973,
-    "33a191d53dfcdfcbf6be409fb4e2a27421776d89ce30eabf8cf1afa97c85c192"
+    127074,
+    "14a06d5674aa6814a405ef828200990f0028f8445df0e89a78b922bd83efee86"
    ],
    "wrapper/psp_ffi.lua": [
     13010,
@@ -197,24 +197,24 @@
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    877984,
-    "a900bf14a550a77fcfd951aee63a5d60a57e2ab9838e875306d9dc27c34df0c0"
+    914160,
+    "4ed65b483cb6399ab64c95b80b597a382d162ff212472c0be90bfcd4ed4a619f"
    ]
   },
-  "version": "c4c657274715"
+  "version": "ca0191ab26a4"
  },
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6701832,
-    "ee96116b65b908de04df0c17f06b53a75a100aa9cf0d52186536cce69554032d"
+    6716552,
+    "422c83c6c10d600ed2a466975633aad6d6bf61a6e81b6cc23b611c6a7398a320"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "40af7ccc979b"
+  "version": "a9e6e05d7403"
  },
  "pspurp-menu": {
   "files": {
@@ -228,11 +228,11 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1475626,
-    "8556f53efe57c54c3660a95fa60e9e95b94248600b2e16e79509b21f6442eec6"
+    1487506,
+    "81578865d91187bb08e530d707dcba211f2ee805af794cdbdff02ca0e51f5add"
    ]
   },
-  "version": "253618876135"
+  "version": "a231075cc8ee"
  },
  "renpy": {
   "files": {
