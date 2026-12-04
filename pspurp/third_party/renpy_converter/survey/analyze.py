@@ -328,6 +328,200 @@ def scan_scripts(sdir):
     }
 
 
+# ---------------------------------------------------------------- Python dependency profile
+# What a game needs from a real Python runtime, beyond the subset the native player compiles (survey/pyneed.py
+# turns this into the works / Python-only / non-Python / mixed classes). Text-only, the game's own files only
+# (known libraries and the stock gui/options files are skipped).
+SUBSET_API = set('''music.play sound.play play music.queue sound.queue music.stop sound.stop jump call with_statement
+show hide scene say pause transition movie_cutscene input random.randint random.choice music.is_playing
+sound.is_playing in_rollback is_skipping notify save_persistent block_rollback fix_rollback checkpoint
+choice_for_skipping vibrate music.set_volume free_memory force_autosave retain_after_load'''.split())
+SCREEN_API = {'call_screen', 'show_screen', 'hide_screen', 'get_screen'}
+PY_HEAD = re.compile(r'^(?:init\s+(?:[-\d]+\s+)?)?python\b|^python\s+early\b')
+LABEL_HEAD = re.compile(r'^label\s+[\w.]+')
+SCREEN_HEAD = re.compile(r'^screen\s+(\w+)')
+SIMPLE_ACT = re.compile(r'\b(?:Jump|Return|Call|SetVariable|SetField|SetDict|ToggleVariable|Show|Hide|ShowMenu|Play|'
+                        r'Stop|NullAction|SetScreenVariable|ToggleScreenVariable|If|Notify|With|MainMenu|Start)\(')
+SIMPLE_CALLS = set('''len str int float min max abs round bool GetTooltip _ __ _p Solid Text Frame Transform Image
+Fixed Null Color renpy.pause renpy.random.randint renpy.random.choice renpy.random.random renpy.notify
+renpy.restart_interaction renpy.music.set_volume renpy.music.play renpy.music.stop renpy.sound.play renpy.play
+renpy.variant renpy.get_screen renpy.hide_screen renpy.show_screen renpy.jump renpy.full_restart Function
+Dissolve Fade ImageDissolve Return Jump SetVariable ToggleVariable Show Hide ShowMenu'''.split())
+SCREEN_PROPS = set('''align pos anchor offset xysize size area xalign yalign xpos ypos xanchor yanchor xoffset
+yoffset padding margin spacing xfill yfill at text_align color outlines insensitive idle hover selected
+background foreground focus_mask child'''.split())
+SIMPLE_METHODS = set('''format lower upper strip title capitalize replace startswith endswith split join count index
+append remove get keys values items pop insert extend'''.split())
+PY2_SYNTAX = re.compile(r'^\s*print\s+[^(\s=]|except\s+\w+\s*,\s*\w+\s*:|\bxrange\(|\.iteritems\(|\bunicode\(|'
+                        r'\bbasestring\b|\.has_key\(|\bur["\']|\braw_input\(', re.M)
+
+
+def python_profile(sdir):
+    files = []
+    for d, _, fs in os.walk(sdir):
+        for f in fs:
+            if not f.endswith('.rpy'):
+                continue
+            rel = os.path.relpath(os.path.join(d, f), sdir).replace(os.sep, '/')
+            if re.match(r'(?:game/)?tl/', rel) or rel.startswith('renpy/') or '/renpy/common/' in rel:
+                continue
+            if any(rx.search(rel) for rx, _ in KNOWN_LIBS) or os.path.basename(rel) in ('gui.rpy', 'options.rpy'):
+                continue
+            files.append((rel, open(os.path.join(d, f), encoding='utf-8', errors='replace').read()))
+    text = '\n'.join(s for _, s in files)
+    classes = {m.group(1): (m.group(2) or '') for m in re.finditer(r'^\s*class\s+(\w+)\s*(?:\(([^)]*)\))?\s*:', text, re.M)}
+    disp_cls = sorted(n for n, b in classes.items() if 'Displayable' in b or re.search(
+        r'class\s+%s\b[\s\S]{0,3000}?def\s+render\s*\(' % re.escape(n), text))
+    char_cls = {n for n, b in classes.items() if 'Character' in n or 'Character' in b}
+    funcs = set(re.findall(r'^\s*def\s+([A-Za-z_]\w*)\s*\(', text, re.M)) - {'__init__', 'render', 'event', 'visit',
+                                                                         '__call__', 'per_interact', '__eq__'}
+    state_cls = set(classes) - char_cls - set(disp_cls)
+    inst = {}
+    for m in re.finditer(r'^\s*(?:define|default)\s+(?:-?\d+\s+)?([\w.]+)\s*=\s*(.+)$', text, re.M):
+        used = {c for c in re.findall(r'\b([A-Z_a-z]\w*)\s*\(', m.group(2)) if c in state_cls}
+        if used:
+            inst[m.group(1)] = sorted(used)
+    for m in re.finditer(r'^\s*([a-z_]\w*)\s*=\s*([A-Z]\w*)\s*\(', text, re.M):     # init python: x = Klass(...)
+        if m.group(2) in state_cls:
+            inst.setdefault(m.group(1), [m.group(2)])
+    inst_rx = re.compile(r'(?<![\w.])(?:%s)(?:\.\w|\[)' % '|'.join(re.escape(k) for k in inst)) if inst else None
+    fn_rx = re.compile(r'(?<![\w.])(?:%s)\s*\(' % '|'.join(re.escape(f) for f in funcs)) if funcs else None
+    api, nonsub, imports = Counter(), Counter(), Counter()
+    lab = Counter(); scr = {}; ex = {}; perframe = Counter()
+    called = set()
+
+    def note(k, ln):
+        lab[k] += 1
+        ex.setdefault(k, ln.strip()[:100])
+    for rel, s in files:
+        std_file = os.path.basename(rel) == 'screens.rpy'
+        stack = []      # (indent, kind, name)
+        for ln in s.splitlines():
+            t = ln.strip()
+            if not t or t.startswith('#'):
+                continue
+            ind = len(ln) - len(ln.lstrip())
+            while stack and stack[-1][0] >= ind:
+                stack.pop()
+            kinds = [k for _, k, _ in stack]
+            in_py = 'py' in kinds
+            ctx = next((k for _, k, _ in reversed(stack) if k in ('label', 'screen')), None)
+            sname = next((n for _, k, n in reversed(stack) if k == 'screen'), None)
+            head = t.rstrip(':') if t.endswith(':') else None
+            if head is not None:
+                h = re.sub(r'^init\s+(?:[-\d]+\s+)?', '', head) if not PY_HEAD.match(head) else head
+                if PY_HEAD.match(head) or h == 'python' or re.match(r'python\b', h):
+                    stack.append((ind, 'py', None))
+                elif LABEL_HEAD.match(h):
+                    stack.append((ind, 'label', None))
+                elif SCREEN_HEAD.match(h):
+                    stack.append((ind, 'screen', SCREEN_HEAD.match(h).group(1)))
+                else:
+                    stack.append((ind, 'blk', None))
+            if ctx == 'screen' and sname in STD_SCREENS:
+                continue
+            if std_file and ctx != 'screen' and not in_py:
+                continue
+            for m in RENPY_CALL.finditer(t):
+                api[m.group(1)] += 1
+                if m.group(1) not in SUBSET_API and m.group(1) not in SCREEN_API:
+                    nonsub[m.group(1)] += 1
+            for m in re.finditer(r'^\s*(?:import\s+([\w.]+(?:\s*,\s*[\w.]+)*)|from\s+([\w.]+)\s+import)', ln):
+                for mod in (m.group(1) or m.group(2)).split(','):
+                    imports[mod.strip().split('.')[0].split(' ')[0]] += 1
+            for m in re.finditer(r'call\s+screen\s+(\w+)|call_screen\(\s*["\'](\w+)|show\s+screen\s+(\w+)|show_screen\(\s*["\'](\w+)', t):
+                called.add(next(g for g in m.groups() if g))
+            if ctx == 'label':
+                py = t[1:].strip() if t.startswith('$') else (t if in_py else None)
+                cond = re.match(r'(?:if|elif|while)\s+(.+):$', t)
+                if py is not None:
+                    lab['label_py'] += 1
+                    if re.match(r'(for|while)\b', py):
+                        note('label_loops', py)
+                    if re.match(r'(def|class|try|with|import|from)\b', py):
+                        note('label_py_blocks', py)
+                    if fn_rx and fn_rx.search(py):
+                        note('label_game_func', py)
+                    if inst_rx and inst_rx.search(py):
+                        note('label_instance', py)
+                    if re.search(r'\bui\.\w+\(|renpy\.ui\.|ui\.interact', py):
+                        note('label_ui', py)
+                    if any(m.group(1) not in SUBSET_API | SCREEN_API for m in RENPY_CALL.finditer(py)):
+                        note('label_renpy_api', py)
+                if cond:
+                    c = cond.group(1)
+                    if (fn_rx and fn_rx.search(c)) or (inst_rx and inst_rx.search(c)):
+                        note('label_cond_python', t)
+                for m in re.finditer(r'\[([^\]\[]+)\]', t if '"' in t else ''):
+                    if (inst_rx and inst_rx.search(m.group(1))) or (fn_rx and fn_rx.search(m.group(1))):
+                        note('say_interp_python', t)
+            elif ctx == 'screen' and sname:
+                d = scr.setdefault(sname, Counter())
+                d['lines'] += 1
+                if re.search(r'\bFunction\(', t):
+                    d['Function'] += 1
+                if fn_rx and fn_rx.search(t) and not re.match(r'(use|transclude)\b', t):
+                    d['game_func'] += 1
+                if inst_rx and inst_rx.search(t):
+                    d['instance'] += 1
+                if re.match(r'for\s', t):
+                    d['for'] += 1
+                if t.startswith('$') or in_py:
+                    d['python'] += 1
+                if re.search(r'renpy\.\w', t):
+                    d['renpy'] += 1
+                # Python a native expression VM could run (assign / if / list+dict / string methods) vs real
+                # Python (game functions, objects, loops, stdlib, renpy.* past the subset)
+                pyish = t.startswith('$') or in_py or 'Function(' in t or (fn_rx and fn_rx.search(t)) or \
+                    (inst_rx and inst_rx.search(t)) or re.search(r'renpy\.\w', t) or re.match(r'for\s', t)
+                if pyish:
+                    calls = [c for c in re.findall(r'([A-Za-z_][\w.]*)\s*\(', t) if c not in SIMPLE_CALLS
+                             and not SIMPLE_ACT.match(c + '(') and c.rsplit('.', 1)[-1] not in SIMPLE_METHODS]
+                    calls += [c for c in re.findall(r'Function\(\s*([A-Za-z_][\w.]*)', t) if c not in SIMPLE_CALLS]
+                    calls = [c for c in calls if c not in SCREEN_PROPS]
+                    if calls or (inst_rx and inst_rx.search(t)) or re.match(r'(def|class|while|try|import|from|with)\b', t):
+                        d['py_complex'] += 1
+                        ex.setdefault('screen_py_complex', t[:100])
+                    else:
+                        d['py_simple'] += 1
+                if re.search(r'\b(imagebutton|textbutton|button|hotspot|drag|bar|input|key)\b', t):
+                    d['interactive'] += 1
+                if re.search(r'\b(timer)\b', t):
+                    d['timer'] += 1
+                    mt = re.search(r'timer\s+([\d.]+)', t)
+                    if mt and float(mt.group(1) or 1) < 0.5 and 'repeat' in t:
+                        perframe['fast_timer'] += 1
+                if re.search(r'\bviewport\b|\bvpgrid\b', t):
+                    d['viewport'] += 1
+            # per-frame Python (each frame / tick on a 333 MHz CPU)
+            if re.search(r'config\.(periodic_callbacks|interact_callbacks|overlay_functions)', t):
+                perframe['periodic_callbacks'] += 1
+            if re.search(r'renpy\.redraw\(', t):
+                perframe['redraw'] += 1
+            if re.match(r'function\s+\w', t) and ctx != 'screen':
+                perframe['atl_function'] += 1
+            if re.search(r'DynamicDisplayable\(\s*[a-z_]\w*', t):
+                perframe['dynamic_displayable'] += 1
+    scr_py = {}
+    for n, d in scr.items():
+        if n not in called:
+            continue
+        py = d['Function'] + d['game_func'] + d['instance'] + d['python'] + d['renpy'] + (d['for'] if (inst or funcs) else 0)
+        scr_py[n] = {'lines': d['lines'], 'interactive': d['interactive'], 'python': py, 'viewport': d['viewport'],
+                     'timer': d['timer'], 'Function': d['Function'], 'game_func': d['game_func'], 'instance': d['instance'],
+                     'py_simple': d['py_simple'], 'py_complex': d['py_complex']}
+    perframe['displayable_classes'] = len(disp_cls)
+    return {
+        'classes': len(classes), 'state_classes': sorted(state_cls)[:30], 'displayable_classes': disp_cls[:30],
+        'character_classes': sorted(char_cls), 'functions': len(funcs), 'instances': dict(list(inst.items())[:30]),
+        'n_instances': len(inst), 'label': dict(lab), 'examples': ex,
+        'called_screens_python': {n: v for n, v in scr_py.items() if v['python']},
+        'called_screens': scr_py, 'renpy_api': dict(api.most_common(40)), 'renpy_nonsubset': dict(nonsub.most_common(40)),
+        'imports': dict(imports.most_common(30)), 'per_frame': {k: v for k, v in perframe.items() if v},
+        'py2_syntax': len(PY2_SYNTAX.findall(text)),
+    }
+
+
 # ---------------------------------------------------------------- classify
 def classify(r):
     c = r['scan']['counts']; reasons_no = []; reasons_mostly = []
@@ -392,6 +586,12 @@ def classify(r):
 
 
 def main():
+    if sys.argv[1] == '--profile':      # analyze.py --profile <workdir> <json>: add python_profile to an old result
+        work, out = sys.argv[2:4]
+        r = json.load(open(out))
+        r['python_profile'] = python_profile(os.path.join(work, 'scripts'))
+        json.dump(r, open(out, 'w'), indent=1, default=list)
+        return
     root, name, work, out = sys.argv[1:5]
     os.makedirs(work, exist_ok=True)
     g = find_gamedir(root)
@@ -428,6 +628,7 @@ def main():
     if not r['scan']['resolution'] and dims:  # guess from the most common full-screen size
         r['scan']['resolution_guess'] = Counter('%dx%d' % (x[1], x[2]) for x in dims).most_common(1)[0][0]
     r['verdict'], r['reasons'] = classify(r)
+    r['python_profile'] = python_profile(sdir)
     json.dump(r, open(out, 'w'), indent=1, default=list)
     print(name, r['renpy_version'], r['verdict'], '; '.join(r['reasons'])[:200])
 

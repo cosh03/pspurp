@@ -68,20 +68,40 @@ class VFS:
                     self.files[rel] = p
         self.lower = {n.lower(): n for n in list(self.files) + list(self.arch)}
     def names(self): return sorted(set(self.files) | set(self.arch))
+    def ident(self, n):
+        """identity of a game file for the asset cache: (archive name, size, mtime, member offset, length) or
+        (path, size, mtime); None when unknown"""
+        try:
+            if n in self.arch:
+                p, (o, l, pre) = self.arch[n]; st = p.stat()
+                return (p.name, st.st_size, int(st.st_mtime), o, l, len(pre))
+            if n in self.files:
+                st = self.files[n].stat(); return (n, st.st_size, int(st.st_mtime))
+        except (OSError, TypeError):
+            pass
+        return None
     def find(self, name, dirs=('',)):
         for d in dirs:
             n = self.lower.get((d + name).lower().replace('\\', '/'))
             if n: return n
         return None
     def read(self, n):
+        READ['reads'] += 1
         if n in self.arch:
             p, (o, l, pre) = self.arch[n]
             with open(p, 'rb') as f:
-                f.seek(o); return pre + f.read(l - len(pre))
-        return self.files[n].read_bytes()
+                f.seek(o); d = pre + f.read(l - len(pre)); READ['bytes'] += len(d); return d
+        d = self.files[n].read_bytes(); READ['bytes'] += len(d); return d
 
 # ----------------------------------------------------------------------------------------------- report
 LOG = collections.Counter(); EXAMPLES = {}
+PHASE = {}                       # seconds per conversion phase (report: "phases")
+_T = [time.time()]
+def phase(name):
+    """close the running phase under `name` (time since the previous mark)"""
+    now = time.time(); PHASE[name] = PHASE.get(name, 0) + now - _T[0]; _T[0] = now
+READ = collections.Counter()     # bytes / reads from the game's files
+AUD_T = collections.Counter()    # sound conversion seconds / count / MB per kind (thread time)
 def unsup(kind, text=''):
     LOG[kind] += 1
     EXAMPLES.setdefault(kind, text.strip()[:100])
@@ -499,7 +519,12 @@ def disp_file(disp, depth=0):
                 if v is None:      # decided at run time: the player evaluates the conditions (CSW1 section)
                     sw = cswitch(pairs[k:], depth)
                     if sw is not None: return sw
-                    unsup('ConditionSwitch condition unknown (first branch used)', cond); return disp_file(ast.unparse(disp_node), depth + 1)
+                    # fixed choice (pictures rendered at convert time): the catch-all branch when there is one (an
+                    # else-like condition: True / only != and 'not in' tests), else the first
+                    rest = pairs[k:]
+                    pick = next((p for p in rest if catch_all(p[0])), rest[0])
+                    unsup('ConditionSwitch condition unknown (catch-all or first branch used)', cond)
+                    return disp_file(ast.unparse(pick[1]), depth + 1)
                 if v: return disp_file(ast.unparse(disp_node), depth + 1)
             return disp_file(ast.unparse(pairs[-1][1]), depth + 1) if pairs else None
         if fname in ('At', 'Transform') and call.args:     # transforms (shaders, distortion) dropped: plain child
@@ -528,6 +553,15 @@ def disp_file(disp, depth=0):
     unsup('displayable ' + (fn.group(1) if fn else d[:20]), d)
     m = re.search(r'[\'"]([^\'"]+\.(?:png|jpg|jpeg|webp))[\'"]', d)   # degrade: first image file mentioned
     return disp_file(repr(m.group(1)), depth + 1) if m else None
+
+def catch_all(cond):
+    """a ConditionSwitch condition that holds for 'every other case': True, or only != / not in / not tests"""
+    if cond is True or str(cond).strip() in ('True', '1', 'else'): return True
+    try: t = ast.parse(str(cond), mode='eval').body
+    except SyntaxError: return False
+    cmps = [n for n in ast.walk(t) if isinstance(n, ast.Compare)]
+    return bool(cmps) and all(isinstance(op, (ast.NotEq, ast.NotIn, ast.IsNot)) for c in cmps for op in c.ops) \
+        and not any(isinstance(n, ast.BoolOp) and isinstance(n.op, ast.Or) for n in ast.walk(t))
 
 def cswitch(pairs, depth):
     """ConditionSwitch branches -> ('cswitch', index): [(expr id, file id)], the player picks the first true one"""
@@ -1402,6 +1436,7 @@ def quant(ch, bits, dith):
     return np.clip(np.floor(ch / 255 * lv + 0.5 + dith), 0, lv).astype(np.uint16)
 
 TILE = int(os.environ.get('TILE', 512))
+ZLEVEL = int(os.environ.get('ZLEVEL', 6))   # texture zlib level: 6 is ~3.5x faster than 9 for ~3% bigger textures
 LONG_SOUND_S = int(os.environ.get('LONG_SOUND_S', 30))
 def write_tex(img, path, extra_scale, crop=True, logical=None, off=(0, 0)):
     """img: RGBA PIL at full logical size (or a part of it: logical = full size, off = where img sits in it)
@@ -1433,7 +1468,7 @@ def write_tex(img, path, extra_scale, crop=True, logical=None, off=(0, 0)):
             tw, th = min(TILE, w - tx), min(TILE, h - ty)
             stride = (tw + 7) & ~7
             buf = np.zeros((th, stride), np.uint16); buf[:, :tw] = px[ty:ty + th, tx:tx + tw]
-            tiles.append((tx, ty, tw, th, stride, zlib.compress(buf.astype('<u2').tobytes(), 9)))
+            tiles.append((tx, ty, tw, th, stride, zlib.compress(buf.astype('<u2').tobytes(), ZLEVEL)))
     hdr = struct.pack('<4sHHHhhHHIH', b'RTX2', fmt, w, h, ox, oy, ow, oh, int(extra_scale * 1000), len(tiles))
     for tx, ty, tw, th, stride, z in tiles: hdr += struct.pack('<HHHHHI', tx, ty, tw, th, stride, len(z))
     path.write_bytes(hdr + b''.join(t[5] for t in tiles))
@@ -1457,12 +1492,22 @@ def ffprobe(path):
                 dur=float(j.get('format', {}).get('duration', 0) or 0), audio=any(x.get('codec_type') == 'audio' for x in j['streams']))
 
 def new_tex_entry(im, out, extra=1.0):
-    """an extra texture file entry (movie still, animation frame); im is RGBA at (logical size / extra)"""
+    """an extra texture file entry (movie still, animation frame); im is RGBA at (logical size / extra). The id is
+    given now; the texture is written by flush_tex (several threads)."""
     fid = len(G.files); f = dict(kind='file', src=None, id=fid); G.files.append(f)
-    name = 'img/%04d.tex' % fid
-    f.update(write_tex(im, out / name, extra)); f['path'] = name
-    for k in ('ow', 'oh', 'ox', 'oy'): f[k] = int(round(f[k] * extra))
+    G.__dict__.setdefault('tex_queue', []).append((f, im, extra, out))
     return fid
+
+def flush_tex(jobs):
+    def one(job):
+        f, im, extra, out = job
+        name = 'img/%04d.tex' % f['id']
+        r = write_tex(im, out / name, extra)
+        for k in ('ow', 'oh', 'ox', 'oy'): r[k] = int(round(r[k] * extra))
+        f.update(r); f['path'] = name
+    q = G.__dict__.get('tex_queue', []); G.tex_queue = []
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex: list(ex.map(one, q))
 
 # ---- image ATL blocks (image x: ...) rendered at convert time: contains -> one composite, displayable/pause
 # sequences (+ repeat) -> a frame loop (the 'anim' movie kind), static zoom baked into the picture. Animated
@@ -1612,11 +1657,30 @@ def _place(im, k, pos, GW, GH):
     if r <= l or b <= t: return Image.new('RGBA', (1, 1)), (GW, GH), (0, 0)
     return part.crop((l, t, r, b)), (GW, GH), (round(x0) + l, round(y0) + t)
 
-def atlimg_assets(f, out, sc, stats):
-    """f: an 'atlimg' file entry (src = index into G.atlimg). One picture -> a texture; several timed pictures -> a
-    frame loop ('anim'). Static zoom is baked in; an own position (xalign ...) makes it a screen-sized picture."""
-    global G_SC
-    G_SC = sc
+def atlimg_assets(f, out, sc, stats, res=None):
+    """f: an 'atlimg' file entry: atl_compute's result (res, computed on a worker thread) applied to it."""
+    res = res or atl_compute(f, out, sc)
+    if res[0] == 'none':
+        f['kind'] = 'solid'; f['src'] = 0; f.update(w=0, h=0, ox=0, oy=0, ow=1, oh=1, path=''); return None
+    if res[0] == 'still':
+        f.update(res[1]); f['path'] = res[2]; f['kind'] = 'file'
+        stats['atl_still'] += 1; stats['img_out'] += res[1]['bytes']
+        return None
+    _, placed, LW, LH, ms, loop = res
+    first = len(G.files)
+    for pic, logical, off in placed:
+        cv = Image.new('RGBA', (LW, LH)); cv.alpha_composite(pic, (min(off[0], LW - 1), min(off[1], LH - 1)))
+        new_tex_entry(cv, out)
+    f.update(kind='anim', path='', w=0, h=0, ox=0, oy=0, ow=LW, oh=LH, fmt=0)
+    G.movies.append(dict(fid=f['id'], kind=6, flags=int(loop), first=first, n=len(placed), ticks=int(round(ms * 90)), audio=-1))
+    stats['atl_anim'] += 1
+    return None
+
+def atl_compute(f, out, sc):
+    """the slow part of an image ATL block (rendering, texture writing): no Game state changed, thread-safe.
+    -> ('none',) | ('still', write_tex result, path) | ('anim', placed pictures, LW, LH, ms, loop).
+    One picture -> a texture; several timed pictures -> a frame loop. Static zoom is baked in; an own position
+    (xalign ...) makes it a screen-sized picture."""
     kids = G.atlimg[f['src']]
     props = {}
     for k in kids:
@@ -1630,7 +1694,7 @@ def atlimg_assets(f, out, sc, stats):
     _, GW, GH, _, _ = geom()
     if not frames:
         unsup('image ATL block (nothing to draw)', ' / '.join(k.text for k in kids[:3]))
-        f['kind'] = 'solid'; f['src'] = 0; f.update(w=0, h=0, ox=0, oy=0, ow=1, oh=1, path=''); return None
+        return ('none',)
     k = sc * props.get('zoom', 1.0); pos = _atl_pos(props)
     if len(frames) == 1 or not any(ms for _, ms in frames):
         pic, logical, off = _place(frames[0][0], k, pos, GW, GH)
@@ -1640,9 +1704,8 @@ def atlimg_assets(f, out, sc, stats):
             a = a * k / logical[0] if a > 1 else a; b = b * k / logical[1] if b > 1 else b
             logical = (max(1, round(2 * a * logical[0])), max(1, round(b * logical[1])))
         name = 'img/%04d.tex' % f['id']
-        f.update(write_tex(pic, out / name, 1.0, logical=logical, off=off)); f['path'] = name; f['kind'] = 'file'
-        stats['atl_still'] += 1; stats['img_out'] += (out / name).stat().st_size
-        return None
+        r = write_tex(pic, out / name, 1.0, logical=logical, off=off); r['bytes'] = (out / name).stat().st_size
+        return ('still', r, name)
     ms = collections.Counter(m for _, m in frames if m).most_common(1)[0][0]
     seq = []
     for im, d in frames:           # uneven pauses: a picture repeats for its share of the common frame time
@@ -1654,24 +1717,71 @@ def atlimg_assets(f, out, sc, stats):
         unsup('image ATL frame loop too large (first picture used)', kids[0].text)
         pic, logical, off = placed[0]
         name = 'img/%04d.tex' % f['id']
-        f.update(write_tex(pic, out / name, 1.0, logical=logical, off=off)); f['path'] = name; f['kind'] = 'file'; return None
-    first = len(G.files)
-    for pic, logical, off in placed:
-        cv = Image.new('RGBA', (LW, LH)); cv.alpha_composite(pic, (min(off[0], LW - 1), min(off[1], LH - 1)))
-        new_tex_entry(cv, out)
-    f.update(kind='anim', path='', w=0, h=0, ox=0, oy=0, ow=LW, oh=LH, fmt=0)
-    G.movies.append(dict(fid=f['id'], kind=6, flags=int(loop), first=first, n=len(seq), ticks=int(round(ms * 90)), audio=-1))
-    stats['atl_anim'] += 1
-    return None
+        r = write_tex(pic, out / name, 1.0, logical=logical, off=off); r['bytes'] = (out / name).stat().st_size
+        return ('still', r, name)
+    return ('anim', placed, LW, LH, ms, loop)
 
 G_SC = 1.0
 
-def movie_assets(f, out, sc, stats, audio_jobs):
-    """f: a 'movie' file entry, src = (vfs name, side_mask, loop). Opaque movies -> PSMF (sceMpeg) + poster still
-    + PCM/MP3 audio; side_mask movies -> a frame loop when it fits ANIM_KB, else a still. Returns the still image
-    (PIL RGBA) when the entry should become a plain still texture, None when handled."""
-    mv, side, loop = f['src']
-    tmp = out / 'img' / ('mov%04d' % f['id']); tmp.write_bytes(VFSI.read(mv))
+# ---- per-asset cache (RENPY_ASSET_CACHE=<dir>): converted pictures / sounds / movies keyed by the source file's
+# identity (archive or file, size, mtime, member offset+length) + the conversion parameters + the source of the
+# code that converts that kind of asset. A rebuild after a converter update or a re-import redoes only what changed.
+ACACHE = os.environ.get('RENPY_ASSET_CACHE') or None
+ASSET_MIN_FREE_MB = int(os.environ.get('RENPY_ASSET_CACHE_MIN_FREE_MB', 5120))
+_KEYSRC = {}
+def _code_hash(kind):
+    if kind not in _KEYSRC:
+        import inspect, hashlib
+        fns = {'img': (write_tex, quant, bayer), 'aud': (), 'mov': (movie_compute, psmf.encode)}[kind]
+        _KEYSRC[kind] = hashlib.sha1(''.join(inspect.getsource(f) for f in fns).encode()).hexdigest()
+    return _KEYSRC[kind]
+
+def acache_key(kind, name, params):
+    if not ACACHE or name is None: return None
+    import hashlib
+    ident = VFSI.ident(name)
+    if ident is None: return None
+    return hashlib.sha1(repr((kind, _code_hash(kind), ident, params)).encode()).hexdigest()
+
+def acache_get(key):
+    """-> (meta dict, dir Path) or None"""
+    if not key: return None
+    d = pathlib.Path(ACACHE) / key[:2] / key
+    try:
+        import json
+        meta = json.loads((d / 'meta.json').read_text())
+        os.utime(d)                    # recently used (pruning keeps the newest)
+        return meta, d
+    except (OSError, ValueError):
+        return None
+
+def acache_put(key, meta, files):
+    """files: {name: bytes}; written to a temp dir, then renamed (a half entry never counts)"""
+    if not key: return
+    import json, uuid
+    d = pathlib.Path(ACACHE) / key[:2] / key
+    if d.exists(): return
+    try:                           # never fill the disk: no new entries under ASSET_MIN_FREE_MB free
+        if shutil.disk_usage(ACACHE if os.path.isdir(ACACHE) else os.path.dirname(ACACHE) or '.').free < ASSET_MIN_FREE_MB << 20: return
+    except OSError:
+        return
+    tmp = d.parent / ('.tmp-' + uuid.uuid4().hex[:8])
+    try:
+        tmp.mkdir(parents=True)
+        for n, b in files.items(): (tmp / n).write_bytes(b)
+        (tmp / 'meta.json').write_text(json.dumps(meta))
+        os.replace(tmp, d)
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def _png(im):
+    b = io.BytesIO(); im.save(b, 'PNG', compress_level=1); return b.getvalue()
+
+def movie_compute(mv, side, sc, fid, out):
+    """the slow part of a movie (ffmpeg): no Game state touched, safe on worker threads. ->
+    {'kind': 'fail'} | {'kind': 'still', 'im'} | {'kind': 'video', 'pm', 'w', 'h', 'lw', 'lh', 'still', 'frames', 'ticks',
+    'audio'} | {'kind': 'anim', 'frames': [PIL], 'extra', 'lw', 'lh', 'fps', 'cost'}"""
+    tmp = out / 'img' / ('mov%04d' % fid); tmp.write_bytes(VFSI.read(mv))
     try:
         pr = ffprobe(tmp); frame = None
         for ss in ('1.0', '0'):
@@ -1679,14 +1789,13 @@ def movie_assets(f, out, sc, stats, audio_jobs):
                                capture_output=True, stdin=subprocess.DEVNULL)
             if r.returncode == 0 and r.stdout: frame = r.stdout; break
         if not frame or not pr:
-            unsup('movie frame extraction failed', mv); f['kind'] = 'solid'; f['src'] = 0; f.update(w=0, h=0, ox=0, oy=0, ow=geom()[1], oh=geom()[2], path=''); return None
+            unsup('movie frame extraction failed', mv); return {'kind': 'fail'}
         im = Image.open(io.BytesIO(frame)).convert('RGB')
         if side:
             w2 = im.width // 2
             im2 = im.crop((0, 0, w2, im.height)).convert('RGBA'); im2.putalpha(im.crop((w2, 0, w2 * 2, im.height)).convert('L')); im = im2
         im = im.convert('RGBA')
-        stats['movies'] += 1
-        if not MOVIES: f['kind'] = 'file'; return im
+        if not MOVIES: return {'kind': 'still', 'im': im}
         lw, lh = max(1, round(im.width * sc)), max(1, round(im.height * sc))
         if not side:
             if lw > SW or lh > SH:                       # never larger than the screen
@@ -1697,16 +1806,9 @@ def movie_assets(f, out, sc, stats, audio_jobs):
             try:
                 pm, frames, ticks = psmf.encode(['-i', str(tmp)], vw, vh, fps, kbps)
             except Exception as e:
-                unsup('movie encode failed (still used)', f'{mv}: {e}'); f['kind'] = 'file'; return im
-            name = 'vid/%04d.pmf' % f['id']; (out / 'vid').mkdir(exist_ok=True); (out / name).write_bytes(pm)
-            still = new_tex_entry(im.resize((lw, lh), Image.LANCZOS), out)
-            aud = -1
-            if pr['audio']:
-                aud = len(G.files); G.files.append(dict(kind='mp3' if f['id'] in G.movie_music else 'pcm', src=mv, id=aud)); audio_jobs.append(G.files[-1])
-            f.update(kind='movie', path=name, w=vw, h=vh, ox=0, oy=0, ow=lw, oh=lh, fmt=0)
-            G.movies.append(dict(fid=f['id'], kind=5, flags=int(loop) | (2 if aud >= 0 else 0), first=still, n=frames, ticks=ticks, audio=aud))
-            stats['movies_video'] += 1; stats['video_bytes'] += len(pm)
-            return None
+                unsup('movie encode failed (still used)', f'{mv}: {e}'); return {'kind': 'still', 'im': im}
+            return {'kind': 'video', 'pm': pm, 'w': vw, 'h': vh, 'lw': lw, 'lh': lh, 'still': im.resize((lw, lh), Image.LANCZOS),
+                    'frames': frames, 'ticks': ticks, 'audio': bool(pr['audio'])}
         # side_mask: colour = left half, alpha = right half -> RGBA frames at PSP scale
         for extra, fps in ((1.0, min(pr['fps'], 12.0)), (2.0, min(pr['fps'], 8.0))):
             W, H = max(1, round(lw / extra)), max(1, round(lh / extra))
@@ -1722,44 +1824,129 @@ def movie_assets(f, out, sc, stats, audio_jobs):
                 ys, xs = np.nonzero(a > 0)
                 if len(xs): cost += ((xs.max() - xs.min() + 8) & ~7) * (ys.max() - ys.min() + 1) * 2
             if cost <= ANIM_KB * 1024:
-                first = len(G.files)
-                for k in range(n): new_tex_entry(Image.fromarray(fr[k], 'RGBA'), out, extra)
-                f.update(kind='anim', path='', w=0, h=0, ox=0, oy=0, ow=lw, oh=lh, fmt=0)
-                G.movies.append(dict(fid=f['id'], kind=6, flags=int(loop), first=first, n=n, ticks=int(round(90000 / fps)), audio=-1))
-                stats['movies_anim'] += 1; stats['anim_kb'] += cost // 1024
-                return None
+                return {'kind': 'anim', 'frames': [Image.fromarray(fr[k], 'RGBA') for k in range(n)], 'extra': extra,
+                        'lw': lw, 'lh': lh, 'fps': fps, 'cost': cost}
         unsup('side_mask movie too large for a frame loop (still used)', mv)
-        f['kind'] = 'file'; return im
+        return {'kind': 'still', 'im': im}
     finally:
         tmp.unlink(missing_ok=True)
+
+def movie_cached(f, sc, out):
+    """movie_compute through the asset cache"""
+    mv, side, loop = f['src']
+    key = acache_key('mov', mv, (side, sc, MOVIES, MOVIE_KBPS, ANIM_KB, ANIM_FRAMES, SW, SH))
+    hit = acache_get(key)
+    if hit:
+        m, d = hit
+        res = dict(m)
+        try:
+            if m['kind'] == 'still': res['im'] = Image.open(d / 'still.png').convert('RGBA')
+            elif m['kind'] == 'video':
+                res['pm'] = (d / 'video.pmf').read_bytes(); res['still'] = Image.open(d / 'still.png').convert('RGBA')
+            elif m['kind'] == 'anim':
+                res['frames'] = [Image.open(d / ('f%03d.png' % k)).convert('RGBA') for k in range(m['n'])]
+            return res
+        except (OSError, KeyError, ValueError):
+            pass                        # removed meanwhile / incomplete: converted again
+    res = movie_compute(mv, side, sc, f['id'], out)
+    meta = {k: (v.item() if isinstance(v, np.generic) else v) for k, v in res.items()
+            if isinstance(v, (int, float, str, bool, np.integer, np.floating))}
+    files = {}
+    if res['kind'] == 'still': files['still.png'] = _png(res['im'])
+    elif res['kind'] == 'video': files['video.pmf'] = res['pm']; files['still.png'] = _png(res['still'])
+    elif res['kind'] == 'anim':
+        meta['n'] = len(res['frames'])
+        for k, im in enumerate(res['frames']): files['f%03d.png' % k] = _png(im)
+    acache_put(key, meta, files)
+    return res
+
+def movie_apply(f, res, out, stats, audio_jobs):
+    """bookkeeping of a computed movie (Game state, file ids: in order, one thread). Returns the still image when
+    the entry becomes a plain texture, None when handled."""
+    mv, side, loop = f['src']
+    if res['kind'] == 'fail':
+        f['kind'] = 'solid'; f['src'] = 0; f.update(w=0, h=0, ox=0, oy=0, ow=geom()[1], oh=geom()[2], path=''); return None
+    stats['movies'] += 1
+    if res['kind'] == 'still': f['kind'] = 'file'; return res['im']
+    if res['kind'] == 'video':
+        name = 'vid/%04d.pmf' % f['id']; (out / 'vid').mkdir(exist_ok=True); (out / name).write_bytes(res['pm'])
+        still = new_tex_entry(res['still'], out)
+        aud = -1
+        if res['audio']:
+            aud = len(G.files); G.files.append(dict(kind='mp3' if f['id'] in G.movie_music else 'pcm', src=mv, id=aud)); audio_jobs.append(G.files[-1])
+        f.update(kind='movie', path=name, w=res['w'], h=res['h'], ox=0, oy=0, ow=res['lw'], oh=res['lh'], fmt=0)
+        G.movies.append(dict(fid=f['id'], kind=5, flags=int(loop) | (2 if aud >= 0 else 0), first=still, n=res['frames'], ticks=res['ticks'], audio=aud))
+        stats['movies_video'] += 1; stats['video_bytes'] += len(res['pm'])
+        return None
+    first = len(G.files)
+    for im in res['frames']: new_tex_entry(im, out, res['extra'])
+    f.update(kind='anim', path='', w=0, h=0, ox=0, oy=0, ow=res['lw'], oh=res['lh'], fmt=0)
+    G.movies.append(dict(fid=f['id'], kind=6, flags=int(loop), first=first, n=len(res['frames']), ticks=int(round(90000 / res['fps'])), audio=-1))
+    stats['movies_anim'] += 1; stats['anim_kb'] += int(res.get('cost', 0)) // 1024
+    return None
+
+AUDIO_ARGS = {   # ffmpeg output arguments per sound kind (part of the asset cache key)
+    # LAME's quality/speed setting: voice at 7 (twice as fast as the default, same size, fine for 48 kbps speech),
+    # music at 5
+    'voice': ['-vn', '-map_metadata', '-1', '-ar', '44100', '-ac', '1', '-b:a', '48k', '-compression_level', '7', '-id3v2_version', '0'],
+    'mp3': ['-vn', '-map_metadata', '-1', '-ar', '44100', '-ac', '2', '-b:a', '64k', '-compression_level', '5', '-id3v2_version', '0'],
+    'pcm': ['-vn', '-ar', '22050', '-ac', '1', '-f', 's16le'],
+}
+def ncpu(): return max(1, os.cpu_count() or 2)
 
 def convert_assets(out):
     (out / 'img').mkdir(parents=True, exist_ok=True); (out / 'aud').mkdir(exist_ok=True)
     sc, GW, GH, _, _ = geom(); audio_jobs = []; img_jobs = []; G.assets_phase = True
     stats = collections.Counter()
+    import concurrent.futures, threading
+    jobs = int(os.environ.get('JOBS', min(8, ncpu())))
+    # movies: the ffmpeg work on several threads (each ffmpeg uses a few hundred MB at most: half the cores)
+    movs = [f for f in G.files if f['kind'] == 'movie']
+    with concurrent.futures.ThreadPoolExecutor(max(1, min(jobs, ncpu() // 2 or 1))) as ex:
+        mres = dict(zip([f['id'] for f in movs], ex.map(lambda f: movie_cached(f, sc, out), movs)))
+    phase('movies')
+    global G_SC
+    G_SC = sc
+    atls = [f for f in G.files if f['kind'] == 'atlimg']
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        ares = dict(zip([f['id'] for f in atls], ex.map(lambda f: atl_compute(f, out, sc), atls)))
+    phase('atl')
     for f in list(G.files):
         if f['kind'] == 'solid':
             f.update(w=0, h=0, ox=0, oy=0, ow=GW, oh=GH, path=''); continue
         if f['kind'] == 'movie':      # hardware video (PSMF) / frame loop (side_mask) / still frame
-            im = movie_assets(f, out, sc, stats, audio_jobs)
+            im = movie_apply(f, mres[f['id']], out, stats, audio_jobs)
             if im is None: continue
             data = b''
         elif f['kind'] == 'cswitch':
             f.update(w=0, h=0, ox=0, oy=0, ow=0, oh=0, path=''); continue
         elif f['kind'] == 'atlimg':
-            im = atlimg_assets(f, out, sc, stats)
-            if im is None: continue
-            data = b''
+            atlimg_assets(f, out, sc, stats, ares[f['id']]); continue
         elif f['kind'] in ('mp3', 'pcm', 'voice'):
             audio_jobs.append(f); continue
         else:
             data = None; im = None
         if f['kind'] == 'file': img_jobs.append((f, data, im))
-    import threading
+    flush_tex(jobs)
+    phase('bookkeeping+frames')
     lock = threading.Lock(); bench = {'done': False}
     def conv_img(job):
         # pictures are independent: several threads (PIL resize, numpy and zlib release the GIL)
         f, data, im = job
+        name = 'img/%04d.tex' % f['id']
+        crop = f['src'] not in G.nocrop
+        key = acache_key('img', f['src'], (sc, crop, TILE, ZLEVEL, 'lanczos', 2048)) if im is None and data is None else None
+        hit = acache_get(key)
+        if hit:
+            try: shutil.copyfile(hit[1] / 'tex', out / name)
+            except OSError: hit = None          # removed meanwhile (cache cleared): convert it again
+        if hit:
+            r, d = hit
+            with lock:
+                stats['img_in'] += r.pop('src_bytes', 0)
+                f.update(r); f['path'] = name; stats['tiled'] += f['tiles'] > 1; stats['img_out'] += (out / name).stat().st_size
+                stats['img_cached'] += 1
+            return
         if data is None and im is None: data = VFSI.read(f['src'])
         data = data or b''
         if f['kind'] == 'file':
@@ -1770,51 +1957,64 @@ def convert_assets(out):
             if max(nw, nh) > 2048:      # tiled above 512; beyond 2048 px store smaller and draw scaled up
                 extra = max(nw, nh) / 2048; nw, nh = round(nw / extra), round(nh / extra)
             im = im.resize((nw, nh), Image.LANCZOS)
-            name = 'img/%04d.tex' % f['id']
-            r = write_tex(im, out / name, extra, crop=f['src'] not in G.nocrop)
+            r = write_tex(im, out / name, extra, crop=crop)
             r['ow'], r['oh'] = int(round(r['ow'] * extra)), int(round(r['oh'] * extra))
             r['ox'], r['oy'] = int(round(r['ox'] * extra)), int(round(r['oy'] * extra))
             size = (out / name).stat().st_size
+            if key: acache_put(key, dict(r, src_bytes=len(data)), {'tex': (out / name).read_bytes()})
             with lock:
                 f.update(r); f['path'] = name
                 stats['tiled'] += f['tiles'] > 1
                 stats['img_in'] += len(data); stats['img_out'] += size
                 if not bench['done'] and f['fmt'] == 0 and f['w'] >= 400:   # PNG copy of one background for the load benchmark
                     bench['done'] = True; im.convert('RGB').save(out / 'img/bench.png'); (out / 'img/bench.txt').write_text(name)
-    import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', min(8, os.cpu_count() or 2)))) as ex:
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         list(ex.map(conv_img, img_jobs))
+    phase('images')
     def conv_audio(f):
+        ext = 'pcm' if f['kind'] == 'pcm' else 'mp3'
+        name = 'aud/%04d.%s' % (f['id'], ext)
+        key = acache_key('aud', f['src'], (f['kind'], AUDIO_ARGS[f['kind']], LONG_SOUND_S, 'aud-v2'))
+        hit = acache_get(key)
+        if hit:
+            try: shutil.copyfile(hit[1] / 'out', out / name)
+            except OSError: hit = None
+        if hit:
+            m, d = hit
+            f['fmt'] = m['fmt']
+            if m.get('cut'): f['cut'] = 1
+            f.update(path=name, w=0, h=0, ox=0, oy=0, ow=0, oh=0)
+            return m['in'], (out / name).stat().st_size, 1
+        t0 = time.time()
         data = VFSI.read(f['src'])
+        # the sound goes to ffmpeg through a pipe (no temp copy on disk); movies' sound tracks need a seekable file
+        piped = not str(f['src']).lower().endswith(('.webm', '.ogv', '.mp4', '.mkv', '.avi', '.mpg', '.mpeg', '.m2v', '.m4a'))
         tmp = out / 'aud' / ('src%04d' % f['id'])
-        tmp.write_bytes(data)
-        if f['kind'] == 'voice':
-            name = 'aud/%04d.mp3' % f['id']
-            cmd = ['ffmpeg', '-v', 'error', '-y', '-i', str(tmp), '-vn', '-map_metadata', '-1', '-ar', '44100', '-ac', '1', '-b:a', '48k', '-id3v2_version', '0', str(out / name)]
-        elif f['kind'] == 'mp3':
-            name = 'aud/%04d.mp3' % f['id']
-            cmd = ['ffmpeg', '-v', 'error', '-y', '-i', str(tmp), '-vn', '-map_metadata', '-1', '-ar', '44100', '-ac', '2', '-b:a', '64k', '-id3v2_version', '0', str(out / name)]
-        else:
-            name = 'aud/%04d.pcm' % f['id']
-            cmd = ['ffmpeg', '-v', 'error', '-y', '-i', str(tmp), '-vn', '-ar', '22050', '-ac', '1', '-f', 's16le', str(out / name)]
-        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
+        if not piped: tmp.write_bytes(data)
+        cmd = ['ffmpeg', '-v', 'error', '-y', '-i', '-' if piped else str(tmp)] + AUDIO_ARGS[f['kind']] + [str(out / name)]
+        subprocess.run(cmd, check=True, input=data if piped else None, stdin=None if piped else subprocess.DEVNULL)
         f['fmt'] = 0
         if f['kind'] == 'pcm' and (out / name).stat().st_size > 22050 * 2 * 15:   # long sound (ambience loops): 11 kHz
-            cmd[cmd.index('22050')] = '11025'; subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL); f['fmt'] = 1
             x = np.fromfile(out / name, '<i2').astype(np.float32)
+            x = (x[:len(x) // 2 * 2].reshape(-1, 2).mean(axis=1))        # 22.05 -> 11.025 kHz (pair average)
+            f['fmt'] = 1
             N, F = 11025 * LONG_SOUND_S, 11025
             if len(x) > N + F:        # RAM: keep LONG_SOUND_S seconds; the cut is cross-faded so it still loops cleanly
                 y = x[:N].copy(); r = np.linspace(0, 1, F, dtype=np.float32)
                 y[:F] = y[:F] * r + x[N:N + F] * (1 - r)
-                y.clip(-32768, 32767).astype('<i2').tofile(out / name); f['cut'] = 1
-        tmp.unlink()
+                x = y; f['cut'] = 1
+            x.clip(-32768, 32767).astype('<i2').tofile(out / name)
+        if not piped: tmp.unlink()
         f.update(path=name, w=0, h=0, ox=0, oy=0, ow=0, oh=0)
-        return len(data), (out / name).stat().st_size
-    import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as ex:
-        for a_in, a_out in ex.map(conv_audio, audio_jobs):
-            stats['aud_in'] += a_in; stats['aud_out'] += a_out
+        if key: acache_put(key, {'fmt': f['fmt'], 'cut': f.get('cut', 0), 'in': len(data)}, {'out': (out / name).read_bytes()})
+        with lock: AUD_T[f['kind']] += time.time() - t0; AUD_T[f['kind'] + '_n'] += 1; AUD_T[f['kind'] + '_mb'] += len(data) / 1e6
+        return len(data), (out / name).stat().st_size, 0
+    # ffmpeg processes: one per core (sound files are small; RAM stays low)
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('AUDIO_JOBS', ncpu()))) as ex:
+        for a_in, a_out, cached in ex.map(conv_audio, audio_jobs):
+            stats['aud_in'] += a_in; stats['aud_out'] += a_out; stats['aud_cached'] += cached
     stats['sounds_cut'] = sum(1 for f in audio_jobs if f.get('cut'))
+    phase('audio')
     return stats
 
 def font_glyphs(chars, ttf, size):
@@ -2118,10 +2318,14 @@ def say_styles(g):
             wi = font_index(VFSI.read(n) if n else (b'' if isinstance(wfont, str) else base[0]), max(FONT_MIN_UI, int(round(wsize * sc))) if isinstance(wsize, (int, float)) else base[1])
         col = kv('what_color'); col = hexcolor(col) if isinstance(col, str) and col.startswith('#') else 0
         ta = kv('what_text_align'); ta = int(round(ta * 1000)) if isinstance(ta, (int, float)) else -1
-        xp, yp, xs = kv('what_xpos'), kv('what_ypos'), kv('what_xsize')
-        wxp = wx + px(xp, ww) if isinstance(xp, (int, float)) else -99999
-        wyp = px(yp, wh or H) if isinstance(yp, (int, float)) else -99999
+        xp, yp, xs = kv('what_xpos', kv('what_xalign')), kv('what_ypos'), kv('what_xsize')
         wxs = max(140, px(xs, ww)) if isinstance(xs, (int, float)) else 0
+        # the column's left edge: xpos minus the anchor's share of its width (xanchor / xalign of the style, else the
+        # say_dialogue anchor it inherits); the x stored is the left edge, as for dialogue_xpos
+        xa_ = kv('what_xanchor', kv('what_xalign', xanc if isinstance(xanc, (int, float)) else 0))
+        xa_ = xa_ if isinstance(xa_, float) else (xa_ / (wxs or dw) if isinstance(xa_, int) and (wxs or dw) else 0.0)
+        wxp = wx + px(xp, ww) - int(round(xa_ * (wxs or dw))) if isinstance(xp, (int, float)) else -99999
+        wyp = px(yp, wh or H) if isinstance(yp, (int, float)) else -99999
         rows.append((fi, col, ta, wxp, wyp, wxs, wi))
     G.say_rows = rows
 
@@ -2142,7 +2346,9 @@ def main():
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
     VFSI = vfs = VFS(gdir)
+    phase('start')
     srcs = decompile_all(vfs, out / 'work')
+    phase('decompile')
     # movie channels the game fills with Play("<channel>", "<movie file>") (Movie(channel=...) displayables)
     G.channel_movies = {}
     for t in srcs.values():
@@ -2176,7 +2382,9 @@ def main():
         if lab in G.label_pc: G.code[pos] = G.label_pc[lab]
         else: unsup('jump to unknown label', lab); G.code[pos] = len(G.code)
     emit(OP['RETURN'])
+    phase('script')
     scr_report = SCR.build(out)
+    phase('screens')
     for n, v in G.overrides.items():
         if not n.startswith('config.'): G.vars[n] = v
     for n, v in list(G.vars.items()):
@@ -2216,6 +2424,7 @@ def main():
              'unsupported / approximated (count, first example):'] + [f'  {v:5d}  {k}: {EXAMPLES[k]}' for k, v in LOG.most_common()]
         r += ['gui skin: ' + ', '.join(f'{k}={v}' for k, v in sorted((getattr(G, 'gui', {}) or {}).items())), 'say rows: ' + repr(getattr(G, 'say_rows', [])), 'fonts: ' + repr([f[1] for f in getattr(G, 'font_specs', [])])]
         (out / 'report.txt').write_text('\n'.join(r) + '\n'); print('\n'.join(r[:40])); return
+    phase('script')
     asset_stats = convert_assets(out)
     for m in G.movies:
         if m['fid'] in G.movie_music and m['audio'] >= 0: mmm_id = m['audio']
@@ -2225,6 +2434,7 @@ def main():
     for i, (t, px) in enumerate(list(G.font_specs)):
         if px == FONT_MIN: G.font_vars[i] = (font_index(t, FONT_MIN - 1), font_index(t, FONT_MIN + 2))
     nglyph = build_font(out, G.font_specs)
+    phase('font')
     # ---- script.bin
     for f in G.files: G.s(f.get('path', ''))
     for k in list(getattr(G, 'gui', {}) or {}) + ['font_dialogue', 'font_name', 'font_ui', 'font_choice']: G.s(k)
@@ -2278,6 +2488,7 @@ def main():
     idx = b''.join(struct.pack('<H', len(n)) + n.encode() + b'\0' * 8 for n in names)
     PAK_VERSION = 2                     # RPK2 = RPK1 + u32 format version (player reads both)
     off = (16 + len(idx) + 15) & ~15; ents = []
+    phase('script')
     with open(out / 'data.pak', 'wb') as pk:
         pk.write(b'\0' * off)
         for n in names:
@@ -2295,7 +2506,11 @@ def main():
          f'statements in labels: {G.stmt_total}, compiled fully: {G.stmt_ok} ({100.0 * G.stmt_ok / max(1, G.stmt_total):.1f}%)',
          f'game folder size {orig / 1e6:.1f} MB -> converted {conv / 1e6:.1f} MB  (images {asset_stats["img_in"] / 1e6:.1f} -> {asset_stats["img_out"] / 1e6:.1f} MB, audio {asset_stats["aud_in"] / 1e6:.1f} -> {asset_stats["aud_out"] / 1e6:.1f} MB)',
          f'movies {asset_stats["movies"]} (video {asset_stats["movies_video"]}: {asset_stats["video_bytes"] / 1e6:.1f} MB, frame loops {asset_stats["movies_anim"]}: {asset_stats["anim_kb"]} KB of textures), tiled images {asset_stats["tiled"]}, long sounds cut to {LONG_SOUND_S} s loops {asset_stats["sounds_cut"]}',
-         f'convert time {time.time() - t0:.1f} s', '', 'unsupported / approximated (count, first example):']
+         f'convert time {time.time() - t0:.1f} s',
+         'phases: ' + ', '.join(f'{k} {v:.1f} s' for k, v in PHASE.items()) + f'; read {READ["bytes"] / 1e6:.0f} MB in {READ["reads"]} reads; '
+         + 'sound thread time: ' + ', '.join(f'{k} {AUD_T[k]:.0f} s ({AUD_T[k + "_n"]:.0f} files, {AUD_T[k + "_mb"]:.0f} MB)' for k in ('voice', 'mp3', 'pcm') if AUD_T[k + '_n'])
+         + f'; cached: {asset_stats["img_cached"]} pictures, {asset_stats["aud_cached"]} sounds',
+         '', 'unsupported / approximated (count, first example):']
     for k, v in LOG.most_common(): r.append(f'  {v:5d}  {k}: {EXAMPLES[k]}')
     r.append(''); r += scr_report
     r.append(''); r.append('image tags (entries):')

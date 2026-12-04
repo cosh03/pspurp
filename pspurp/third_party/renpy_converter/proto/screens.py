@@ -43,6 +43,8 @@ KEYS = {'K_LEFT': 0x80, 'input_left': 0x80, 'focus_left': 0x80, 'K_RIGHT': 0x20,
         'input_cancel': 0x2000, 'hide_windows': 0x1000, 'h': 0x1000, 'rollback': 0x100, 'mousedown_4': 0x100}
 F_MODAL, F_OK, F_FOCUS, F_EXIT = 1, 2, 4, 8
 
+# renpy.variant(...) on the PSP: a handheld console with a small screen (pc-only entries such as key bindings hide)
+PSP_VARIANTS = ('console', 'small')
 DISPLAYABLES = {'fixed', 'vbox', 'hbox', 'grid', 'vpgrid', 'frame', 'window', 'text', 'label', 'textbutton', 'imagebutton',
                 'button', 'image', 'add', 'null', 'imagemap', 'hotspot', 'hotbar', 'timer', 'key', 'bar', 'vbar', 'side',
                 'viewport', 'use', 'if', 'elif', 'else', 'showif', 'default', '$', 'python', 'on', 'has', 'for', 'input',
@@ -149,7 +151,7 @@ def snode(n, depth):
         if fn in ('int', 'float', 'absolute') and n.args: return {'int': int, 'float': float, 'absolute': int}[fn](snode(n.args[0], depth))
         if fn == 'renpy.variant' and n.args:
             v = snode(n.args[0], depth); v = v if isinstance(v, (list, tuple)) else [v]
-            return any(x in ('pc', 'large') for x in v)
+            return any(x in PSP_VARIANTS for x in v)
         raise Unknown(ast.unparse(n))
     if isinstance(n, (ast.Name, ast.Attribute)):
         nm = ast.unparse(n)
@@ -499,8 +501,9 @@ def node_of(ln, toks, kw, cond, prefix, scr):
         if len(a) >= 1 and isinstance(a[0], int): n['cols'] = a[0]
     elif kw == 'imagebutton' and P:
         n['idle'] = img_file(P)
-    if kw in ('textbutton', 'imagebutton', 'button', 'hotspot') and n['action'] == 0 and 'action' not in dict(props) and 'clicked' not in dict(props):
-        pass
+    if kw in ('textbutton', 'imagebutton', 'button', 'hotspot') and n['action'] == 0 and 'action' in dict(props) \
+            and n.get('sensitive', -1) == -1:
+        n['sensitive'] = cv.compile_expr('False')     # its actions can't run on the PSP: shown disabled, not dead
     if kw in ('textbutton', 'imagebutton', 'button', 'hotspot'): CUR['nfocus'] += 1
     kids = []
     build_kids(kid_lines, None, pref, kids, scr)
@@ -787,7 +790,7 @@ def build(out):
     # size (game menu text size x scale >= TEXT_MENU_MIN px, our font never goes below FONT_MIN_UI anyway, so the
     # layout keeps its proportions); --set builtin_menus=1 forces the built-in title
     tsize = cv.gui_val('button_text_size') or cv.gui_val('interface_text_size') or 22 * cv.G.screen_h / 720
-    readable = isinstance(tsize, (int, float)) and tsize * geom()[0] >= float(os.environ.get('TEXT_MENU_MIN', 10))
+    readable = isinstance(tsize, (int, float)) and tsize * geom()[0] >= float(os.environ.get('TEXT_MENU_MIN', 8))
     if 'main_menu' in SCREENS and str(cv.G.overrides.get('builtin_menus', '0')) in ('0', 'False') and (graphical_src('main_menu') or readable):
         sid = screen_id('main_menu'); d = DEFS[sid]
         graphical = n_has(d['root'], lambda n: n['type'] in (T['IMAGEBUTTON'], T['IMAGEMAP'], T['HOTSPOT']) or

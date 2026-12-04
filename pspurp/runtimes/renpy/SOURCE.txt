@@ -1,10 +1,10 @@
 EBOOT.PBP: PSPURP Ren'Py player (EXPERIMENTAL) = an own native C player (sceGu, sceMp3, sceMpeg; MIT) for games
 converted by the app's Ren'Py converter (pspurp/third_party/renpy_converter, same commit). No Ren'Py or Python code
 runs on the PSP.
-Built from renpy-study commit 13cf717 (`git archive 13cf717` + `proto/build.sh VERSION=13cf717`): data.pak (RPK2),
+Built from renpy-study commit b6a4742 (`git archive b6a4742` + `proto/build.sh VERSION=b6a4742`): data.pak (RPK2),
 script.bin v2, screens.bin (the game's own simple screens), movies (PSP video), text effects, the game's original
 look and fonts, image ATL pictures (composites, frame loops), on-screen keyboard for name input, run-time ConditionSwitch pictures, title movies, Small/Normal/Large text size, full choice texts, saves/ folder, history, preferences, skip, voice
 stream, sleep/resume, PSPURP launch protocol.
-Source: https://github.com/cosh03/pspurp-renpy commit 7e330ad (= the development tree at 13cf717: same player
-sources and build flags; `proto/build.sh VERSION=13cf717` there matches this EBOOT byte for byte apart from the
-embedded build date).
+Source: https://github.com/cosh03/pspurp-renpy (public mirror of the development tree; this build is renpy-study
+b6a4742, to be mirrored there with the next release: `proto/build.sh VERSION=b6a4742` matches this EBOOT byte for
+byte apart from the embedded build date).
