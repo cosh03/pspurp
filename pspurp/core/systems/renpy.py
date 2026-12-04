@@ -58,6 +58,42 @@ def read_info(gdir: Path) -> dict:
         return {}
 
 
+def library_info(gdir: Path) -> dict:
+    """pspurp-renpy.json of a library game (in its folder or one below)."""
+    gdir = Path(gdir)
+    i = read_info(gdir)
+    if i:
+        return i
+    try:
+        for c in gdir.iterdir():
+            if c.is_dir():
+                i = read_info(c)
+                if i:
+                    return i
+    except OSError:
+        pass
+    return {}
+
+
+def rebuild_hint(rec, gdir: Path) -> str:
+    """"Rebuild for the PSP" note when the library's build predates this app's converter ("" otherwise). Nothing is
+    converted by itself: the original download isn't kept, so the owner adds the game again."""
+    if not RC.outdated_build(library_info(gdir)):
+        return ""
+    head = ("Rebuild for the PSP: this game was converted by an older PSPURP; a newer converter shows more of it. ")
+    src = str(getattr(rec, "source", "") or "")
+    try:
+        here = bool(src) and Path(src).exists()
+    except (OSError, ValueError):
+        here = False
+    if here:
+        return head + f"Add it again from {src} (Library › Add game) to convert it anew."
+    if getattr(rec, "itch_url", ""):
+        return head + ("The original download isn't kept, so download it again from its itch.io page and add it "
+                       "to the library to convert it anew.")
+    return head + "The original download isn't on this PC any more: download the game again and add it to rebuild it."
+
+
 def _is_pak(p: Path) -> bool:
     try:
         with open(p, "rb") as fh:

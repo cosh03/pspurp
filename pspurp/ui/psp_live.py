@@ -302,7 +302,8 @@ class LivePspModel(PspModel):
         rows = []
         for g in self.core.on_psp():
             rows.append(OnPspRow(g.key, g.title, g.system, g.size_bytes, g.state, g.in_library, g.saves,
-                                 g.icon_png or (g.icon_path or b""), g.removal, g.removal_note()))
+                                 g.icon_png or (g.icon_path or b""), g.removal, g.removal_note(),
+                                 getattr(g, "note", "")))
         self.on_psp = rows
         self.on_psp_as_of = self.core.on_psp_as_of()
         self.on_psp_error = self.core.card_op_error()

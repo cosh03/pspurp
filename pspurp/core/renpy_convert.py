@@ -55,6 +55,36 @@ def converter_version() -> str:
     return (pin().get("converter_commit") or "")[:12]
 
 
+def build_rank(commit: str) -> int:
+    """Where a converter commit stands among the builds this app knows (PIN.json ``history``, oldest first; the
+    pinned one is the newest). -1: unknown (an unknown commit is never called older or newer)."""
+    c = (commit or "")[:12].lower()
+    if not c:
+        return -1
+    hist = [h[:12].lower() for h in (pin().get("history") or [])]
+    cur = converter_version().lower()
+    if cur and cur not in hist:
+        hist.append(cur)
+    return hist.index(c) if c in hist else -1
+
+
+def info_converter(info: dict) -> str:
+    """The converter commit a game folder was built with (its pspurp-renpy.json)."""
+    return str((info.get("convert") or {}).get("converter") or (info.get("check") or {}).get("converter") or "")
+
+
+def newer_build(card_info: dict, lib_info: dict) -> bool:
+    """The card's build of a game is newer than the library's (both known to this app)."""
+    a, b = build_rank(info_converter(card_info)), build_rank(info_converter(lib_info))
+    return a >= 0 and b >= 0 and a > b
+
+
+def outdated_build(info: dict) -> bool:
+    """The library's build predates the app's pinned converter."""
+    r = build_rank(info_converter(info))
+    return 0 <= r < build_rank(converter_version())
+
+
 # ---------------------------------------------------------------------------------------------- detection
 def find_game_dir(root: Path) -> Optional[Path]:
     """The shallowest ``game`` / ``x-game`` folder holding Ren'Py scripts or archives (analyze.find_gamedir's rule):

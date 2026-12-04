@@ -119,6 +119,7 @@ class OnPspGame:
     icon_png: bytes = b""
     icon_path: Optional[Path] = None
     removal: bool = False        # its removal waits for Sync
+    note: str = ""               # e.g. "Newer build on the PSP"
 
     @property
     def in_library(self) -> bool:
@@ -1203,6 +1204,8 @@ class PendingChanges:
         try:
             with plancache.planning_pass():
                 entries = manage.list_card_games(self.lib, sh.card_root, self._layout())
+                from . import sync as _sync
+                newer = _sync.card_status(self.lib, sh.card_root, self._layout()).newer_on_card
         except (OSError, PSPURPError) as e:
             print(f"pending: games on the PSP: {e}", file=sys.stderr)
             return
@@ -1227,7 +1230,8 @@ class PendingChanges:
                 except Exception:  # noqa: BLE001
                     icon_path = None
             out.append(OnPspGame(rel, e.title, label, e.size_bytes, state, e.game_id, e.saves, e.icon_png or b"",
-                                 icon_path, rel in self._removals))
+                                 icon_path, rel in self._removals,
+                                 "Newer build on the PSP" if e.game_id in newer else ""))
         connected = self._conn.state != ConnState.DISCONNECTED
         with self._lock:
             self.on_psp = out

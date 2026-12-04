@@ -339,3 +339,39 @@ def test_converter_ships_default_font(monkeypatch):
                         lambda self: False if str(self).startswith("/usr/share/fonts") else real_exists(self))
     glyphs, asc, desc = conv.font_glyphs("Ab", b"", 13)
     assert len(glyphs) == 2 and asc > 0
+
+
+def test_newer_build_on_the_card_is_never_replaced_and_old_builds_get_a_rebuild_hint(tmp_path, lib, card, on,
+                                                                                    novel_zip, monkeypatch):
+    rec = import_game(novel_zip, lib)
+    gdir = lib.game_dir(rec.id)
+    hist = RC.pin()["history"]
+    assert hist[-1] == RC.converter_version() and RC.build_rank(hist[0]) == 0
+    assert RC.build_rank("0123456789ab") == -1
+    # the library's copy was converted by an older build of the converter
+    info = json.loads((gdir / RC.INFO_FILE).read_text())
+    info["convert"]["converter"] = info["check"]["converter"] = hist[-5]
+    (gdir / RC.INFO_FILE).write_text(json.dumps(info))
+    lib.file_index(rec.id, refresh=True)
+    assert "Rebuild for the PSP" in R.rebuild_hint(rec, gdir)
+    eb = make_fake_engine(tmp_path / "fake-launcher" / "EBOOT.PBP")
+    monkeypatch.setattr(pspurp, "launcher_eboot", lambda: eb)
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.PSPURP, [rec.id], [])).failed
+    folder = card / "PSP/GAME/PSPURP/games" / pspurp.card_id(rec.id)
+    # a newer conversion is put straight onto the card (another tool)
+    (folder / "data.pak").write_bytes(b"RPK" + b"newer" * 1000)
+    newer = dict(info)
+    newer["convert"] = dict(info["convert"], converter=RC.converter_version())
+    (folder / RC.INFO_FILE).write_text(json.dumps(newer))
+    st = sync.card_status(lib, card, Layout.PSPURP)
+    assert st.games[rec.id].state == sync.SyncState.SYNCED and rec.id in st.newer_on_card
+    plan = sync.plan_sync(lib, card, Layout.PSPURP, [rec.id], [])
+    assert not [a for a in plan.actions if a.game_id == rec.id]
+    assert (folder / "data.pak").read_bytes().startswith(b"RPKnewer")
+    # the other way round (the card's build is the older one): the library's newer build goes over it
+    (folder / RC.INFO_FILE).write_text(json.dumps(dict(info, convert=dict(info["convert"], converter=hist[0]))))
+    assert sync.card_status(lib, card, Layout.PSPURP).games[rec.id].state == sync.SyncState.OUTDATED
+    # once rebuilt with this app's converter, no hint
+    info["convert"]["converter"] = RC.converter_version()
+    (gdir / RC.INFO_FILE).write_text(json.dumps(info))
+    assert R.rebuild_hint(rec, gdir) == ""

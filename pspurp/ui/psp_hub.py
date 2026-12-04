@@ -331,7 +331,7 @@ class OnPspRowWidget(QWidget):
         state, kind = ON_PSP_STATE.get(r.state, ("", "neutral"))
         if r.removal:
             state, kind = "Removal waiting for Sync", "danger"
-        self.meta.setText("  ·  ".join(x for x in (r.system, state) if x))
+        self.meta.setText("  ·  ".join(x for x in (r.system, state, getattr(r, "note", "")) if x))
         self.edge.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
         self.size.setText(human_size(r.size_bytes) if r.size_bytes else "")
         self.menu.clear()

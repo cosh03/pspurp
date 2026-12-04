@@ -440,6 +440,7 @@ class CardStatus:
     games: dict[str, GameSync] = field(default_factory=dict)        # library id -> state
     only_on_psp: list[CardGame] = field(default_factory=list)       # put there by PSPURP, no longer in the library
     unmanaged: list[CardGame] = field(default_factory=list)         # hand-copied games that match no library game
+    newer_on_card: set = field(default_factory=set)  # library ids whose card copy is a newer (Ren'Py) build
     runtime_needed: bool = False    # a RetroArch game is on the card (or wanted) but RetroArch / its settings aren't
     runtime_note: str = ""
 
@@ -464,6 +465,22 @@ def damaged_files(cg: CardGame) -> list[str]:
         except (TypeError, IndexError):
             out.append(rel)
     return out
+
+
+def _newer_build_on_card(lib: Library, rec: GameRecord, cg: CardGame) -> bool:
+    from . import renpy_convert as RC
+    from .systems import renpy as R
+
+    def info(folder: Path) -> dict:
+        for d in (folder, *[c for c in (folder.iterdir() if folder.is_dir() else []) if c.is_dir()]):
+            i = R.read_info(d)
+            if i:
+                return i
+        return {}
+    try:
+        return RC.newer_build(info(cg.path), info(lib.game_dir(rec.id)))
+    except OSError:
+        return False
 
 
 def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[Path] = None) -> CardStatus:
@@ -523,6 +540,11 @@ def _card_status(lib: Library, card_root: Path, layout: Layout, engine: Path) ->
               and cg.manifest.get("engine_version") == gever
               and live_count.get(rec.id, 0) == 1)  # two folders (interrupted layout switch): needs a sync
         bad = len(damaged_files(cg)) if cg.layout == gl else 0
+        if not (ok and not bad) and rec.system == "renpy" and _newer_build_on_card(lib, rec, cg):
+            # a newer conversion of this game was put on the card (a newer converter than the library's copy):
+            # never "update" it back to the older build
+            st.newer_on_card.add(rec.id)
+            ok, bad = True, 0
         st.games[rec.id] = GameSync(SyncState.SYNCED if ok and not bad else SyncState.OUTDATED, cg, bad)
     st.only_on_psp = [cg for cg in on_card.values() if not cg.removed]
     notes = []

@@ -7,7 +7,8 @@ repo; the app runs a pinned copy and never edits it (the app's side of the bound
 ``pspurp/core/renpy_convert.py`` + ``renpy_worker.py``). This script copies both files at ``--commit`` (read with
 ``git show``, so the repo's working tree and branches are never touched) and unrpyc from
 ``third_party/unrpyc`` (its own git checkout) into ``pspurp/third_party/renpy_converter/`` with the same relative
-layout convert.py expects, and records the commits in ``PIN.json``. Commit the result together.
+layout convert.py expects, and records the commits in ``PIN.json`` (with ``history``: every converter commit up to the pinned one, oldest first, so the
+app can tell an older build from a newer one). Commit the result together.
 """
 from __future__ import annotations
 
@@ -72,7 +73,9 @@ def sync(repo: Path, commit: str) -> dict:
     (DEST / "LICENSE").write_text(MIT, encoding="utf-8")
     pin = {"converter_repo": "renpy-study (PSPURP Ren'Py subset player, MIT; public: https://github.com/cosh03/pspurp-renpy)", "converter_commit": sha,
            "unrpyc_repo": "https://github.com/CensoredUsername/unrpyc (MIT)", "unrpyc_commit": un_sha,
-           "files": sorted(files + list(FIXED_FILES))}
+           "files": sorted(files + list(FIXED_FILES)),
+           # every converter commit up to this one, oldest first (12 characters): newer / older builds tell apart
+           "history": [h[:12] for h in git(repo, "log", "--topo-order", "--reverse", "--format=%H", sha).decode().split()]}
     (DEST / "PIN.json").write_text(json.dumps(pin, indent=1) + "\n", encoding="utf-8")
     return pin
 

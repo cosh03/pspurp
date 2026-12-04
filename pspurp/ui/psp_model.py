@@ -87,6 +87,7 @@ class OnPspRow:
     cover: object = None
     removal: bool = False             # its removal waits for Sync
     removal_note: str = ""            # what happens to its saves
+    note: str = ""                    # e.g. "Newer build on the PSP"
 
     @property
     def can_move(self) -> bool:

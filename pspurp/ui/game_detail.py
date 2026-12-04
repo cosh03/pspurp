@@ -546,6 +546,14 @@ class GameDetailDialog(QDialog):
             rows.append((kind, issue.message, "\n".join(issue.files[:40]) + ("\n…" if len(issue.files) > 40 else "")))
         for note in (rec.import_notes or []):
             rows.append(("info", note, ""))
+        if rec.system == "renpy":
+            from pspurp.core.systems import renpy as _renpy
+            try:
+                hint = _renpy.rebuild_hint(rec, self.ctx.library.game_dir(rec.id))
+            except Exception:  # noqa: BLE001 - a hint never breaks the page
+                hint = ""
+            if hint:
+                rows.append(("warn", hint, ""))
         if rec.audio_failed:
             rows.append(("warn", f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted; they'll be silent on the PSP.",
                          "\n".join(f"{k}: {v}" for k, v in list(rec.audio_failed.items())[:40])))
