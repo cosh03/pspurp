@@ -368,3 +368,17 @@ def test_report_write_failure_does_not_fail_the_sync(lib, card, world, monkeypat
     plan = twoway.plan_two_way(lib, card, PG)
     res = twoway.run_two_way(plan, Selection.proposed(plan), lib=lib)
     assert not res.failed and not res.cancelled
+
+
+def test_pc_saves_not_offered_for_a_game_that_isnt_on_the_psp(lib, card, world):
+    """A game removed from the PSP (its folder keeps leftover saves at most) and kept on the PC: its PC backup is not
+    "put on the PSP"; a game being copied takes its saves along."""
+    a = world["a"]
+    lib.get(a.id).psp_sync = False
+    lib.save()
+    sync.run_sync(sync.plan_sync(lib, card, PG, [], [a.id]))
+    plan = twoway.plan_two_way(lib, card, PG)
+    it = plan.get(a.id)
+    assert it.save_action != Direction.TO_PSP
+    b = plan.get(world["b"].id)                               # Beta: copied now, its PC save goes along
+    assert b.game_action == Direction.TO_PSP and b.save_action == Direction.TO_PSP

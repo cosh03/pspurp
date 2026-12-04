@@ -1026,6 +1026,9 @@ class PendingChanges:
         out = Selection(dict(sel.games), dict(sel.saves), dict(sel.remove))
         removing = set(self._removals)
         for it in p.items:
+            if it.save_action == Direction.TO_PSP and (it.card_game is None or it.card_game.removed) \
+                    and not out.games.get(it.key):
+                out.saves[it.key] = None      # the game isn't copied this time: its saves have nowhere to go
             if removing and self._shadow is not None and set(sync_core.item_dirs(self._shadow, it)) & removing:
                 out.games[it.key] = False
                 out.saves[it.key] = None if it.save_action != Direction.TO_PC else out.saves.get(it.key)
@@ -1067,7 +1070,10 @@ class PendingChanges:
                     on = sel.game_on(it)
                     out.append(PendingItem(f"import:{it.key}", Group.FROM_PSP, detail=it.game_label,
                                            bytes=it.game_bytes, selected=on, deferred=bool(blocked) and on, **base))
-            if it.save_action is not None and not it.saves_with_game:
+            if it.save_action == Direction.TO_PSP and (it.card_game is None or it.card_game.removed) \
+                    and not sel.game_on(it):
+                pass              # PC saves for a game that isn't (and isn't going) on the PSP: nothing to offer
+            elif it.save_action is not None and not it.saves_with_game:
                 d = sel.save_dir(it)
                 group = Group.SAVES_FROM_PSP if it.save_action == Direction.TO_PC else Group.SAVES_TO_PSP
                 side = it.psp_saves if it.save_action == Direction.TO_PC else it.pc_saves

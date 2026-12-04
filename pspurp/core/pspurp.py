@@ -514,6 +514,14 @@ class BasePlan:
                 "launcher_version": _launcher_version(), "files": dict(sorted(self.all_files.items()))}
 
 
+def _read_json(p: Path) -> Optional[dict]:
+    try:
+        d = json.loads(Path(p).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def _launcher_version() -> str:
     from . import pbp
     try:
@@ -532,6 +540,10 @@ def plan_base(card_root: Path, systems_needed: Iterable[str], engine: Path, lib=
     m = read_base_manifest(card_root)
     plan.first_install = m is None and not (base / "EBOOT.PBP").is_file()
     known = dict((m or {}).get("files", {}))
+    # in a launcher USB session our manifest went to PSP/PSPURP/pending/ (applied at eject): it is the newer one
+    pend_m = _read_json(Path(card_root).joinpath(*PENDING_REL) / MANIFEST)
+    if pend_m and pend_m.get("kind") == BASE_KIND:
+        known.update(pend_m.get("files") or {})
     plan.all_files = {r: v for r, v in known.items() if (base / r).is_file()}
     sources = base_sources(systems_needed, engine)
     # a player that is (re)installed loses the files of ours it no longer ships (e.g. a renamed shim); a file the
@@ -569,7 +581,9 @@ def plan_base(card_root: Path, systems_needed: Iterable[str], engine: Path, lib=
             k = known.get(rel)
             try:
                 size = on.stat().st_size
-                same = size == sf.size and ((k and k[1] == sf.sha) or (not k and _sha(on) == sf.sha))
+                # the manifest may be behind the card (a manifest still waiting in pending/, an interrupted
+                # sync): same size but another recorded hash → look at the file itself
+                same = size == sf.size and ((k and k[1] == sf.sha) or _sha(on) == sf.sha)
             except OSError:
                 same, size = False, 0
             if same:

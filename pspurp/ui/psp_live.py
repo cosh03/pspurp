@@ -170,13 +170,28 @@ class LivePspModel(PspModel):
         if conn != USB:
             self._usb_asked = False
             return False
-        if self._usb_asked:
+        if self._usb_asked or self._link_on_card():
             return False
         age = now - self._link_at if self._link_at else None
         if age is not None and age <= LINK_FRESH_S:
             self._link_timer.start(int((LINK_FRESH_S - age) * 1000) + 200)   # look again when it goes stale
             return False
         return True
+
+    def _link_on_card(self) -> bool:
+        """The mounted stick already has pspurp-link (the launcher loads it; developer mode may load it too): the
+        "isn't using the link yet / the next sync installs it" hint would be wrong."""
+        try:
+            root = self.core.connection().card_root
+        except Exception:  # noqa: BLE001
+            return False
+        if root is None:
+            return False
+        from pspurp.core import link_runtime
+        try:
+            return (link_runtime.card_dir(Path(root)) / "pspurp_link.prx").is_file()
+        except OSError:
+            return False
 
     def _pull_clock(self) -> None:
         """core.psp_clock.ClockStatus -> the page's clock line, notice and time-zone question."""

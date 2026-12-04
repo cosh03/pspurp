@@ -492,3 +492,23 @@ def test_older_library_records_learn_the_physics_player(tmp_path, lib):
     lib.save()
     again = Library(lib.root).get(rec.id)
     assert again.player == "love-physics" and again.love_checked == lovemod.LOVE_CHECK
+
+
+def test_launcher_usb_session_reads_the_waiting_manifest(lib, card, mixed, launcher):
+    """In a launcher USB session our manifest waits in PSP/PSPURP/pending/: a player already written is not offered
+    again because the old manifest in PSP/GAME/PSPURP names its previous hash."""
+    eng = Path(sync.paths.engine_eboot())
+    _sync(lib, card, Layout.PSPURP, [r.id for r in mixed.values()])
+    base = pspurp.card_dir(card)
+    m = json.loads((base / pspurp.MANIFEST).read_text())
+    rel = next(r for r in m["files"] if r.startswith("players/") and r.endswith("EBOOT.PBP"))
+    stale = dict(m)
+    stale["files"] = dict(m["files"], **{rel: [m["files"][rel][0], "0" * 64]})
+    (base / pspurp.MANIFEST).write_text(json.dumps(stale))
+    pend = card.joinpath(*pspurp.PENDING_REL)
+    pend.mkdir(parents=True)
+    (pend / pspurp.MANIFEST).write_text(json.dumps(m))
+    needs = {pspurp.card_need(cg, lib) for cg in pspurp.live_games(card)}
+    assert rel not in pspurp.plan_base(card, needs, eng, lib).files
+    (pend / pspurp.MANIFEST).unlink()                     # no waiting manifest: the card file itself is looked at
+    assert rel not in pspurp.plan_base(card, needs, eng, lib).files

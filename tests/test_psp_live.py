@@ -343,3 +343,18 @@ def test_new_plan_clears_done_and_failed_rows(setup, qapp):
     core.on_change("items")
     flush(qapp)
     assert {c.state for c in m.changes} == {""}
+
+
+def test_usb_hint_not_shown_when_the_stick_has_the_link(qapp, tmp_path, monkeypatch):
+    """Developer mode / USB drive mode on a stick that already has pspurp-link: "the next sync installs the link"
+    would be wrong."""
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path))
+    core = FakeCore()
+    m = LivePspModel(core, Settings(), actions={"connect_usb": lambda: None})
+    prx = tmp_path / "PSP" / "GAME" / "PSPURPLINK" / "pspurp_link.prx"
+    prx.parent.mkdir(parents=True)
+    prx.write_bytes(b"prx")
+    core._conn = Conn("usb-storage", "PSP", 5.0, None, tmp_path)
+    core.on_change("connection")
+    flush(qapp)
+    assert not m.status.no_link

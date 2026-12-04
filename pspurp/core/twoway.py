@@ -419,9 +419,11 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         it.psp_saves = _side(gs.card_game.saves()) if gs.card_game is not None else None
         it.pc_saves, it.pc_backup_id = _pc_side(lib, rec.id)
         _propose_saves(it)
-        if rec.files_state == "none" and (gs.card_game is None or gs.card_game.removed) and \
-                it.save_action == Direction.TO_PSP:
-            it.save_action = None     # not on the card and can't be copied there: its saves wait in the library
+        if (gs.card_game is None or gs.card_game.removed) and it.save_action == Direction.TO_PSP and \
+                (rec.files_state == "none" or it.game_action != Direction.TO_PSP or it.pc_only):
+            # the game isn't on the card and isn't going there now (a folder of leftover saves at most): its PC
+            # saves wait in the library; they go along when the game is copied
+            it.save_action = None
         plan.items.append(it)
     removing = set(remove_ids)
     for cg in status.only_on_psp:
