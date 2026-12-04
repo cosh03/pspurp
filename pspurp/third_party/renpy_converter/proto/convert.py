@@ -154,7 +154,9 @@ class Game:
         self.screen_w, self.screen_h = 1280, 720
         self.name = 'Ren\'Py game'
         self.layer_hints = []; self.layerz = {'master': 0}; self.overrides = {}
+        self.scene_layers = {}; self.master_scenes = []    # `scene` statements per layer (layer-order guess)
         self.movies = []; self.movie_music = set(); self.nocrop = set(); self.funcs = {}; self.inline_depth = 0; self.list_inits = []
+        self.atlimg = [];          # image ATL blocks rendered at convert time (atlimg_assets)
         self.atl_src = {}; self.atl_words = []; self.atl_idx = {}
     def s(self, text):
         if text not in self.sidx: self.sidx[text] = len(self.strings); self.strings.append(text)
@@ -170,6 +172,10 @@ def collect(lines, in_init=False):
     for ln in lines:
         t = strip_init(ln.text)
         w = t.split(None, 1)[0].rstrip(':') if t.split() else ''
+        if w == 'scene':
+            m = re.search(r'\bonlayer\s+(\w+)', t)
+            if m and m.group(1) != 'master': G.scene_layers[m.group(1)] = G.scene_layers.get(m.group(1), 0) + 1
+            elif len(t.split()) > 1: G.master_scenes.append(tuple(re.split(r'\s+(?:at|with|behind|as|zorder)\b', t[5:].strip())[0].split()))
         if w in ('define', 'default'):
             m = re.match(r'(?:define|default)\s+(?:-?\d+\s+)?([\w.]+)\s*(?:\+|\|)?=\s*(.*)$', t)
             if m:
@@ -180,7 +186,8 @@ def collect(lines, in_init=False):
             if m:
                 name = tuple(m.group(1).split())
                 if m.group(3) is not None: G.images[name] = m.group(3)
-                else: G.images[name] = atl_first_disp(ln.kids)
+                elif atl_image_simple(ln.kids): G.images[name] = atl_first_disp(ln.kids)
+                else: G.atlimg.append(ln.kids); G.images[name] = '__atl__%d' % (len(G.atlimg) - 1)
         elif w == 'layeredimage':
             parse_layered(t.split()[1].rstrip(':'), ln.kids)
         elif w == 'transform':
@@ -218,6 +225,21 @@ def collect(lines, in_init=False):
 def walk(lines):
     for l in lines:
         yield l; yield from walk(l.kids)
+
+def atl_image_simple(kids):
+    """an image ATL block that is just one displayable (+ props the plain image already matches)"""
+    disp = 0
+    for k in kids:
+        tk = lex(k.text)
+        if not tk: continue
+        if tk[0][0] == 's': disp += 1; continue
+        w = tk[0][1]
+        if w in ('xalign', 'yalign', 'align', 'xanchor', 'yanchor', 'xpos', 'ypos', 'pos', 'anchor', 'alpha', 'linear',
+                 'ease', 'easein', 'easeout', 'pause', 'repeat') and not k.kids:
+            if w == 'zoom' or ' zoom ' in ' ' + k.text: return False
+            continue
+        return False
+    return disp == 1
 
 def atl_first_disp(kids):
     for k in kids:
@@ -451,6 +473,7 @@ def disp_file(disp, depth=0):
     """displayable expression -> ('file', vfs name) | ('solid', rgba) | None"""
     if disp is None or depth > 8: return None
     d = disp.strip()
+    if d.startswith('__atl__'): return ('atlimg', int(d[7:]))
     if d.startswith(('"', "'")):
         s = pystr(d)
         if s.startswith('#'): return ('solid', hexcolor(s))
@@ -477,10 +500,19 @@ def disp_file(disp, depth=0):
                 if v: return disp_file(ast.unparse(disp_node), depth + 1)
             return disp_file(ast.unparse(pairs[-1][1]), depth + 1) if pairs else None
         if fname in ('At', 'Transform') and call.args:     # transforms (shaders, distortion) dropped: plain child
-            if len(call.args) > 1 or call.keywords: unsup('At()/Transform() transform dropped', d)
+            if len(call.args) > 1 or call.keywords:
+                names = [ast.unparse(a) for a in call.args[1:]]
+                shader_only = not call.keywords and all(n in G.transforms and not G.transforms[n] and n not in G.atl_src
+                                                        for n in names)
+                unsup('At() shader transform dropped (plain image)' if shader_only
+                      else 'At()/Transform() transform dropped', d)
             return disp_file(ast.unparse(call.args[0]), depth + 1)
         if fname == 'Movie':
             kw = {k.arg: k.value for k in call.keywords}
+            ch = kw.get('channel')
+            if 'play' not in kw and isinstance(ch, ast.Constant) and ch.value in getattr(G, 'channel_movies', {}):
+                # Movie(channel=X) without a file: the game starts it with Play(X, file) (a screen's on "show")
+                kw['play'] = ast.Constant(G.channel_movies[ch.value])
             if 'play' in kw and isinstance(kw['play'], ast.Constant):
                 n = VFSI.find(kw['play'].value, ('', 'images/'))
                 side = isinstance(kw.get('side_mask'), ast.Constant) and kw['side_mask'].value
@@ -553,7 +585,7 @@ def tag_id(tag):
             if f is None: continue
             ent.append((G.s(' '.join(name[1:])), 0, file_id(*f), 0))
     if not ent: unsup('unknown image tag', tag)
-    if len(ent) > 255: unsup('image tag over 255 variants (rest dropped)', tag); ent = ent[:255]
+    if len(ent) > 65535: unsup('image tag over 65535 variants (rest dropped)', tag); ent = ent[:65535]
     G.tags.append(dict(name=tag, layered=int(tag in G.layered), ent=ent))
     return tid
 
@@ -588,6 +620,9 @@ def emit_e(n, out):
         else: raise ValueError
     elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ('_', '__', '_p') and len(n.args) == 1:
         emit_e(n.args[0], out)
+    elif isinstance(n, ast.Call) and ast.unparse(n.func) in ('renpy.in_rollback', 'renpy.is_skipping', 'renpy.mobile',
+                                                            'renpy.android', 'renpy.ios', 'renpy.emscripten') and not n.args:
+        out += [E_INT, 0]          # no rollback on the PSP; not a phone / browser
     elif isinstance(n, ast.Call) and ast.unparse(n.func) == 'renpy.random.randint' and len(n.args) == 2:
         emit_e(n.args[0], out); emit_e(n.args[1], out); out.append(E_RAND)
     elif isinstance(n, ast.Call) and ast.unparse(n.func) == 'renpy.random.choice' and len(n.args) == 1 and isinstance(n.args[0], (ast.List, ast.Tuple)) and n.args[0].elts:
@@ -866,7 +901,7 @@ def text_clean(s):
 
 # ----------------------------------------------------------------------------------------------- statement compiler
 OP = dict(SAY=1, SHOW=2, SCENE=3, HIDE=4, WITH=5, PLAY=6, STOP=7, PAUSE=8, MENU=9, JUMP=10, CALL=11, RETURN=12, JMPF=13, SET=14, QUEUE=15, NOP=16,
-          MOVIE=17, NVLCLEAR=18, CAMERA=19)       # opcode 64 is reserved for SCREEN (m3-screens)
+          MOVIE=17, NVLCLEAR=18, CAMERA=19, INPUT=20)       # opcode 64 is reserved for SCREEN (m3-screens)
 
 def emit(*a): G.code.extend(a)
 def target(label):
@@ -875,6 +910,25 @@ def target(label):
 KEYWORDS = {'show', 'scene', 'hide', 'with', 'play', 'queue', 'stop', 'pause', 'menu', 'jump', 'call', 'return', 'if', 'elif', 'else',
             'while', '$', 'python', 'window', 'nvl', 'pass', 'voice', 'label', 'define', 'default', 'image', 'transform', 'init',
             'camera', 'layeredimage', 'screen', 'style', 'translate', 'show screen', 'call screen'}
+
+def _solid_image(name):
+    """an image that is just a colour: Solid(...), a "#rgb" string, or named black / white"""
+    if any(w in ('black', 'white') for w in name): return True
+    d = G.images.get(name)
+    return isinstance(d, str) and bool(re.match(r'\s*(Solid\(|["\']#[0-9a-fA-F]{3,8}["\'])', d))
+
+def master_is_base():
+    """config.layers built in code: when the game shows its scenes on its own layers and master gets almost only
+    solid-colour scenes (scene bg black), master is the bottom layer (a parallax stack drawn over it); with master
+    on top, those black scenes would hide every background"""
+    custom = sum(G.scene_layers.values()); ms = G.master_scenes
+    return custom >= 20 and custom >= len(ms) / 2 and sum(map(_solid_image, ms)) >= 0.6 * max(1, len(ms))
+
+def layer_rank(name):
+    """depth order of guessed layers by name: far/back/bg below mid, then front/fore, then top/over/inyourface"""
+    for i, pat in enumerate((r'far', r'back|bg|behind|under', r'mid', r'front|fore', r'inyourface|top|over|fx|screens|transient')):
+        if re.search(pat, name): return i
+    return 2
 
 def layer_z(name):
     """draw order of a layer relative to master (0): config.layers / renpy.add_layer when the game states it,
@@ -891,8 +945,9 @@ def layer_z(name):
         if n == name and other == 'master':
             G.layerz[name] = 1 if rel == 'above' else -1; return G.layerz[name]
     above = re.search(r'front|fore|top|over|inyourface|screens|transient', name)
+    if master_is_base() and name in G.scene_layers: above = True   # the game's backgrounds live on this layer
     below = sum(1 for v in G.layerz.values() if v < 0)
-    G.layerz[name] = 10 + len(G.layerz) if above else -(10 + len(G.layerz))
+    G.layerz[name] = 10 * (1 + layer_rank(name)) + len(G.layerz) if above else -(100 + len(G.layerz))
     unsup('layer order guessed (use --layers)', '%s -> %s' % (name, 'above master' if above else 'below master'))
     return G.layerz[name]
 
@@ -917,7 +972,7 @@ def call_place(src):
 
 def parse_show(toks):
     """tokens after show/scene -> (tag, attrs, placement-or-None, with-expr, extra)"""
-    words = []; i = 0; at = None; wexpr = None; special = False; layer = 'master'; G.last_anim = []
+    words = []; i = 0; at = None; wexpr = None; special = False; layer = 'master'; G.last_anim = []; G.show_as = None
     while i < len(toks) and toks[i][1] not in ('at', 'as', 'behind', 'onlayer', 'zorder', 'with', ':'):
         if toks[i][0] == 's' or toks[i][1] in ('expression', 'image', 'screen'): special = True
         words.append(toks[i][1]); i += 1
@@ -961,7 +1016,10 @@ def parse_show(toks):
             wexpr = ' '.join(t[1] for t in toks[i:]); break
         elif k == 'onlayer':
             layer = toks[i][1]; i += 1
-        elif k in ('as', 'behind', 'zorder'):
+        elif k == 'as':
+            if i < len(toks): G.show_as = toks[i][1]
+            i += 1
+        elif k in ('behind', 'zorder'):
             if k != 'behind': unsup('show ' + k, ' '.join(t[1] for t in toks))
             i += 1
             while i < len(toks) and toks[i][1] == ',': i += 2
@@ -992,8 +1050,13 @@ def compile_block(lines, ctx):
                     if atl_animated(ln.kids): G.last_anim.append(ln.kids)
                     else: at = atl_place(ln.kids, at or {})
                 if kw == 'scene': emit(OP['SCENE'], lz)
+                if special and len(toks) > 2 and toks[1][1] == 'text':
+                    m = re.match(r'(?:show|scene)\s+text\s+(_\s*\(\s*)?((?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'))', t)
+                    if m:
+                        special = False; words = ['text', text_variant(pystr(m.group(2)))]
                 if special: unsup(kw + ' expression/string image', t); ok = False
                 elif words:
+                    if G.show_as: words = [G.show_as] + words      # show a as b: tag b, variant "a ..." (alias images)
                     tid = tag_id(words[0])
                     pl = -2 - atl_program(at, G.last_anim) if G.last_anim else place_id(at)     # < -1: ATL program
                     emit(OP['SHOW'], tid, pl, lz, len(words) - 1, *[G.s(w) for w in words[1:]])
@@ -1059,6 +1122,10 @@ def compile_block(lines, ctx):
             top = len(G.code); emit(OP['JMPF'], compile_expr(t[5:].rstrip(':'))); fix = len(G.code); emit(-1)
             compile_block(ln.kids, ctx); emit(OP['JUMP'], top); G.code[fix] = len(G.code)
         elif kw == 'menu':
+            m = re.match(r'menu\s+([\w.]+)\s*(?:\(|:)', t)        # a named menu is also a label
+            if m:
+                nm = m.group(1); nm = ctx['global'] + nm if nm.startswith('.') else nm
+                G.label_pc.setdefault(nm, len(G.code))
             compile_menu(ln, ctx)
         elif kw == '$':
             ok = compile_python(t[1:].strip())
@@ -1222,6 +1289,20 @@ def movie_cutscene(call, src):
 NOOP_CALLS = {'renpy.notify', 'achievement.grant', 'achievement.sync', 'achievement.progress', 'achievement.register',
               'renpy.save_persistent', 'renpy.block_rollback', 'renpy.fix_rollback', 'renpy.checkpoint', 'renpy.choice_for_skipping',
               'renpy.vibrate', 'renpy.music.set_volume', 'renpy.free_memory', 'renpy.force_autosave', 'renpy.retain_after_load'}
+def emit_input(var, call):
+    """var = renpy.input(prompt, default=, length=) -> INPUT var slot prompt default maxlen. The typed text lives in a
+    reserved string (slot: a 64-byte placeholder the player finds by its \\x7fDYN prefix and keeps in saves)."""
+    def const(n):
+        if isinstance(n, ast.Call) and ast.unparse(n.func) in ('_', '__') and n.args: n = n.args[0]
+        return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+    kw = {k.arg: k.value for k in call.keywords}
+    prompt = const(call.args[0]) if call.args else const(kw.get('prompt'))
+    default = const(kw['default']) if 'default' in kw else (const(call.args[1]) if len(call.args) > 1 else '')
+    ln = kw.get('length'); maxlen = ln.value if isinstance(ln, ast.Constant) and isinstance(ln.value, int) else 24
+    slots = G.__dict__.setdefault('input_slots', {})
+    if var not in slots: slots[var] = G.s('\x7fDYN%02d' % len(slots) + '.' * 58)
+    emit(OP['INPUT'], var_id(var), slots[var], G.s(text_clean(prompt or '')), G.s(default or ''), max(1, min(60, maxlen)))
+
 def compile_python(src, quiet=False):
     src = src.strip()
     if not src or src.startswith('#'): return True
@@ -1232,6 +1313,9 @@ def compile_python(src, quiet=False):
     for st in tree.body:
         if isinstance(st, (ast.Assign, ast.AugAssign)) and isinstance(st.targets[0] if isinstance(st, ast.Assign) else st.target, (ast.Name, ast.Attribute)):
             tgt = ast.unparse(st.targets[0] if isinstance(st, ast.Assign) else st.target)
+            v0 = st.value if isinstance(st, ast.Assign) else None
+            if isinstance(v0, ast.Call) and ast.unparse(v0.func) == 'renpy.input' and not tgt.startswith(('config.', 'renpy.')):
+                emit_input(tgt, v0); continue
             if tgt.startswith(('config.', 'renpy.', '_', 'gui.', 'style.', 'preferences.')):
                 if not quiet: unsup('python assignment to ' + tgt.split('.')[0], src)
                 ok = False; continue
@@ -1269,6 +1353,8 @@ def compile_python(src, quiet=False):
             pass
         elif isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Name) and st.value.func.id in G.funcs:
             ok = inline_call(st.value, src) and ok
+        elif isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and ast.unparse(st.value.func) == 'renpy.transition' and st.value.args:
+            emit_with(ast.unparse(st.value.args[0]))      # the next interaction's transition: shown now, like `with`
         elif isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and ast.unparse(st.value.func) == 'renpy.movie_cutscene':
             ok = movie_cutscene(st.value, src) and ok
         elif isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and ast.unparse(st.value.func).split('(')[0] in NOOP_CALLS:
@@ -1290,9 +1376,10 @@ def quant(ch, bits, dith):
 
 TILE = int(os.environ.get('TILE', 512))
 LONG_SOUND_S = int(os.environ.get('LONG_SOUND_S', 30))
-def write_tex(img, path, extra_scale, crop=True):
-    """img: RGBA PIL at full logical size. -> cropped 16-bit texture file"""
-    ow, oh = img.size
+def write_tex(img, path, extra_scale, crop=True, logical=None, off=(0, 0)):
+    """img: RGBA PIL at full logical size (or a part of it: logical = full size, off = where img sits in it)
+    -> cropped 16-bit texture file"""
+    ow, oh = logical or img.size
     a = np.asarray(img)
     alpha = a[:, :, 3]
     has_alpha = (alpha < 250).any()
@@ -1302,6 +1389,7 @@ def write_tex(img, path, extra_scale, crop=True):
         if len(xs) == 0: xs = ys = np.array([0])
         ox, oy = int(xs.min()), int(ys.min())
         a = a[oy:ys.max() + 1, ox:xs.max() + 1]
+    ox, oy = ox + int(off[0]), oy + int(off[1])
     h, w = a.shape[:2]
     d = np.tile(bayer(), (h // 4 + 1, w // 4 + 1))[:h, :w]
     if has_alpha:
@@ -1348,6 +1436,206 @@ def new_tex_entry(im, out, extra=1.0):
     f.update(write_tex(im, out / name, extra)); f['path'] = name
     for k in ('ow', 'oh', 'ox', 'oy'): f[k] = int(round(f[k] * extra))
     return fid
+
+# ---- image ATL blocks (image x: ...) rendered at convert time: contains -> one composite, displayable/pause
+# sequences (+ repeat) -> a frame loop (the 'anim' movie kind), static zoom baked into the picture. Animated
+# properties (linear/ease ...) are left out: the picture is shown as its displayables stand.
+ATL_PROPS = re.compile(r'\b(zoom|xzoom|yzoom|xalign|yalign|xpos|ypos|xanchor|yanchor|alpha)\s+(-?[\d.]+)')
+
+def _resize(im, k):
+    if abs(k - 1) < 1e-3: return im
+    w, h = max(1, round(im.width * k)), max(1, round(im.height * k))
+    return im.resize((w, h), Image.NEAREST if k >= 2 and abs(k - round(k)) < 1e-3 else Image.LANCZOS)
+
+def text_image(call):
+    """Text("literal", color=, size=) -> PIL RGBA at source scale, drawn with the game's dialogue font"""
+    if not call.args or not isinstance(call.args[0], ast.Constant) or not isinstance(call.args[0].value, str): return None
+    kw = {k.arg: k.value for k in call.keywords}
+    def num(n, d): return n.value if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) else d
+    size = int(num(kw.get('size'), num_define('gui.text_size', 22)))
+    col = kw.get('color'); rgba = hexcolor(col.value) if isinstance(col, ast.Constant) and isinstance(col.value, str) else 0xffffffff
+    ttf = None
+    fn = pystr(G.defines['gui.text_font']) if G.defines.get('gui.text_font', '').startswith(('"', "'")) else None
+    n = VFSI.find(fn, ('', 'fonts/')) if fn else None
+    try: font = ImageFont.truetype(io.BytesIO(VFSI.read(n)), size) if n else ImageFont.truetype(str(HERE / 'DejaVuSans.ttf'), size)
+    except Exception: return None
+    raw = call.args[0].value
+    m = re.search(r'\{size=(\d+)\}', raw)
+    if m and 'size' not in kw:
+        try: font = font.font_variant(size=int(m.group(1)))
+        except Exception: pass
+    m = re.search(r'\{color=(#[0-9a-fA-F]{3,8})\}', raw)
+    if m and col is None: rgba = hexcolor(m.group(1))
+    if (rgba >> 24) == 0: return Image.new('RGBA', (1, 1))         # invisible text (accessibility captions)
+    t = text_clean(raw).replace('\\n', '\n')
+    d0 = ImageDraw.Draw(Image.new('RGBA', (1, 1)))
+    l, tp, r, b = (int(round(v)) for v in d0.multiline_textbbox((0, 0), t, font=font, align='center'))
+    im = Image.new('RGBA', (max(1, r - min(0, l) + 2), max(1, b - min(0, tp) + 2)))
+    ImageDraw.Draw(im).multiline_text((-min(0, l), -min(0, tp)), t, font=font, align='center',
+                                      fill=(rgba & 255, rgba >> 8 & 255, rgba >> 16 & 255, rgba >> 24 & 255))
+    return im
+
+def text_variant(s):
+    """`show text "..."`: the string becomes a rendered picture, a variant of the image tag 'text'"""
+    tv = G.__dict__.setdefault('text_variants', {})
+    if s in tv: return tv[s]
+    attr = 't%d' % len(tv); tv[s] = attr
+    ln = Line(0, 'Text(%r)' % s, 0, 'show text'); G.atlimg.append([ln])
+    G.images[('text', attr)] = '__atl__%d' % (len(G.atlimg) - 1)
+    if 'text' in G.tagidx:          # the tag exists already: its variant list grows
+        f = disp_file(G.images[('text', attr)])
+        if f: G.tags[G.tagidx['text']]['ent'].append((G.s(attr), 0, file_id(*f), 0))
+    return attr
+
+def num_define(name, d):
+    try: return float(G.defines[name])
+    except Exception: return d
+
+def atl_disp_image(expr, depth):
+    """displayable expression -> list of (PIL RGBA, ms) at source scale (first frame only for still sources)"""
+    try: call = ast.parse(expr.strip(), mode='eval').body
+    except SyntaxError: call = None
+    if isinstance(call, ast.Call) and ast.unparse(call.func) == 'Text':
+        im = text_image(call)
+        if im is None: unsup('image ATL: Text with a dynamic string', expr)
+        return [(im, 0)] if im is not None else []
+    f = disp_file(expr, depth + 1)
+    if f is None: return []
+    if f[0] == 'file':
+        try:
+            im = Image.open(io.BytesIO(VFSI.read(f[1]))); im.load(); return [(im.convert('RGBA'), 0)]
+        except Exception as e:
+            unsup('image ATL: picture unreadable', f'{f[1]}: {e}'); return []
+    if f[0] == 'atlimg': return atl_render(G.atlimg[f[1]], depth + 1)[0]
+    if f[0] == 'solid':
+        v = f[1]; return [(Image.new('RGBA', (G.screen_w, G.screen_h), (v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24 & 255)), 0)]
+    unsup('image ATL: displayable kind ' + f[0], expr); return []
+
+def atl_render(kids, depth=0, zoom=True):
+    """-> (frames [(PIL RGBA, ms)], loop)"""
+    if depth > 6: return [], False
+    frames, cur, props, children, loop = [], None, {}, [], False
+    for k in kids:
+        t = k.text.strip(); tk = lex(t)
+        if not tk: continue
+        w = tk[0][1]
+        if tk[0][0] == 's' or (re.match(r'[A-Za-z_][\w.]*\(', t) and not w in ('linear', 'ease', 'easein', 'easeout')):
+            if cur is not None: frames.append((cur, 0))
+            src = tk[0][1] if tk[0][0] == 's' else t.rstrip(':')
+            got = atl_disp_image(src, depth)
+            cur = got[0][0] if got else None
+            for m in ATL_PROPS.finditer(t): props.setdefault('child_' + m.group(1), float(m.group(2)))
+        elif re.fullmatch(r'\d*\.?\d+', w) or w == 'pause':
+            ms = int(float(tk[-1][1]) * 1000) if re.fullmatch(r'\d*\.?\d+', tk[-1][1]) else 0
+            if cur is not None: frames.append((cur, ms)); cur = None
+            elif frames: frames[-1] = (frames[-1][0], frames[-1][1] + ms)
+        elif w == 'contains':
+            sub_f, _ = atl_render(k.kids, depth + 1)
+            al = {m.group(1): float(m.group(2)) for kk in k.kids for m in ATL_PROPS.finditer(kk.text) if not kk.kids}
+            if sub_f: children.append((sub_f[0][0], al))
+        elif w in ('block', 'parallel'):
+            sub_f, sub_loop = atl_render(k.kids, depth + 1)
+            if cur is not None: frames.append((cur, 0)); cur = None
+            frames += sub_f; loop = loop or sub_loop
+        elif w == 'repeat': loop = True
+        elif w in ('linear', 'ease', 'easein', 'easeout', 'on', 'function', 'choice', 'time'): continue
+        else:
+            for m in ATL_PROPS.finditer(t): props.setdefault(m.group(1), float(m.group(2)))
+    if cur is not None: frames.append((cur, 0))
+    if children:            # contains: children placed by their own align inside the largest child's box
+        W = max(c[0].width for c in children); H = max(c[0].height for c in children)   # (child zoom already applied)
+        cv = Image.new('RGBA', (int(W), int(H)))
+        for im, al in children:
+            x = int(al.get('xpos', 0) * (W if isinstance(al.get('xpos'), float) and al['xpos'] <= 1 else 1) if 'xpos' in al else al.get('xalign', 0) * (W - im.width))
+            y = int(al.get('ypos', 0) * (H if isinstance(al.get('ypos'), float) and al['ypos'] <= 1 else 1) if 'ypos' in al else al.get('yalign', 0) * (H - im.height))
+            cv.alpha_composite(im, (max(0, min(int(W) - 1, x)), max(0, min(int(H) - 1, y))))
+        frames = [(cv, 0)] + frames[1:] if frames else [(cv, 0)]
+    z = props.get('zoom', 1.0) if zoom else 1.0
+    if 'alpha' in props and props['alpha'] < 1:
+        frames = [(_alpha(im, props['alpha']), ms) for im, ms in frames]
+    frames = [(_resize(im, z), ms) for im, ms in frames]
+    return frames, loop
+
+def _alpha(im, a):
+    im = im.copy(); im.putalpha(im.getchannel('A').point(lambda v: int(v * a))); return im
+
+def _atl_pos(props):
+    """top-level position the image's own ATL gives it, as (xpos, xanchor, ypos, yanchor) fractions, or None"""
+    if not any(k in props for k in ('xalign', 'yalign', 'xpos', 'ypos')): return None
+    xa = props.get('xalign'); ya = props.get('yalign')
+    return (props.get('xpos', xa if xa is not None else 0.5), props.get('xanchor', xa if xa is not None else 0.5),
+            props.get('ypos', ya if ya is not None else 1.0), props.get('yanchor', ya if ya is not None else 1.0))
+
+def _place(im, k, pos, GW, GH):
+    """source-scale frame -> (PSP-scale picture of its visible part, logical size, offset in it). With a position
+    of its own (pos) the logical box is the game screen and the picture sits where Ren'Py puts it."""
+    bb = im.getchannel('A').getbbox() or (0, 0, 1, 1)
+    part = im.crop(bb)
+    pw, ph = max(1, round(part.width * k)), max(1, round(part.height * k))
+    part = part.resize((pw, ph), Image.NEAREST if k >= 1.5 else Image.LANCZOS)
+    W, H = im.width * k, im.height * k
+    ox, oy = bb[0] * k, bb[1] * k
+    if pos is None: return part, (max(1, round(W)), max(1, round(H))), (round(ox), round(oy))
+    def px(v, full): return v * full if isinstance(v, float) and abs(v) <= 1.0 else v * G_SC
+    x0 = px(pos[0], GW) - pos[1] * W + ox; y0 = px(pos[2], GH) - pos[3] * H + oy
+    l, t = max(0, -round(x0)), max(0, -round(y0))
+    r, b = min(pw, GW - round(x0)), min(ph, GH - round(y0))
+    if r <= l or b <= t: return Image.new('RGBA', (1, 1)), (GW, GH), (0, 0)
+    return part.crop((l, t, r, b)), (GW, GH), (round(x0) + l, round(y0) + t)
+
+def atlimg_assets(f, out, sc, stats):
+    """f: an 'atlimg' file entry (src = index into G.atlimg). One picture -> a texture; several timed pictures -> a
+    frame loop ('anim'). Static zoom is baked in; an own position (xalign ...) makes it a screen-sized picture."""
+    global G_SC
+    G_SC = sc
+    kids = G.atlimg[f['src']]
+    props = {}
+    for k in kids:
+        if not k.kids and not lex(k.text)[:1] == [] and lex(k.text)[0][0] != 's' and lex(k.text)[0][1] not in ('linear', 'ease', 'easein', 'easeout', 'pause'):
+            for m in ATL_PROPS.finditer(k.text): props.setdefault(m.group(1), float(m.group(2)))
+    frames, loop = atl_render(kids, zoom=False)
+    frames = [x for x in frames if x[0] is not None]
+    if os.environ.get('DUMP_ATL'):          # debugging: every rendered ATL image as PNG (first frames)
+        nm = next((' '.join(k) for k, v in G.images.items() if v == '__atl__%d' % f['src']), str(f['src']))
+        for i, (im, ms) in enumerate(frames[:4]): im.save(f"{os.environ['DUMP_ATL']}/{nm}-{i}-{ms}.png")
+    _, GW, GH, _, _ = geom()
+    if not frames:
+        unsup('image ATL block (nothing to draw)', ' / '.join(k.text for k in kids[:3]))
+        f['kind'] = 'solid'; f['src'] = 0; f.update(w=0, h=0, ox=0, oy=0, ow=1, oh=1, path=''); return None
+    k = sc * props.get('zoom', 1.0); pos = _atl_pos(props)
+    if len(frames) == 1 or not any(ms for _, ms in frames):
+        pic, logical, off = _place(frames[0][0], k, pos, GW, GH)
+        if pos is None and ('xanchor' in props or 'yanchor' in props):
+            # the image's own anchor: the logical box is resized so the default anchor (0.5, 1.0) lands on it
+            a, b = props.get('xanchor', 0.5), props.get('yanchor', 1.0)
+            a = a * k / logical[0] if a > 1 else a; b = b * k / logical[1] if b > 1 else b
+            logical = (max(1, round(2 * a * logical[0])), max(1, round(b * logical[1])))
+        name = 'img/%04d.tex' % f['id']
+        f.update(write_tex(pic, out / name, 1.0, logical=logical, off=off)); f['path'] = name; f['kind'] = 'file'
+        stats['atl_still'] += 1; stats['img_out'] += (out / name).stat().st_size
+        return None
+    ms = collections.Counter(m for _, m in frames if m).most_common(1)[0][0]
+    seq = []
+    for im, d in frames:           # uneven pauses: a picture repeats for its share of the common frame time
+        seq += [im] * max(1, round((d or ms) / ms))
+    seq = seq[:ANIM_FRAMES]
+    placed = [_place(im, k, pos, GW, GH) for im in seq]
+    LW = max(p[1][0] for p in placed); LH = max(p[1][1] for p in placed)
+    if LW * LH > 1024 * 1024:
+        unsup('image ATL frame loop too large (first picture used)', kids[0].text)
+        pic, logical, off = placed[0]
+        name = 'img/%04d.tex' % f['id']
+        f.update(write_tex(pic, out / name, 1.0, logical=logical, off=off)); f['path'] = name; f['kind'] = 'file'; return None
+    first = len(G.files)
+    for pic, logical, off in placed:
+        cv = Image.new('RGBA', (LW, LH)); cv.alpha_composite(pic, (min(off[0], LW - 1), min(off[1], LH - 1)))
+        new_tex_entry(cv, out)
+    f.update(kind='anim', path='', w=0, h=0, ox=0, oy=0, ow=LW, oh=LH, fmt=0)
+    G.movies.append(dict(fid=f['id'], kind=6, flags=int(loop), first=first, n=len(seq), ticks=int(round(ms * 90)), audio=-1))
+    stats['atl_anim'] += 1
+    return None
+
+G_SC = 1.0
 
 def movie_assets(f, out, sc, stats, audio_jobs):
     """f: a 'movie' file entry, src = (vfs name, side_mask, loop). Opaque movies -> PSMF (sceMpeg) + poster still
@@ -1418,7 +1706,7 @@ def movie_assets(f, out, sc, stats, audio_jobs):
 
 def convert_assets(out):
     (out / 'img').mkdir(parents=True, exist_ok=True); (out / 'aud').mkdir(exist_ok=True)
-    sc, GW, GH, _, _ = geom(); bench_done = False; audio_jobs = []
+    sc, GW, GH, _, _ = geom(); audio_jobs = []; img_jobs = []
     stats = collections.Counter()
     for f in list(G.files):
         if f['kind'] == 'solid':
@@ -1427,12 +1715,23 @@ def convert_assets(out):
             im = movie_assets(f, out, sc, stats, audio_jobs)
             if im is None: continue
             data = b''
+        elif f['kind'] == 'atlimg':
+            im = atlimg_assets(f, out, sc, stats)
+            if im is None: continue
+            data = b''
         elif f['kind'] in ('mp3', 'pcm', 'voice'):
             audio_jobs.append(f); continue
         else:
-            data = VFSI.read(f['src']); im = None
+            data = None; im = None
+        if f['kind'] == 'file': img_jobs.append((f, data, im))
+    import threading
+    lock = threading.Lock(); bench = {'done': False}
+    def conv_img(job):
+        # pictures are independent: several threads (PIL resize, numpy and zlib release the GIL)
+        f, data, im = job
+        if data is None and im is None: data = VFSI.read(f['src'])
+        data = data or b''
         if f['kind'] == 'file':
-            t0 = time.time()
             if im is None: im = Image.open(io.BytesIO(data)); im.load()
             im = im.convert('RGBA')
             nw, nh = max(1, round(im.width * sc)), max(1, round(im.height * sc))
@@ -1441,13 +1740,19 @@ def convert_assets(out):
                 extra = max(nw, nh) / 2048; nw, nh = round(nw / extra), round(nh / extra)
             im = im.resize((nw, nh), Image.LANCZOS)
             name = 'img/%04d.tex' % f['id']
-            f.update(write_tex(im, out / name, extra, crop=f['src'] not in G.nocrop)); f['path'] = name
-            f['ow'], f['oh'] = int(round(f['ow'] * extra)), int(round(f['oh'] * extra))
-            f['ox'], f['oy'] = int(round(f['ox'] * extra)), int(round(f['oy'] * extra))
-            stats['tiled'] += f['tiles'] > 1
-            stats['img_in'] += len(data); stats['img_out'] += (out / name).stat().st_size
-            if not bench_done and f['fmt'] == 0 and f['w'] >= 400:   # PNG copy of one background for the load benchmark
-                im.convert('RGB').save(out / 'img/bench.png'); (out / 'img/bench.txt').write_text(name); bench_done = True
+            r = write_tex(im, out / name, extra, crop=f['src'] not in G.nocrop)
+            r['ow'], r['oh'] = int(round(r['ow'] * extra)), int(round(r['oh'] * extra))
+            r['ox'], r['oy'] = int(round(r['ox'] * extra)), int(round(r['oy'] * extra))
+            size = (out / name).stat().st_size
+            with lock:
+                f.update(r); f['path'] = name
+                stats['tiled'] += f['tiles'] > 1
+                stats['img_in'] += len(data); stats['img_out'] += size
+                if not bench['done'] and f['fmt'] == 0 and f['w'] >= 400:   # PNG copy of one background for the load benchmark
+                    bench['done'] = True; im.convert('RGB').save(out / 'img/bench.png'); (out / 'img/bench.txt').write_text(name)
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', min(8, os.cpu_count() or 2)))) as ex:
+        list(ex.map(conv_img, img_jobs))
     def conv_audio(f):
         data = VFSI.read(f['src'])
         tmp = out / 'aud' / ('src%04d' % f['id'])
@@ -1805,8 +2110,19 @@ def main():
     out.mkdir(parents=True)
     VFSI = vfs = VFS(gdir)
     srcs = decompile_all(vfs, out / 'work')
+    # movie channels the game fills with Play("<channel>", "<movie file>") (Movie(channel=...) displayables)
+    G.channel_movies = {}
+    for t in srcs.values():
+        for m in re.finditer(r'''(?:Play|renpy\.music\.play)\(\s*["'](\w+)["']\s*,\s*["']([^"']+\.(?:webm|ogv|mp4|mkv|avi|mpe?g|m2v))["']''', t):
+            G.channel_movies.setdefault(m.group(1), m.group(2))
     trees = {n: blocks(t, n) for n, t in sorted(srcs.items())}
     for n, tr in trees.items(): collect(tr)
+    # show <image> as <tag>: the tag's variants are "<image words>" -> the image's displayables
+    for t in srcs.values():
+        for m in re.finditer(r'^\s*show\s+([\w ]+?)\s+as\s+(\w+)', t, re.M):
+            src, alias = m.group(1).split(), m.group(2)
+            for name, d in list(G.images.items()):
+                if name[0] == src[0] and alias != src[0]: G.images.setdefault((alias,) + name, d)
     SCR.cv = sys.modules[__name__]; SCR.collect(trees)
     for k, v in BUILTIN_IMAGES.items(): G.images.setdefault(k, v)
     image_file_index(vfs)
@@ -1889,7 +2205,9 @@ def main():
     b += sect('<I', [(f['src'] if f['kind'] == 'solid' else 0,) for f in G.files])
     rows = []
     for t in G.tags:
-        rows.append(struct.pack('<iBB', G.s(t['name']), t['layered'], len(t['ent'])) +
+        n = len(t['ent'])         # over 255 variants: flag 0x80 + a u16 count (players before 2026-12-04 read u8)
+        rows.append((struct.pack('<iBB', G.s(t['name']), t['layered'], n) if n < 256 else
+                     struct.pack('<iBH', G.s(t['name']), t['layered'] | 0x80, n)) +
                     b''.join(struct.pack('<iiiB', *e) for e in t['ent']))
     b += struct.pack('<I', len(rows)) + b''.join(rows)
     b += sect('<hhhhhh', G.places)
