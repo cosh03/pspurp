@@ -14,7 +14,7 @@ _BRACKETS = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
 
 
 def normalise_title(title: str) -> str:
-    """"Ako: A Yandere Love Story" == "ako - a yandere love story"; "Dank Tomb (PICO-8)" == "Dank Tomb";
+    """"Space Funeral: Deluxe" == "space funeral - deluxe"; "Dank Tomb (PICO-8)" == "Dank Tomb";
     "The Mountain" == "Mountain"; accents and punctuation don't count."""
     t = (title or "").strip()
     for _ in range(2):                     # "(demo)", "[PICO-8]" suffixes
@@ -28,7 +28,7 @@ def normalise_title(title: str) -> str:
 
 
 def author_of(url: str) -> str:
-    """itch.io page author: the subdomain (``https://akogamedev.itch.io/ako`` → ``akogamedev``)."""
+    """itch.io page author: the subdomain (``https://thecatamites.itch.io/space-funeral`` → ``thecatamites``)."""
     host = (urllib.parse.urlparse(url or "").hostname or "").lower()
     return host.split(".")[0] if host.endswith("itch.io") and host.count(".") >= 2 else ""
 

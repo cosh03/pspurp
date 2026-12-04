@@ -38,7 +38,7 @@ Player: [cosh03/pspurp-easyrpg, branch psp-pspurp](https://github.com/cosh03/psp
   resampling at 22 kHz, a fast transition effect, a MIDI voice cap, Western button layout (Cross = confirm),
   analog stick movement, quick save (Select + R), autosave, out-of-memory handling.
 - The app converts music to WAV (MP3/Ogg aren't decoded on the PSP build) and fills in missing RTP files.
-- Tested on hardware with Yume Nikki, Reliquary, Space Funeral, Ako and others; sleep/resume works.
+- Tested on hardware with Yume Nikki, Reliquary, Space Funeral and others; sleep/resume works.
 - Limits: images larger than 2048 px show a checkerboard; very large games may not fit in memory on a PSP-1000.
   RPG Maker XP/VX/VX Ace/MV/MZ games are not supported.
 
