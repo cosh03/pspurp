@@ -61,6 +61,7 @@ def _enable_crash_log() -> None:
 def main(argv: list[str] | None = None) -> int:
     _enable_crash_log()
     app = create_app(argv)
+    _quit_on_signals(app)   # from the start: also covers the first-run guide and the start-up jobs
     try:
         ctx = AppContext()
     except PSPURPError as e:
@@ -71,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     if onboarding_needed(ctx.settings):
         dlg = OnboardingDialog(ctx, win)
         dlg.exec()
+        if _quit_on_signals.requested:   # SIGTERM while the guide was open: straight to the clean end
+            win.close()
+            return _finish(app, 0)
         win.after_onboarding(dlg.action)
     if ctx.settings.check_updates:
         QTimer.singleShot(1500, win.check_updates)
@@ -80,4 +84,53 @@ def main(argv: list[str] | None = None) -> int:
     QTimer.singleShot(5000, lambda: ctx.refresh_liked_lists(force=True))   # Liked lists (Game lists page)
     from .list_sync import attach
     attach(ctx)                                               # shared lists: pending changes go up (retries too)
-    return app.exec()
+    return _run(app)
+
+
+def _quit_on_signals(app) -> None:
+    """SIGTERM / SIGINT / SIGHUP: stop the link relay we started (never anyone else's) and quit cleanly. Python
+    signal handlers only run when the interpreter gets control, hence the heartbeat timer."""
+    from pspurp.core import link_relay
+
+    def on_signal(sig) -> None:
+        _quit_on_signals.requested = True
+        for w in QApplication.topLevelWidgets():   # a modal dialog (first-run guide) ends its own loop first
+            if w.isVisible() and w.isModal():
+                w.close()
+        QTimer.singleShot(0, app.quit)
+
+    link_relay.install_signal_handlers(on_signal)
+    heartbeat = QTimer(app)
+    heartbeat.timeout.connect(lambda: None)
+    heartbeat.start(250)
+
+
+_quit_on_signals.requested = False
+
+
+def _run(app) -> int:
+    if _quit_on_signals.requested:
+        return _finish(app, 0)
+    return _finish(app, app.exec())
+
+
+def _finish(app, code: int) -> int:
+    """Every running job is cancelled and waited for (3 s at most). If one still runs (a network call that ignores
+    cancel), the process ends with os._exit after the relay is stopped, instead of letting Qt destroy a running
+    QThread ("QThread: Destroyed while thread is still running" abort + crash log)."""
+    import os
+    from pspurp.core import link_relay
+    from .jobs import Job
+    left = Job.shutdown_all(3000)
+    link_relay.stop_relay()
+    if left:
+        f = getattr(_enable_crash_log, "file", None)
+        try:
+            if f is not None:
+                f.flush()
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
+        os._exit(code)
+    return code

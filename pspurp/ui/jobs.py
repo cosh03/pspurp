@@ -43,6 +43,29 @@ class Job(QThread):
     def cancel(self) -> None:
         self.token.cancel()
 
+    @classmethod
+    def shutdown_all(cls, timeout_ms: int = 3000) -> list:
+        """App quit: cancel every running job and wait for them, at most ``timeout_ms`` in all. Returns the jobs
+        still running after that (a network call that doesn't look at the cancel token). Those are detached from
+        their parent widgets so closing the windows can't destroy them; the caller then ends the process with
+        ``os._exit`` (Qt aborts with "QThread: Destroyed while thread is still running" if one is deleted)."""
+        import time
+        jobs = [j for j in list(cls._live) if j.isRunning()]
+        for j in jobs:
+            j.cancel()
+        end = time.monotonic() + timeout_ms / 1000
+        left = []
+        for j in jobs:
+            ms = max(0, int((end - time.monotonic()) * 1000))
+            if not j.wait(ms):
+                left.append(j)
+        for j in left:
+            try:
+                j.setParent(None)
+            except RuntimeError:   # its C++ object is gone already
+                pass
+        return left
+
     def run(self) -> None:  # worker thread
         try:
             kw = dict(self._kwargs)

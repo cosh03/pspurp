@@ -139,11 +139,7 @@ def start_host() -> Optional[Path]:
         exe = shutil.which("usbhostfs_pc")
         if exe is None:
             return None
-        root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "pspurp" / "host0"
-        root.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen([exe, "-c", str(root)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-        return root
+        return link_relay.ensure_relay(exe)   # tracked: stopped at app exit / SIGTERM like the bundled one
     except (OSError, subprocess.SubprocessError):
         return None
 

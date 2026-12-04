@@ -58,8 +58,10 @@ def ours_running() -> bool:
     return _proc is not None and _proc.poll() is None
 
 
-def ensure_relay() -> Optional[Path]:
-    """Start the bundled relay if no relay runs. Returns host0: of the relay we started (None: not ours / none)."""
+def ensure_relay(exe: Optional[str] = None) -> Optional[Path]:
+    """Start the bundled relay (or ``exe``, e.g. a usbhostfs_pc from PATH) if no relay runs. Returns host0: of the
+    relay we started (None: not ours / none). Every relay this process starts is tracked here, so ``stop_relay``
+    (app exit, SIGTERM / SIGINT / SIGHUP via ``install_signal_handlers``) ends it."""
     global _proc, _root
     if not LINUX:
         return None
@@ -67,7 +69,7 @@ def ensure_relay() -> Optional[Path]:
         return _root
     if port_open(BASE_PORT):
         return None   # someone else's relay (devhost.sh, run-ags.sh, another PSPURP): share it
-    exe = relay_binary()
+    exe = exe or relay_binary()
     if exe is None:
         return None
     root = host0_dir()
@@ -96,6 +98,33 @@ def stop_relay() -> None:
             p.wait(timeout=3)
         except subprocess.TimeoutExpired:
             p.kill()
+
+
+def install_signal_handlers(on_signal=None) -> None:
+    """Main thread only (the app's start). SIGTERM / SIGINT / SIGHUP: the relay this process started is stopped
+    (atexit does not run on a signal, and the relay is in its own session, so it would outlive the app), then
+    ``on_signal(sig)`` (the app: a clean quit) or, without one, the default action. Someone else's relay is never
+    touched: ``stop_relay`` only ends ours."""
+    import signal
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def handler(sig, frame):  # noqa: ARG001
+        stop_relay()
+        if on_signal is not None:
+            on_signal(sig)
+        else:
+            signal.signal(sig, signal.SIG_DFL)
+            os.kill(os.getpid(), sig)
+
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        s = getattr(signal, name, None)
+        if s is not None:
+            try:
+                signal.signal(s, handler)
+            except (OSError, ValueError):
+                pass
 
 
 def status() -> dict:
