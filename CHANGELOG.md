@@ -15,6 +15,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
   file commands), HOME menu, and the Ren'Py, LÖVE, PICO-8, TIC-80, Bitsy and AGS players (EasyRPG in engine-11).
 - **Wrong free space after USB-drive mode:** the PSP kept its old view of the card after the PC changed it; the
   launcher now restarts itself when USB-drive mode ends, before writing anything.
+- **Waking from sleep:** the launcher and HOME menu wait properly again after the PSP wakes, so the link comes back
+  and games resume cleanly (some waits after wake ended at once).
 - **HOME menu › Back to PSPURP** asks the game to quit by itself first, so games close cleanly (this fixes the
   Ren'Py quit freeze).
 - The HOME menu always has room to open: every player and the launcher keep 3 MB free for it, instead of falling
