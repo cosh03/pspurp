@@ -17,8 +17,8 @@ from typing import Callable, Optional
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
-from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HistoryEntry,
-                        OnPspRow, PspModel, PspStatus)
+from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HealthView,
+                        HistoryEntry, OnPspRow, PspModel, PspStatus)
 
 HISTORY_KEY = "psp_history"
 HISTORY_MAX = 10
@@ -45,6 +45,8 @@ class LivePspModel(PspModel):
             core.itemProgress.connect(self._on_item_progress)
         if hasattr(core, "onPspChanged"):
             core.onPspChanged.connect(self._pull_on_psp)
+        if hasattr(core, "healthChanged"):
+            core.healthChanged.connect(self._pull_health)
         self.auto_sync = bool(getattr(settings, "auto_sync_on_connect", False))
         self.history = [HistoryEntry(*h) for h in settings.extra.get(HISTORY_KEY, [])][:HISTORY_MAX]
         self._run: dict[str, str] = {}        # key -> state for the sync in flight (or the one just finished)
@@ -296,7 +298,24 @@ class LivePspModel(PspModel):
             QDesktopServices.openUrl(QUrl.fromLocalFile(self.status.card_folder))
 
     def check_card(self) -> None:
-        self.core.verify_now()
+        if hasattr(self.core, "check_card_health"):
+            self.core.check_card_health()
+        else:
+            self.core.verify_now()
+
+    def _pull_health(self) -> None:
+        h = self.core.health()
+        self.health = HealthView(h.kind, h.text, h.needs_usb, h.can_repair, h.checking)
+        self.health_changed.emit()
+
+    def deep_check(self) -> None:
+        """Switch the PSP to USB drive mode; the full check (file system included) runs once it is mounted."""
+        if hasattr(self.core, "deep_check_after_usb"):
+            self.core.deep_check_after_usb()
+        self.connect_usb()
+
+    def repair_card(self) -> None:
+        self._action("repair_card")
 
     # --- On your PSP ---
     def _pull_on_psp(self) -> None:

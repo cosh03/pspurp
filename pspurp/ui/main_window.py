@@ -324,6 +324,7 @@ class MainWindow(QMainWindow):
             "disconnect": self.psp._eject,
             "disconnect_link": lambda: self.ctx.pending.disconnect_link(),
             "choose_folder": lambda path: self.psp.use_folder(Path(path)),
+            "repair_card": lambda: self.psp._repair(),     # the classic page's fsck / chkdsk flow (USB drive mode)
         }, parent=self)
 
     def _psp_nav(self) -> None:

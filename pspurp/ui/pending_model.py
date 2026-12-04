@@ -31,7 +31,8 @@ class PendingChangesModel(QObject):
     syncFinished = Signal(object)            # core.SyncOutcome
     itemProgress = Signal(str, float)        # item key, 0..1 while the sync writes it
     clockChanged = Signal()
-    onPspChanged = Signal()                  # on_psp(): the games on the stick, removals waiting, card_op_error                  # clock(): status line, notice, zone suggestion
+    onPspChanged = Signal()
+    healthChanged = Signal()                 # health(): the memory stick check's line                  # on_psp(): the games on the stick, removals waiting, card_op_error                  # clock(): status line, notice, zone suggestion
 
     _relay = Signal(str)                     # worker thread -> UI thread
 
@@ -66,6 +67,8 @@ class PendingChangesModel(QObject):
         elif what == "progress":
             p = self.core.progress
             self.progressChanged.emit(p.phase.value, p.fraction, p.message)
+        elif what == "health":
+            self.healthChanged.emit()
         elif what == "on-psp":
             self.onPspChanged.emit()
         elif what == "library":
@@ -196,6 +199,15 @@ class PendingChangesModel(QObject):
 
     def on_psp_as_of(self) -> float:
         return self.core.on_psp_as_of
+
+    def health(self):
+        return self.core.health
+
+    def check_card_health(self) -> None:
+        self.core.check_card_health()
+
+    def deep_check_after_usb(self) -> None:
+        self.core.deep_check_after_usb()
 
     def running_title(self) -> str:
         """The running game's title (library, else the card's manifest; the id only as a last resort)."""

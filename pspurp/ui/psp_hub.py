@@ -459,6 +459,21 @@ class PspHubPage(QWidget):
         zb.addStretch(1)
         zl.addLayout(zb)
         self.status_card.body.addWidget(self.zone_note)
+        # the memory stick check's result: one line, with the next step
+        self.health_row = QWidget()
+        hrow = QHBoxLayout(self.health_row)
+        hrow.setContentsMargins(0, 0, 0, 0)
+        hrow.setSpacing(theme.sp(2))
+        self.health_note = edge_note("ok", "")
+        hrow.addWidget(self.health_note, 1)
+        self.health_usb = button("Connect as USB drive", "card")
+        self.health_usb.setToolTip("Switch the PSP to USB drive mode, then check (and if needed repair) the file system")
+        self.health_usb.clicked.connect(lambda: self.model.deep_check())
+        hrow.addWidget(self.health_usb, 0, Qt.AlignmentFlag.AlignTop)
+        self.health_fix = button("Repair…", "check")
+        self.health_fix.clicked.connect(lambda: self.model.repair_card())
+        hrow.addWidget(self.health_fix, 0, Qt.AlignmentFlag.AlignTop)
+        self.status_card.body.addWidget(self.health_row)
         self.actions = ResponsiveRow()
         self.usb_btn = button("Connect as USB drive", "card")
         self.usb_btn.setToolTip("Switch the PSP from the link to USB drive mode (the PSP shows “USB mode”)")
@@ -467,9 +482,9 @@ class PspHubPage(QWidget):
         self.eject_btn.clicked.connect(self.model.disconnect)
         self.folder_btn = button("Open card folder", "folder")
         self.folder_btn.clicked.connect(self.model.open_card_folder)
-        self.check_btn = button("Check card fully", "check")
-        self.check_btn.setToolTip("Read every file on the memory stick and compare it with your library "
-                                  "(slower; finds damaged copies)")
+        self.check_btn = button("Check memory stick", "check")
+        self.check_btn.setToolTip("Read the whole memory stick and look for missing or damaged game files "
+                                  "(USB drive mode: the file system too)")
         self.check_btn.clicked.connect(self.model.check_card)
         self.pick_btn = button("Choose card folder…", "folder")
         self.pick_btn.clicked.connect(self._choose_folder)
@@ -571,6 +586,7 @@ class PspHubPage(QWidget):
         m.error_changed.connect(self._render_changes)
         m.clock_changed.connect(self._render_clock)
         m.on_psp_changed.connect(self._render_on_psp)
+        m.health_changed.connect(self._render_health)
         m.status_changed.connect(self._render_on_psp)
         m.status_changed.connect(self._render_clock)
         # "2 min ago" keeps moving without anything else changing
@@ -590,6 +606,20 @@ class PspHubPage(QWidget):
         self._render_history()
         self._render_clock()
         self._render_on_psp()
+
+    def _render_health(self) -> None:
+        h, s = self.model.health, self.model.status
+        connected = s.connection != NOT_CONNECTED
+        text = "Checking the memory stick…" if h.checking else h.text
+        self.health_note.label.setText(text)
+        kind = "info" if h.checking else (h.kind or "ok")
+        bar = self.health_note.layout().itemAt(0).widget()
+        bar.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
+        self.health_row.setVisible(connected and bool(text))
+        self.health_usb.setVisible(h.needs_usb and not h.checking and s.connection == LINK
+                                   and self.model.can("connect_usb"))
+        self.health_fix.setVisible(h.can_repair and not h.checking and s.connection == USB
+                                   and self.model.can("repair_card"))
 
     def _render_clock(self) -> None:
         c, connected = self.model.clock, self.model.status.connection != NOT_CONNECTED
@@ -653,7 +683,9 @@ class PspHubPage(QWidget):
         self.eject_btn.setToolTip("Finish writing and unmount the memory stick so it can be unplugged safely"
                                   if s.connection == USB else "End the link; the PSP goes back to its menu")
         self.folder_btn.setVisible(bool(s.card_folder) and connected)
-        self.check_btn.setVisible(bool(s.card_folder) and connected and not self.model.syncing)
+        self.check_btn.setVisible(connected and not self.model.syncing)
+        self.check_btn.setEnabled(not self.model.health.checking)
+        self._render_health()
         self.pick_btn.setVisible(not connected and not s.busy and not s.storage_closed)
         for b in (self.usb_btn, self.eject_btn):
             b.setEnabled(not self.model.syncing)

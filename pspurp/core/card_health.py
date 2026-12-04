@@ -37,6 +37,8 @@ class HealthReport:
     unreadable: list[Path] = field(default_factory=list)
     zero_files: list[Path] = field(default_factory=list)       # 0 bytes on the card, data in the library
     zero_manifests: list[Path] = field(default_factory=list)   # 0-byte pspurp.json
+    missing: list[Path] = field(default_factory=list)          # game files our manifest lists that aren't there
+    fs_checked: bool = True                                    # False: file-level check only (over the link)
 
     @property
     def unclean_only(self) -> list[str]:
@@ -48,6 +50,17 @@ class HealthReport:
         """Actual damage: read-only switch, FAT/I-O errors, unreadable or emptied files."""
         other = [l for l in self.kernel_errors if "not properly unmounted" not in l]
         return bool(self.read_only or other or self.unreadable or self.zero_files or self.zero_manifests)
+
+    @property
+    def file_problems(self) -> list[Path]:
+        """Game files to put back (missing, emptied, unreadable): a sync repairs them, no file-system repair."""
+        return list(self.missing) + list(self.zero_files) + list(self.zero_manifests) + list(self.unreadable)
+
+    @property
+    def fs_problems(self) -> bool:
+        """File-system damage only the deep check can see / fsck can fix (USB drive mode)."""
+        other = [l for l in self.kernel_errors if "not properly unmounted" not in l]
+        return bool(self.read_only or other or self.dirty or self.unclean_only)
 
     @property
     def has_errors(self) -> bool:
@@ -66,6 +79,8 @@ class HealthReport:
             out.append(f"{len(self.unreadable)} file(s) can't be read.")
         if self.zero_files or self.zero_manifests:
             out.append(f"{len(self.zero_files) + len(self.zero_manifests)} game file(s) were emptied (0 bytes).")
+        if self.missing:
+            out.append(f"{len(self.missing)} game file(s) are missing.")
         return out
 
 
@@ -202,6 +217,8 @@ def _game_file_damage(lib, root: Path, rep: HealthReport) -> None:
             try:
                 size = p.stat().st_size
             except FileNotFoundError:
+                if not sync.is_save(rel) and not cg.sys.is_user_file(rel):
+                    rep.missing.append(p)
                 continue
             except OSError:
                 rep.unreadable.append(p)
@@ -216,6 +233,13 @@ def _lib_size(lib, game_id: str, rel: str, v) -> int:
         return p.stat().st_size
     except OSError:
         return int(v[0]) if v else 0    # EBOOT etc. are built: the manifest has the size we wrote
+
+
+def file_check(lib, root: Path) -> HealthReport:
+    """The file-level part only (works on the shadow card over the link): missing, emptied, unreadable game files."""
+    rep = HealthReport(Path(root), fs_checked=False)
+    _game_file_damage(lib, Path(root), rep)
+    return rep
 
 
 def check_health(lib, root: Path) -> HealthReport:

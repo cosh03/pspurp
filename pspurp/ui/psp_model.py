@@ -77,6 +77,15 @@ class ClockView:
 
 
 @dataclass
+class HealthView:
+    kind: str = ""                    # "" (nothing to show) | ok | warn | danger
+    text: str = ""
+    needs_usb: bool = False           # the deep file-system check / repair needs USB drive mode
+    can_repair: bool = False
+    checking: bool = False
+
+
+@dataclass
 class OnPspRow:
     """A game on the PSP's memory stick (the page's "On your PSP" list)."""
     key: str                          # its card folder
@@ -114,9 +123,11 @@ class PspModel(QObject):
     error_changed = Signal()
     clock_changed = Signal()
     on_psp_changed = Signal()
+    health_changed = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self.health = HealthView()
         self.on_psp: list[OnPspRow] = []
         self.on_psp_as_of: float = 0.0
         self.on_psp_error = ""
@@ -160,6 +171,8 @@ class PspModel(QObject):
     def retry(self, key: str = "") -> None: ...
     def fix_clock(self) -> None: ...
     def answer_clock_zone(self, yes: bool) -> None: ...
+    def deep_check(self) -> None: ...
+    def repair_card(self) -> None: ...
     def remove_from_psp(self, keys) -> None: ...
     def cancel_removal(self, key: str) -> None: ...
     def add_to_library(self, key: str, then_remove: bool = False) -> None: ...
@@ -206,6 +219,16 @@ class FakePspModel(PspModel):
     def answer_clock_zone(self, yes: bool) -> None:
         self.calls.append(("zone", yes))
         self.set_clock(suggestion="")
+
+    def set_health(self, **kw) -> None:
+        self.health = replace(self.health, **kw)
+        self.health_changed.emit()
+
+    def deep_check(self) -> None:
+        self.calls.append(("deep_check",))
+
+    def repair_card(self) -> None:
+        self.calls.append(("repair_card",))
 
     def set_on_psp(self, rows: list, as_of: float = 0.0) -> None:
         self.on_psp, self.on_psp_as_of = list(rows), as_of

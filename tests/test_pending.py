@@ -596,3 +596,30 @@ def test_proposal_leaves_room_on_the_stick(lib, card, world, model):
     assert not it.selected and "doesn't fit" in it.detail and model.totals().fits
     model.set_selected(f"game:{b.id}", True)                  # the owner can still insist
     assert model.item(f"game:{b.id}").selected
+
+
+def test_card_check_over_the_link_finds_missing_files_and_runs_on_the_full_read(lib, card, world, model):
+    a = world["a"]
+    for f in ("Sound/Beep.wav", "Map0001.lmu"):
+        (card / "PSP/GAME/AlphaGame" / f).unlink()           # lost on the card (an interrupted copy, fsck)
+    connect(model, card)                                       # first connect = full card read: checked quietly
+    h = model.health
+    assert h.kind == "warn" and "2 game files are missing or damaged (Alpha Game)" in h.text
+    assert h.needs_usb and "USB drive mode" in h.text and not h.can_repair
+    # the repair is the normal Changes row
+    it = model.item(f"game:{a.id}")
+    assert it is not None and it.group == Group.UPDATES and it.selected
+    assert model.sync() and model.wait_idle(60)
+    model.check_card_health()                                  # asked: shown even when all is fine
+    assert model.wait_idle(60)
+    assert model.health.kind == "ok" and "no damaged or missing game files" in model.health.text
+
+
+def test_card_check_quiet_when_fine_and_full_check_in_usb_mode(lib, card, world, model):
+    connect(model, card)
+    assert model.health.kind == "" and model.health.text == ""
+    model.link_disconnected()
+    model.usb_connected(card, "STICK")
+    model.check_card_health()
+    assert model.wait_idle(60)
+    assert model.health.kind == "ok" and not model.health.needs_usb and "file system is fine" in model.health.text

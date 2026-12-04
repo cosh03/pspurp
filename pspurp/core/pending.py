@@ -143,6 +143,17 @@ class OnPspGame:
 
 
 @dataclass(frozen=True)
+class Health:
+    """The memory stick check's one-line result for the PSP page."""
+    kind: str = ""               # "" (nothing to show) | ok | warn | danger
+    text: str = ""
+    needs_usb: bool = False      # the deep file-system check / repair needs USB drive mode
+    can_repair: bool = False     # USB drive mode: a file-system repair (fsck / chkdsk) can run
+    checking: bool = False
+    at: float = 0.0
+
+
+@dataclass(frozen=True)
 class GroupView:
     id: Group
     title: str
@@ -211,6 +222,10 @@ class PendingChanges:
         self.on_psp: list[OnPspGame] = []            # games on the stick (connected: now; else as of on_psp_as_of)
         self.on_psp_as_of: float = 0.0
         self.card_op_error = ""
+        self.health = Health()
+        self.health_report = None             # card_health.HealthReport of the last check
+        self._health_manual = False           # the owner asked: show the result even when all is well
+        self._health_after_usb = False        # switched to USB drive mode for the deep check: run it there
         self._deferred: set[str] = set()
         self._progress = Progress()
         self._dirty = True
@@ -516,6 +531,80 @@ class PendingChanges:
         self.clock = _replace(self.clock, suggest_zone=False)
         self.on_change("clock")
 
+    def check_card_health(self) -> None:
+        """"Check memory stick": a full card read, then the game-file check (over the link) or the full check with
+        the file-system part (USB drive mode). Shown even when everything is fine."""
+        with self._lock:
+            self._health_manual = True
+            self.health = replace(self.health, checking=True)
+            self._want_verify = True
+            self._verify_full = True
+            self._cv.notify_all()
+        self.on_change("health")
+
+    def deep_check_after_usb(self) -> None:
+        """The page switches the PSP to USB drive mode for the deep check: run it once the stick is mounted."""
+        self._health_after_usb = True
+        self._health_manual = True
+
+    def _run_health(self, sh, fs) -> None:
+        from . import card_health
+        try:
+            if fs is not None and fs.kind == "usb-storage":
+                rep = card_health.check_health(self.lib, fs.root)
+            else:
+                with plancache.planning_pass():
+                    rep = card_health.file_check(self.lib, sh.card_root)
+        except Exception as e:  # noqa: BLE001 - a check never stops the sync side
+            print(f"pending: card check: {e!r}", file=sys.stderr)
+            self.health = replace(self.health, checking=False)
+            self.on_change("health")
+            return
+        self.health_report = rep
+        self.health = self._health_line(rep, sh, fs)
+        self._health_manual = False
+        self.on_change("health")
+
+    def _health_line(self, rep, sh, fs) -> Health:
+        from . import card_health, sync
+        usb = fs is not None and fs.kind == "usb-storage"
+        root = Path(rep.root)
+        games: dict[str, str] = {}
+        try:
+            folders = {cg.path: cg for cg in sync.scan_card(root)}
+        except OSError:
+            folders = {}
+        for p in rep.file_problems:
+            for folder, cg in folders.items():
+                try:
+                    Path(p).relative_to(folder)
+                except ValueError:
+                    continue
+                rec_title = self.lib.get(cg.game_id).title if cg.game_id in self.lib else cg.title
+                games[str(folder)] = rec_title or folder.name
+                break
+        n = len(rep.file_problems)
+        parts = []
+        if n:
+            names = sorted(set(games.values()))
+            who = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+            parts.append(f"{n} game file{'s are' if n != 1 else ' is'} missing or damaged"
+                         + (f" ({who})" if who else "") + ". The Repair rows under Updates put "
+                         + ("them" if n != 1 else "it") + " back at the next Sync.")
+        if usb and rep.fs_problems:
+            fs_why = [r for r in rep.reasons() if "game file" not in r]
+            parts.append("File system: " + " ".join(fs_why) + " " + card_health.CAUSES)
+        if not parts:
+            if not self._health_manual:
+                return Health(at=time.time())          # quiet: nothing found
+            parts.append("Memory stick check: no damaged or missing game files"
+                         + (", and the file system is fine." if usb else "."))
+        if not usb:
+            parts.append("The deep file-system check and repair need USB drive mode.")
+        kind = "danger" if (usb and rep.real_errors) else ("warn" if n or (usb and rep.fs_problems) else "ok")
+        can = usb and rep.fs_problems and card_health.can_repair(root)
+        return Health(kind, " ".join(parts), needs_usb=not usb, can_repair=bool(can), at=time.time())
+
     def verify_now(self) -> None:
         """Read the whole card again (Settings / the PSP page's "Check the memory stick"; after a classic
         USB-storage sync wrote to the stick)."""
@@ -752,6 +841,7 @@ class PendingChanges:
                 if full:
                     sh.meta[CHECKED_FIX] = True
                     sh.save()
+                    self._run_health(sh, fs)   # the game-file check rides on every full card read (quiet if fine)
                 if hello is not None and (hello.journal_seq or hello.journal_id):
                     sh.set_journal_seq(hello.journal_seq, hello.card_id, hello.journal_id)
                 if fs.kind == "usb-storage":

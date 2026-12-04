@@ -288,3 +288,23 @@ def test_space_bar_shows_net_growth_not_bytes_copied(page_for):
     p = page_for(m)
     txt = p.space.label.text()
     assert "adds 10" in txt and "800" not in txt.split("adds")[1]
+
+
+def test_memory_stick_check_line_over_the_link_and_usb(page_for):
+    m = FakePspModel(linked(), [])
+    p = page_for(m)
+    assert visible(p.check_btn) and not visible(p.health_row)
+    p.check_btn.click()
+    assert ("check",) in m.calls
+    m.set_health(kind="warn", text="109 game files are missing or damaged (Swans At The Welkin). The Repair rows "
+                 "under Updates put them back at the next Sync. The deep file-system check and repair need USB "
+                 "drive mode.", needs_usb=True)
+    assert visible(p.health_row) and "Swans" in p.health_note.label.text()
+    assert visible(p.health_usb) and not visible(p.health_fix)
+    p.health_usb.click()
+    assert ("deep_check",) in m.calls
+    m.set_status(connection=USB, card_folder="/run/media/psp")
+    m.set_health(kind="danger", text="File system: errors.", needs_usb=False, can_repair=True)
+    assert visible(p.health_fix) and not visible(p.health_usb)
+    p.health_fix.click()
+    assert ("repair_card",) in m.calls
