@@ -494,9 +494,12 @@ def disp_file(disp, depth=0):
         if fname == 'ConditionSwitch':      # pick the branch the converter's known values select
             a = call.args
             pairs = [(ast.unparse(a[i]) if not isinstance(a[i], ast.Constant) else a[i].value, a[i + 1]) for i in range(0, len(a) - 1, 2)]
-            for cond, disp_node in pairs:
+            for k, (cond, disp_node) in enumerate(pairs):
                 v = static_eval(cond)
-                if v is None: unsup('ConditionSwitch condition unknown (first branch used)', cond); return disp_file(ast.unparse(disp_node), depth + 1)
+                if v is None:      # decided at run time: the player evaluates the conditions (CSW1 section)
+                    sw = cswitch(pairs[k:], depth)
+                    if sw is not None: return sw
+                    unsup('ConditionSwitch condition unknown (first branch used)', cond); return disp_file(ast.unparse(disp_node), depth + 1)
                 if v: return disp_file(ast.unparse(disp_node), depth + 1)
             return disp_file(ast.unparse(pairs[-1][1]), depth + 1) if pairs else None
         if fname in ('At', 'Transform') and call.args:     # transforms (shaders, distortion) dropped: plain child
@@ -525,6 +528,26 @@ def disp_file(disp, depth=0):
     unsup('displayable ' + (fn.group(1) if fn else d[:20]), d)
     m = re.search(r'[\'"]([^\'"]+\.(?:png|jpg|jpeg|webp))[\'"]', d)   # degrade: first image file mentioned
     return disp_file(repr(m.group(1)), depth + 1) if m else None
+
+def cswitch(pairs, depth):
+    """ConditionSwitch branches -> ('cswitch', index): [(expr id, file id)], the player picks the first true one"""
+    if getattr(G, 'assets_phase', False): return None     # (pre-rendered pictures: no new file entries now)
+    rows = []
+    for cond, node in pairs:
+        f = disp_file(ast.unparse(node), depth + 1)
+        if f is None or f[0] == 'cswitch': return None
+        try:
+            tree = ast.parse(str(cond), mode='eval').body
+            out = []; emit_e(tree, out); out.append(E_END)
+        except Exception:
+            return None
+        e = len(G.exprs); G.exprs.extend(out)
+        rows.append((e, file_id(*f)))
+    sw = G.__dict__.setdefault('cswitches', [])
+    key = tuple(rows)
+    idx = G.__dict__.setdefault('cswitch_idx', {})
+    if key not in idx: idx[key] = len(sw); sw.append(rows)
+    return ('cswitch', idx[key])
 
 def static_eval(cond):
     """evaluate a condition from --set overrides and default/define literals; None = unknown"""
@@ -595,6 +618,7 @@ BUILTIN_IMAGES = {('black',): "Solid('#000')", ('white',): "Solid('#fff')"}
 E_INT, E_VAR, E_STR, E_BIN, E_NOT, E_NEG, E_END, E_RAND, E_CHOICE = 1, 2, 3, 4, 5, 6, 0, 7, 8
 # lists / sets / dicts (values of game variables): literal, membership, len, item, in-place edits
 E_LIST, E_DICT, E_IN, E_LEN, E_INDEX, E_APPEND, E_REMOVE, E_CLEAR, E_SETITEM, E_ADD = 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+E_PLAYING = 19        # renpy.music.is_playing(channel): 0 music, 2 voice (talking mouths in ConditionSwitch pictures)
 BINOPS = {ast.Add: 1, ast.Sub: 2, ast.Mult: 3, ast.Div: 4, ast.FloorDiv: 4, ast.Mod: 5, ast.Eq: 6, ast.NotEq: 7, ast.Lt: 8,
           ast.LtE: 9, ast.Gt: 10, ast.GtE: 11, ast.And: 12, ast.Or: 13, ast.Is: 6, ast.IsNot: 7}
 
@@ -620,6 +644,9 @@ def emit_e(n, out):
         else: raise ValueError
     elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ('_', '__', '_p') and len(n.args) == 1:
         emit_e(n.args[0], out)
+    elif isinstance(n, ast.Call) and ast.unparse(n.func) in ('renpy.music.is_playing', 'renpy.sound.is_playing'):
+        ch = n.args[0].value if n.args and isinstance(n.args[0], ast.Constant) else ('sound' if 'sound' in ast.unparse(n.func) else 'music')
+        out += [E_PLAYING, {'music': 0, 'voice': 2}.get(ch, 0)]
     elif isinstance(n, ast.Call) and ast.unparse(n.func) in ('renpy.in_rollback', 'renpy.is_skipping', 'renpy.mobile',
                                                             'renpy.android', 'renpy.ios', 'renpy.emscripten') and not n.args:
         out += [E_INT, 0]          # no rollback on the PSP; not a phone / browser
@@ -1501,6 +1528,8 @@ def atl_disp_image(expr, depth):
         return [(im, 0)] if im is not None else []
     f = disp_file(expr, depth + 1)
     if f is None: return []
+    if f[0] == 'cswitch':       # pre-rendered pictures can't switch at run time: the first branch
+        fe = G.files[G.cswitches[f[1]][0][1]]; f = (fe['kind'], fe['src'])
     if f[0] == 'file':
         try:
             im = Image.open(io.BytesIO(VFSI.read(f[1]))); im.load(); return [(im.convert('RGBA'), 0)]
@@ -1706,7 +1735,7 @@ def movie_assets(f, out, sc, stats, audio_jobs):
 
 def convert_assets(out):
     (out / 'img').mkdir(parents=True, exist_ok=True); (out / 'aud').mkdir(exist_ok=True)
-    sc, GW, GH, _, _ = geom(); audio_jobs = []; img_jobs = []
+    sc, GW, GH, _, _ = geom(); audio_jobs = []; img_jobs = []; G.assets_phase = True
     stats = collections.Counter()
     for f in list(G.files):
         if f['kind'] == 'solid':
@@ -1715,6 +1744,8 @@ def convert_assets(out):
             im = movie_assets(f, out, sc, stats, audio_jobs)
             if im is None: continue
             data = b''
+        elif f['kind'] == 'cswitch':
+            f.update(w=0, h=0, ox=0, oy=0, ow=0, oh=0, path=''); continue
         elif f['kind'] == 'atlimg':
             im = atlimg_assets(f, out, sc, stats)
             if im is None: continue
@@ -1873,7 +1904,7 @@ def main_menu_hint(trees):
                     if v is None: found += scan(cl.kids); break      # unknown: first branch
                     if v: found += scan(cl.kids); break
                 continue
-            m = re.search(r'Play\(\s*[\'"]movie[\'"]\s*,\s*([\'"][^\'"]+[\'"])', t)
+            m = re.search(r'Play\(\s*[\'"]\w*movie\w*[\'"]\s*,\s*([\'"][^\'"]+[\'"])', t)     # "movie" / "mm_movie"
             if m:
                 n = VFSI.find(pystr(m.group(1)), ('', 'images/', 'movies/'))
                 if n: found.append(('movie', n))
@@ -1889,6 +1920,8 @@ def main_menu_hint(trees):
             if re.match(r'(?:init\s+-?\d+\s+)?screen\s+main_menu\b', ln.text):
                 f = scan(ln.kids)
                 mv = [x for x in f if x[0] == 'movie']
+                # pictures added over a title movie (a full-screen logo / frame): drawn as the title overlay
+                G.mm_over = [x[1] for x in f if x[0] == 'image'] if mv else []
                 return mv[0] if mv else (f[0] if f else None)
     return None
 
@@ -2162,6 +2195,9 @@ def main():
     if hint and hint[0] == 'movie':
         mm_id = file_id('movie', (hint[1], False, True))
         if mmm_id < 0: G.movie_music.add(mm_id)       # the movie's own audio track is the title music
+        for d in getattr(G, 'mm_over', [])[:1]:
+            fi = disp_file(d)
+            if fi and fi[0] == 'file': G.gui['overlay_main'] = file_id(*fi)
     elif hint and hint[0] == 'image':
         fi = disp_file(hint[1])
         if fi and fi[0] in ('file', 'movie'): mm_id = file_id(*fi)
@@ -2201,7 +2237,7 @@ def main():
     sb = b''.join(struct.pack('<H', len(s.encode('utf-8'))) + s.encode('utf-8') for s in G.strings)
     b += struct.pack('<II', len(G.strings), len(sb)) + sb
     b += sect('<HhhhhHHBB', [(G.s(f.get('path', '')), f['ox'], f['oy'], f['w'], f['h'], f['ow'], f['oh'],
-                             {'file': 0, 'solid': 1, 'mp3': 2, 'pcm': 3, 'voice': 4, 'movie': 5, 'anim': 6}[f['kind']], f.get('fmt', 0)) for f in G.files])
+                             {'file': 0, 'solid': 1, 'mp3': 2, 'pcm': 3, 'voice': 4, 'movie': 5, 'anim': 6, 'cswitch': 7}[f['kind']], f.get('fmt', 0)) for f in G.files])
     b += sect('<I', [(f['src'] if f['kind'] == 'solid' else 0,) for f in G.files])
     rows = []
     for t in G.tags:
@@ -2232,6 +2268,9 @@ def main():
     b += b'FVAR' + sect('<iii', [(G.font_map[i], G.font_map[a], G.font_map[c]) for i, (a, c) in sorted(getattr(G, 'font_vars', {}).items())])
     b += b'ATL1' + sect('<i', [(x,) for x in G.atl_words])
     b += b'MOVI' + sect('<iBBhiiii', [(m['fid'], m['kind'], m['flags'], 0, m['first'], m['n'], m['ticks'], m['audio']) for m in G.movies])
+    # CSW1: run-time ConditionSwitch pictures: file id of the switch, branch count, (expression, file) per branch
+    csw = [(fi['id'], G.cswitches[fi['src']]) for fi in G.files if fi['kind'] == 'cswitch']
+    b += b'CSW1' + struct.pack('<I', len(csw)) + b''.join(struct.pack('<ii', fid, len(rows)) + b''.join(struct.pack('<ii', e, f) for e, f in rows) for fid, rows in csw)
     (out / 'script.bin').write_bytes(b)
     # data.pak: script, font, images and audio in one file (one file to copy to the card; one open + seek per
     # asset on the PSP instead of a FAT directory scan among thousands of files)
