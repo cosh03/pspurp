@@ -350,7 +350,9 @@ def test_newer_build_on_the_card_is_never_replaced_and_old_builds_get_a_rebuild_
     assert RC.build_rank("0123456789ab") == -1
     # the library's copy was converted by an older build of the converter
     info = json.loads((gdir / RC.INFO_FILE).read_text())
-    info["convert"]["converter"] = info["check"]["converter"] = hist[-5]
+    since = RC.pin().get("output_since") or hist[-1]
+    older = hist[[h[:12] for h in hist].index(since[:12]) - 1]   # the last build before the current output
+    info["convert"]["converter"] = info["check"]["converter"] = older
     (gdir / RC.INFO_FILE).write_text(json.dumps(info))
     lib.file_index(rec.id, refresh=True)
     assert "Rebuild for the PSP" in R.rebuild_hint(rec, gdir)
