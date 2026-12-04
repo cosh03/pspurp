@@ -2298,13 +2298,17 @@ def build_font(out, fonts):
     # (dialogue, names, menus, choices) are kept; Text size variants go first
     variant = {fmap[j] for i, (a, b) in getattr(G, 'font_vars', {}).items() for j in (a, b) if j < len(fmap)}
     base = {fmap[i] for i in range(min(4, len(fmap)))}
+    for i in getattr(G, 'font_keep', []):
+        if len(base) >= 8: break
+        if 0 <= i < len(fmap): base.add(fmap[i])
     while len(uniq) > 12:
         best = None
         for d in range(len(uniq)):
             if d in base: continue
             for k in range(len(uniq)):
                 if k == d: continue
-                cost = abs(uniq[d][0][1] - uniq[k][0][1]) + (0 if uniq[d][0][0] == uniq[k][0][0] else 4) - (2 if d in variant else 0)
+                dp = uniq[k][0][1] - uniq[d][0][1]       # growing a text costs more than shrinking it
+                cost = (abs(dp) * (3 if dp > 0 else 2)) + (0 if uniq[d][0][0] == uniq[k][0][0] else 4) - (2 if d in variant else 0)
                 if best is None or cost < best[0]: best = (cost, d, k)
         _, d, k = best
         unsup('more than 12 font sizes (nearest merged)', f'{uniq[d][0][1]} px -> {uniq[k][0][1]} px')
@@ -2442,7 +2446,8 @@ def x_height(ttf, px):
     """height of a lower-case x in px (small caps fonts: their small x) at this pixel size"""
     bb = _font(ttf, int(px)).getbbox('x')
     return max(0, bb[3] - bb[1])
-X_FLOOR = float(os.environ.get('X_FLOOR', 5))       # smallest readable x-height on the PSP screen (px)
+X_FLOOR = float(os.environ.get('X_FLOOR', 5))
+NONMAIN_K = float(os.environ.get('NONMAIN_K', 0.4))   # share of the boost (factor - 1) for styles other than the main dialogue (fewer page breaks)       # smallest readable x-height on the PSP screen (px)
 
 def resolve_font_sizes():
     """Readability on the PSP (one rule for every text style). The main dialogue style (the font of the character
@@ -2464,14 +2469,25 @@ def resolve_font_sizes():
         for p in range(6, 40):
             if x_height(t, p) >= X_FLOOR: return p
         return 13
-    final = {}
+    ref = x_height(specs[main][0], FONT_MIN)
+    def text_w(t, p): return _font(t, int(p)).getlength('the quick brown fox jumps over a lazy dog')
+    refw = text_w(specs[main][0], FONT_MIN)
+    scr = set(getattr(G, 'screen_font_spec', []))
+    final = {}; fixed = set()
     for i, (t, raw) in enumerate(specs):
-        if raw >= FONT_MIN: final[i] = raw                                     # readable as it is
-        elif i == main: final[i] = FONT_MIN
-        else: final[i] = max(raw * F, floor_px(t))
+        k = NONMAIN_K                                   # styles other than the main dialogue: part of the boost (fewer page breaks)
+        low = raw < FONT_MIN or (i not in scr and raw < 1.4 * FONT_MIN and (x_height(t, round(raw)) < ref or text_w(t, round(raw)) < 0.9 * refw))   # small, small-eyed or condensed (handwriting)
+        if i == main: final[i] = FONT_MIN
+        elif not low: final[i] = raw; fixed.add(i)                             # readable as it is (titles stay)
+        else: final[i] = max(raw, raw * (1 + k * (F - 1)), floor_px(t))
+    # say-row fonts (most used first) are kept apart when fonts are merged to 12 atlas entries
+    G.font_keep = [main] + [G.chars[c]['what_spec'] for c, _ in uses.most_common() if c is not None and 0 <= c < len(G.chars) and G.chars[c].get('what_spec', -1) >= 0]
     # keep the order: never bigger than a style that is bigger at screen scale (but never below screen scale)
+    for i in sorted(range(len(specs)), key=lambda i: specs[i][1]):      # never smaller than a style smaller at screen scale
+        smaller = [final[j] for j in range(len(specs)) if specs[j][1] < specs[i][1] and (j in scr) == (i in scr)]
+        if smaller and final[i] < max(smaller) and i not in fixed: final[i] = max(smaller)
     for i in sorted(range(len(specs)), key=lambda i: -specs[i][1]):
-        bigger = [final[j] for j in range(len(specs)) if specs[j][1] > specs[i][1]]
+        bigger = [final[j] for j in range(len(specs)) if specs[j][1] > specs[i][1] and (j in scr) == (i in scr)]   # within dialogue / within screen texts
         if bigger and final[i] > min(bigger): final[i] = max(specs[i][1], min(bigger))
     out = [int(round(final[i])) for i in range(len(specs))]
     G.font_vars = {}
@@ -2768,6 +2784,7 @@ def main():
     G.font_raw = list(G.font_specs)
     G.font_px = resolve_font_sizes()           # readability rule; Small / Large variants (FVAR)
     gf = [(t, G.font_px[i]) for i, (t, _) in enumerate(G.font_specs)]
+    G.font_report = ', '.join(f'{r:g}->{G.font_px[i]}' for i, (_, r) in enumerate(G.font_raw))
     nglyph = build_font(out, gf)
     phase('font')
     # ---- script.bin
@@ -2839,7 +2856,7 @@ def main():
     conv = (out / 'data.pak').stat().st_size
     r = [f'game: {G.name}  ({gdir})', f'screen {G.screen_w}x{G.screen_h} -> scale {geom()[0]:.3f}, area {geom()[1]}x{geom()[2]} at +{geom()[3]}+{geom()[4]}',
          f'labels {len(G.label_pc)}  code words {len(G.code)}  strings {len(G.strings)}  vars {len(G.vars)}  chars {len(G.chars)}',
-         f'image tags {len(G.tags)}  files {len(G.files)}  placements {len(G.places)}  glyphs {nglyph} (fonts px: dialogue {gf[0][1]}, names {gf[1][1]}, menus {gf[2][1]}, choices {gf[3][1]}; atlas entries {max(G.font_map) + 1})',
+         f'image tags {len(G.tags)}  files {len(G.files)}  placements {len(G.places)}  glyphs {nglyph} (fonts px: dialogue {gf[0][1]}, names {gf[1][1]}, menus {gf[2][1]}, choices {gf[3][1]}; atlas entries {max(G.font_map) + 1})', f'font sizes (screen scale -> PSP px): {G.font_report}',
          f'statements in labels: {G.stmt_total}, compiled fully: {G.stmt_ok} ({100.0 * G.stmt_ok / max(1, G.stmt_total):.1f}%)',
          f'game folder size {orig / 1e6:.1f} MB -> converted {conv / 1e6:.1f} MB  (images {asset_stats["img_in"] / 1e6:.1f} -> {asset_stats["img_out"] / 1e6:.1f} MB, audio {asset_stats["aud_in"] / 1e6:.1f} -> {asset_stats["aud_out"] / 1e6:.1f} MB)',
          f'movies {asset_stats["movies"]} (video {asset_stats["movies_video"]}: {asset_stats["video_bytes"] / 1e6:.1f} MB, frame loops {asset_stats["movies_anim"]}: {asset_stats["anim_kb"]} KB of textures), tiled images {asset_stats["tiled"]}, long sounds cut to {LONG_SOUND_S} s loops {asset_stats["sounds_cut"]}',
