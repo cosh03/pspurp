@@ -39,6 +39,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
   - the game's own main menu is used;
   - quitting no longer freezes;
   - Ren'Py games with simple Python (e.g. minigames that compute their own numbers) now work.
+  - Games with their own Python classes and objects, text typed into name fields, and text built while playing
+    now work (more chat-style games get further).
 - Faster Ren'Py conversion with a cache (a rebuild takes about a quarter of the first conversion's time). The cache
   uses at most 1 GB and steps aside when your disk is nearly full; Settings › Storage shows its size.
 - **Memory stick check over the link:** *Check memory stick* finds missing, emptied or unreadable game files without
