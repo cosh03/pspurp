@@ -117,3 +117,80 @@ def test_volume_not_properly_unmounted_is_only_unclean(tmp_path):
     assert not any("file system error" in r for r in rep.reasons())
     rep = ch.HealthReport(root=tmp_path, kernel_errors=[line])
     assert rep.unclean_only and not rep.real_errors
+
+
+# ---- lost space (orphaned clusters / wrong free count) -------------------------------------------------------------
+def test_allocation_rounds_files_up_to_clusters():
+    cl = 32 << 10
+    assert ch.round_up(1, cl) == cl and ch.round_up(cl, cl) == cl and ch.round_up(cl + 1, cl) == 2 * cl
+    assert ch.round_up(0, cl) == 0
+    # empty file takes nothing, a folder at least one cluster (or its reported allocated size)
+    assert ch.allocated_bytes([(0, False), (1, False), (cl + 1, False)], cl) == 3 * cl
+    assert ch.allocated_bytes([(0, True), (3 * cl, True)], cl) == 4 * cl
+    assert ch.lost_space(10 * cl, 12 * cl) == 0 and ch.lost_space(12 * cl, 10 * cl) == 2 * cl
+
+
+def _fake_card(root):
+    (root / "PSP" / "GAME" / "X").mkdir(parents=True)
+    (root / "PSP" / "GAME" / "X" / "EBOOT.PBP").write_bytes(b"e" * 70_000)      # 3 clusters of 32 KiB
+    (root / "PSP" / "GAME" / "X" / "empty").write_bytes(b"")
+    (root / "a.txt").write_bytes(b"x")                                          # 1 cluster
+
+
+def test_usb_check_reports_lost_space(lib, card, monkeypatch):
+    monkeypatch.setattr(ch, "_mount_read_only", lambda root: False)
+    monkeypatch.setattr(ch.sys, "platform", "test")
+    for p in list(card.iterdir()):
+        __import__("shutil").rmtree(p) if p.is_dir() else p.unlink()
+    _fake_card(card)
+    cl = 32 << 10
+    alloc = ch.allocated_bytes(ch._walk_entries(card), cl)      # folder sizes depend on the test file system
+    monkeypatch.setattr(ch, "_space_usage", lambda root: (alloc + cl, cl))          # slack below the limit
+    rep = ch.check_health(lib, card)
+    assert rep.lost_bytes == cl and not rep.lost and not rep.has_errors
+    monkeypatch.setattr(ch, "_space_usage", lambda root: (alloc + (422 << 20), cl))  # the owner's stick
+    rep = ch.check_health(lib, card)
+    assert rep.lost and rep.lost_mb == 422 and rep.real_errors and rep.fs_problems
+    assert any("About 422 MB of the memory stick is lost" in r for r in rep.reasons())
+    monkeypatch.setattr(ch, "_space_usage", lambda root: None)                      # not FAT: not measured
+    rep = ch.check_health(lib, card)
+    assert rep.lost_bytes is None and not rep.lost
+
+
+def test_link_check_compares_statfs_with_listing(tmp_path):
+    from pspurp.core.cardfs import FileInfo
+    cl = 32 << 10
+    listing = {"PSP": FileInfo(0, 0, True), "PSP/a": FileInfo(cl + 1, 0), "ISO/b.iso": FileInfo(10 * cl, 0)}
+    alloc = 2 * cl + 2 * cl + 10 * cl                     # PSP + ISO folders, a, b.iso
+
+    class FS:
+        kind = "link"
+
+        def __init__(self, used):
+            self.used = used
+
+        def statfs(self):
+            return 1000 * cl - self.used, 1000 * cl, cl
+
+        def manifest(self, prefix, recursive=True):
+            if prefix == "":
+                assert not recursive
+                return {k: v for k, v in listing.items() if "/" not in k} | {"ISO": FileInfo(0, 0, True)}
+            return {k: v for k, v in listing.items() if k.startswith(prefix + "/")}
+    assert ch.measure_lost_link(FS(alloc)) == 0
+    assert ch.measure_lost_link(FS(alloc + (100 << 20))) == 100 << 20
+    rep = ch.file_check(None, tmp_path, FS(alloc + (100 << 20)))
+    assert rep.lost and not rep.fs_checked
+
+    class Old(FS):
+        def statfs(self):
+            raise ch.CardError("too old")
+    assert ch.measure_lost_link(Old(0)) is None
+
+
+def test_fsck_rec_files_are_deleted_without_asking(tmp_path):
+    (tmp_path / "FSCK0000.REC").write_bytes(b"x")
+    (tmp_path / "FSCK0001.REC").write_bytes(b"x")
+    (tmp_path / "FOUND.000").mkdir()
+    assert ch.delete_fsck_rec_files(tmp_path) == 2
+    assert [p.name for p in ch.leftover_recovery_files(tmp_path)] == ["FOUND.000"]

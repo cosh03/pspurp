@@ -2,7 +2,9 @@
 
 Detection is read-only and best effort (no root): the mount went read-only, the kernel logged FAT errors for
 the device since it was plugged in, the FAT dirty bit (only when the device is readable and not mounted),
-game files that can't be read, and game files emptied to 0 bytes while the library copy has data.
+game files that can't be read, game files emptied to 0 bytes while the library copy has data, and *lost space*:
+the file system counts more space as used than all the files on it take (orphaned FAT clusters or a wrong free
+count, e.g. after an unplug mid-write; ``fsck.vfat -n`` would say "Reclaimed N unused clusters", but needs root).
 A repair only ever starts from the user's click.
 """
 from __future__ import annotations
@@ -14,7 +16,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from . import card as cardmod
 from . import sync
@@ -24,6 +26,8 @@ CAUSES = ("This usually happens when the memory stick was unplugged (or USB mode
           "or the PSP was switched off while it was writing.")
 DONT_UNPLUG = "Don't unplug the cable, take out the card or exit USB mode on the PSP during the repair."
 
+LOST_MIN = 8 << 20                      # less lost space than this is directory slack / rounding: not reported
+FAT_TYPES = {"vfat", "msdos", "fat", "fat12", "fat16", "fat32", "exfat", "fuseblk-fat"}
 _repaired_at: dict[str, float] = {}     # device -> monotonic time of our last repair (older log lines don't count)
 
 
@@ -39,6 +43,16 @@ class HealthReport:
     zero_manifests: list[Path] = field(default_factory=list)   # 0-byte pspurp.json
     missing: list[Path] = field(default_factory=list)          # game files our manifest lists that aren't there
     fs_checked: bool = True                                    # False: file-level check only (over the link)
+    lost_bytes: Optional[int] = None                           # used space no file accounts for (None: not measured)
+
+    @property
+    def lost(self) -> bool:
+        """Space the file system counts as used that no file takes (orphaned clusters / wrong free count)."""
+        return (self.lost_bytes or 0) > LOST_MIN
+
+    @property
+    def lost_mb(self) -> int:
+        return int(round((self.lost_bytes or 0) / (1 << 20)))
 
     @property
     def unclean_only(self) -> list[str]:
@@ -49,7 +63,7 @@ class HealthReport:
     def real_errors(self) -> bool:
         """Actual damage: read-only switch, FAT/I-O errors, unreadable or emptied files."""
         other = [l for l in self.kernel_errors if "not properly unmounted" not in l]
-        return bool(self.read_only or other or self.unreadable or self.zero_files or self.zero_manifests)
+        return bool(self.read_only or other or self.unreadable or self.zero_files or self.zero_manifests or self.lost)
 
     @property
     def file_problems(self) -> list[Path]:
@@ -60,7 +74,7 @@ class HealthReport:
     def fs_problems(self) -> bool:
         """File-system damage only the deep check can see / fsck can fix (USB drive mode)."""
         other = [l for l in self.kernel_errors if "not properly unmounted" not in l]
-        return bool(self.read_only or other or self.dirty or self.unclean_only)
+        return bool(self.read_only or other or self.dirty or self.unclean_only or self.lost)
 
     @property
     def has_errors(self) -> bool:
@@ -73,6 +87,8 @@ class HealthReport:
         errs = [l for l in self.kernel_errors if "not properly unmounted" not in l]
         if errs:
             out.append(f"The computer reported {len(errs)} file system error(s) on it.")
+        if self.lost:
+            out.append(f"About {self.lost_mb} MB of the memory stick is lost (not used by any file).")
         if self.dirty or self.unclean_only:
             out.append("It wasn't removed cleanly the last time it was used.")
         if self.unreadable:
@@ -174,6 +190,113 @@ def parse_chkdsk(returncode: int, output: str) -> RepairSummary:
     return RepairSummary(True, True, "Windows checked the memory stick.", output.strip())
 
 
+def round_up(size: int, cluster: int) -> int:
+    return -(-max(0, int(size)) // cluster) * cluster if cluster > 0 else max(0, int(size))
+
+
+def allocated_bytes(entries: Iterable[tuple[int, bool]], cluster: int) -> int:
+    """Space the files and folders take on a FAT stick: each file's size rounded up to whole clusters (an empty file
+    takes none), each folder at least one cluster (FAT reports a folder's allocated size, or 0). The root folder
+    is not in ``entries``."""
+    total = 0
+    for size, is_dir in entries:
+        total += max(round_up(size, cluster), cluster) if is_dir else round_up(size, cluster)
+    return total
+
+
+def lost_space(used: int, allocated: int) -> int:
+    """Used space (from the file system's free count) that no file accounts for."""
+    return max(0, int(used) - int(allocated))
+
+
+def _walk_entries(root: Path) -> Optional[list[tuple[int, bool]]]:
+    """(size, is_dir) for everything under root (root excluded); None when part of it can't be read."""
+    out: list[tuple[int, bool]] = []
+    stack = [Path(root)]
+    try:
+        while stack:
+            d = stack.pop()
+            with os.scandir(d) as it:
+                for e in it:
+                    st = e.stat(follow_symlinks=False)
+                    if e.is_dir(follow_symlinks=False):
+                        out.append((st.st_size, True))
+                        stack.append(Path(e.path))
+                    else:
+                        out.append((st.st_size, False))
+    except OSError:
+        return None
+    return out
+
+
+def _fs_type(root: Path) -> str:
+    if sys.platform == "win32":
+        import ctypes
+        buf = ctypes.create_unicode_buffer(64)
+        drive = str(root)[:3] if re.match(r"^[A-Za-z]:", str(root)) else str(root)
+        if ctypes.windll.kernel32.GetVolumeInformationW(drive if drive.endswith("\\") else drive + "\\",
+                                                        None, 0, None, None, None, buf, 64):
+            return buf.value.lower()
+        return ""
+    try:
+        r = cardmod._run_quiet(["findmnt", "-n", "-o", "FSTYPE", "--target", str(root)], 10)
+        return r.stdout.strip().lower() if r.returncode == 0 else ""
+    except Exception:  # noqa: BLE001 - no findmnt (macOS): don't guess
+        return ""
+
+
+def _space_usage(root: Path) -> Optional[tuple[int, int]]:
+    """(used bytes, cluster size) of the FAT file system mounted at root; None when it isn't FAT or can't be read."""
+    if _fs_type(root) not in FAT_TYPES:
+        return None
+    if sys.platform == "win32":
+        import ctypes
+        spc, bps, free_c, total_c = (ctypes.c_ulong() for _ in range(4))
+        drive = str(root)[:3]
+        if not ctypes.windll.kernel32.GetDiskFreeSpaceW(drive, ctypes.byref(spc), ctypes.byref(bps),
+                                                        ctypes.byref(free_c), ctypes.byref(total_c)):
+            return None
+        cl = spc.value * bps.value
+        return (total_c.value - free_c.value) * cl, cl
+    try:
+        st = os.statvfs(root)
+    except OSError:
+        return None
+    cl = st.f_frsize or st.f_bsize
+    return (st.f_blocks - st.f_bfree) * cl, cl
+
+
+def measure_lost(root: Path) -> Optional[int]:
+    """USB drive mode: bytes the stick counts as used that no file takes (None: not a FAT mount / unreadable)."""
+    usage = _space_usage(root)
+    if usage is None:
+        return None
+    entries = _walk_entries(root)
+    if entries is None:
+        return None
+    used, cl = usage
+    return lost_space(used, allocated_bytes(entries, cl))
+
+
+def measure_lost_link(fs) -> Optional[int]:
+    """Over pspurp-link: the PSP's statfs (free, total, cluster) against a listing of the whole card."""
+    stat = getattr(fs, "statfs", None)
+    if stat is None:
+        return None
+    try:
+        free, total, cl = stat()
+        top = fs.manifest("", recursive=False)          # the root folder, then each top folder on its own
+        listing = dict(top)
+        for rel, v in top.items():
+            if v.is_dir:
+                listing.update(fs.manifest(rel))
+    except Exception:  # noqa: BLE001 - old link engine / link gone: not measured
+        return None
+    if not total or not cl or not listing:
+        return None
+    return lost_space(int(total) - int(free), allocated_bytes(((v.size, v.is_dir) for v in listing.values()), int(cl)))
+
+
 # ---- detection ---------------------------------------------------------------
 def _kernel_log() -> str:
     for cmd in (["journalctl", "-k", "-b", "--no-pager", "-q", "-o", "short-monotonic", "-n", "20000"],
@@ -235,10 +358,13 @@ def _lib_size(lib, game_id: str, rel: str, v) -> int:
         return int(v[0]) if v else 0    # EBOOT etc. are built: the manifest has the size we wrote
 
 
-def file_check(lib, root: Path) -> HealthReport:
-    """The file-level part only (works on the shadow card over the link): missing, emptied, unreadable game files."""
+def file_check(lib, root: Path, fs=None) -> HealthReport:
+    """The file-level part (works on the shadow card over the link): missing, emptied, unreadable game files; with
+    the link's ``fs`` also the lost-space comparison (the PSP's own numbers)."""
     rep = HealthReport(Path(root), fs_checked=False)
     _game_file_damage(lib, Path(root), rep)
+    if fs is not None:
+        rep.lost_bytes = measure_lost_link(fs)
     return rep
 
 
@@ -252,6 +378,7 @@ def check_health(lib, root: Path) -> HealthReport:
         if rep.device:
             rep.kernel_errors = kernel_fat_errors(_kernel_log(), rep.device, _repaired_at.get(rep.device, 0.0))
     _game_file_damage(lib, root, rep)
+    rep.lost_bytes = measure_lost(root)
     return rep
 
 
@@ -335,6 +462,20 @@ def leftover_recovery_files(root: Path) -> list[Path]:
                       or (p.is_dir() and re.fullmatch(r"FOUND\.\d{3}", p.name, re.I)))
     except OSError:
         return []
+
+
+def delete_fsck_rec_files(root: Path) -> int:
+    """fsck.vfat's FSCK0000.REC files hold orphaned clusters nothing points to any more: junk, deleted without
+    asking so the space really comes back. Returns how many went."""
+    n = 0
+    for p in leftover_recovery_files(root):
+        if p.is_file() and re.fullmatch(r"FSCK\d*\.REC", p.name, re.I):
+            try:
+                p.unlink()
+                n += 1
+            except OSError:
+                pass
+    return n
 
 
 @dataclass

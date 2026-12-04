@@ -543,8 +543,11 @@ class PspTransfer:
     def manifest(self, folder: str, recursive: bool = True, hashes: bool = False) -> dict:
         """{relative path: Entry} under folder (dirs included, is_dir=True). Missing folder -> {}.
         hashes=True makes the PSP read every file (slow for big folders)."""
+        folder = folder.rstrip("/")
+        if folder.endswith(":"):
+            folder += "/"                     # the device root: the PSP side only takes "ms0:/…" paths
         seq = self._next()
-        self._w.send(T_MANIFEST, seq, folder.rstrip("/").encode(),
+        self._w.send(T_MANIFEST, seq, folder.encode(),
                      (MF_RECURSIVE if recursive else 0) | (MF_HASH if hashes else 0))
         out: dict = {}
         while True:

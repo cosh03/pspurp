@@ -830,6 +830,7 @@ class PspPage(QWidget):
             show_error(self, summary.text, summary.details, title="Repair")
             self.poll()
             return
+        card_health.delete_fsck_rec_files(root)            # orphaned clusters fsck saved: junk, no question
         recs = card_health.leftover_recovery_files(root)
         drop = bool(recs) and confirm(
             self, "Delete recovered fragments?",
@@ -847,6 +848,13 @@ class PspPage(QWidget):
             pass
         self.ctx.refresh_card()
         self.health_banner.hide()
+        self._check_health()                               # check again: lost space gone, errors fixed?
+        pending = getattr(self.ctx, "pending", None)
+        if pending is not None:
+            try:
+                pending.check_card_health()                # the PSP page's line too
+            except Exception:  # noqa: BLE001 - only refreshes a status line
+                pass
         msg = summary.text
         if res is not None and res.removed_empty:
             msg += f"\n\n{res.removed_empty} emptied game file(s) were deleted; Sync copies them again."

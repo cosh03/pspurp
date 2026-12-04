@@ -419,7 +419,7 @@ class LinkTransport(Protocol):
 
 
 _LINK_IO = {"manifest", "stat", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs", "rename",
-            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock"}
+            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock", "statfs"}
 
 
 class LinkCardFS:
@@ -465,8 +465,8 @@ class LinkCardFS:
         res.cancelled = bool(raw.get("cancelled"))
         return res
 
-    def manifest(self, prefix: str = "PSP") -> dict[str, FileInfo]:
-        raw = self.t.manifest(ms0(prefix)) or {}
+    def manifest(self, prefix: str = "PSP", recursive: bool = True) -> dict[str, FileInfo]:
+        raw = (self.t.manifest(ms0(prefix)) if recursive else self.t.manifest(ms0(prefix), recursive=False)) or {}
         out = {}
         for p, v in raw.items():
             if isinstance(v, (list, tuple)):
@@ -565,6 +565,14 @@ class LinkCardFS:
 
     def set_clock(self, **kw):
         return self.t.set_clock(**kw)
+
+    def statfs(self) -> tuple:
+        """(free bytes, total bytes, cluster size) from the PSP. Raises when the transport can't tell."""
+        f = getattr(self.t, "statfs", None)
+        if f is None:
+            raise CardFSError("The link can't report the memory stick's space.")
+        fr, tot, cl = f()
+        return int(fr), int(tot), int(cl)
 
     def free_bytes(self) -> Optional[int]:
         f = getattr(self.t, "free_bytes", None)
@@ -735,6 +743,14 @@ class PspTransferLink:
         if (getattr(e, "code", 0) & 0xFFFFFFFF) == pt.XE_SPACE:
             raise NoSpace(f"{e} Remove a game from the PSP (or untick one) and sync again.") from e
 
+    def statfs(self) -> tuple:
+        """(free bytes, total bytes, cluster size) of the stick, from the PSP. Raises when the link can't."""
+        f = getattr(self.t, "statfs", None)
+        if f is None:
+            raise CardFSError("The link can't report the memory stick's space.")
+        fr, tot, cl = f()
+        return int(fr), int(tot), int(cl)
+
     def free_bytes(self) -> Optional[int]:
         try:
             return int(self.t.statfs()[0])
@@ -762,10 +778,12 @@ class PspTransferLink:
     def delete_batch(self, paths) -> dict:
         return self._files(self.t.delete_batch(list(paths)), missing_ok=True)
 
-    def manifest(self, path: str) -> dict:
+    def manifest(self, path: str, recursive: bool = True) -> dict:
         base = path.rstrip("/")
-        return {f"{base}/{rel}": {"size": e.size, "mtime": e.mtime, "dir": e.is_dir}
-                for rel, e in self.t.manifest(base).items()}
+        if base.endswith(":"):
+            base += "/"                       # the card's root folder: the link wants "ms0:/"
+        return {f"{base.rstrip('/')}/{rel}": {"size": e.size, "mtime": e.mtime, "dir": e.is_dir}
+                for rel, e in self.t.manifest(base, recursive=recursive).items()}
 
     def stat(self, path: str):
         e = self.t.stat([path]).get(path)

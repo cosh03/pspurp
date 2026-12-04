@@ -546,3 +546,22 @@ def test_batch_label_names_the_game(monkeypatch) -> None:
     assert cardfs.batch_label([f"{g}/e67/a", f"{g}/zz/b"]) == "2 games"
     assert cardfs.batch_label(["ms0:/PSP/GAME/PSPURP/players/love/EBOOT.PBP"]) == "PSPURP players"
     assert cardfs.batch_label(["ms0:/PSP/PSPURP/x.txt", f"{g}/e67/a"]) == "PSPURP files"
+
+
+def test_lost_space_over_the_link_lists_the_whole_card(tmp_path: Path) -> None:
+    from pspurp.core import card_health, cardfs
+    fake = FakePsp(tmp_path / "card")
+    for rel, n in (("PSP/GAME/X/EBOOT.PBP", 70_000), ("ISO/a.iso", 40_000), ("top.txt", 1)):
+        f = fake.local(f"ms0:/{rel}")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x" * n)
+    cl = fake.cluster
+    alloc = (3 + 2 + 1) * cl + 4 * cl                      # files + PSP, GAME, X, ISO folders
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t))
+        top = fs.manifest("", recursive=False)
+        assert set(top) == {"ISO", "PSP", "top.txt"}
+        fake.free_bytes = (16 << 30) - alloc
+        assert card_health.measure_lost_link(fs) == 0
+        fake.free_bytes = (16 << 30) - alloc - (50 << 20)
+        assert card_health.measure_lost_link(fs) == 50 << 20

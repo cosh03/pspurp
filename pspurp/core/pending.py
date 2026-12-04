@@ -554,7 +554,8 @@ class PendingChanges:
                 rep = card_health.check_health(self.lib, fs.root)
             else:
                 with plancache.planning_pass():
-                    rep = card_health.file_check(self.lib, sh.card_root)
+                    rep = card_health.file_check(self.lib, sh.card_root,
+                                                 fs if fs is not None and fs.kind == "link" else None)
         except Exception as e:  # noqa: BLE001 - a check never stops the sync side
             print(f"pending: card check: {e!r}", file=sys.stderr)
             self.health = replace(self.health, checking=False)
@@ -591,18 +592,28 @@ class PendingChanges:
             parts.append(f"{n} game file{'s are' if n != 1 else ' is'} missing or damaged"
                          + (f" ({who})" if who else "") + ". The Repair rows under Updates put "
                          + ("them" if n != 1 else "it") + " back at the next Sync.")
+        can = usb and rep.fs_problems and card_health.can_repair(root)
+        lost = (f"About {rep.lost_mb} MB of the memory stick is lost (not used by any file)"
+                + (" — Repair… gets it back." if can else "."))
         if usb and rep.fs_problems:
-            fs_why = [r for r in rep.reasons() if "game file" not in r]
+            fs_why = [lost if r.startswith("About ") and "is lost" in r else r
+                      for r in rep.reasons() if "game file" not in r]
             parts.append("File system: " + " ".join(fs_why) + " " + card_health.CAUSES)
+        elif not usb and rep.lost:
+            parts.append(lost + " Getting it back needs the deep repair in USB drive mode.")
         if not parts:
             if not self._health_manual:
                 return Health(at=time.time())          # quiet: nothing found
-            parts.append("Memory stick check: no damaged or missing game files"
-                         + (", and the file system is fine." if usb else "."))
-        if not usb:
+            if usb and rep.lost_bytes is not None:     # both checks ran: the file system's and the space count
+                tail = ", and the file system is fine."
+            elif usb:
+                tail = ", and no file system errors were reported (the free space couldn't be checked)."
+            else:
+                tail = "."
+            parts.append("Memory stick check: no damaged or missing game files" + tail)
+        if not usb and not rep.lost:
             parts.append("The deep file-system check and repair need USB drive mode.")
-        kind = "danger" if (usb and rep.real_errors) else ("warn" if n or (usb and rep.fs_problems) else "ok")
-        can = usb and rep.fs_problems and card_health.can_repair(root)
+        kind = "danger" if (usb and rep.real_errors) else ("warn" if n or rep.lost or (usb and rep.fs_problems) else "ok")
         return Health(kind, " ".join(parts), needs_usb=not usb, can_repair=bool(can), at=time.time())
 
     def verify_now(self) -> None:

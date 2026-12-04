@@ -615,11 +615,36 @@ def test_card_check_over_the_link_finds_missing_files_and_runs_on_the_full_read(
     assert model.health.kind == "ok" and "no damaged or missing game files" in model.health.text
 
 
-def test_card_check_quiet_when_fine_and_full_check_in_usb_mode(lib, card, world, model):
+def test_card_check_quiet_when_fine_and_full_check_in_usb_mode(lib, card, world, model, monkeypatch):
+    from pspurp.core import card_health as ch
     connect(model, card)
     assert model.health.kind == "" and model.health.text == ""
     model.link_disconnected()
     model.usb_connected(card, "STICK")
     model.check_card_health()
     assert model.wait_idle(60)
-    assert model.health.kind == "ok" and not model.health.needs_usb and "file system is fine" in model.health.text
+    # the test folder isn't FAT: the space count can't run, so no "the file system is fine"
+    assert model.health.kind == "ok" and not model.health.needs_usb and "file system is fine" not in model.health.text
+    assert "free space couldn't be checked" in model.health.text
+    cl = 32 << 10
+    alloc = lambda: ch.allocated_bytes(ch._walk_entries(card), cl)  # noqa: E731
+    monkeypatch.setattr(ch, "_space_usage", lambda root: (alloc(), cl))
+    model.check_card_health()
+    assert model.wait_idle(60)
+    assert model.health.kind == "ok" and "file system is fine" in model.health.text
+    monkeypatch.setattr(ch, "_space_usage", lambda root: (alloc() + (422 << 20), cl))
+    monkeypatch.setattr(ch, "can_repair", lambda root: True)
+    model.check_card_health()
+    assert model.wait_idle(60)
+    h = model.health
+    assert h.kind == "danger" and h.can_repair and "file system is fine" not in h.text
+    assert "About 422 MB of the memory stick is lost (not used by any file) — Repair… gets it back." in h.text
+
+
+def test_card_check_over_the_link_reports_lost_space(lib, card, world, model, monkeypatch):
+    from pspurp.core import card_health as ch
+    monkeypatch.setattr(ch, "measure_lost_link", lambda fs: 300 << 20)
+    connect(model, card)
+    h = model.health
+    assert h.kind == "warn" and h.needs_usb and not h.can_repair
+    assert "About 300 MB of the memory stick is lost" in h.text and "USB drive mode" in h.text
