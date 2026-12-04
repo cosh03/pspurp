@@ -53,6 +53,8 @@ class LivePspModel(PspModel):
         self._run_titles: dict[str, str] = {}
         self._progress = (0.0, "")
         self._item_frac: dict[str, float] = {}
+        self._index: dict[str, int] = {}     # key -> position in self.changes
+        self._running_key = ""               # the row the sync is writing now
         self._result_plan = None          # the core's plan when the last sync finished (row states belong to it)
         self._dev_link = False
         self._link_at = 0.0           # monotonic time of the last link hello this session (0 = none yet)
@@ -140,6 +142,28 @@ class LivePspModel(PspModel):
             self._item_frac.clear()
             out = [replace(c, state=IDLE, progress=0.0, message="") for c in out]
         self.changes = out
+        self._index = {c.key: i for i, c in enumerate(out)}
+
+    def change(self, key: str):
+        i = self._index.get(key)
+        if i is not None and i < len(self.changes) and self.changes[i].key == key:
+            return self.changes[i]
+        return super().change(key)
+
+    def _apply_run(self, key: str) -> bool:
+        """Write ``key``'s sync state into its row in place (no core.items(): that walks the whole plan and stats
+        save files). Returns whether the row changed."""
+        i = self._index.get(key)
+        if i is None or i >= len(self.changes) or self.changes[i].key != key:
+            return False
+        c = self.changes[i]
+        state = self._run.get(key, IDLE)
+        frac = self._item_frac.get(key, 0.0) if state == RUNNING else 0.0
+        msg = self._run.get(key + "#msg", "") if state == FAILED else ""
+        if (c.state, c.progress, c.message) == (state, frac, msg):
+            return False
+        self.changes[i] = replace(c, state=state, progress=frac, message=msg)
+        return True
 
     def _on_progress(self) -> None:
         p = self.core.progress()
@@ -149,15 +173,16 @@ class LivePspModel(PspModel):
             self._run = {c.key: WAITING for c in self.changes if c.selected and not c.blocked}
             self._run_titles = {c.key: c.title for c in self.changes if c.key in self._run}
             self._item_frac = {}
+            self._running_key = ""
             self.error = ""
+            for k in self._run:
+                self._apply_run(k)
             self.error_changed.emit()
             self.sync_changed.emit()
         if self.syncing:
+            # the overall fraction only: row states move with itemProgress. No per-row work here — this fires for
+            # every chunk the sync writes (re-rendering every row per event froze the window with ~200 changes)
             self._progress = (max(0.0, min(1.0, p.fraction)), p.message)
-            self._pull_changes()
-            for c in self.changes:
-                if c.key in self._run:
-                    self.item_changed.emit(c.key)
         if phase == "verifying" or (phase == "idle" and self.status.busy):
             self._pull_status()
             self.status_changed.emit()
@@ -217,14 +242,18 @@ class LivePspModel(PspModel):
         """Exact per-row progress from the core while the sync writes ``key``."""
         if not self.syncing or key not in self._run:
             return
-        for k, v in list(self._run.items()):
-            if v == RUNNING and k != key:
-                self._run[k] = DONE
+        touched = [key]
+        prev = self._running_key
+        if prev and prev != key and self._run.get(prev) == RUNNING:
+            self._run[prev] = DONE
+            touched.append(prev)
         f = max(0.0, min(1.0, fraction))
         self._run[key] = DONE if f >= 1.0 else RUNNING
         self._item_frac[key] = f
-        self._pull_changes()
-        self.item_changed.emit(key)
+        self._running_key = key if f < 1.0 else ""
+        for k in touched:
+            if self._apply_run(k):
+                self.item_changed.emit(k)
 
     def _on_result(self) -> None:
         out = self.core.last_outcome

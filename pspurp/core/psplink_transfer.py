@@ -235,15 +235,26 @@ class _Wire:
         while len(self.buf) < n:
             if end is not None:
                 left = end - time.monotonic()
-                if left <= 0:
-                    raise LinkTimeout("The PSP stopped answering.")
-                self.sock.settimeout(left)
+                # past the deadline: still take what already arrived (a busy / starved PC side must not read as
+                # a silent PSP), only an empty socket is a timeout
+                self.sock.settimeout(left if left > 0 else 0.0)
             else:
                 self.sock.settimeout(None)
             try:
                 d = self.sock.recv(max(65536, n - len(self.buf)))
-            except socket.timeout as e:
-                raise LinkTimeout("The PSP stopped answering.") from e
+            except (socket.timeout, BlockingIOError) as e:
+                if end is not None and end - time.monotonic() > 0:
+                    continue                      # (spurious early wake-up)
+                if end is not None and left > 0:
+                    try:                          # the wait ran out while this thread wasn't scheduled: look once more
+                        self.sock.settimeout(0.0)
+                        d = self.sock.recv(max(65536, n - len(self.buf)))
+                    except (socket.timeout, BlockingIOError):
+                        raise LinkTimeout("The PSP stopped answering.") from e
+                    except OSError as e2:
+                        raise LinkLost(f"The PSP link dropped ({e2}).") from e2
+                else:
+                    raise LinkTimeout("The PSP stopped answering.") from e
             except OSError as e:
                 raise LinkLost(f"The PSP link dropped ({e}).") from e
             if not d:

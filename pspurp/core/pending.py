@@ -201,6 +201,42 @@ def _lower_priority() -> None:
         pass
 
 
+PROGRESS_HZ = 10      # progress / per-row progress events sent to the UI at most this often
+
+
+class _Throttle:
+    """Calls ``fire`` at most once per ``interval`` (leading edge, plus one trailing call so the latest value is
+    always delivered). Thread-safe; ``force`` fires at once."""
+
+    def __init__(self, fire, interval: float) -> None:
+        self.fire, self.interval = fire, interval
+        self._lock = threading.Lock()
+        self._last = 0.0
+        self._timer: Optional[threading.Timer] = None
+
+    def __call__(self, force: bool = False) -> None:
+        with self._lock:
+            now = time.monotonic()
+            wait = self.interval - (now - self._last)
+            if not force and (wait > 0 or self._timer is not None):
+                if self._timer is None:
+                    self._timer = threading.Timer(max(0.0, wait), self._trail)
+                    self._timer.daemon = True
+                    self._timer.start()
+                return
+            self._last = now
+        self.fire()
+
+    def _trail(self) -> None:
+        with self._lock:
+            self._timer = None
+            self._last = time.monotonic()
+        try:
+            self.fire()
+        except RuntimeError:      # the receiver is gone (app closing): a late progress update doesn't matter
+            pass
+
+
 class PendingChanges:
     def __init__(self, lib, settings, on_change: Optional[Callable[[str], None]] = None,
                  start: bool = True) -> None:
@@ -665,8 +701,17 @@ class PendingChanges:
 
     # ================================================================== internals
     def _set_progress(self, p: Progress) -> None:
-        self._progress = p
-        self.on_change("progress")
+        prev, self._progress = self._progress, p
+        # the sync reports progress per file (and per placeholder write): a new phase goes out at once, the rest at
+        # most PROGRESS_HZ times a second, the latest value always last
+        self._throttle("progress", force=p.phase != prev.phase)
+
+    def _throttle(self, what: str, force: bool = False) -> None:
+        t = self.__dict__.setdefault("_throttles", {})
+        th = t.get(what)
+        if th is None:
+            th = t[what] = _Throttle(lambda: self.on_change(what), 1.0 / PROGRESS_HZ)
+        th(force)
 
     def _layout(self) -> Layout:
         from . import sync
@@ -1370,7 +1415,7 @@ class PendingChanges:
 
     def _item_fn(self, key: str, fraction: float) -> None:
         self.item_progress[key] = fraction
-        self.on_change("item:" + key)
+        self._throttle("item:" + key, force=fraction <= 0.0 or fraction >= 1.0)
 
     def _progress_fn(self, fraction: float, message: str) -> None:
         if fraction < 0:

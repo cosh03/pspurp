@@ -358,3 +358,91 @@ def test_usb_hint_not_shown_when_the_stick_has_the_link(qapp, tmp_path, monkeypa
     core.on_change("connection")
     flush(qapp)
     assert not m.status.no_link
+
+
+def test_sync_progress_flood_keeps_the_page_responsive(qapp, qtbot, tmp_path, monkeypatch):
+    """A sync over ~200 rows (e.g. many cover-only updates) sends thousands of progress events. Each used to
+    re-render every row (and re-read the whole plan), freezing the window: now rows update in place and the page
+    renders at most ~10 times a second."""
+    import time as _time
+    from pspurp.ui import psp_hub
+    from pspurp.ui.psp_hub import PspHubPage
+
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path))
+    core = FakeCore()
+    core._items = [Item(f"game:{i}", "updates", f"Game {i}") for i in range(200)]
+    items_calls = [0]
+    real_items = core.items
+    core.items = lambda: (items_calls.__setitem__(0, items_calls[0] + 1), real_items())[1]
+    m = LivePspModel(core, Settings())
+    page = PspHubPage(m)
+    qtbot.addWidget(page)
+    page.resize(900, 700)
+    page.show()
+    core._conn = Conn("usb-storage", "STICK", 5.0, None, Path("/nonexistent"))
+    core.on_change("connection")
+    qapp.processEvents()
+    renders, row_sets = [0], [0]
+    real_render, real_set = page._render_changes, psp_hub.ChangeRow.set_change
+    monkeypatch.setattr(page, "_render_changes", lambda: (renders.__setitem__(0, renders[0] + 1), real_render())[1])
+
+    def counting_set(self, c, syncing, force=False):
+        if force or self._shown is None or c != self._shown or syncing != self.syncing:
+            row_sets[0] += 1
+        return real_set(self, c, syncing, force)
+    monkeypatch.setattr(psp_hub.ChangeRow, "set_change", counting_set)
+    items_before = items_calls[0]
+
+    m.sync()
+    qapp.processEvents()
+    assert m.syncing
+    renders[0] = row_sets[0] = 0
+    t0 = _time.monotonic()
+    n_events = 0
+    for i in range(200):
+        key = f"game:{i}"
+        for step in range(1, 11):
+            core._progress = Progress("syncing", (i + step / 10) / 200, f"Copying Game {i}")
+            core.progressChanged.emit("syncing", core._progress.fraction, core._progress.message)
+            core.itemProgress.emit(key, step / 10)
+            n_events += 2
+        if i % 20 == 0:
+            qapp.processEvents()          # the event loop gets a turn now and then, as in the app
+    elapsed = _time.monotonic() - t0
+    qtbot.waitUntil(lambda: not page._throttle.isActive(), timeout=2000)
+    qapp.processEvents()
+
+    assert n_events == 4000
+    assert renders[0] == 0                            # no full list render per progress / item event
+    assert row_sets[0] <= 200 * 3                     # each row restyled a few times at most, not 4000 x 200
+    assert items_calls[0] - items_before <= 2         # the plan isn't re-read per event
+    assert elapsed < 5.0, elapsed
+    assert all(m.change(f"game:{i}").state == DONE for i in range(200))
+    assert page.rows["game:199"].change.state == DONE
+    assert page.lead.text().startswith("Syncing 200 of 200")
+
+
+def test_core_progress_is_throttled_at_the_source():
+    """pending.PendingChanges reports progress per file (and per shadow placeholder write): ≤ ~10 events a second
+    reach the UI, a phase change at once, and the last value always arrives."""
+    import time as _time
+    from pspurp.core import pending as core_pending
+
+    sent = []
+    pc = core_pending.PendingChanges.__new__(core_pending.PendingChanges)
+    pc.on_change = sent.append
+    pc._progress = core_pending.Progress(core_pending.Phase.IDLE, 0.0, "")
+    pc.item_progress = {}
+    pc._set_progress(core_pending.Progress(core_pending.Phase.SYNCING, 0.0, "Starting…"))
+    t0 = _time.monotonic()
+    for i in range(5000):
+        pc._set_progress(core_pending.Progress(core_pending.Phase.SYNCING, i / 5000, "Copying…"))
+        pc._item_fn("game:a", min(0.99, i / 5000))
+    pc._item_fn("game:a", 1.0)
+    elapsed = _time.monotonic() - t0
+    _time.sleep(0.3)                                  # the trailing calls
+    n_prog, n_item = sent.count("progress"), sent.count("item:game:a")
+    limit = 3 + int((elapsed + 0.3) * core_pending.PROGRESS_HZ) + 2
+    assert 2 <= n_prog <= limit and 2 <= n_item <= limit + 1, (n_prog, n_item, elapsed)
+    assert pc._progress.fraction == 4999 / 5000 and sent[-1] in ("progress", "item:game:a")
+    assert pc.item_progress["game:a"] == 1.0 and "item:game:a" in sent[-2:]

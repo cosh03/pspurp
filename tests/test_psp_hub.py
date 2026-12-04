@@ -91,7 +91,7 @@ def test_inline_progress_then_history(page_for, qtbot):
     assert m.syncing and visible(p.stop_btn) and not visible(p.sync_btn)
     assert p.lead.text().startswith("Syncing 1 of 5")
     m.step()
-    assert visible(p.rows["g:yume"].bar)
+    qtbot.waitUntil(lambda: visible(p.rows["g:yume"].bar), timeout=1000)   # row renders are throttled
     while m.syncing:
         m.step()
     # done rows leave the list; the failed one stays with Retry

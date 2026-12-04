@@ -565,3 +565,23 @@ def test_lost_space_over_the_link_lists_the_whole_card(tmp_path: Path) -> None:
         assert card_health.measure_lost_link(fs) == 0
         fake.free_bytes = (16 << 30) - alloc - (50 << 20)
         assert card_health.measure_lost_link(fs) == 50 << 20
+
+
+def test_a_reader_past_its_deadline_still_takes_what_arrived():
+    """A busy PC side (e.g. the UI thread holding the GIL) can wake the reader after its deadline: data the PSP
+    already sent must count, not end the session as "the PSP stopped answering"."""
+    import socket as _s
+    from pspurp.core import psplink_transfer as _pt
+    a, b = _s.socketpair()
+    try:
+        w = _pt._Wire(a, 5.0)
+        b.sendall(b"hello")
+        import time as _t
+        _t.sleep(0.05)
+        assert w.read_exact(5, timeout=0.0) == b"hello"         # deadline already over, data waiting: fine
+        with pytest.raises(_pt.LinkTimeout):
+            w.read_exact(1, timeout=0.05)                         # nothing sent: still a timeout
+        w.wsock.close()
+    finally:
+        a.close()
+        b.close()

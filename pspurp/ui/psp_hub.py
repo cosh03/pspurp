@@ -6,6 +6,7 @@ widgets across updates (a tick or a progress step never rebuilds the list), so f
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 import time
 from pathlib import Path
 from typing import Optional
@@ -23,6 +24,8 @@ from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabe
                       muted_label, primary_button, section_label, title_label)
 
 COVER = QSize(54, 30)   # the PSP's ICON0 is 144x80
+ITEM_RENDER_MS = 100     # row progress renders at most this often (ms)
+BULK_ROWS = 16           # more rows than this changing at once render with their host hidden
 
 
 # ---------------------------------------------------------------- text helpers
@@ -183,12 +186,16 @@ class ChangeRow(QWidget):
         self.retry.clicked.connect(lambda: self.retry_requested.emit(self.key))
         lay.addWidget(self.retry)
         self._cover_src = None
+        self._shown: Optional[Change] = None
         self.change: Optional[Change] = None
         self.set_change(change, syncing=False)
 
-    def set_change(self, c: Change, syncing: bool) -> None:
+    def set_change(self, c: Change, syncing: bool, force: bool = False) -> None:
+        if not force and self._shown is not None and syncing == self.syncing and c == self._shown:
+            return       # nothing moved: no relayout / restyle (this runs for every row on each list render)
         self.change, self.syncing = c, syncing
-        if c.cover is not self._cover_src or self._cover_src is None:
+        self._shown = replace(c)      # a snapshot: a model may change its Change objects in place
+        if self._cover_src is None or (c.cover is not self._cover_src and c.cover != self._cover_src):
             self._cover_src = c.cover
             pm = cover_pixmap(c.cover)
             self.cover.setPixmap(pm if not pm.isNull() else placeholder_cover(c.group))
@@ -226,7 +233,9 @@ class ChangeRow(QWidget):
         elif syncing:
             chip = "Not this time"
         self.reason.setText(reason)
-        self.reason.setStyleSheet(f"color: {chip_colors(reason_kind)[0]};" if reason_kind else "")
+        style = f"color: {chip_colors(reason_kind)[0]};" if reason_kind else ""
+        if force or style != self.reason.styleSheet():
+            self.reason.setStyleSheet(style)
         self.chip.set(chip, chip_kind)
         self.chip.setVisible(bool(chip))
         self.bar.setVisible(bar)
@@ -236,7 +245,7 @@ class ChangeRow(QWidget):
 
     def retheme(self) -> None:
         if self.change is not None:
-            self.set_change(self.change, self.syncing)
+            self.set_change(self.change, self.syncing, force=True)
 
 
 class GroupBlock(QWidget):
@@ -319,12 +328,16 @@ class OnPspRowWidget(QWidget):
         self.menu_btn.setMenu(self.menu)
         lay.addWidget(self.menu_btn)
         self.row: Optional[OnPspRow] = None
+        self._shown: Optional[OnPspRow] = None
         self._cover_src = None
         self.set_row(row)
 
-    def set_row(self, r: OnPspRow) -> None:
+    def set_row(self, r: OnPspRow, force: bool = False) -> None:
+        if not force and self._shown is not None and r == self._shown:
+            return
         self.row = r
-        if r.cover is not self._cover_src or self._cover_src is None:
+        self._shown = replace(r)
+        if self._cover_src is None or (r.cover is not self._cover_src and r.cover != self._cover_src):
             self._cover_src = r.cover
             pm = cover_pixmap(r.cover)
             self.cover.setPixmap(pm if not pm.isNull() else placeholder_cover("games-from-psp"))
@@ -348,7 +361,7 @@ class OnPspRowWidget(QWidget):
 
     def retheme(self) -> None:
         if self.row is not None:
-            self.set_row(self.row)
+            self.set_row(self.row, force=True)
 
 
 # ---------------------------------------------------------------- the page
@@ -367,7 +380,8 @@ class PspHubPage(QWidget):
         lay = QVBoxLayout(content)
         lay.setContentsMargins(*theme.PAGE_MARGINS)
         lay.setSpacing(theme.PAGE_GAP)
-        outer.addWidget(VScrollArea(content))
+        self.scroll = VScrollArea(content)
+        outer.addWidget(self.scroll)
 
         head = QHBoxLayout()
         head.addWidget(title_label("PSP"), 1, Qt.AlignmentFlag.AlignBottom)
@@ -600,6 +614,12 @@ class PspHubPage(QWidget):
         self.clock.setInterval(30_000)
         self.clock.timeout.connect(lambda: (self._render_status(), self._render_history()))
         self.clock.start()
+        # row progress arrives per chunk the sync writes: rows + the lead line render at most ~10 times a second
+        self._dirty_rows: set[str] = set()
+        self._throttle = QTimer(self)
+        self._throttle.setSingleShot(True)
+        self._throttle.setInterval(ITEM_RENDER_MS)
+        self._throttle.timeout.connect(self._flush_items)
         self.render()
 
     # --- rendering ----------------------------------------------------------
@@ -705,6 +725,16 @@ class PspHubPage(QWidget):
         keys = {c.key for c in changes}
         for k in [k for k in self.rows if k not in keys]:
             self.rows.pop(k).deleteLater()
+        # every show / hide inside the visible page re-lays it out (~5 ms each with ~200 rows): when many rows
+        # change at once (a sync starts or ends), change them while their host is hidden, then show it again
+        moved = sum(1 for c in changes if (r := self.rows.get(c.key)) is None or r._shown != c
+                    or r.syncing != m.syncing)
+        bulk = moved > BULK_ROWS and self.groups_host.isVisible()
+        if bulk:
+            bar = self.scroll.verticalScrollBar()
+            pos = bar.value()
+            self.setUpdatesEnabled(False)
+            self.groups_host.hide()
         for gid, g in self.groups.items():
             mine = [c for c in changes if c.group == gid]
             for i, c in enumerate(mine):
@@ -724,6 +754,11 @@ class PspHubPage(QWidget):
             g.toggle_all.setText("Untick all" if pickable and all(c.selected for c in pickable) else "Tick all")
             g.toggle_all.setVisible(len(pickable) > 1 and not m.syncing)
         self.groups_host.setVisible(bool(changes))
+        if bulk:
+            self.setUpdatesEnabled(True)
+            if changes:
+                self.scroll.widget().layout().activate()
+                bar.setValue(pos)
         self.in_sync.setVisible(not changes and connected and not m.error)
         # the running game holds its own folder
         blocked = [c for c in changes if c.blocked]
@@ -735,7 +770,18 @@ class PspHubPage(QWidget):
         self.blocked_note.setVisible(bool(blocked and s.running))
         self.error.setVisible(bool(m.error))
         self.error_note.label.setText(m.error)
-        # heading, lead line, buttons
+        self._render_lead()
+        self.changes_card.update()   # a full repaint: rows come and go, the card's old frame must not linger
+        self.changes_card.setVisible(bool(changes) or connected or bool(m.error)
+                                     or s.ever_connected)
+        if s.total_bytes and connected:
+            self._render_space()
+
+    def _render_lead(self) -> None:
+        """The heading, the lead line and the Sync / Stop buttons (no row work)."""
+        m, s = self.model, self.model.status
+        connected = s.connection != NOT_CONNECTED
+        changes = m.changes
         sel = m.selected()
         nbytes = sum(c.size_bytes for c in sel)
         self.changes_title.setText("Changes" if connected or not changes else "Next time you plug in")
@@ -767,11 +813,6 @@ class PspHubPage(QWidget):
         else:
             self.sync_btn.setText("Sync")
         self.sync_btn.setAccessibleName(self.sync_btn.text())
-        self.changes_card.update()   # a full repaint: rows come and go, the card's old frame must not linger
-        self.changes_card.setVisible(bool(changes) or connected or bool(m.error)
-                                     or s.ever_connected)
-        if s.total_bytes and connected:
-            self._render_space()
 
     def _render_space(self) -> None:
         """The free-space bar: what the ticked changes add, what ticked removals (and games picked under On your PSP)
@@ -892,11 +933,24 @@ class PspHubPage(QWidget):
         return box.clickedButton() is yes
 
     def _render_item(self, key: str) -> None:
-        row, c = self.rows.get(key), self.model.change(key)
-        if row is not None and c is not None:
-            row.set_change(c, self.model.syncing)
-        if self.model.syncing:
-            self._render_changes()   # the lead line ("Syncing 2 of 4 · 40 MB to go"); only touches existing rows
+        """One row's state / progress moved. The first change renders at once; more within ITEM_RENDER_MS wait
+        and render together (leading + trailing edge), so a sync's flood of progress events stays cheap."""
+        self._dirty_rows.add(key)
+        if not self._throttle.isActive():
+            self._flush_items()
+
+    def _flush_items(self) -> None:
+        if not self._dirty_rows:
+            return
+        keys, self._dirty_rows = self._dirty_rows, set()
+        m = self.model
+        for key in keys:
+            row, c = self.rows.get(key), m.change(key)
+            if row is not None and c is not None:
+                row.set_change(c, m.syncing)
+        if m.syncing:
+            self._render_lead()      # "Syncing 2 of 4 · 40 MB to go"
+        self._throttle.start()
 
     def _render_history(self) -> None:
         while self.recent_lay.count():
