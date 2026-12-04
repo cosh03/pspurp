@@ -31,6 +31,7 @@ from .settings import Layout
 from .twoway import Direction, Selection
 
 VERIFY_EVERY_S = 7 * 24 * 3600
+ROOM_LEFT = 64 << 20      # a proposal never fills the stick: saves and the launcher's own files need room
 POLL_S = 3.0
 CARD_ID_REL = "PSP/PSPURP/card-id.txt"
 CHECKED_FIX = "checked_rename_fix"      # one full card read after the cross-folder rename fix (2026-12-04)
@@ -443,6 +444,32 @@ class PendingChanges:
                 self._fs = None
         self.on_change("connection")
 
+    def running_title(self) -> str:
+        """The game running on the PSP, by name: the library's title, else the card's own manifest, the id last."""
+        r = self._conn.running
+        if r.kind != "game":
+            return ""
+        if r.title:
+            return r.title
+        gid = r.game or (r.dir.rsplit("/", 1)[-1] if r.dir else "")
+        try:
+            from . import pspurp as base
+            for rec in self.lib.games():
+                if base.card_id(rec.id) == gid.lower() or rec.id == gid:
+                    return rec.title
+        except Exception:  # noqa: BLE001
+            pass
+        sh = self._shadow
+        if sh is not None and r.dir:
+            try:
+                import json as _json
+                m = _json.loads(sh.path(r.dir + "/pspurp.json").read_text(encoding="utf-8"))
+                if isinstance(m, dict) and m.get("title"):
+                    return str(m["title"])
+            except (OSError, ValueError):
+                pass
+        return gid or (r.eboot.rsplit("/", 2)[-2] if r.eboot.count("/") >= 2 else "a game")
+
     def journal_applied(self) -> tuple[str, int]:
         """(journal id, seq) the shadow has taken in: the link glue acks up to there."""
         sh = self._shadow
@@ -776,6 +803,12 @@ class PendingChanges:
             print(f"pending: plan failed: {e}", file=sys.stderr)
             self._set_progress(Progress(Phase.IDLE, 0.0, ""))
             return
+        if not getattr(self, "_rechecking", False) and self._check_new_targets(sh, p, layout):
+            self._rechecking = True          # a "new" game is on the card already (copied out of band): re-read it
+            try:
+                return self._replan(force=True)
+            finally:
+                self._rechecking = False
         self.plan_seconds = time.monotonic() - t0
         with self._lock:
             self._plan, self._plan_key = p, key
@@ -797,8 +830,66 @@ class PendingChanges:
         cg = it.card_game
         return it.game_id == "" and cg is not None and cg.managed and it.game_action == Direction.TO_PC
 
+    def _check_new_targets(self, sh, p: twoway.TwoWayPlan, layout: Layout) -> bool:
+        """Games the plan would copy whole: is their folder on the card after all (another tool or process copied
+        them)? One stat each; when one is there, that folder is read back into the shadow. True: re-plan."""
+        fs = self._fs
+        if fs is None:
+            return False
+        from . import pspurp as base, sync
+        found = []
+        for it in p.items:
+            if it.game_action != Direction.TO_PSP or (it.card_game is not None and not it.card_game.removed):
+                continue
+            if not it.game_id or it.game_id not in self.lib:
+                continue
+            rec = self.lib.get(it.game_id)
+            try:
+                gl = sync.game_layout(rec, layout)
+            except Exception:  # noqa: BLE001
+                continue
+            dest = (f"PSP/GAME/PSPURP/games/{base.card_id(rec.id)}" if gl == Layout.PSPURP
+                    else f"PSP/GAME/{rec.folder}")
+            if any(r.startswith(dest + "/") for r in sh.entries):
+                continue          # the shadow knows this folder: the plan is right about it
+            try:
+                if fs.stat(dest + "/pspurp.json") is not None:
+                    found.append(dest)
+            except (OSError, PSPURPError):
+                continue
+        if not found:
+            return False
+        try:
+            sh.verify(fs, found, full=False)
+        except (OSError, PSPURPError) as e:
+            print(f"pending: re-reading {found}: {e}", file=sys.stderr)
+            return False
+        return True
+
+    def _room_unticks(self, p: twoway.TwoWayPlan, sel: Selection) -> list:
+        """Proposed (not hand-ticked) new games / updates to leave out so the stick keeps ROOM_LEFT free:
+        the biggest first, like the classic dialog's suggestion."""
+        if not self._known_free() or not p.free_bytes:
+            return []
+        need = twoway.selected_bytes(p, sel)
+        if need + ROOM_LEFT <= p.free_bytes:
+            return []
+        out = []
+        cands = sorted((it for it in p.items if sel.game_on(it) and it.game_action == Direction.TO_PSP
+                        and f"game:{it.key}" not in self._overrides), key=lambda it: it.space_needed, reverse=True)
+        for it in cands:
+            sel.games[it.key] = False
+            out.append(it)
+            if twoway.selected_bytes(p, sel) + ROOM_LEFT <= p.free_bytes:
+                break
+        return out
+
     def _selection(self, p: twoway.TwoWayPlan) -> Selection:
         sel = self._base_selection(p)
+        self._space_unticked = {it.key for it in self._room_unticks(p, self._apply_overrides(p, sel))}
+        return sel
+
+    def _apply_overrides(self, p: twoway.TwoWayPlan, sel: Selection) -> Selection:
         for k, on in self._overrides.items():
             kind, _, key = k.partition(":")
             if kind == "game" or kind == "import":
@@ -847,7 +938,9 @@ class PendingChanges:
                 cg = it.card_game
                 group = Group.NEW if (cg is None or cg.removed) else Group.UPDATES
                 on = sel.game_on(it)
-                out.append(PendingItem(f"game:{it.key}", group, detail=it.game_detail() or it.game_label,
+                room = " Left out for now: it doesn't fit on the PSP with the rest (tick it to copy anyway)." \
+                    if it.key in getattr(self, "_space_unticked", ()) else ""
+                out.append(PendingItem(f"game:{it.key}", group, detail=(it.game_detail() or it.game_label) + room,
                                        bytes=it.game_bytes, files=it.game_files, selected=on,
                                        deferred=bool(blocked) and on, **base))
             elif it.game_action == Direction.TO_PC:
@@ -922,6 +1015,9 @@ class PendingChanges:
                 with self._lock:
                     self._want_verify = False
             self._replan()           # no-op when nothing changed since the last background plan
+            p0 = self._plan
+            if p0 is not None and self._check_new_targets(sh, p0, self._layout()):
+                self._replan(force=True)     # a "new" game turned out to be on the card already
             with self._lock:
                 p = self._plan
                 if p is None:

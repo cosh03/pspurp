@@ -197,6 +197,10 @@ class PendingChangesModel(QObject):
     def on_psp_as_of(self) -> float:
         return self.core.on_psp_as_of
 
+    def running_title(self) -> str:
+        """The running game's title (library, else the card's manifest; the id only as a last resort)."""
+        return self.core.running_title()
+
     def card_op_error(self) -> str:
         return self.core.card_op_error
 

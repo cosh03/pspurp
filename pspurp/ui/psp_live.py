@@ -103,12 +103,22 @@ class LivePspModel(PspModel):
             battery=hello.battery if hello is not None else None,
             charging=bool(hello.charging) if hello is not None else False,
             free_bytes=free, total_bytes=total,
-            running=(running.title or Path(running.dir).name) if running is not None and running.kind == "game" else "",
+            running=self._running_title(running),
             card_label=c.label or "",
             card_folder=str(c.card_root) if conn == USB and c.card_root is not None else "",
             busy="Checking the memory stick…" if phase == "verifying" else "",
             storage_closed=self._dev_link and conn == NOT_CONNECTED,
             no_link=self._no_link(conn))
+
+    def _running_title(self, running) -> str:
+        if running is None or running.kind != "game":
+            return ""
+        fn = getattr(self.core, "running_title", None)
+        if fn is not None:
+            t = fn()
+            if t:
+                return t
+        return running.title or Path(running.dir).name
 
     def _pull_changes(self) -> None:
         out = []

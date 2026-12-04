@@ -555,3 +555,44 @@ def test_live_page_model_gets_on_psp_rows_and_queues_removals(lib, card, world, 
         assert next(r for r in live.on_psp if r.key == row.key).removal
     finally:
         core.close()
+
+
+def test_running_game_named_by_title_not_id(lib, card, world, model):
+    a = world["a"]
+    connect(model, card, running={"kind": "game", "dir": "ms0:/PSP/GAME/AlphaGame"})
+    assert model.running_title() == "Alpha Game"            # the card's manifest (per-game folder name)
+    from pspurp.core import pspurp as base
+    model.link_hello(hello(running="game", game=base.card_id(a.id)))
+    assert model.running_title() == "Alpha Game"            # the library, by card id
+
+
+def test_game_copied_out_of_band_is_not_offered_again(lib, card, world, model):
+    """Another process copied a new game onto the stick (USB mode) after the plan: the next plan sees its folder
+    on the card (one stat) instead of copying it again."""
+    b = world["b"]
+    link, fs = connect(model, card)
+    assert f"game:{b.id}" in keys(model, Group.NEW)
+    sync.run_sync(sync.plan_sync(lib, card, PG, [b.id]))     # out of band: straight onto the card
+    for i in model.items():
+        if i.can_toggle and i.key != f"game:{b.id}":
+            model.set_selected(i.key, False)
+    link.calls.clear()
+    assert model.sync() and model.wait_idle(60)               # right before running: checked, nothing copied
+    assert not model.last_outcome.failed, model.last_outcome.failed
+    assert f"game:{b.id}" not in keys(model, Group.NEW)
+    assert not any("Beta Game" in d and "copied" in d for d in model.last_outcome.done)
+
+
+def test_proposal_leaves_room_on_the_stick(lib, card, world, model):
+    b = world["b"]
+    connect(model, card)
+    it = model.item(f"game:{b.id}")
+    assert it.selected
+    need = model.plan.get(b.id).space_needed
+    model.link_hello(hello(card_free_mb=max(1, (need >> 20) + 10)))   # fits, but leaves less than 64 MB
+    model.library_changed()
+    assert model.wait_idle(60)
+    it = model.item(f"game:{b.id}")
+    assert not it.selected and "doesn't fit" in it.detail and model.totals().fits
+    model.set_selected(f"game:{b.id}", True)                  # the owner can still insist
+    assert model.item(f"game:{b.id}").selected
