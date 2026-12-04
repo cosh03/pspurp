@@ -28,7 +28,7 @@ from typing import Iterable, Optional
 
 LOOKUP_BATCH = 50
 LOOKUP_TTL = 30 * 60          # seconds a looked-up game's verdicts are kept in memory
-RISKY = frozenset({"screen_gameplay", "heavy_python", "displayables", "drag"})
+RISKY = frozenset({"screen_gameplay", "heavy_python", "displayables", "drag", "python_speakers"})
 
 NO, FULL, MOSTLY, RISKY_MOSTLY, UNKNOWN = "no", "full", "mostly", "risky", "unknown"
 CHIPS = {NO: ("Won't run on PSP", "danger"), FULL: ("Works", "ok"), MOSTLY: ("Mostly works", "ok"),
@@ -131,6 +131,7 @@ REASONS = {   # reason codes (renpy_convert.strict_verdict) → short plain word
     "model3d": "it shows 3D models", "python_modules": "its scripts need compiled Python modules",
     "screen_gameplay": "gameplay on its own interactive screens", "heavy_python": "a lot of its own Python code",
     "displayables": "screen parts drawn by its own code", "drag": "drag-and-drop parts",
+    "python_speakers": "characters run by its own Python (a chat or phone system)",
 }
 
 

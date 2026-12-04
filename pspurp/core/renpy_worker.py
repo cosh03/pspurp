@@ -143,10 +143,16 @@ def certain_signals(files, sdir: str) -> dict:
                 body.append(ln)
             if re.search(r"^\s*drag(?:group)?\b(?!gable)|\bDrag(?:Group)?\(", "\n".join(body), re.M):
                 drag_screens.add(m.group(2))
+    # speakers that are objects of the game's own Python classes (define mc = ChatCharacter(...)): the dialogue
+    # runs through game code (a chat / phone system)
+    classes = set(re.findall(r"^\s*class\s+(\w+)", text, re.M)) - {"Character", "ADVCharacter", "NVLCharacter"}
+    py_speakers = sorted({m.group(1) for m in re.finditer(r"^\s*(?:define|default)\s+(?:-?\d+\s+)?(\w+)\s*=\s*(\w+)\(", text, re.M)
+                          if m.group(2) in classes and "Character" in m.group(2)})
     imported = sorted(m for m in native if m and re.search(r"^\s*(?:import|from)\s+%s\b" % re.escape(m), text, re.M))
     named = sorted(m for m in models if m in text.lower())
     return {"native_modules": sorted(native), "native_imported": imported,
-            "model_files": len(models), "models_named": named, "drag_screens": sorted(drag_screens)}
+            "model_files": len(models), "models_named": named, "drag_screens": sorted(drag_screens),
+            "python_speakers": py_speakers}
 
 
 def check(vendor: Path, root: str, work: str, out: str, gamedir: str = "") -> dict:

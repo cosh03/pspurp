@@ -117,6 +117,9 @@ def test_check_result_no_only_for_certain_blockers():
     shown = RC.CheckResult.from_analysis(_analysis(["drag&drop (5)"], "NO", counts={"drag": 5},
                                                    custom_screens=[{"name": "toy", "drag": True}]))
     assert shown.verdict == "MOSTLY" and shown.codes == ["drag"]
+    chat = RC.CheckResult.from_analysis(_analysis([], certain={"python_speakers": ["mc", "r", "v"]}))
+    assert chat.verdict == "MOSTLY" and chat.risky and chat.codes == ["python_speakers"]
+    assert "can't be played as intended" in chat.summary()
     mods = RC.CheckResult.from_analysis(_analysis([], certain={"native_imported": ["fastmath"],
                                                                "models_named": ["ship.glb"]}))
     assert mods.verdict == "NO" and mods.codes == ["model3d", "python_modules"]

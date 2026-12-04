@@ -217,7 +217,7 @@ def _prune_cache(keep: int = CACHE_KEEP, entries: int = CACHE_ENTRIES) -> None:
 # MOSTLY with a warning. The analyzer's own FULL / MOSTLY / NO (survey rules, kept raw in ``reasons``) is an input.
 RULES_VERSION = "r1"                 # bump when strict_verdict's rules change
 RENPY_READABLE = ((6, 18), (9, 0))   # unrpyc reads .rpyc from Ren'Py 6.18 up to 8.x; .rpy sources always work
-RISKY = frozenset({"screen_gameplay", "heavy_python", "displayables", "drag"})   # MOSTLY, but may not be playable
+RISKY = frozenset({"screen_gameplay", "heavy_python", "displayables", "drag", "python_speakers"})   # MOSTLY, but may not be playable
 
 
 def analyzer_version() -> str:
@@ -318,6 +318,11 @@ def strict_verdict(r: dict) -> tuple[str, list, list]:
         blockers.append(("model3d", BLOCK_TEXT["model3d"].format(", ".join(cert["models_named"][:4]))))
     if cert.get("native_imported"):
         blockers.append(("python_modules", BLOCK_TEXT["python_modules"].format(", ".join(cert["native_imported"][:4]))))
+    if len(cert.get("python_speakers") or ()) >= 3:
+        warnings.append(("python_speakers", "Its characters are objects of its own Python code (a chat or phone system: "
+                                            f"{', '.join(cert['python_speakers'][:4])}); the PSP player shows their lines "
+                                            "as plain dialogue and leaves the chat screens out, so the game can't be "
+                                            "played as intended."))
     have = {c for c, _ in blockers}
     for reason in raw:
         for rx, code, text in WARN_TEXT:
@@ -370,6 +375,9 @@ class CheckResult:
     def summary(self) -> str:
         if self.verdict == "FULL":
             return "Everything this game uses is supported by the PSP's Ren'Py player."
+        if self.verdict == "MOSTLY" and "python_speakers" in self.codes:
+            return ("Starts on the PSP's Ren'Py player, but its characters talk through its own chat / phone system, "
+                    "which the player can't show: it can't be played as intended.")
         if self.risky:
             return ("Should start on the PSP's Ren'Py player, but parts of its gameplay rely on things the player "
                     "can't do, so it may not be fully playable.")
