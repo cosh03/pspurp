@@ -1017,7 +1017,8 @@ def test_discover_gif_cover_animates_only_under_the_pointer(ctx, qtbot, tmp_path
     a = page.animator
     a._entered(page.proxy.index(0, 0))
     assert a.playing and a.url == games[0].cover_url
-    qtbot.waitUntil(lambda: a.movie is not None and a.movie.currentFrameNumber() > 0, timeout=3000)
+    # the next frame driven by hand, not by QMovie's timer (which could lag past any timeout on a loaded machine)
+    assert a.movie is not None and a.movie.jumpToNextFrame() and a.movie.currentFrameNumber() > 0
     assert a.frame_for(games[0].cover_url) is not None and a.frame_for(games[1].cover_url) is None
     a._entered(page.proxy.index(1, 0))                              # one card at a time
     assert a.url == games[1].cover_url

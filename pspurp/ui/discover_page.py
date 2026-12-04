@@ -4,6 +4,7 @@ All network work runs on ``Job`` threads; cover pictures load through a small th
 and are cached on disk by the core. Tests pass a fake ``http`` through ``AppContext.itch_http``.
 """
 from __future__ import annotations
+from ..core.dates import mon
 
 import html
 import time
@@ -65,7 +66,7 @@ def _short_date(text: str) -> str:
         d = parsedate_to_datetime(text)
     except (TypeError, ValueError, IndexError):
         return ""
-    return f"{d.day} {d.strftime('%b %Y')}"
+    return f"{d.day} {mon(d)} {d.year}"
 
 
 def game_dates(g: ItchGame) -> str:

@@ -2,6 +2,7 @@
 the games in each (reorder, remove, open / get), a cover mosaic per list. Games come in by right-click
 "Add to list…" or by dragging them here from the Library or Discover. Also: Community / Support placeholders."""
 from __future__ import annotations
+from ..core.dates import mon
 
 from datetime import datetime
 from typing import Optional
@@ -38,7 +39,7 @@ def _when(iso: str) -> str:
         d = datetime.fromisoformat(iso).astimezone()
     except (TypeError, ValueError):
         return ""
-    return f"{d.day} {d.strftime('%b %Y')}"
+    return f"{d.day} {mon(d)} {d.year}"
 
 
 def _games_text(n: int) -> str:

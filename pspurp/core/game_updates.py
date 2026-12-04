@@ -19,6 +19,7 @@ existing game: the record keeps its title, cover, controls, notes, lists, likes,
 carried over. The game then shows as needing an update on the PSP, so the next sync copies it.
 """
 from __future__ import annotations
+from .dates import mon
 
 import re
 import shutil
@@ -94,7 +95,7 @@ def nice_date(iso: str) -> str:
     if not t:
         return ""
     d = datetime.fromtimestamp(t)
-    return f"{d.day} {d:%b %Y}"
+    return f"{d.day} {mon(d)} {d.year}"
 
 
 def _size(n: int) -> str:

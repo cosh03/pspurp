@@ -13,6 +13,7 @@ same card twice adds nothing. Logs on the card are only read, never changed or d
 average fps); both accept truncated or garbage files.
 """
 from __future__ import annotations
+from .dates import parse_c_date
 
 import hashlib
 import json
@@ -490,7 +491,7 @@ PLAYER_UPDATES = "player_updates.json"   # in the library folder: {player: ISO t
 def build_time(s: str) -> Optional[datetime]:
     """The players' ``build=`` header (C ``__DATE__ __TIME__``: "Dec  1 2026 12:34:17") → datetime, else None."""
     try:
-        return datetime.strptime(" ".join(str(s).split()), "%b %d %Y %H:%M:%S")
+        return parse_c_date(s)
     except ValueError:
         return None
 

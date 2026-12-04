@@ -4,6 +4,7 @@ The WebSocket lives on its own QThread (``ChatConnection``): it reconnects by it
 every 25 s, and only ever hands parsed JSON events to the UI thread. Messages are plain text; ``linkify`` escapes
 everything and turns only https itch.io addresses into links, which are checked again before opening."""
 from __future__ import annotations
+from ..core.dates import mon
 
 import json
 import time
@@ -179,7 +180,7 @@ class ChatConnection(QObject):
 
 def _when(ts: int) -> str:
     d = datetime.fromtimestamp(ts)
-    return d.strftime("%H:%M") if d.date() == datetime.now().date() else d.strftime("%d %b %H:%M")
+    return d.strftime("%H:%M") if d.date() == datetime.now().date() else f"{d.day:02d} {mon(d)} {d:%H:%M}"
 
 
 class MessageRow(QWidget):

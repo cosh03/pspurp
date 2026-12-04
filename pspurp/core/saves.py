@@ -1,5 +1,6 @@
 """Save backups: PSP -> library (timestamped per game), restore to the PSP, export as .zip."""
 from __future__ import annotations
+from .dates import mon
 
 import shutil
 import zipfile
@@ -24,7 +25,8 @@ class SaveBackup:
     @property
     def label(self) -> str:
         extra = " (from the PC copy)" if self.id.endswith("-imported") else ""
-        return self.created.strftime("%d %b %Y, %H:%M") + extra
+        c = self.created
+        return f"{c.day:02d} {mon(c)} {c.year}, {c:%H:%M}" + extra
 
 
 def _card_game(lib: Library, game_id: str, card_root: Path) -> sync.CardGame:

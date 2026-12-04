@@ -2,6 +2,7 @@
 edit or delete your own posts for 15 minutes, admin pin / lock / delete. Plain text only (see ``linkify``);
 every server call runs off the UI thread."""
 from __future__ import annotations
+from ..core.dates import mon
 
 import time
 from datetime import datetime
@@ -33,7 +34,8 @@ def ago(ts: int) -> str:
         return f"{s // 3600} h ago"
     if s < 7 * 86400:
         return f"{s // 86400} d ago"
-    return datetime.fromtimestamp(ts).strftime("%d %b %Y")
+    d = datetime.fromtimestamp(ts)
+    return f"{d.day:02d} {mon(d)} {d.year}"
 
 
 def text_label(text: str) -> QLabel:

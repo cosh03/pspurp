@@ -5,6 +5,7 @@ Support page (FAQ, send a report, roadmap with ♥, support the project) and the
 Everything that talks to the server (core/community.py) runs on a worker thread; failures turn into a friendly
 line on the page, never a blocked window."""
 from __future__ import annotations
+from ..core.dates import mon
 
 from datetime import datetime
 from typing import Callable, Optional
@@ -876,7 +877,8 @@ class ShareDialog(QDialog):
                               f"({me.username}).")
         wait = me.can_publish_after
         if wait:
-            when = datetime.fromtimestamp(wait).strftime("%d %b %H:%M")
+            w = datetime.fromtimestamp(wait)
+            when = f"{w.day:02d} {mon(w)} {w:%H:%M}"
             self.text.setText(self.text.text() + f" New accounts can share after their first day: from {when}.")
         self.publish_btn.setEnabled(not wait)
 

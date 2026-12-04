@@ -7,6 +7,7 @@ section 5). Over USB the PC only ever sees the memory stick, so that file is the
 firmware and custom firmware; without it the user picks the model by hand (remembered in the stick's
 ``PSP/PSPURP.JSON``)."""
 from __future__ import annotations
+from .dates import mon
 
 import json
 import os
@@ -129,7 +130,8 @@ class DeviceReport:
             return f"{int(age // 60)} min ago"
         if 0 <= age < 86400:
             return f"{int(age // 3600)} h ago"
-        return time.strftime("%d %b %Y", time.localtime(self.unix_time))
+        lt = time.localtime(self.unix_time)
+        return f"{lt.tm_mday:02d} {mon(lt)} {lt.tm_year}"
 
 
 def parse_device_json(text: str) -> Optional[DeviceReport]:

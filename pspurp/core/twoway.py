@@ -11,6 +11,7 @@ per-slot merge would leave the player with a mix of two play-throughs. Before an
 replaced it is backed up into the library first, so nothing is ever lost; saves are never deleted.
 """
 from __future__ import annotations
+from .dates import mon
 
 import stat as stat_mod
 from dataclasses import dataclass, field
@@ -214,7 +215,9 @@ def _rec_system_label(rec) -> str:
 
 
 def _when(t: Optional[datetime]) -> str:
-    return t.strftime("%d %b %Y, %H:%M") if t else "unknown date"
+    if not t:
+        return "unknown date"
+    return f"{t.day:02d} {mon(t)} {t.year}, {t:%H:%M}"
 
 
 @dataclass

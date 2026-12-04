@@ -8,6 +8,7 @@ way ``sync.card_status`` compares it with the card, so the PSP page and the side
 your PSP" or "Next time you plug in: 2 new games, 1 update…" without the card.
 """
 from __future__ import annotations
+from .dates import mon
 
 import hashlib
 import json
@@ -163,7 +164,7 @@ class Pending:
             return f"today at {d:%H:%M}"
         if (today - d.date()).days == 1:
             return f"yesterday at {d:%H:%M}"
-        return f"{d.day} {d:%b %Y}" if d.year != today.year else f"{d.day} {d:%b}"
+        return f"{d.day} {mon(d)} {d.year}" if d.year != today.year else f"{d.day} {mon(d)}"
 
     def parts(self) -> list[str]:
         out = []
