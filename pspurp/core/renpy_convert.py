@@ -138,6 +138,9 @@ def _env() -> dict:
     if ff:
         env["PATH"] = str(Path(ff).parent) + os.pathsep + env.get("PATH", "")
     env["PYTHONIOENCODING"] = "utf-8"
+    if asset_cache_limit() > 0:    # converted pictures / sounds / movies, reused (off when the disk is nearly full)
+        env.setdefault("RENPY_ASSET_CACHE", str(asset_cache_root()))
+        env.setdefault("RENPY_ASSET_CACHE_MIN_FREE_MB", str(KEEP_FREE_MB))
     return env
 
 
@@ -222,6 +225,82 @@ def _mtime(p: Path) -> float:
         return p.stat().st_mtime
     except OSError:
         return 0.0
+
+
+ASSET_CACHE_MB = 1024                 # the converter's per-asset cache (RENPY_ASSET_CACHE), newest kept
+KEEP_FREE_MB = 5 * 1024               # the cache never leaves less than this free on its disk
+
+
+def asset_cache_root() -> Path:
+    """Per-asset cache of the converter: a re-import or a rebuild after a converter update only redoes the pictures,
+    sounds and movies whose source or conversion changed. Not inside cache_root() (its entries are pruned apart)."""
+    return paths.app_cache_dir() / "renpy-assets"
+
+
+def _asset_entries() -> list:
+    """(last use, bytes, folder) of every finished asset entry"""
+    out = []
+    try:
+        for sub in asset_cache_root().iterdir():
+            if sub.is_dir():
+                for d in sub.iterdir():
+                    if not d.name.startswith(".tmp-"):
+                        out.append((_mtime(d), sum(f.stat().st_size for f in d.iterdir() if f.is_file()), d))
+    except OSError:
+        pass
+    return out
+
+
+def asset_cache_bytes() -> int:
+    return sum(e[1] for e in _asset_entries())
+
+
+def asset_cache_limit() -> int:
+    """MB the asset cache may use now: ASSET_CACHE_MB, less when the disk would keep under KEEP_FREE_MB free."""
+    root = asset_cache_root()
+    probe = next((p for p in (root, *root.parents) if p.exists()), None)
+    try:
+        free = shutil.disk_usage(probe).free if probe is not None else 0
+    except OSError:
+        return 0
+    have = asset_cache_bytes() if root.exists() else 0
+    return max(0, min(ASSET_CACHE_MB, (have + free) // (1 << 20) - KEEP_FREE_MB))
+
+
+def clear_asset_cache() -> int:
+    """Remove the converter's asset cache (a running conversion just converts again). Returns the bytes freed."""
+    freed = 0
+    for _t, size, d in _asset_entries():
+        shutil.rmtree(d, ignore_errors=True)
+        freed += size
+    return freed
+
+
+def _prune_assets(limit_mb: Optional[int] = None) -> None:
+    """Oldest asset entries (by last use) go until the cache fits ``limit_mb`` (default: asset_cache_limit())."""
+    if limit_mb is None:
+        limit_mb = asset_cache_limit()
+    root = asset_cache_root()
+    entries = []
+    try:
+        for sub in root.iterdir():
+            if not sub.is_dir():
+                continue
+            for d in sub.iterdir():
+                if d.name.startswith(".tmp-"):
+                    if time.time() - _mtime(d) > STALE_WORK:
+                        shutil.rmtree(d, ignore_errors=True)
+                    continue
+                size = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+                entries.append((_mtime(d), size, d))
+    except OSError:
+        return
+    total = sum(e[1] for e in entries)
+    for _t, size, d in sorted(entries, key=lambda e: e[0]):
+        if total <= limit_mb << 20:
+            break
+        shutil.rmtree(d, ignore_errors=True)
+        total -= size
 
 
 def _prune_cache(keep: int = CACHE_KEEP, entries: int = CACHE_ENTRIES) -> None:
@@ -579,6 +658,7 @@ def convert(src: Path, dst: Path, options: Optional[dict] = None, progress: Opti
         finally:
             shutil.rmtree(out, ignore_errors=True)
         _prune_cache()
+        _prune_assets()
     else:
         os.utime(cdir)                             # recently used (the pak's own date is shared with the library)
     rep(0.96, "Copying the converted game…")

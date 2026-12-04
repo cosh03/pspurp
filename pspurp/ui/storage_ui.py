@@ -320,6 +320,13 @@ class StorageCard(Card):
         self.progress = ProgressPanel(cancellable=False)
         self.progress.setVisible(False)
         self.body.addWidget(self.progress)
+        row3 = QHBoxLayout()            # the Ren'Py converter's cache of converted pictures / sounds / movies
+        self.rp_cache = muted_label("")
+        row3.addWidget(self.rp_cache, 1)
+        self.rp_clear = button("Clear", kind="Flat")
+        self.rp_clear.clicked.connect(self._clear_renpy_cache)
+        row3.addWidget(self.rp_clear)
+        self.body.addLayout(row3)
         self._shown = False
         ctx.library_changed.connect(lambda: self._shown and self.isVisible() and QTimer.singleShot(0, self.refresh))
 
@@ -329,7 +336,20 @@ class StorageCard(Card):
             self._shown = True
             QTimer.singleShot(0, self.refresh)
 
+    def _show_renpy_cache(self) -> None:
+        from pspurp.core import renpy_convert as RC
+        n = RC.asset_cache_bytes()
+        self.rp_cache.setText(f"Ren'Py conversion cache: {human_size(n)} (makes adding a Ren'Py game again much faster; "
+                              f"at most {human_size(RC.ASSET_CACHE_MB << 20)}, smaller when the disk is nearly full)")
+        self.rp_clear.setEnabled(n > 0)
+
+    def _clear_renpy_cache(self) -> None:
+        from pspurp.core import renpy_convert as RC
+        RC.clear_asset_cache()
+        self._show_renpy_cache()
+
     def refresh(self) -> None:
+        self._show_renpy_cache()
         if self.job is not None:
             return
         lib = self.ctx.library

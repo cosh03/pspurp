@@ -424,3 +424,39 @@ def test_risky_new_games_are_listed_but_not_pre_ticked(tmp_path, lib, card, on, 
         assert it is not None and not it.selected and "may not work" in it.detail
     finally:
         m.close()
+
+
+def test_asset_cache_dir_and_pruning(tmp_path, monkeypatch):
+    import collections
+    import os
+    import time
+    monkeypatch.setattr(RC.shutil, "disk_usage", lambda p: collections.namedtuple("DU", "total used free")(1 << 40, 0, 1 << 40))
+    assert RC._env()["RENPY_ASSET_CACHE"] == str(RC.asset_cache_root())
+    root = RC.asset_cache_root()
+    for i in range(4):
+        d = root / "ab" / f"entry{i}"
+        d.mkdir(parents=True)
+        (d / "tex").write_bytes(b"x" * (600 << 10))
+        os.utime(d, (time.time() - 100 + i, time.time() - 100 + i))
+    stale = root / "ab" / ".tmp-dead"
+    stale.mkdir()
+    os.utime(stale, (time.time() - 10 * 3600,) * 2)
+    RC._prune_assets(limit_mb=1)
+    assert sorted(p.name for p in (root / "ab").iterdir()) == ["entry3"]
+
+
+def test_asset_cache_limit_follows_free_space(monkeypatch):
+    import collections
+    root = RC.asset_cache_root()
+    d = root / "cd" / "entry"
+    d.mkdir(parents=True)
+    (d / "out").write_bytes(b"x" * (1 << 20))
+    DU = collections.namedtuple("DU", "total used free")
+    monkeypatch.setattr(RC.shutil, "disk_usage", lambda p: DU(100 << 30, 0, 50 << 30))
+    assert RC.asset_cache_limit() == RC.ASSET_CACHE_MB
+    monkeypatch.setattr(RC.shutil, "disk_usage", lambda p: DU(100 << 30, 0, (RC.KEEP_FREE_MB + 200) << 20))
+    assert RC.asset_cache_limit() == 201          # the cache's own MB count as reusable
+    assert RC._env()["RENPY_ASSET_CACHE_MIN_FREE_MB"] == str(RC.KEEP_FREE_MB)
+    monkeypatch.setattr(RC.shutil, "disk_usage", lambda p: DU(100 << 30, 0, 1 << 30))
+    assert RC.asset_cache_limit() == 0 and "RENPY_ASSET_CACHE" not in RC._env()
+    assert RC.asset_cache_bytes() == 1 << 20 and RC.clear_asset_cache() == 1 << 20 and RC.asset_cache_bytes() == 0
