@@ -13,7 +13,7 @@ and the decompiled text is parsed for a statement subset. Writes:
   report.txt   compatibility report
 Run with python3 -I.
 """
-import sys, os, io, re, ast, zlib, struct, pickle, pathlib, subprocess, collections, shutil, time
+import sys, os, io, re, ast, zlib, bisect, struct, pickle, pathlib, subprocess, collections, shutil, time
 from PIL import Image, ImageFont, ImageDraw
 import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -173,6 +173,7 @@ class Game:
         self.places = []; self.placeidx = {}
         self.fixups = []            # (code index, label name)
         self.label_pc = {}
+        self.stmt_pos = []          # (code index, Line) of every compiled statement: label fingerprints (LFP1)
         self.stmt_total = 0; self.stmt_ok = 0
         self.screen_w, self.screen_h = 1280, 720
         self.name = 'Ren\'Py game'
@@ -1128,13 +1129,28 @@ def text_clean(s):
             v = arg.strip()
             try: return ESC + ('q%d;' % int(float(v[1:]) * 100) if v.startswith('*') else 'p%d;' % int(float(v)))
             except ValueError: return ''
+        if t == 'style':                      # {=style}: the named text style's size and colour (one font per text)
+            if close: return ''.join(ESC + c for c in reversed(style_stack.pop() if style_stack else []))
+            closers, o = [], ''
+            props = dict(SCR.style_props(arg.strip()))
+            try:
+                if 'size' in props:
+                    v = int(float(SCR.try_sval(props['size']) or 0))
+                    if v: o += ESC + 'z%d;' % max(40, min(250, int(100 * v / base_size))); closers.append('Z')
+                if 'color' in props:
+                    c = SCR.try_sval(props['color'])
+                    if isinstance(c, str) and c.startswith('#'): o += ESC + 'c%08x;' % hexcolor_rgba(c); closers.append('C')
+            except Exception: pass
+            style_stack.append(closers); return o
         if t == 'space': return ' '
         if t == 'vspace': return '\n'
         if t in ('a', 'plain', 'k', 'font', 'image', 'art', 'alt', 'noalt', 'done', 'clear', 'rt', 'rb', 'shader', 'axis', 'instance', 'feature'):
             if t in ('image', 'font', 'shader', 'rt', 'rb', 'art'): unsup('text tag {%s} (dropped)' % t, s)
             return ''
         unsup('text tag {%s} (custom, plain text)' % t, s); return ''
-    s = TAG.sub(rep, s.replace('{{', '\ue000')).replace('\ue000', '{')
+    style_stack = []
+    s = re.sub(r'\{(/?)=([\w.]+)\}', lambda m: '{/style}' if m.group(1) else '{style=%s}' % m.group(2), s.replace('{{', '\ue000'))
+    s = TAG.sub(rep, s).replace('\ue000', '{')
     # [var] interpolation -> \x01<var index>\x02, expanded by the player at display time; [[ = literal [
     def interp(body):
         name = re.sub(r'![a-z]+$', '', body.strip()); name = re.sub(r':[^\]\[]*$', '', name)
@@ -1161,6 +1177,30 @@ OP = dict(SAY=1, SHOW=2, SCENE=3, HIDE=4, WITH=5, PLAY=6, STOP=7, PAUSE=8, MENU=
           JUMPV=21, LEAVE=22, ARET=23, AUTOSAVE=24)   # AUTOSAVE: renpy.save() -> the last save slot   # pycompile: jump/call to a label named by an expression, leave screen actions       # opcode 64 is reserved for SCREEN (m3-screens)
 
 def emit(*a): G.code.extend(a)
+
+def label_fingerprints():
+    """LFP1: one fingerprint per label (label table order) for saves that survive a rebuild. A label's region is
+    its code up to the next label's start; the fingerprint hashes every statement there (its source text with all
+    nested lines, and its code position relative to the label) plus the region length and the bytecode format.
+    Same fingerprint => same code layout, so a save's word offset inside the label is still the same statement."""
+    starts = sorted(set(G.label_pc.values())); nxt = {}
+    for i, pc in enumerate(starts): nxt[pc] = starts[i + 1] if i + 1 < len(starts) else len(G.code)
+    memo = {}
+    def tree(ln):                                # crc of a line and everything nested under it
+        h = memo.get(id(ln))
+        if h is None:
+            h = zlib.crc32(ln.text.strip().encode())
+            for k in ln.kids: h = zlib.crc32(struct.pack('<I', tree(k)), h)
+            memo[id(ln)] = h
+        return h
+    sp = sorted(G.stmt_pos, key=lambda x: x[0]); pcs = [x[0] for x in sp]; by_start = {}
+    for pc in starts:
+        end = nxt[pc]; h = zlib.crc32(f'{SCRIPT_VERSION}|{end - pc}'.encode())
+        k = bisect.bisect_left(pcs, pc)
+        while k < len(sp) and sp[k][0] < end:
+            h = zlib.crc32(struct.pack('<iI', sp[k][0] - pc, tree(sp[k][1])), h); k += 1
+        by_start[pc] = h or 1                     # 0 = no fingerprint (players treat it as unknown)
+    return [by_start[pc] for pc in G.label_pc.values()]
 def target(label):
     G.fixups.append((len(G.code), label)); G.code.append(-1)
 
@@ -1297,6 +1337,7 @@ def compile_block(lines, ctx):
         if not toks: continue
         kw = toks[0][1]
         if DUMP_CODE: G.__dict__.setdefault('srcmap', []).append((len(G.code), ln.file, ln.no, t[:80]))
+        G.stmt_pos.append((len(G.code), ln))
         G.stmt_total += 1; ok = True
         r = SCR.stmt(kw, toks, t)          # call/show/hide screen (screens.py)
         if r is not None: G.stmt_ok += int(r); continue
@@ -1450,6 +1491,7 @@ def compile_say(toks, t):
         c = G.chars[cid] if cid >= 0 else {}
         what = text_clean(c.get('what_prefix', '') + what + c.get('what_suffix', ''))
     LAST_SAY.update(c=cid, w=what)
+    G.__dict__.setdefault('say_uses', collections.Counter())[cid] += 1      # the game's main dialogue style (fonts)
     emit(OP['SAY'], cid, G.s(what), len(attrs), *[G.s(a) for a in attrs])
     if rest and rest[0][1] == 'with': emit_with(' '.join(x[1] for x in rest[1:]))
     return True
@@ -2252,6 +2294,23 @@ def build_font(out, fonts):
         key = (hash(f[0]) if f[0] else None, f[1])
         if key not in [u[0] for u in uniq]: uniq.append((key, f))
         fmap.append([u[0] for u in uniq].index(key))
+    # at most 12 atlas entries (the player's limit): merge the nearest sizes, same font first; the four base fonts
+    # (dialogue, names, menus, choices) are kept; Text size variants go first
+    variant = {fmap[j] for i, (a, b) in getattr(G, 'font_vars', {}).items() for j in (a, b) if j < len(fmap)}
+    base = {fmap[i] for i in range(min(4, len(fmap)))}
+    while len(uniq) > 12:
+        best = None
+        for d in range(len(uniq)):
+            if d in base: continue
+            for k in range(len(uniq)):
+                if k == d: continue
+                cost = abs(uniq[d][0][1] - uniq[k][0][1]) + (0 if uniq[d][0][0] == uniq[k][0][0] else 4) - (2 if d in variant else 0)
+                if best is None or cost < best[0]: best = (cost, d, k)
+        _, d, k = best
+        unsup('more than 12 font sizes (nearest merged)', f'{uniq[d][0][1]} px -> {uniq[k][0][1]} px')
+        fmap = [k if m == d else m for m in fmap]
+        uniq.pop(d); fmap = [m - 1 if m > d else m for m in fmap]
+        base = {m - 1 if m > d else m for m in base}; variant = {m - 1 if m > d else m for m in variant if m != d}
     sets = [font_glyphs(chars, f[0], f[1]) for _, f in uniq]
     W = 512; x = y = rowh = 0; placed = []
     for gl, asc, desc in sets:
@@ -2356,11 +2415,71 @@ def gui_val(k, depth=0):
     except Exception: return None
 
 def font_index(ttf, px):
-    """index of (ttf, px) in G.font_specs (fonts baked into font.bin), adding it (max 8)"""
+    """index of (ttf, px) in G.font_specs; px = the game's size at PSP scale (unboosted, may be fractional).
+    resolve_font_sizes() turns these into the baked sizes; build_font merges them into at most 12 atlas entries"""
+    px = round(float(px), 2)
     for i, (t, p) in enumerate(G.font_specs):
         if t == ttf and p == px: return i
-    if len(G.font_specs) >= 12: unsup('more than 12 font styles (nearest used)', str(px)); return 0
     G.font_specs.append((ttf, px)); return len(G.font_specs) - 1
+
+def screen_font(ttf, raw):
+    """a font a screen text asks for (screens are compiled before the gui fonts): index into G.screen_fonts; the
+    FMAP section maps it to its atlas entry"""
+    G.__dict__.setdefault('screen_fonts', [])
+    key = (ttf, round(raw, 2))
+    if key not in G.screen_fonts: G.screen_fonts.append(key)
+    return G.screen_fonts.index(key)
+
+_FONTOBJ = {}
+def _font(ttf, px):
+    k = (hash(ttf) if ttf else None, px)
+    if k not in _FONTOBJ:
+        fb = next((p for p in (HERE / 'DejaVuSans.ttf', pathlib.Path('/usr/share/fonts/TTF/DejaVuSans.ttf')) if p.exists()), None)
+        try: _FONTOBJ[k] = ImageFont.truetype(io.BytesIO(ttf), px) if ttf else ImageFont.truetype(str(fb), px)
+        except Exception: _FONTOBJ[k] = ImageFont.truetype(str(fb), px)
+    return _FONTOBJ[k]
+def x_height(ttf, px):
+    """height of a lower-case x in px (small caps fonts: their small x) at this pixel size"""
+    bb = _font(ttf, int(px)).getbbox('x')
+    return max(0, bb[3] - bb[1])
+X_FLOOR = float(os.environ.get('X_FLOOR', 5))       # smallest readable x-height on the PSP screen (px)
+
+def resolve_font_sizes():
+    """Readability on the PSP (one rule for every text style). The main dialogue style (the font of the character
+    with the most say lines, else the gui dialogue font) sets F, the factor that brings it to FONT_MIN (13 px
+    Normal). Every style below FONT_MIN at screen scale gets the same factor (relative sizes kept) and at least the
+    size where its own x-height reaches X_FLOOR (tiny text stays smaller than dialogue, just readable); text at
+    FONT_MIN or bigger stays at pure screen scale; order is kept (a style never ends up bigger than a style that
+    is bigger at screen scale). Returns the baked px per spec and fills G.font_vars (Small / Large variants of
+    every boosted style: 12/13 and 15/13 of it)."""
+    specs = G.font_specs
+    uses = getattr(G, 'say_uses', collections.Counter())
+    main = 0
+    for cid, _ in uses.most_common():
+        if cid is not None and 0 <= cid < len(G.chars) and G.chars[cid].get('what_spec', -1) >= 0: main = G.chars[cid]['what_spec']
+        break
+    raw_m = specs[main][1] or FONT_MIN
+    F = max(1.0, FONT_MIN / raw_m)
+    def floor_px(t):
+        for p in range(6, 40):
+            if x_height(t, p) >= X_FLOOR: return p
+        return 13
+    final = {}
+    for i, (t, raw) in enumerate(specs):
+        if raw >= FONT_MIN: final[i] = raw                                     # readable as it is
+        elif i == main: final[i] = FONT_MIN
+        else: final[i] = max(raw * F, floor_px(t))
+    # keep the order: never bigger than a style that is bigger at screen scale (but never below screen scale)
+    for i in sorted(range(len(specs)), key=lambda i: -specs[i][1]):
+        bigger = [final[j] for j in range(len(specs)) if specs[j][1] > specs[i][1]]
+        if bigger and final[i] > min(bigger): final[i] = max(specs[i][1], min(bigger))
+    out = [int(round(final[i])) for i in range(len(specs))]
+    G.font_vars = {}
+    for i, (t, raw) in enumerate(list(specs)):
+        if out[i] > round(raw):          # boosted: follows the Text size preference
+            sm, lg = max(floor_px(t) if i not in (0, 3, main) else FONT_MIN - 1, int(round(out[i] * 12 / 13))), int(round(out[i] * 15 / 13))
+            G.font_vars[i] = (len(out), len(out) + 1); out += [sm, lg]; G.font_specs.append((t, -1)); G.font_specs.append((t, -1))
+    return out
 
 def gui_fonts():
     """(ttf bytes or None, px) for: dialogue, name, interface (menus, buttons), choice"""
@@ -2373,9 +2492,9 @@ def gui_fonts():
             if n: return VFSI.read(n)
             if v.strip().startswith(('"', "'")): return b''      # named but not shipped: Ren'Py's own DejaVuSans
         return None
-    def px(k, dflt, mn):
+    def px(k, dflt, mn):          # at screen scale; resolve_font_sizes() applies the readability rule
         v = gui_val(k); v = v if isinstance(v, (int, float)) else dflt
-        return max(mn, int(round(v * sc)))
+        return round(v * sc, 2)
     env = int(os.environ.get('FONT_PX', 0)), int(os.environ.get('NAME_PX', 0))
     def first(*ks):
         for k in ks:
@@ -2521,13 +2640,13 @@ def say_styles(g):
                 n = VFSI.find(font, ('', 'fonts/', 'gui/fonts/'))
                 ttf = VFSI.read(n) if n else b''            # not shipped: Ren'Py's DejaVuSans (our fallback)
             base = G.font_specs[0]
-            pxs = max(FONT_MIN, int(round(size * sc))) if isinstance(size, (int, float)) else base[1]
+            pxs = size * sc if isinstance(size, (int, float)) else base[1]
             fi = font_index(ttf if ttf is not None else base[0], pxs)
         wfont = kv('who_font'); wsize = kv('who_size'); wi = -1
         if isinstance(wfont, str) or isinstance(wsize, (int, float)):
             n = VFSI.find(wfont, ('', 'fonts/', 'gui/fonts/')) if isinstance(wfont, str) else None
             base = G.font_specs[1]
-            wi = font_index(VFSI.read(n) if n else (b'' if isinstance(wfont, str) else base[0]), max(FONT_MIN_UI, int(round(wsize * sc))) if isinstance(wsize, (int, float)) else base[1])
+            wi = font_index(VFSI.read(n) if n else (b'' if isinstance(wfont, str) else base[0]), wsize * sc if isinstance(wsize, (int, float)) else base[1])
         col = kv('what_color'); col = hexcolor(col) if isinstance(col, str) and col.startswith('#') else 0
         ta = kv('what_text_align'); ta = int(round(ta * 1000)) if isinstance(ta, (int, float)) else -1
         xp, yp, xs = kv('what_xpos', kv('what_xalign')), kv('what_ypos'), kv('what_xsize')
@@ -2538,6 +2657,7 @@ def say_styles(g):
         xa_ = xa_ if isinstance(xa_, float) else (xa_ / (wxs or dw) if isinstance(xa_, int) and (wxs or dw) else 0.0)
         wxp = wx + px(xp, ww) - int(round(xa_ * (wxs or dw))) if isinstance(xp, (int, float)) else -99999
         wyp = px(yp, wh or H) if isinstance(yp, (int, float)) else -99999
+        c['what_spec'] = fi
         rows.append((fi, col, ta, wxp, wyp, wxs, wi))
     G.say_rows = rows
 
@@ -2614,6 +2734,7 @@ def main():
     mmm_id = audio_file(mmm, 0) if mmm else -1
     style_outlines(trees)
     G.font_specs = gui_fonts()
+    G.screen_font_spec = [font_index(t, r) for t, r in getattr(G, 'screen_fonts', [])]
     gui_skin()
     hint = main_menu_hint(trees)       # background the game's own main_menu screen uses (until screens render it)
     if hint and hint[0] == 'movie':
@@ -2644,12 +2765,10 @@ def main():
     asset_stats = convert_assets(out)
     for m in G.movies:
         if m['fid'] in G.movie_music and m['audio'] >= 0: mmm_id = m['audio']
-    fsize, nsize = G.font_specs[0][1], G.font_specs[1][1]; gf = G.font_specs
-    # Text size preference (Small / Normal / Large): fonts held at the readability minimum get a size below and above
-    G.font_vars = {}
-    for i, (t, px) in enumerate(list(G.font_specs)):
-        if px == FONT_MIN: G.font_vars[i] = (font_index(t, FONT_MIN - 1), font_index(t, FONT_MIN + 2))
-    nglyph = build_font(out, G.font_specs)
+    G.font_raw = list(G.font_specs)
+    G.font_px = resolve_font_sizes()           # readability rule; Small / Large variants (FVAR)
+    gf = [(t, G.font_px[i]) for i, (t, _) in enumerate(G.font_specs)]
+    nglyph = build_font(out, gf)
     phase('font')
     # ---- script.bin
     for f in G.files: G.s(f.get('path', ''))
@@ -2697,6 +2816,8 @@ def main():
     # CSW1: run-time ConditionSwitch pictures: file id of the switch, branch count, (expression, file) per branch
     csw = [(fi['id'], G.cswitches[fi['src']]) for fi in G.files if fi['kind'] == 'cswitch']
     b += b'CSW1' + struct.pack('<I', len(csw)) + b''.join(struct.pack('<ii', fid, len(rows)) + b''.join(struct.pack('<ii', e, f) for e, f in rows) for fid, rows in csw)
+    b += b'FMAP' + sect('<i', [(G.font_map[i],) for i in getattr(G, 'screen_font_spec', [])])    # screen text fonts -> atlas entry
+    b += b'LFP1' + sect('<I', [(fp,) for fp in label_fingerprints()])     # keep last: older players stop at it
     (out / 'script.bin').write_bytes(b)
     # data.pak: script, font, images and audio in one file (one file to copy to the card; one open + seek per
     # asset on the PSP instead of a FAT directory scan among thousands of files)

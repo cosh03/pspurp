@@ -252,6 +252,29 @@ def gui_props(kind, k):
     return out
 
 # ----------------------------------------------------------------------------------------------- nodes
+_LEAD = re.compile(r'^((?:\{(?:=[\w.]+|font=[^}]+|size=\d+)\})+)(.*?)((?:\{/(?:=[\w.]*|font|size)\})*)$', re.S)
+def lead_font(s, n):
+    """a text whose leading tags pick a font ({=style} with a font, {font=...}, then {size=N}): the node is drawn in
+    that font at that size (one baked font per text; the tags are taken off), else the text is unchanged"""
+    m = _LEAD.match(s)
+    if not m: return s
+    ttf = size = None
+    for t in re.findall(r'\{(=[\w.]+|font=[^}]+|size=\d+)\}', m.group(1)):
+        if t.startswith('='):
+            pr = dict(style_props(t[1:]))
+            f = try_sval(pr['font']) if 'font' in pr else None
+            if isinstance(f, str): ttf = f
+            z = try_sval(pr['size']) if 'size' in pr else None
+            if isinstance(z, (int, float)) and size is None: size = z
+        elif t.startswith('font='): ttf = t[5:]
+        else: size = int(t[5:])
+    if not ttf: return s
+    f = cv.VFSI.find(ttf, ('', 'fonts/', 'gui/fonts/')) if getattr(cv, 'VFSI', None) else None
+    if not f: return s
+    if not isinstance(size, (int, float)): size = cv.gui_val('text_size') or 22 * cv.G.screen_h / 720
+    n['font'] = 2 + cv.screen_font(cv.VFSI.read(f), size * geom()[0])
+    return m.group(2)
+
 def new_node(typ, cond):
     n = {f: NONE for f in FIELDS}
     n.update(type=T[typ], cond=cond, kids=[], nkids=0, kid0=-1, xfill=0, yfill=0, cols=1, spacing=NONE, padx=NONE, pady=NONE,
@@ -488,8 +511,8 @@ def node_of(ln, toks, kw, cond, prefix, scr):
     if kw in ('text', 'label', 'textbutton'):
         try: s = sval(P)
         except Unknown: s = None
-        if isinstance(s, str): n['text'] = cv.G.s(cv.text_clean(static_text(s)))
-        elif P.startswith(('"', "'")): n['text'] = cv.G.s(cv.text_clean(static_text(cv.pystr(P))))
+        if isinstance(s, str): n['text'] = cv.G.s(cv.text_clean(static_text(lead_font(s, n))))
+        elif P.startswith(('"', "'")): n['text'] = cv.G.s(cv.text_clean(static_text(lead_font(cv.pystr(P), n))))
         else: n['text'] = cv.G.s(cv.text_clean('[%s]' % P)) if re.fullmatch(r'[\w.]+', P) else -1
         if n['text'] < 0: U('text expression', P)
     elif kw in ('add', 'image'):
@@ -762,7 +785,8 @@ def stmt(kw, toks, t):
         name = m.group(1); rest = m.group(3) or ''
         if 'with' in rest.split(): cv.unsup('screen transition ignored', t)
         args, kwargs = call_args(m.group(2) or '()')
-        return emit(kw, name, args, kwargs, t)
+        ol = re.search(r'\bonlayer\s+(\w+)', rest)
+        return emit(kw, name, args, kwargs, t, ol.group(1) if ol else None)
     if kw == '$' and re.search(r'renpy\.(call|show|hide)_screen\(', t):
         m = re.match(r'\$\s*(?:([\w.]+)\s*=\s*)?renpy\.(call|show|hide)_screen\((.*)\)\s*$', t.strip())
         if not m: cv.unsup('renpy.*_screen form', t); return False
@@ -770,8 +794,9 @@ def stmt(kw, toks, t):
         if not a: cv.unsup('renpy.*_screen without name', t); return False
         name = try_sval(a[0])
         if not isinstance(name, str): cv.unsup('renpy.*_screen expression', t); return False
+        lay = try_sval(k['_layer']) if '_layer' in k else None
         k = {x: y for x, y in k.items() if not x.startswith('_')}
-        ok = emit(m.group(2), name, a[1:], k, t)
+        ok = emit(m.group(2), name, a[1:], k, t, lay if isinstance(lay, str) else None)
         if m.group(1) and m.group(2) == 'call':
             cv.emit(cv.OP['SET'], cv.var_id(m.group(1)), cv.compile_expr('_return'))
         return ok
@@ -782,8 +807,10 @@ def call_args(src):
     except SyntaxError: return [], {}
     return [ast.unparse(x) for x in c.args], {k.arg: ast.unparse(k.value) for k in c.keywords if k.arg}
 
-def emit(kw, name, args, kwargs, t):
+def emit(kw, name, args, kwargs, t, layer=None):
     mode = {'show': 0, 'call': 1, 'hide': 2}[kw]
+    if mode == 0 and layer and layer != 'screens':     # shown on an image layer: `scene` on that layer removes it
+        mode = 3 | (max(-127, min(127, cv.layer_z(layer))) + 128) << 8     # (older players read any mode >= 3 as show)
     if name not in SCREENS:
         cv.unsup('%s screen: not defined (skipped)' % kw, t); cv.emit(cv.OP['NOP']); return False
     sid = screen_id(name)
