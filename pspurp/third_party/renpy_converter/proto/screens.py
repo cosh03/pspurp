@@ -388,7 +388,11 @@ def build_kids(lines, cond, prefix, out, scr):
             if c is not None: chain.append(c)
             try:
                 v = sval(mine)
-                if not v: continue
+                if not v:
+                    # a Quit button kept for PC builds only: the PSP needs a way out too (back to the launcher)
+                    if 'renpy.variant' in (c or '') and any(re.search(r'\baction\s+Quit\(', k.text) for k in cv.walk(ln.kids)):
+                        build_kids(ln.kids, cond, prefix, out, scr)
+                    continue
                 mine = None if v else mine
             except Unknown: pass
             build_kids(ln.kids, andc(cond, mine), prefix, out, scr)
@@ -551,6 +555,16 @@ def actions(src):
     act_node(tree, lst)
     return act_list(lst)
 
+def useful_screen(sid):
+    """a menu screen with at least one button that does something besides closing (a language picker whose
+    Language() actions can't run is not worth opening: the button that opens it is shown disabled)"""
+    def does(n):
+        if n['type'] not in (T['TEXTBUTTON'], T['IMAGEBUTTON'], T['BUTTON'], T['HOTSPOT']) or not n['action']: return False
+        k = ACT[n['action']]
+        return any(ACT[n['action'] + 1 + 4 * i] not in (A['RETURN'], A['HIDE'], A['NULL']) for i in range(k))
+    root = DEFS.get(sid, {}).get('root')
+    return True if root is None else n_has(root, does)       # (still being compiled: a screen opening itself)
+
 def act_list(lst):
     if not lst or all(a[0] == A['NULL'] for a in lst): return 0      # nothing to do: not focusable
     off = len(ACT); ACT.append(len(lst))
@@ -637,7 +651,8 @@ def act_node(n, out):
     elif fn == 'ShowMenu':
         name = try_sval(src(a[0])) if a else 'save'
         if name in MENUS: out.append((A['SHOWMENU'], MENUS[name]))
-        elif name in SCREENS and DEFS.get(screen_id(name), {}).get('flags', 0) & F_OK: out.append((A['SHOW'], screen_id(name), 0))
+        elif name in SCREENS and DEFS.get(screen_id(name), {}).get('flags', 0) & F_OK and useful_screen(screen_id(name)):
+            out.append((A['SHOW'], screen_id(name), 0))
         else: U('ShowMenu ' + str(name), src(n))
     elif fn == 'MainMenu': out.append((A['MAINMENU'],))
     elif fn == 'Quit': out.append((A['QUIT'],))
