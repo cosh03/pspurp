@@ -1,4 +1,4 @@
 EBOOT.PBP: PSPURP AGS player = Adventure Game Studio engine 3.6.3.17 (adventuregamestudio/ags, Artistic License 2.0)
 with our PSP port (GE renderer, PSP input, PSPURP argv / return, lastrun.log). Source: https://github.com/cosh03/pspurp-ags
 branch psp,
-built from commit a55baa831 (heap threshold 3 MB: the PSPURP HOME menu overlay always finds memory; earlier 68a76ffa6: text size for floating text, swizzled RAM textures, texture thrash guard, streamed PCM reads, prefetch cache + decode-ahead). Licences of the parts are listed in LICENSE.md.
+built from commit b76f0515f (card logs one writer at a time (HW 2026-12-04: the PSP FAT driver corrupts the card when two threads write one file): lastrun.log incl. its buffer and rotation under one semaphore, 1 s or dropped, 256 KB cap; agsdebug.log locked, 1 MB cap; earlier a55baa831: heap threshold 3 MB: the PSPURP HOME menu overlay always finds memory; earlier 68a76ffa6: text size for floating text, swizzled RAM textures, texture thrash guard, streamed PCM reads, prefetch cache + decode-ahead). Licences of the parts are listed in LICENSE.md.

@@ -59,20 +59,20 @@
   }
  },
  "pico8": {
-  "version": "8202ef610919",
+  "version": "f3e7c48fbebf",
   "files": {
    "EBOOT.PBP": [
-    2093116,
-    "8d5ddc65c530026d92604d96c2b6470cdad602cbd918d6e95f729322f31f056b"
+    2093692,
+    "49faf9c2e7cb40b17c12b52b86344461adcd2e119d361ff5d53d8654440d57c3"
    ]
   }
  },
  "bitsy": {
-  "version": "d186571f799c",
+  "version": "fd2e6a09c057",
   "files": {
    "EBOOT.PBP": [
-    286552,
-    "12e308f8fc30acfdc796b52e22a2f07714df6e052cceb10e1f4b98934737b7c0"
+    287288,
+    "b978d6b3380922ac84d1e5ca2e225cb637a209d460362e95348d92282d21cf2c"
    ],
    "fonts/ascii_small.txt": [
     16556,
@@ -81,11 +81,11 @@
   }
  },
  "love": {
-  "version": "d897d422e384",
+  "version": "0f5910cea44e",
   "files": {
    "EBOOT.PBP": [
-    915278,
-    "129295cb0c9e05772bedc7054535c77fe1394db1a3c37c2bf422faff3601a859"
+    916858,
+    "eab3a96b03cf5b3a89e1e57556af3da911369a451095c9be212679648415f40f"
    ],
    "default.ttf": [
     65932,
@@ -188,33 +188,33 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    756251,
-    "3a59eabe9627df9af6ba3396543e5841b15284434280b1a13a54e15411656968"
+    757115,
+    "7bfc7b29292f7de6aea5d2502ae2475b498d83aeabc3716307144f2623aa8f6c"
    ]
   },
-  "version": "6cbfb157e2d4"
+  "version": "5728f1f8f3f4"
  },
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    877456,
-    "0c114508ae8f9f8f7f4894037e6f3438aaa48229c312d657d2a00ae5489322c6"
+    877984,
+    "a900bf14a550a77fcfd951aee63a5d60a57e2ab9838e875306d9dc27c34df0c0"
    ]
   },
-  "version": "25b677e09977"
+  "version": "c4c657274715"
  },
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6700632,
-    "85a4c29033353f4341e97d2cc4f5a82f50b7f9984d2a02d349fbc872f14fe936"
+    6701832,
+    "ee96116b65b908de04df0c17f06b53a75a100aa9cf0d52186536cce69554032d"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "5253d70d29eb"
+  "version": "40af7ccc979b"
  },
  "pspurp-menu": {
   "files": {
@@ -228,11 +228,11 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1474114,
-    "78e02daf7059682e1b4d98b090122d7373f396b4a3bbf8003c06d8eaf0457f3b"
+    1475626,
+    "8556f53efe57c54c3660a95fa60e9e95b94248600b2e16e79509b21f6442eec6"
    ]
   },
-  "version": "a5226f1eb34d"
+  "version": "253618876135"
  },
  "renpy": {
   "files": {
@@ -254,10 +254,10 @@
     "deb83d149db521d14690f44c599be9f2481bab158fd3e99c4a9c18d294b92a63"
    ],
    "pspurp_link.prx": [
-    79466,
-    "2e74fba4e88bc37b9d43d83940bc10a2c7a65ace1b72a723ebcddd7e3d6c4b58"
+    81010,
+    "57b28ae852651e68edd220bd0d0a97faf463bd1ed4acbbc69251e60bdb02786e"
    ]
   },
-  "version": "2e74fba4e88b"
+  "version": "57b28ae85265"
  }
 }

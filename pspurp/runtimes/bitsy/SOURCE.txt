@@ -1,4 +1,4 @@
 EBOOT.PBP: our native Bitsy player for the PSP (MIT, LICENSE). Source: https://github.com/cosh03/pspurp-bitsy
 fonts/ascii_small.txt: Bitsy's built-in default font (Bitsy by Adam Le Doux, MIT, https://github.com/le-doux/bitsy),
 used when a game relies on the default font.
-Built from commit 65d2f20 (heap threshold 3 MB: the PSPURP HOME menu overlay always finds memory; per-game controls.cfg, live controls reload from the HOME menu), laptop pspdev, 2026-12-04.
+Built from commit d55bf10 (card logs one writer at a time (HW 2026-12-04: the PSP FAT driver corrupts the card when two threads write one file): lastrun.log and bitsy.log under semaphores, 1 s or the line is dropped, 256 KB cap; earlier 65d2f20: heap threshold 3 MB: the PSPURP HOME menu overlay always finds memory; per-game controls.cfg, live controls reload from the HOME menu), laptop pspdev, 2026-12-04.

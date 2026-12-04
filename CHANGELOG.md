@@ -4,6 +4,16 @@ All notable changes to the PSPURP desktop app. The format follows [Keep a Change
 versions follow [Semantic Versioning](https://semver.org/). PSP player changes are listed here when a new build is
 bundled; their own histories live in their repositories. Engine-only updates are published as `engine-N` releases.
 
+## [Unreleased]
+
+### Fixed
+- **Memory stick corruption from PSPURP's own logs:** the PSP's FAT driver damages the card (lost lines, leaked
+  clusters, stray directory entries, another file's data freed) when two threads write one file at once. Every PSP
+  part now writes each log one thread at a time and caps it at 256 KB: launcher, PC link (also its transfers vs. shell
+  file commands), HOME menu, and the Ren'Py, LÖVE, PICO-8, TIC-80, Bitsy and AGS players (EasyRPG in engine-11).
+- **Wrong free space after USB-drive mode:** the PSP kept its old view of the card after the PC changed it; the
+  launcher now restarts itself when USB-drive mode ends, before writing anything.
+
 ## [0.5.0] — 2026-12-04
 
 ### Added
