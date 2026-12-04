@@ -3,4 +3,4 @@ back to it when the game quits). MIT, LICENSE. Source: https://github.com/cosh03
 DESIGN.md in that repository. Card layout and launch protocol: pspurp/core/pspurp.py.
 Built from commit 2cea1a8 (no PC answering on the link within 10 s -> USB storage fallback once per plug-in, NO PC ANSWER hint; stale *.new removed at boot, pending copy via .new + rename; hello: card_free_mb fresh, -1 when the FAT driver says 0; PC link for everyone; link missing or failing -> USB storage fallback + NO PC LINK hint; pspurp-link loaded when the cable is in, change journal
 PSP/PSPURP/journal.txt, host0:/pspurp-hello + pspurp-journal, USB storage only on request, Sync clock with PC;
-DESIGN.md section 8), moonfall pspdev, 2026-12-04. HW-tested on the PSP Street incl. sleep in launcher + game.
+DESIGN.md section 8), build-host pspdev, 2026-12-04. HW-tested on the PSP Street incl. sleep in launcher + game.
