@@ -6,6 +6,27 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-04
+
+### Fixed
+- **Freezes that lost the memory stick's free space:** I traced them to card writes made while the PSP went to
+  sleep or while a game had almost no free memory left. Every player (EasyRPG in engine-12, PICO-8, TIC-80, Bitsy,
+  LÖVE, AGS and Ren'Py) now holds card writes across sleep and waits with them while free memory is below 1 MB.
+  Saves made then are kept and written as soon as it's safe.
+- **The PC link leaves games their memory:** its transfer buffers take at most 96 KB of a running game's memory
+  instead of about 900 KB (the root cause of those freezes).
+- Ren'Py (experimental): the player keeps a memory reserve and leaves 4 MB to the system; when memory runs low a
+  save waits and shows "Not saved – low memory", then "Saved" once it lands. Voice and music come back after
+  waking from sleep, and the PSP no longer dozes off during voice lines or movies.
+
+### Changed
+- **Check memory stick** now also finds lost space (free space the card no longer counts) and offers *Repair*;
+  it also removes the FSCK*.REC files a repair leaves behind.
+- Games added from a folder are matched to their itch.io page more often (pages with an edition subtitle, and the
+  engine read from a paid game's free demo); games not matched yet are tried again, and get the itch.io cover.
+- A cover found later reaches the PSP on the next sync without copying the game again.
+- One-colour title screens (a main menu that is really a movie) are never used as covers.
+
 ## [0.5.1] — 2026-12-04
 
 ### Fixed
