@@ -8,14 +8,22 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ### Added
 - **Always connected (Linux):** with the cable in, the PSP talks to the app over the new **PSPURP link** instead of
-  turning into a USB drive. You can keep using the launcher while the app syncs. Windows keeps syncing through
-  USB-drive mode in 0.5; the link for Windows comes in the next release.
+  turning into a USB drive. The app brings its own link helper and starts it when the PSP is plugged in; the first
+  time, it asks once for permission to use the PSP's USB connection (one small system file, your password once).
+  Windows keeps syncing through USB-drive mode in 0.5: when no PC answers the link within 10 seconds, the PSP
+  switches to USB-drive mode by itself. The link for Windows comes in the next release.
 - **New PSP page** with a live **Changes** list: what the next sync brings (games, updates, saves, players) shows up
   as it happens, with a per-row progress bar, Disconnect, and a short history.
+- **On your PSP** section on the PSP page: every game on the memory stick with its cover, engine and size, sorted by
+  name or size. Remove games from the PSP (one or several), move them to the PC or add them to the library; the
+  next sync does it and shows how much space it frees.
+- Sync leaves room on the memory stick: when the new games and updates wouldn't leave 64 MB free, the biggest ones
+  are left unticked with a note (tick them back if you like). Games copied to the PSP by hand are recognised
+  instead of copied again.
 - **Instant plan:** the PSP keeps a change journal, so the app knows what changed on the PSP the moment it connects,
   without rescanning the whole memory stick.
 - **USB-drive mode on request:** *Connect as USB drive* on the PSP or in the app; if the link can't start, the PSP
-  falls back to USB-drive mode by itself and says so.
+  falls back to USB-drive mode by itself and says so (also when no PC answers the link within 10 seconds).
 - **PSP clock and time zone:** the app keeps the PSP's clock correct (Settings › PSP), offers your PC's time zone
   once, and has a *Fix…* button. Save times on the card are read correctly across time zones.
 - **Game updates from itch.io:** an *Update available* mark when a developer uploads a new version, with what changed
@@ -24,9 +32,10 @@ bundled; their own histories live in their repositories. Engine-only updates are
   chosen engines, tag chips and a *More tags* menu, games published in the last hours, and Game Boy Advance / NES
   lists. Falls back to itch.io's own lists when the index can't be reached.
 - **Ren'Py visual novels (experimental):** import a Ren'Py game and the app converts it for PSPURP's own Ren'Py
-  player (video, text effects, the game's own look, text size). Discover shows a compatibility verdict on each
-  Ren'Py game (*Works*, *Mostly works*, *May not work*, *Won't run on PSP*); results are shared anonymously (opt out in
-  Settings). Hide the engine in Settings › Ren'Py visual novels.
+  player (video, text effects, the game's own look, text size, animated pictures, an on-screen keyboard when a
+  game asks for your name, scenes built on their own layers, named menus; pictures convert on several threads).
+  Discover shows a compatibility verdict on each Ren'Py game (*Works*, *Mostly works*, *May not work*, *Won't run on
+  PSP*); results are shared anonymously (opt out in Settings). Hide the engine in Settings › Ren'Py visual novels.
 - **Game controls view** in the controls editor (desktop, HOME menu and launcher): every control the game expects
   and the PSP button that sends it, with a warning for unmapped ones.
 - Community lists show itch.io covers, with a grid view.
@@ -46,11 +55,12 @@ bundled; their own histories live in their repositories. Engine-only updates are
   reported.
 - A second sync right after a sync now finds nothing to do.
 - Windows: no console window flashes while converting Bitsy / LÖVE audio.
+- Dates read correctly on PCs set to a language other than English.
 
 ### Known limits
 - Tested on a PSP Street (E1000) with PRO 6.60 only. Other models and ARK-4 should work but are untested.
 - The PSPURP link is Linux-only in 0.5; Windows syncs through USB-drive mode.
-- Ren'Py support is experimental: games that ask you to type text (a name) can't do that yet.
+- Ren'Py support is experimental: games built around their own interfaces or a lot of Python won't work.
 
 ## [0.4.1] — 2026-12-03
 
