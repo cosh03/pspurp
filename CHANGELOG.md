@@ -6,6 +6,20 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.8] — 2026-12-05
+
+### Fixed
+- **PSPURP now works when it is installed on the PSP Go's internal storage.** Starting a game there showed a black
+  screen and then "error 80010002". The launcher now finds everything on the storage it runs from, starts games the
+  way the PSP Go needs, and games come back to the launcher the same way. The PC link also uses that storage.
+  USB-drive mode from the launcher is not available for an internal-storage install yet; use USB Connection on the
+  XMB for that.
+- **Killer Chat no longer stops responding on hint screens**, and the Ren'Py player no longer writes to the Memory
+  Stick many times a second while such a screen is open.
+
+Needs the new launcher, its kernel_functions.prx, the PC link and the Ren'Py player, which the next sync installs.
+Ren'Py games need no rebuild; the converter's output did not change.
+
 ## [0.5.7] — 2026-12-05
 
 ### Fixed
