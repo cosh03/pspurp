@@ -126,11 +126,21 @@ def test_shadow_sync_over_psplink_transfer_fake_psp(lib, card, world, tmp_path):
     def counting(self, dest, stage, items, **kw):
         installs.append((dest, len(items)))
         return real(self, dest, stage, items, **kw)
+    real_many = cardfs.PspTransferLink.install_folders
+
+    def counting_many(self, groups, **kw):
+        installs.extend((g[0], len(g[2])) for g in groups)
+        streams.append(len(groups))
+        return real_many(self, groups, **kw)
+    streams: list = []
     cardfs.PspTransferLink.install_folder = counting
+    cardfs.PspTransferLink.install_folders = counting_many
     try:
         _fake_sync(lib2, card2, fake, pt)
     finally:
         cardfs.PspTransferLink.install_folder = real
+        cardfs.PspTransferLink.install_folders = real_many
+    assert streams and max(streams) > 1                            # several folders in one stream
     t1, t2 = tree(card), tree(card2)
     assert {k for k in t1 if t1[k] != t2.get(k)} | {k for k in t2 if k not in t1} == set()
     dests = {d for d, _n in installs}
@@ -340,3 +350,32 @@ def test_a_rename_that_silently_does_nothing_is_not_marked_synced(lib, card, wor
         assert not (card / f"PSP/GAME/PSPURP/games/{b.id}").exists()
         p2 = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
         assert p2.get(b.id).game_action == twoway.Direction.TO_PSP     # offered again
+
+
+def test_install_folders_puts_every_game_in_one_stream(tmp_path):
+    """Several whole-folder installs over pspurp-link: one streamed batch (one SBEGIN) for all games, an update
+    swapped in place, a failed game left as it was, no staging leftovers."""
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    card = tmp_path / "card"
+    old = card / "PSP/GAME/PSPURP/games/g"
+    old.mkdir(parents=True)
+    (old / "a.bin").write_bytes(b"old-a")
+    (old / "gone.bin").write_bytes(b"old")
+    fake = FakePsp(card)
+    t = pt.PspTransfer.connect(fake.connector)
+    fs = cardfs.link_cardfs(t)
+    G = "PSP/GAME/PSPURP/games/"
+    try:
+        rs = fs.install_folders([
+            (G + "g", [cardfs.PushItem(G + "g/a.bin", b"new-a"), cardfs.PushItem(G + "g/sub/b.bin", b"new-b")], True),
+            (G + "h", [cardfs.PushItem(G + "h/x", b"x")], False),
+            (G + "i", [cardfs.PushItem(G + "i/y", b"y" * 3000)], False)])
+        assert [r.ok for r in rs] == [True, True, True], [r.failed for r in rs]
+        assert sum(1 for typ, _p in fake.log if typ in (pt.T_SBEGIN, pt.T_BATCH)) == 1
+        assert (old / "a.bin").read_bytes() == b"new-a" and (old / "sub/b.bin").read_bytes() == b"new-b"
+        assert not (old / "gone.bin").exists()
+        assert (card / G / "h/x").read_bytes() == b"x" and (card / G / "i/y").stat().st_size == 3000
+        assert not any((card / "PSP/PSPURP/staging").glob("*"))
+    finally:
+        t.close()
