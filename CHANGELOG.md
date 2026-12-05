@@ -6,6 +6,28 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.7] — 2026-12-05
+
+### Fixed
+- **The Memory Stick could lose all its free space after pressing HOME on the PSPURP home screen** (the PSP then
+  froze, and the next start showed the stick as full although no files had grown). The HOME menu could stop the
+  launcher in the middle of a write to the stick. Now the HOME menu, the launcher, the PC link and every game player
+  (Ren'Py, PICO-8, TIC-80, Bitsy, LÖVE, AGS, EasyRPG) share one lock for writing to the stick: the menu only opens
+  when no write is running (over a game it waits up to 2 seconds, then shows the system HOME menu instead), and
+  nothing writes while it is open or the PSP goes to sleep. Nothing is written when the PSP is low on memory
+  either; saves wait in memory until it is safe. The launcher no longer writes to the stick every few seconds in
+  the background.
+- A setting changed or a game played just as the HOME menu opened is no longer lost: the launcher waits for the
+  menu to close and writes it then.
+
+### Added
+- The launcher warns at startup when the Memory Stick has (almost) no free space left: *Memory Stick needs a
+  repair*. If you did not fill it, connect the PSP to PSPURP, check the memory stick and use Repair (USB drive
+  mode) to get the space back.
+
+Needs the new launcher, HOME-menu plugin, PC link and players, which the next sync installs. Ren'Py games need no
+rebuild; the converter's output did not change.
+
 ## [0.5.6] — 2026-12-05
 
 ### Fixed
