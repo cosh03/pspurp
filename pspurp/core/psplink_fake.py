@@ -5,12 +5,18 @@ CRC + rename, resume by offset, busy folder, mtime, manifest/stat/get/delete/ren
     fake = FakePsp(tmp_path)
     t = PspTransfer.connect(fake.connector)
 
-``fake.drop_after = n`` closes the link after n more data bytes of PUTs (an unplug mid-transfer)."""
+``fake.drop_after = n`` closes the link after n more data bytes of PUTs (an unplug mid-transfer).
+``fake.crash_after = n`` is a crash / power loss after n more data bytes: the file being written stays as it is
+(half-written, no cleanup) and the engine forgets that its journal was clean (like a fresh module load).
+Version 4 (streamed batches): SBEGIN stores the verify list as ``PSP/PSPURP/xfer-journal.bin``, PF_DIRECT writes
+new files straight to their final name, SCOMMIT drops the journal, RECOVER settles an old one.
+``fake.ops`` counts memory stick operations per PUT (open, close, rename, remove, chstat) for cost estimates."""
 from __future__ import annotations
 
 import struct
 
 import os
+from collections import Counter
 import socket
 import threading
 import time
@@ -35,7 +41,12 @@ class FakePsp:
         self.slow = 0.0               # seconds of sleep per 64 KB of PUT data (a slow memory stick)
         self.log: list = []          # (type, path) of every command seen
         self.sessions = 0
-        self.version = 3                      # the link's xfer version (3: BATCH; 2: an older link that stops on it)
+        self.version = 4                      # the link's xfer version (4: streamed batches; 3: BATCH; 2: stops on it)
+        self.crash_after: Optional[int] = None
+        self.ops: Counter = Counter()         # memory stick work: open / close / rename / remove / chstat (PUTs only)
+        self.jnl_clean = True                 # False = the engine just "loaded" after a crash: check the journal
+        self.jnl_active = False
+        self.recovered = 0
         self.batches: list = []               # (files, bytes, label) of every BATCH
         self._threads: list = []
 
@@ -71,8 +82,56 @@ class FakePsp:
         except pt.TransferError:
             return False
 
+    @property
+    def journal(self) -> Path:
+        return self.root / "PSP" / "PSPURP" / "xfer-journal.bin"
+
+    def _jnl_recover(self) -> tuple:
+        """(status, removed): like jnl_recover in xfer.c."""
+        removed, kept = 0, False
+        data = self.journal.read_bytes() if self.journal.exists() else b""
+        pos = 0
+        while len(data) - pos >= pt._JENTRY.size:
+            size, _crc, mtime, fl, pn = pt._JENTRY.unpack_from(data, pos)
+            if not pn or pn > 239 or len(data) - pos < pt._JENTRY.size + pn:
+                break
+            p = data[pos + pt._JENTRY.size: pos + pt._JENTRY.size + pn].decode()
+            pos += pt._JENTRY.size + pn
+            if not self._ok(p):
+                continue
+            if self._busy(p):
+                kept = True
+                continue
+            lp = self.local(p)
+            if fl & pt.JF_DIRECT:
+                if lp.is_file():
+                    stt = lp.stat()
+                    if stt.st_size != size or abs((int(stt.st_mtime) & ~1) - mtime) > 2:
+                        lp.unlink()
+                        removed += 1
+            elif not fl & pt.JF_KEEP:
+                part = lp.with_name(lp.name + ".part")
+                if part.exists():
+                    part.unlink()
+                    removed += 1
+        self.recovered += removed
+        if kept:
+            return pt.XE_BUSY, removed
+        self.journal.unlink(missing_ok=True)
+        self.jnl_clean = True
+        return 0, removed
+
+    def _jnl_settle(self) -> tuple:
+        if self.jnl_active:
+            return 0, 0
+        if self.jnl_clean:
+            self.journal.unlink(missing_ok=True)
+            return 0, 0
+        return self._jnl_recover()
+
     def _serve(self, s: socket.socket) -> None:
         self.sessions += 1
+        self.jnl_active = False
         self.s = s
         self.rbuf = bytearray()
         self.out = bytearray()
@@ -94,6 +153,8 @@ class FakePsp:
                 self._flush()
         except (OSError, _Dropped):
             pass
+        except _Crashed:
+            self.jnl_clean = False
         finally:
             try:
                 self._flush()
@@ -129,7 +190,11 @@ class FakePsp:
     def _cmd(self, typ, flags, seq, pl):
         if typ == pt.T_HELLO:
             b = self.busy_path or ("" if self.in_launcher else "ms0:/PSP/GAME/PSPURP/games")
-            self._msg(pt.R_HELLO, seq, pt._HELLO2.pack(self.version, 256 * 1024, 3, 1 if self.in_launcher else 0, self.free_bytes,
+            pend = self.version >= 4 and not self.jnl_clean and self.journal.exists()
+            if not pend:
+                self.jnl_clean = True
+            fl = (1 if self.in_launcher else 0) | (pt.HF_JOURNAL if pend else 0)
+            self._msg(pt.R_HELLO, seq, pt._HELLO2.pack(self.version, 256 * 1024, 3, fl, self.free_bytes,
                                                        16 << 30, self.cluster) + b.encode())
         elif typ == pt.T_STATFS:
             self._msg(pt.R_STATFS, seq, pt._STATFS.pack(0, self.free_bytes, 16 << 30, self.cluster))
@@ -271,6 +336,30 @@ class FakePsp:
             files, nbytes = struct.unpack_from("<IQ", pl)
             self.batches.append((files, nbytes, pl[12:].decode(errors="replace")))
             self._result(seq, 0)
+        elif typ == pt.T_SBEGIN and self.version >= 4:
+            files, nbytes, ll = pt._SBEGIN.unpack_from(pl)
+            self.batches.append((files, nbytes, pl[pt._SBEGIN.size:].decode(errors="replace")))
+            st, _n = self._jnl_settle()
+            self.jnl_active = False
+            jl = self._read(ll) if ll else b""
+            if jl is None:
+                self.journal.unlink(missing_ok=True)
+                return "stop"
+            if not st and ll > 4 * 1024 * 1024:
+                st = pt.XE_RANGE
+            if not st and ll:
+                self.journal.parent.mkdir(parents=True, exist_ok=True)
+                self.journal.write_bytes(jl)
+                self.jnl_active = True
+            self._result(seq, st, 0, len(jl))
+        elif typ == pt.T_SCOMMIT and self.version >= 4:
+            if self.jnl_active:
+                self.journal.unlink(missing_ok=True)
+                self.jnl_active = False
+            self._result(seq, 0)
+        elif typ == pt.T_RECOVER and self.version >= 4:
+            st, n = self._jnl_settle()
+            self._result(seq, st, 0, n)
         elif typ == pt.T_BYE:
             self._result(seq, 0)
             return "stop"
@@ -298,8 +387,16 @@ class FakePsp:
         tmp = None
         crc = 0
         f = None
+        want_direct = (flags & (pt.PF_DIRECT | pt.PF_NEW | pt.PF_MTIME)) == (pt.PF_DIRECT | pt.PF_NEW | pt.PF_MTIME) \
+            and not flags & (pt.PF_KEEP | pt.PF_NOPART) and self.jnl_active and mtime and not off
+        if not err and want_direct:
+            if lp.exists():
+                flags &= ~pt.PF_NEW     # it IS there after all: the normal replace
+            else:
+                flags |= pt.PF_NOPART   # journaled new file: straight to its final name
         if not err:
             tmp = lp if flags & pt.PF_NOPART else lp.with_name(lp.name + ".part")
+            self.ops["open"] += 1
             if off:
                 if not tmp.exists() or tmp.stat().st_size != off:
                     err = pt.XE_RESUME
@@ -317,6 +414,12 @@ class FakePsp:
                 if k == 0:
                     self._abort(f, tmp, flags)
                     raise _Dropped()
+            if self.crash_after is not None:
+                k = min(k, self.crash_after)
+                if k == 0:          # power gone: the half file stays, nothing is cleaned up
+                    if f:
+                        f.close()
+                    raise _Crashed()
             if self.slow:
                 time.sleep(self.slow)
             d = self._read(k)
@@ -325,6 +428,8 @@ class FakePsp:
                 return "stop"
             if self.drop_after is not None:
                 self.drop_after -= len(d)
+            if self.crash_after is not None:
+                self.crash_after -= len(d)
             left -= len(d)
             if f and not err:
                 f.write(d)
@@ -332,6 +437,7 @@ class FakePsp:
                 done += len(d)
         if f:
             f.close()
+            self.ops["close"] += 1
         if not err and done != size:
             err = pt.XE_SIZE
         if not err and flags & pt.PF_CRC and crc != want:
@@ -342,9 +448,13 @@ class FakePsp:
             if lp.exists():
                 assert not flags & pt.PF_NEW, "PF_NEW sent for an existing file"
                 lp.unlink()
+            if not flags & pt.PF_NEW:
+                self.ops["remove"] += 1
             tmp.rename(lp)
+            self.ops["rename"] += 1
         if not err and flags & pt.PF_MTIME and mtime:
             os.utime(lp, (mtime, mtime))
+            self.ops["chstat"] += 1
         self._result(seq, err, crc, done, p)
         return None
 
@@ -359,4 +469,17 @@ def _abort_impl(f, tmp, flags) -> None:
 
 class _Dropped(Exception):
     pass
+
+
+class _Crashed(Exception):
+    pass
+
+
+# memory stick cost per operation, ms (PSP Street, card ~87 % full, HW 2026-12-03; remove ~ a getstat + entry write)
+HW_OP_MS = {"open": 22.0, "close": 25.0, "rename": 40.0, "chstat": 18.0, "remove": 20.0}
+
+
+def estimate_ms(ops: Counter) -> float:
+    """Memory stick time of the counted operations with the measured per-operation costs (data writes not included)."""
+    return sum(HW_OP_MS.get(k, 0.0) * n for k, n in ops.items())
 

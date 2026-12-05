@@ -18,7 +18,7 @@ G = "ms0:/PSP/GAME/PSPURP/games"
 
 def mk(tmp: Path, n: int = 20, size: int = 3000) -> list:
     src = tmp / "src"
-    src.mkdir(exist_ok=True)
+    src.mkdir(parents=True, exist_ok=True)
     items = []
     for i in range(n):
         f = src / f"f{i:03}.bin"
@@ -30,7 +30,7 @@ def mk(tmp: Path, n: int = 20, size: int = 3000) -> list:
 def test_hello_and_ping(tmp_path: Path) -> None:
     fake = FakePsp(tmp_path / "card")
     with pt.PspTransfer.connect(fake.connector) as t:
-        assert t.hello.version == 3 and t.hello.in_launcher and t.hello.busy_path == ""
+        assert t.hello.version == 4 and t.hello.in_launcher and t.hello.busy_path == ""
         assert t.ping() < 1
 
 
@@ -515,6 +515,7 @@ def test_usb_prompt_waits_and_never_while_connected(monkeypatch) -> None:
 
 def test_batch_totals_go_first_to_a_v3_link(tmp_path: Path) -> None:
     fake = FakePsp(tmp_path / "card")
+    fake.version = 3                                         # v4 sends the totals in SBEGIN instead
     items = mk(tmp_path, n=5, size=1000)
     with pt.PspTransfer.connect(fake.connector) as t:
         r = t.push_batch(items, label="ARR World")
@@ -585,3 +586,200 @@ def test_a_reader_past_its_deadline_still_takes_what_arrived():
     finally:
         a.close()
         b.close()
+
+
+# ---- engine v4: streamed (journaled) batches ------------------------------------------------------------------
+
+def _card(fake: FakePsp, dest: str) -> Path:
+    return fake.local(dest)
+
+
+def _no_leftovers(fake: FakePsp) -> None:
+    assert not list(fake.root.rglob("*.part"))
+    assert not fake.journal.exists()
+
+
+def test_stream_writes_new_files_straight_to_their_names(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=12, size=2000)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items, label="ARR World")
+    assert r.ok and all(f.status == "ok" for f in r.files)
+    for it in items:
+        lp = _card(fake, it.dest)
+        assert lp.read_bytes() == it.src.read_bytes()
+        assert abs(int(lp.stat().st_mtime) - int(it.src.stat().st_mtime)) <= 2
+    types = [ty for ty, _ in fake.log]
+    assert types.index(pt.T_SBEGIN) < types.index(pt.T_PUT) < types.index(pt.T_SCOMMIT)
+    assert pt.T_BATCH not in types                           # SBEGIN carries the totals
+    assert fake.batches == [(12, sum(os.path.getsize(i.src) for i in items), "ARR World")]
+    assert fake.ops["rename"] == 0 and fake.ops["open"] == 12 and fake.ops["chstat"] == 12
+    _no_leftovers(fake)
+
+
+def test_stream_replaced_files_still_go_through_part(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=6, size=1500)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.push_batch(items).ok
+        for it in items:
+            it.src.write_bytes(os.urandom(1700))
+            os.utime(it.src, (time.time() + 100, time.time() + 100))
+        fake.ops.clear()
+        r = t.push_batch(items)
+    assert r.ok and all(f.status == "ok" for f in r.files)
+    assert all(_card(fake, it.dest).read_bytes() == it.src.read_bytes() for it in items)
+    assert fake.ops["rename"] == 6 and fake.ops["remove"] == 6
+    _no_leftovers(fake)
+
+
+def test_stream_cuts_memory_stick_work_for_new_files(tmp_path: Path) -> None:
+    from pspurp.core.psplink_fake import estimate_ms
+    cost = {}
+    for v in (3, 4):
+        fake = FakePsp(tmp_path / f"card{v}")
+        fake.version = v
+        with pt.PspTransfer.connect(fake.connector) as t:
+            assert t.push_batch(mk(tmp_path / f"s{v}", n=30, size=800)).ok
+        cost[v] = estimate_ms(fake.ops) / 30
+    assert cost[3] == pytest.approx(105.0) and cost[4] == pytest.approx(65.0)
+
+
+def test_stream_unplug_mid_batch_leaves_no_half_file_and_resumes(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=8, size=4000)
+    fake.drop_after = 4000 * 3 + 1500                        # cable out in file 4
+    with pt.PspTransfer.connect(fake.connector) as t:
+        with pytest.raises(pt.LinkLost):
+            t.push_batch(items)
+    kept = [it for it in items if _card(fake, it.dest).exists()]
+    assert 1 <= len(kept) <= 3                                 # finished files stay, no cut-off one
+    assert all(_card(fake, it.dest).read_bytes() == it.src.read_bytes() for it in kept)
+    assert not list(fake.root.rglob("*.part"))
+    fake.drop_after = None
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert not t.hello.journal_pending                    # the engine cleaned up itself: nothing to check
+        r = t.push_batch(items)
+    assert r.ok and sum(f.status == "skipped" for f in r.files) == len(kept)
+    assert all(_card(fake, it.dest).read_bytes() == it.src.read_bytes() for it in items)
+    _no_leftovers(fake)
+
+
+def test_stream_crash_mid_batch_is_recovered_from_the_journal(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=8, size=4000)
+    fake.crash_after = 4000 * 3 + 1500                       # power gone in file 4: the half file stays
+    with pt.PspTransfer.connect(fake.connector) as t:
+        with pytest.raises(pt.LinkLost):
+            t.push_batch(items)
+    half = [it for it in items if _card(fake, it.dest).exists()
+            and _card(fake, it.dest).read_bytes() != it.src.read_bytes()]
+    assert len(half) == 1 and fake.journal.exists()
+    fake.crash_after = None
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.hello.journal_pending
+        r = t.push_batch(items)
+        assert not t.hello.journal_pending
+    assert fake.recovered == 1
+    assert r.ok and sum(f.status == "skipped" for f in r.files) >= 2   # resumed after the last complete file
+    assert all(_card(fake, it.dest).read_bytes() == it.src.read_bytes() for it in items)
+    _no_leftovers(fake)
+
+
+def test_recover_alone_removes_half_files(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=4, size=3000)
+    fake.crash_after = 3000 + 100
+    with pt.PspTransfer.connect(fake.connector) as t:
+        with pytest.raises(pt.LinkLost):
+            t.push_batch(items)
+    fake.crash_after = None
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.hello.journal_pending and t.recover() == 1
+    on_card = [it for it in items if _card(fake, it.dest).exists()]
+    assert all(_card(fake, it.dest).read_bytes() == it.src.read_bytes() for it in on_card) and len(on_card) == 1
+    _no_leftovers(fake)
+
+
+def test_stream_verify_list_catches_a_file_that_is_not_there(tmp_path: Path) -> None:
+    class Liar(FakePsp):                                     # says ok once, but the file is gone (like the FAT
+        lied = False                                         # rename that renamed in place)
+
+        def _put(self, flags, seq, pl):
+            out = super()._put(flags, seq, pl)
+            if not Liar.lied:
+                Liar.lied = True
+                self.local(pl[pt._PUT.size:].decode()).unlink()
+            return out
+    fake = Liar(tmp_path / "card")
+    items = mk(tmp_path, n=5, size=1000)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items)
+    assert r.ok and all(_card(fake, it.dest).read_bytes() == it.src.read_bytes() for it in items)
+    assert [ty for ty, _ in fake.log].count(pt.T_PUT) == 6     # the missing one was sent again
+    _no_leftovers(fake)
+
+
+def test_stream_direct_never_overwrites_a_file_that_appeared(tmp_path: Path, monkeypatch) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=4, size=1000)
+    orig = pt.PspTransfer._plan
+
+    def plan_then_appear(self, prep, *a, **kw):
+        out = orig(self, prep, *a, **kw)
+        lp = fake.local(items[0].dest)                       # the launcher wrote it after the PC looked
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.write_bytes(b"old")
+        return out
+    monkeypatch.setattr(pt.PspTransfer, "_plan", plan_then_appear)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items, compare="none")
+    assert r.ok and _card(fake, items[0].dest).read_bytes() == items[0].src.read_bytes()
+    assert fake.ops["rename"] == 1                             # that one went .part -> rename
+    _no_leftovers(fake)
+
+
+def test_stream_falls_back_on_older_links(tmp_path: Path) -> None:
+    for v in (2, 3):
+        fake = FakePsp(tmp_path / f"card{v}")
+        fake.version = v
+        items = mk(tmp_path / f"s{v}", n=5, size=700)
+        with pt.PspTransfer.connect(fake.connector) as t:
+            assert not t.hello.journal_pending
+            r = t.push_batch(items)
+            assert t.recover() == 0
+        assert r.ok and fake.ops["rename"] == 5
+        types = [ty for ty, _ in fake.log]
+        assert pt.T_SBEGIN not in types and pt.T_RECOVER not in types and pt.T_SCOMMIT not in types
+
+
+def test_stream_off_and_staging_pushes_keep_the_old_path(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=4, size=700)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.push_batch(items, stream=False).ok
+        stage = [pt.PushItem(it.src, it.dest.replace("/g1/", "/g1.stage/")) for it in items]
+        assert t.push_batch(stage, direct=True, set_mtime=False, compare="none").ok
+    assert pt.T_SBEGIN not in [ty for ty, _ in fake.log]
+
+
+def test_stream_in_a_game_keeps_a_journal_with_busy_entries(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=4, size=3000)
+    fake.crash_after = 3000 + 100
+    with pt.PspTransfer.connect(fake.connector) as t:
+        with pytest.raises(pt.LinkLost):
+            t.push_batch(items)
+    fake.crash_after = None
+    fake.in_launcher = False                                 # a game runs now: games/ is off limits
+    other = tmp_path / "save.bin"
+    other.write_bytes(b"s" * 100)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.hello.journal_pending
+        r = t.push_batch([pt.PushItem(other, "ms0:/PSP/SAVEDATA/X/save.bin")])
+    assert r.ok and fake.journal.exists() and fake.recovered == 0   # kept for later, the push used .part
+    assert fake.ops["rename"] == 1
+    fake.in_launcher = True
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.recover() == 1
+    _no_leftovers(fake)
