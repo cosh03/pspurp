@@ -262,6 +262,24 @@ class _Recorder:
             on_bytes(sf.size)
 
 
+BATCH_REPLACE_MAX = 4 << 20     # an update batched with others keeps its old folder until the end: small ones only
+
+
+def _install_chunks(installs, batch: bool):
+    """Whole-folder installs grouped for one stream each: new folders together; an update (old + new copy on the
+    stick at once) joins only when small, a big update goes alone (the stick may be nearly full)."""
+    if not batch:
+        return [[g] for g in installs]
+    out, cur = [], []
+    for g in installs:
+        big = g[2] and sum(o.size for o in g[1]) > BATCH_REPLACE_MAX
+        if big:
+            out.append([g])
+        else:
+            cur.append(g)
+    return ([cur] if cur else []) + out
+
+
 class ShadowCard:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -842,31 +860,38 @@ class ShadowCard:
                     fs.mkdirs([o.rel for o in wp.mkdirs])
                 except (OSError, PSPURPError) as e:
                     fail("folders", str(e))
-        for folder, items, replace in wp.installs:
+        many = getattr(fs, "install_folders", None)
+        for chunk in _install_chunks(wp.installs, many is not None):
             if res.cancelled or stop():
                 res.cancelled = True
                 break
+            groups = [(folder, [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in items], replace)
+                      for folder, items, replace in chunk]
             try:
-                r = fs.install_folder(folder, [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in items],
-                                      replace=replace, on_bytes=on_bytes, cancelled=cancelled)
+                if many is not None and len(groups) > 1:   # every game in one stream (pspurp-link)
+                    rs = many(groups, on_bytes=on_bytes, cancelled=cancelled)
+                else:
+                    rs = [fs.install_folder(g[0], g[1], replace=g[2], on_bytes=on_bytes, cancelled=cancelled)
+                          for g in groups]
             except (OSError, PSPURPError) as e:
                 res.error = str(e) or "Writing to the PSP failed."
-                res.failed.update({o.rel: res.error for o in items})
+                res.failed.update({o.rel: res.error for _f, items, _r in chunk for o in items})
                 res.cancelled = True          # stop here; what wasn't written is read back from the card
                 break
-            res.written += r.done
-            res.failed.update(r.failed)
-            if r.cancelled:
-                res.cancelled = True
-            if r.ok:
-                if replace:
-                    res.written += [o.rel for o in ops.deletes if o.rel.startswith(folder + "/")]
-                try:          # FAT stamps the PSP's own clock on files written without a time: remember those
-                    for rel, fi in fs.manifest(folder).items():
-                        if not fi.is_dir:
-                            res.mtimes[rel] = fi.mtime
-                except (OSError, PSPURPError):
-                    pass
+            for (folder, items, replace), r in zip(chunk, rs):
+                res.written += r.done
+                res.failed.update(r.failed)
+                if r.cancelled:
+                    res.cancelled = True
+                if r.ok:
+                    if replace:
+                        res.written += [o.rel for o in ops.deletes if o.rel.startswith(folder + "/")]
+                    try:      # FAT stamps the PSP's own clock on files written without a time: remember those
+                        for rel, fi in fs.manifest(folder).items():
+                            if not fi.is_dir:
+                                res.mtimes[rel] = fi.mtime
+                    except (OSError, PSPURPError):
+                        pass
         for stage in ("data", "final"):
             if res.cancelled or stop():
                 res.cancelled = True

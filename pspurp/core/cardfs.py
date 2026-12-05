@@ -549,6 +549,25 @@ class LinkCardFS:
                    replace=replace, on_bytes=on_bytes, cancelled=cancelled)
         return self._result(raw, [it.rel for it in items])
 
+    def install_folders(self, installs, on_bytes: Optional[ProgressBytes] = None,
+                        cancelled: Optional[CancelCheck] = None) -> list:
+        """Several :meth:`install_folder` at once: [(dest, items, replace)] -> [BatchResult] in the same order. On
+        pspurp-link every game's files go in ONE stream, then one round of renames / checks / deletes (instead of
+        a stream plus about 5 round trips per game)."""
+        inst = getattr(self.t, "install_folders", None)
+        if inst is None:
+            return [self.install_folder(d, i, r, on_bytes, cancelled) for d, i, r in installs]
+        groups, rels = [], []
+        for dest, items, replace in installs:
+            items = [it.resolved() for it in items]
+            dest = card_rel(dest)
+            stage = staging_name(dest)
+            groups.append((ms0(dest), ms0(stage), [(it.src, ms0(it.rel), ms0(f"{stage}/{it.rel[len(dest) + 1:]}"),
+                                                    it.size, it.sha, it.mtime) for it in items], replace))
+            rels.append([it.rel for it in items])
+        raws = inst(groups, on_bytes=on_bytes, cancelled=cancelled)
+        return [self._result(raw, r) for raw, r in zip(raws, rels)]
+
     def mkdirs(self, rels: Iterable[str]) -> None:
         rels = sorted({card_rel(r) for r in rels}, key=lambda r: r.count("/"))
         if rels:
@@ -750,6 +769,113 @@ class PspTransferLink:
             except PSPURPError:
                 pass
         return {"done": finals, "failed": {}}
+
+    def install_folders(self, groups, on_bytes=None, cancelled=None) -> list:
+        """groups = [(dest, stage, items, replace)] as in :meth:`install_folder`. All files in one streamed batch,
+        then: one STAT for the folders to replace, one rename batch old aside, one rename batch into place, one STAT
+        to check, one delete for the old folders. A game whose files or renames fail is left as it was."""
+        import threading
+        from . import psplink_transfer as pt
+        if not groups:
+            return []
+        ev = threading.Event()
+        last = [0]
+
+        def progress(done, _total, _fd, _ft, _cur) -> None:
+            if on_bytes is not None and done > last[0]:
+                on_bytes(done - last[0])
+                last[0] = done
+            if cancelled is not None and cancelled():
+                ev.set()
+
+        def drop(stages) -> None:
+            if stages:
+                try:
+                    self.t.delete_batch(list(stages), recursive=True)
+                except PSPURPError:
+                    pass
+
+        def failed(g, msg) -> dict:
+            return {"done": [], "failed": {fin: msg for _s, fin, *_ in g[2]}}
+
+        stages = [g[1] for g in groups]
+        try:
+            r = self.t.push_batch([pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), st)
+                                   for g in groups for src, _f, st, *_ in g[2]], progress=progress, cancel=ev,
+                                  compare="none", resume=False, set_mtime=False, direct=True,
+                                  reconnect_wait=self.reconnect_wait)
+        except Cancelled:
+            drop(stages)
+            return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]
+        except pt.TransferError as e:
+            drop(stages)
+            self._raise_space(e)
+            raise
+        if ev.is_set():
+            drop(stages)
+            return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]
+        bad = {f.dest: f.message for f in r.errors}
+        out: list = [None] * len(groups)
+        live = []
+        for i, g in enumerate(groups):
+            if any(st in bad for _s, _f, st, *_ in g[2]) or (not r.ok and not bad):
+                out[i] = {"done": [], "failed": {fin: bad.get(st, "not written") for _s, fin, st, *_ in g[2]}}
+            else:
+                live.append(i)
+        drop([groups[i][1] for i in range(len(groups)) if out[i] is not None])
+        olds = {i: ms0(staging_name(card_rel(groups[i][0]), OLD_TAG)) for i in live}
+        try:
+            there = self.t.stat([groups[i][0] for i in live if groups[i][3]]) if any(groups[i][3] for i in live) else {}
+            aside = [i for i in live if groups[i][3] and there.get(groups[i][0]) is not None]
+            for i in live:
+                if i not in aside:
+                    olds[i] = ""
+            for i, res in zip(aside, self._renames([(groups[i][0], olds[i]) for i in aside])):
+                if res:
+                    out[i] = failed(groups[i], res)
+                    olds[i] = ""
+            live = [i for i in live if out[i] is None]
+            for i, res in zip(live, self._renames([(groups[i][1], groups[i][0]) for i in live])):
+                if res:
+                    out[i] = failed(groups[i], res)
+            live2 = [i for i in live if out[i] is None]
+            probes = {i: (groups[i][2][0][1] if groups[i][2] else groups[i][0]) for i in live2}
+            seen = self.t.stat(list(probes.values())) if probes else {}
+            for i in live2:                             # never trust a rename's "ok" alone
+                if seen.get(probes[i]) is None:
+                    out[i] = failed(groups[i], f"“{card_rel(groups[i][0])}” isn't on the PSP after moving it into place.")
+        except PSPURPError as e:
+            for i in live:
+                if out[i] is None:
+                    out[i] = failed(groups[i], str(e))
+        for i in live:
+            if out[i] is not None and olds.get(i):       # put the old folder back
+                try:
+                    self._rename_or_fail(olds[i], groups[i][0])
+                except PSPURPError:
+                    pass
+                olds[i] = ""
+        drop([groups[i][1] for i in live if out[i] is not None])
+        drop([o for o in olds.values() if o])
+        for i in live:
+            if out[i] is None:
+                out[i] = {"done": [fin for _s, fin, *_ in groups[i][2]], "failed": {}}
+        return out
+
+    def _renames(self, pairs) -> list:
+        """One rename batch; per pair "" (ok) or the error text."""
+        if not pairs:
+            return []
+        for a, b in pairs:
+            if not same_parent(a, b):
+                raise CardFSError(f"“{card_rel(a)}” can't be moved to another folder on the PSP in one step.")
+        r = self.t.rename_batch(list(pairs))
+        out = []
+        for k, (a, _b) in enumerate(pairs):
+            x = r[k] if r and k < len(r) else None
+            out.append(f"“{card_rel(a)}” couldn't be moved on the PSP ({x.message})."
+                       if x is not None and x.status == "error" else "")
+        return out
 
     @staticmethod
     def _raise_space(e) -> None:
