@@ -489,6 +489,20 @@ class LinkCardFS:
                             str(v.get("sha", "")))
         return self.manifest(parent).get(card_rel(rel))
 
+    def stat_many(self, rels) -> dict:
+        """{rel: FileInfo or None}: one pipelined request when the transport can (else one stat each)."""
+        rels = list(rels)
+        many = getattr(self.t, "stat_many", None)
+        if many is None:
+            return {r: self.stat(r) for r in rels}
+        got = many([ms0(r) for r in rels])
+        out = {}
+        for r in rels:
+            v = got.get(ms0(r))
+            out[r] = None if v is None else FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)) - self.clock_corr_s,
+                                                     bool(v.get("dir")), str(v.get("sha", "")))
+        return out
+
     def read_bytes(self, rel: str) -> bytes:
         import tempfile
         with tempfile.TemporaryDirectory(prefix="pspurp-pull-") as d:
@@ -788,6 +802,10 @@ class PspTransferLink:
     def stat(self, path: str):
         e = self.t.stat([path]).get(path)
         return None if e is None else {"size": e.size, "mtime": e.mtime, "dir": e.is_dir}
+
+    def stat_many(self, paths) -> dict:
+        got = self.t.stat(list(paths))
+        return {p: (None if e is None else {"size": e.size, "mtime": e.mtime, "dir": e.is_dir}) for p, e in got.items()}
 
     def mkdirs(self, paths) -> None:
         self.t.mkdirs(list(paths))
