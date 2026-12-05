@@ -1,0 +1,44 @@
+diff --git a/psp/usbnet.c b/psp/usbnet.c
+index abde57c..31989ee 100644
+--- a/psp/usbnet.c
++++ b/psp/usbnet.c
+@@ -330,13 +330,38 @@ static int cable_not_told(SceUID callback, int state)
+     return 0;
+ }
+ 
++/* PRO 6.60 SystemControl has no sctrlHookImportByNID (ARK-only), so patch
++ * the import stub ourselves: works on PRO and ARK alike. */
++static int hook_import_by_nid(SceModule *mod, const char *lib, u32 nid, void *func)
++{
++    u8 *p = mod->stub_top, *end = p + mod->stub_size;
++    while (p < end) {
++        SceLibraryStubTable *t = (SceLibraryStubTable *)p;
++        if (t->libname && strcmp(t->libname, lib) == 0) {
++            int i;
++            for (i = 0; i < t->stubcount; i++) {
++                if (t->nidtable[i] != nid) continue;
++                u32 *stub = (u32 *)((u8 *)t->stubtable + i * 8);
++                stub[0] = 0x08000000 | (((u32)func >> 2) & 0x03ffffff);
++                stub[1] = 0;
++                sceKernelDcacheWritebackInvalidateRange(stub, 8);
++                sceKernelIcacheInvalidateRange(stub, 8);
++                return 0;
++            }
++        }
++        if (!t->len) break;
++        p += t->len * 4;
++    }
++    return -1;
++}
++
+ static void xmb_is_told_of_the_cable(int told)
+ {
+     SceModule *usb = sceKernelFindModuleByName("sceUSB_Driver");
+     u32 notify = sctrlHENFindFunction("sceThreadManager", "ThreadManForKernel", 0xC11BA8C4);
+ 
+     if (usb && notify && sceKernelInitKeyConfig() == PSP_INIT_KEYCONFIG_VSH)
+-        sctrlHookImportByNID(usb, "ThreadManForKernel", 0xC11BA8C4, told ? (void *)notify : cable_not_told);
++        hook_import_by_nid(usb, "ThreadManForKernel", 0xC11BA8C4, told ? (void *)notify : cable_not_told);
+ }
+ 
+ void usbnet_link(int up)
