@@ -979,3 +979,11 @@ class ShadowCard:
             self.save()
             folders = sorted({r.rsplit("/", 1)[0] if "/" in r else r for r in redo if r})
             return folders
+
+
+# ---- timed spans in the desktop log (core/perf.py) ----
+from . import perf as _perf  # noqa: E402
+ShadowCard.verify = _perf.timed("check", lambda self, fs, scope=PREFIXES, *a, **kw: {
+    "scope": len(list(scope)) if not isinstance(scope, str) else 1})(ShadowCard.verify)
+ShadowCard._mirror = _perf.timed("mirror", lambda self, fs, listing, *a, **kw: {"files": len(listing)})(ShadowCard._mirror)
+ShadowCard.replay = _perf.timed("replay")(ShadowCard.replay)

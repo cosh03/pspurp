@@ -977,3 +977,13 @@ class PspTransferLink:
 def link_cardfs(transfer, label: str = "PSP (link)", free=None) -> "LinkCardFS":
     """A CardFS for a connected ``psplink_transfer.PspTransfer``."""
     return LinkCardFS(PspTransferLink(transfer), label, free)
+
+
+# ---- timed spans in the desktop log (core/perf.py) ----
+from . import perf as _perf  # noqa: E402
+LinkCardFS.install_folders = _perf.timed("stream", lambda self, installs, *a, **kw: {
+    "games": len(installs), "files": sum(len(i[1]) for i in installs)})(LinkCardFS.install_folders)
+LinkCardFS.install_folder = _perf.timed("install", lambda self, dest, items, *a, **kw: {
+    "files": len(items)})(LinkCardFS.install_folder)
+LinkCardFS.push_batch = _perf.timed("push", lambda self, items, *a, **kw: {"files": len(items)})(LinkCardFS.push_batch)
+LinkCardFS.pull = _perf.timed("pull", lambda self, rels, *a, **kw: {"files": len(rels)})(LinkCardFS.pull)

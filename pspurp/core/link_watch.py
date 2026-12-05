@@ -274,3 +274,8 @@ class LinkWatcher:
             if self.connected:
                 self.connected = False
                 self._close_fs()
+
+
+# ---- timed spans in the desktop log (core/perf.py) ----
+from . import perf as _perf  # noqa: E402
+LinkWatcher._connect = _perf.timed("link-connect")(LinkWatcher._connect)

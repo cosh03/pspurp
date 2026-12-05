@@ -1574,3 +1574,10 @@ def _only(p: twoway.TwoWayPlan, sel: Selection, keys: set) -> Selection:
         if f"drop:{it.key}" in keys:
             out.remove[it.key] = sel.remove.get(it.key, False)
     return out
+
+
+# ---- timed spans in the desktop log (core/perf.py) ----
+from . import perf as _perf  # noqa: E402
+PendingChanges._replan = _perf.timed("plan")(PendingChanges._replan)
+PendingChanges._run_sync = _perf.timed("sync")(PendingChanges._run_sync)
+PendingChanges._check_new_targets = _perf.timed("probe-new")(PendingChanges._check_new_targets)
