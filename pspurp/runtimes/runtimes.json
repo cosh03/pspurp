@@ -59,33 +59,49 @@
   }
  },
  "pico8": {
-  "version": "e6c9b2ee9bab",
+  "version": "3ce36d97fb9b",
   "files": {
    "EBOOT.PBP": [
-    2100188,
-    "602268b0d77df36fc50a43007e29496bf8e3afe81c2cc8021e5364170802e01e"
+    2133228,
+    "10000eb5d15433a994994efecf000fdd26877aafc059640ad808dbd7123a5877"
    ]
   }
  },
  "bitsy": {
-  "version": "0bc5b3e3123b",
+  "version": "c953d314a0c6",
   "files": {
    "EBOOT.PBP": [
-    290440,
-    "6dfad433269b568114fbc7fa41d87ecf8ffc76997032a0cba426a72780fae2ba"
+    297240,
+    "eb32fd2b9914766dc71694d13f2cd19b314bd1ec208f43074a6f1429d04bd835"
+   ],
+   "fonts/arabic.txt": [
+    31274,
+    "652fade8f063f8f2ebaa87b58b793c189ba9088f8f1875ac175b1a49bfbb2ee5"
    ],
    "fonts/ascii_small.txt": [
     16556,
     "6c0afd0665c750e476b1be8e8fe208c72a37c5eda516fd4d930d38258b86aae3"
+   ],
+   "fonts/unicode_asian.txt": [
+    6764795,
+    "4d4f0709a4377153d16179a67911e41095c20099f06754fb87211ad66fd09808"
+   ],
+   "fonts/unicode_european_large.txt": [
+    469813,
+    "e9ca0fb59df053f7b8c509d9b9190c05a63657a28a836679261e554b5d44ade8"
+   ],
+   "fonts/unicode_european_small.txt": [
+    94358,
+    "a170ba3583cca3966fb08f3e1643122b15dc9939444502e7433d1b7eb9338408"
    ]
   }
  },
  "love": {
-  "version": "b4f827eebc71",
+  "version": "c4b2eac2d4a3",
   "files": {
    "EBOOT.PBP": [
-    928738,
-    "7bedb77f34eedfc0f09b0ec710e8689824162f91897c2ac04b85fcf71debdcac"
+    937514,
+    "ec824f48a8a654e661f7fd66ddf4e9fd9ea8541a45509bf335e56a150a69d7ad"
    ],
    "default.ttf": [
     65932,
@@ -112,8 +128,8 @@
     "b400a71dcf88ade2faf582fd8eac083cef10949b66594a572fd0e44dbd22f471"
    ],
    "wrapper/LOVE-WrapLua/core/spritebatch.lua": [
-    3854,
-    "425b3dc2e1bf453d28f274d8aa0aa9c30492037e7c71d831d3f85bdf07476c75"
+    4871,
+    "bc3d6e04f0b2d01a9cbf4f3fb93a654068e06111d9680318dd019d6fd2cf9b29"
    ],
    "wrapper/LOVE-WrapLua/core/util.lua": [
     4294,
@@ -132,8 +148,8 @@
     "887111a3eddc20669e511175c8dcd687789964b3aec16120a6e168daa8d7200d"
    ],
    "wrapper/LOVE-WrapLua/math/geometry.lua": [
-    4053,
-    "5762dea2492e4ce4346ce3259910ea7e7162d09a01d836bbb5af89d0e633baac"
+    7362,
+    "18d8c7d26a2f6fb9e5db6481b118a8e924009eb585e82a422f61a212a5d59cc8"
    ],
    "wrapper/LOVE-WrapLua/math/noise.lua": [
     4531,
@@ -168,12 +184,12 @@
     "27123aef8c3077877fa9bde3c1bcc2d44cb9ee5bae788edeeba22500f5756153"
    ],
    "wrapper/extras.lua": [
-    58028,
-    "a32af765c90d34ccac21fca938991aa8af7caba4679f60531d0384b79431b385"
+    58105,
+    "94bd865a643dd49bb38a512d8396c70dd0db38e2bacc9cc2bf2f0d353986fbfd"
    ],
    "wrapper/love_psp.lua": [
-    127074,
-    "14a06d5674aa6814a405ef828200990f0028f8445df0e89a78b922bd83efee86"
+    147664,
+    "f64b4859ae44412d0d91c84e5cfc1abb458c51a73155a3603655d11f58f538db"
    ],
    "wrapper/psp_ffi.lua": [
     13010,
@@ -197,11 +213,11 @@
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    914160,
-    "4ed65b483cb6399ab64c95b80b597a382d162ff212472c0be90bfcd4ed4a619f"
+    905696,
+    "ba1f2bf10c44f39adb1f35bd63ef06f6d7710355796f298a5a70284f31864577"
    ]
   },
-  "version": "ca0191ab26a4"
+  "version": "676e102bd74d"
  },
  "ags": {
   "files": {
@@ -228,20 +244,20 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1487506,
-    "81578865d91187bb08e530d707dcba211f2ee805af794cdbdff02ca0e51f5add"
+    1496282,
+    "b9a0bb88b329d31233ff133437339335a2302b997b78d1eeecb037190261dd2f"
    ]
   },
-  "version": "a231075cc8ee"
+  "version": "66beff603cb4"
  },
  "renpy": {
   "files": {
    "EBOOT.PBP": [
-    458708,
-    "f19aa06234a36a7ceeb1f705e6abdbe39f83af8ee754e3659f41000f71a32c7e"
+    473620,
+    "08dfdb00004166022809c8bbe0167f21d2dad19549b2589c7b4c37f58c56f712"
    ]
   },
-  "version": "fcc53e028b44"
+  "version": "f71660d0b55e"
  },
  "pspurp-link": {
   "files": {

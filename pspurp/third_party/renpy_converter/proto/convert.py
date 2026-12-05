@@ -2674,50 +2674,60 @@ def build_font(out, fonts):
         if len(base) >= 8: break
         if 0 <= i < len(fmap): base.add(fmap[i])
     members = [[u[0][1]] for u in uniq]            # the sizes each entry stands for (merges chain: 29 -> 28 -> 27 ...)
-    while len(uniq) > (96 if NATIVE else 12):
-        best = None
-        for d in range(len(uniq)):
-            if d in base: continue
-            for k in range(len(uniq)):
-                if k == d: continue
-                # growing a text costs more than shrinking it; the cost is the worst drift of any size the entry stands for
-                cost = max(abs(uniq[k][0][1] - m) * (3 if uniq[k][0][1] > m else 2) for m in members[d] + members[k]) \
-                    + (0 if uniq[d][0][0] == uniq[k][0][0] else 12) - (2 if d in variant else 0)   # another face costs more than a few px (pixel fonts)
-                if best is None or cost < best[0]: best = (cost, d, k)
-        _, d, k = best
-        unsup('more than 12 font sizes (nearest merged)', f'{uniq[d][0][1]} px -> {uniq[k][0][1]} px')
-        fmap = [k if m == d else m for m in fmap]
-        members[k] += members[d]; members.pop(d)
-        uniq.pop(d); fmap = [m - 1 if m > d else m for m in fmap]
-        base = {m - 1 if m > d else m for m in base}; variant = {m - 1 if m > d else m for m in variant if m != d}
-    # screen-only fonts (not dialogue / names / menus / choices / say styles) get Latin-1 only, so a game with many
-    # screen fonts still fits the PSP's 512 px atlas
-    keep_all = base | {fmap[i] for i in getattr(G, 'font_keep', []) if 0 <= i < len(fmap)}
-    small = [c for c in chars if ord(c) < 0x100 or c in '…’‘“”—–']
-    sets = [font_glyphs(chars if (k in keep_all or NATIVE) else small, f[0], f[1]) for k, (_, f) in enumerate(uniq)]
-    W = 4096 if NATIVE else 512; x = y = rowh = 0; placed = []
-    PAGE = 1 << 30 if NATIVE else 512     # PSP: 512 px pages (a texture is at most 512 tall); a font stays on one page
-    for gl, asc, desc in sets:
-        for attempt in range(2):
-            sx, sy, srh = x, y, rowh; pl = []
-            for cp, im, xo, yo, adv in gl:
-                if x + im.width > W: x = 0; y += rowh; rowh = 0
-                pl.append((cp, x, y, im.width, im.height, xo, yo, adv, im)); x += im.width; rowh = max(rowh, im.height)
-            first = min((p[2] for p in pl), default=sy)
-            if attempt or first // PAGE == (y + rowh - 1) // PAGE: break
-            x, y, rowh = 0, (first // PAGE + 1) * PAGE, 0          # crossed a page: start it on the next page
-        placed.append((pl, asc, desc))
-    H = 1
-    while H < y + rowh: H *= 2
-    HMAX = 8192 if NATIVE else 1024
+    # PSP: up to FONT_ENTRIES atlas entries (the player takes 96), fewer while the atlas would pass 1024 px (one merge
+    # at a time, down to 12). 12 merged every size of a face into one (a game's 8 / 10 / 13 px sans all drew at 11)
+    limit = 96 if NATIVE else int(os.environ.get('FONT_ENTRIES', 20))
+    while True:
+      while len(uniq) > limit:
+          best = None
+          for d in range(len(uniq)):
+              if d in base: continue
+              for k in range(len(uniq)):
+                  if k == d: continue
+                  # growing a text costs more than shrinking it; the cost is the worst drift of any size the entry stands for
+                  cost = max(abs(uniq[k][0][1] - m) * (3 if uniq[k][0][1] > m else 2) for m in members[d] + members[k]) \
+                      + (0 if uniq[d][0][0] == uniq[k][0][0] else 12) - (2 if d in variant else 0)   # another face costs more than a few px (pixel fonts)
+                  if best is None or cost < best[0]: best = (cost, d, k)
+          _, d, k = best
+          unsup('more font sizes than atlas entries (nearest merged)', f'{uniq[d][0][1]} px -> {uniq[k][0][1]} px')
+          fmap = [k if m == d else m for m in fmap]
+          members[k] += members[d]; members.pop(d)
+          uniq.pop(d); fmap = [m - 1 if m > d else m for m in fmap]
+          base = {m - 1 if m > d else m for m in base}; variant = {m - 1 if m > d else m for m in variant if m != d}
+      if os.environ.get('FONT_DEBUG'):
+          for k, (key, f) in enumerate(uniq): print('FONTDBG atlas %2d %-26s %3s px <- specs %s' % (k, ' '.join(_font(f[0], 12).getname())[:26] if f[0] else 'default', f[1], [i for i, m in enumerate(fmap) if m == k]), file=sys.stderr)
+      # screen-only fonts (not dialogue / names / menus / choices / say styles) get Latin-1 only, so a game with many
+      # screen fonts still fits the PSP's 512 px atlas
+      keep_all = base | {fmap[i] for i in getattr(G, 'font_keep', []) if 0 <= i < len(fmap)}
+      small = [c for c in chars if ord(c) < 0x100 or c in '…’‘“”—–']
+      sets = [font_glyphs(chars if (k in keep_all or NATIVE) else small, f[0], f[1]) for k, (_, f) in enumerate(uniq)]
+      W = 4096 if NATIVE else 512; x = y = rowh = 0; placed = []
+      PAGE = 1 << 30 if NATIVE else 512     # PSP: 512 px pages (a texture is at most 512 tall); a font stays on one page
+      for gl, asc, desc in sets:
+          for attempt in range(2):
+              sx, sy, srh = x, y, rowh; pl = []
+              for cp, im, xo, yo, adv in gl:
+                  if x + im.width > W: x = 0; y += rowh; rowh = 0
+                  pl.append((cp, x, y, im.width, im.height, xo, yo, adv, im)); x += im.width; rowh = max(rowh, im.height)
+              first = min((p[2] for p in pl), default=sy)
+              if attempt or first // PAGE == (y + rowh - 1) // PAGE: break
+              x, y, rowh = 0, (first // PAGE + 1) * PAGE, 0          # crossed a page: start it on the next page
+          placed.append((pl, asc, desc))
+      H = 1
+      while H < y + rowh: H *= 2
+      HMAX = 8192 if NATIVE else 1024
+      if H <= HMAX or limit <= 12: break
+      limit = len(uniq) - 1
     if H > HMAX: unsup(f'font atlas taller than {HMAX} px (glyphs cut)', str(H)); H = HMAX
     atlas = Image.new('L', (W, H), 0)
     for pl, _, _ in placed:
         for p in pl:
             if p[2] + p[4] <= H: atlas.paste(p[8], (p[1], p[2]))
     data = struct.pack('<4sHHH', b'RFN1', W, H, len(placed))
-    for (pl, asc, desc), (_, f) in zip(placed, uniq):
-        data += struct.pack("<HHHH", f[1], asc + desc + (0 if NATIVE else 2), asc, len(pl))   # Ren'Py: ascent + descent (the PSP keeps 2 px between lines)
+    for k, ((pl, asc, desc), (_, f)) in enumerate(zip(placed, uniq)):
+        # Ren'Py: ascent + descent. The PSP keeps 2 px between lines of dialogue / names / menus / say styles; screen-only
+        # texts keep the game's line height (their boxes are sized for it: lists and captions ran into the next rows)
+        data += struct.pack("<HHHH", f[1], asc + desc + (0 if NATIVE or k not in keep_all else 2), asc, len(pl))
         for cp, x, y, w, h, xo, yo, adv, im in pl: data += struct.pack('<IHHBBbbB', cp, x, y, w, h, xo, yo, adv)
     z = zlib.compress(atlas.tobytes(), 9)
     (out / 'font.bin').write_bytes(data + struct.pack('<I', len(z)) + z)
@@ -2871,14 +2881,35 @@ def resolve_font_sizes():
         else: final[i] = max(raw, raw * (1 + k * (F - 1)), floor_px(t))
     # say-row fonts (most used first) are kept apart when fonts are merged to 12 atlas entries
     G.font_keep = [main] + [G.chars[c]['what_spec'] for c, _ in uses.most_common() if c is not None and 0 <= c < len(G.chars) and G.chars[c].get('what_spec', -1) >= 0]
-    # keep the order: never bigger than a style that is bigger at screen scale (but never below screen scale)
-    for i in sorted(range(len(specs)), key=lambda i: specs[i][1]):      # never smaller than a style smaller at screen scale
-        smaller = [final[j] for j in range(len(specs)) if specs[j][1] < specs[i][1] and (j in scr) == (i in scr)]
-        if smaller and final[i] < max(smaller) and i not in fixed: final[i] = max(smaller)
-    for i in sorted(range(len(specs)), key=lambda i: -specs[i][1]):
-        bigger = [final[j] for j in range(len(specs)) if specs[j][1] > specs[i][1] and (j in scr) == (i in scr)]   # within dialogue / within screen texts
-        if bigger and final[i] > min(bigger): final[i] = max(specs[i][1], min(bigger))
+    # keep the order: a style that looks smaller at screen scale never ends up looking bigger, and the other way
+    # round. Within one font by px; across fonts by x-height (a pixel font at 13 px can look smaller than a sans at
+    # 9 px: comparing px across fonts made 6 px sans captions bigger than 13 px pixel-font names)
+    xr = [x_height(t, max(1, round(r))) for t, r in specs]
+    def xf(i): return x_height(specs[i][0], max(1, int(round(final[i]))))
+    def below(j, i):           # j looks smaller than i at screen scale
+        same = specs[j][0] == specs[i][0]
+        return specs[j][1] < specs[i][1] if same else xr[j] < xr[i]
+    for i in sorted(range(len(specs)), key=lambda i: (xr[i], specs[i][1])):      # never smaller than a smaller style
+        if i in fixed: continue
+        sm = [j for j in range(len(specs)) if j != i and (j in scr) == (i in scr) and below(j, i)]
+        need_px = max([final[j] for j in sm if specs[j][0] == specs[i][0]], default=0)
+        need_x = max([xf(j) for j in sm if specs[j][0] != specs[i][0]], default=0)
+        if final[i] < need_px: final[i] = need_px
+        while xf(i) < need_x and final[i] < 40: final[i] = int(round(final[i])) + 1
+    for i in sorted(range(len(specs)), key=lambda i: (-xr[i], -specs[i][1])):    # never bigger than a bigger style
+        bg = [j for j in range(len(specs)) if j != i and (j in scr) == (i in scr) and below(i, j)]
+        if not bg: continue
+        lb = min(final[i], max(specs[i][1], floor_px(specs[i][0]) - 1))      # (order beats the x-height floor by 1 px)
+        lim_px = min([final[j] for j in bg if specs[j][0] == specs[i][0]], default=1e9)
+        lim_x = min([xf(j) for j in bg if specs[j][0] != specs[i][0]], default=1e9)
+        if final[i] > lim_px: final[i] = max(specs[i][1], lim_px); lb = min(lb, final[i])     # (same font: as low as screen scale)
+        while xf(i) > lim_x and final[i] - 1 >= lb: final[i] = int(round(final[i])) - 1
     out = [int(round(final[i])) for i in range(len(specs))]
+    if os.environ.get('FONT_DEBUG'):
+        print('FONTDBG screen fonts -> spec', list(enumerate(getattr(G, 'screen_font_spec', []))), file=sys.stderr)
+        for i, (t, raw) in enumerate(specs):
+            nm = ' '.join(_font(t, 12).getname()) if t else 'default'
+            print('FONTDBG %2d %-28s raw=%6.2f final=%3d xr=%2d xf=%2d %s%s' % (i, nm[:28], raw, out[i], x_height(t, max(1, round(raw))), x_height(t, out[i]), 'scr' if i in scr else 'dlg', ' main' if i == main else ''), file=sys.stderr)
     G.font_vars = {}
     for i, (t, raw) in enumerate(list(specs)):
         if out[i] > round(raw):          # boosted: follows the Text size preference

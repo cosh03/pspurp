@@ -1381,9 +1381,12 @@ def node_variants(ln, toks, kw, cond, prefix, scr):
     CUR['bind'] = bind0; CUR['variant_depth'] -= 1
     return out
 
+VP_LINES = {}
 def node_of(ln, toks, kw, cond, prefix, scr):
     n = new_node(TYPE_OF[kw], -1 if cond is None else expr(cond))
-    if kw == 'viewport': n.setdefault('_x', {})['vp'] = 1      # clipped, scrolled to the focused child (player)
+    if kw == 'viewport':           # clipped, scrolled to the focused child (player). 2 + the viewport line's number: the
+        # same line reached through `use` from two screens shares its scroll in the player (older players: any nonzero)
+        n.setdefault('_x', {})['vp'] = 2 + VP_LINES.setdefault(id(ln), len(VP_LINES))
     if kw == 'vbar': n.setdefault('_x', {})['bflags'] = 1      # Ren'Py's vbar: vertical (style vbar)
     head = toks[1:]
     if head and head[-1] == ('p', ':'): head = head[:-1]
