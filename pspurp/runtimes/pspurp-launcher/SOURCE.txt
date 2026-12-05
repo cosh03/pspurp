@@ -1,7 +1,15 @@
 EBOOT.PBP: the PSPURP launcher (one XMB icon with a cover home screen that starts every system's game and comes
 back to it when the game quits). MIT, LICENSE. Source: https://github.com/cosh03/pspurp-launcher, design brief
 DESIGN.md in that repository. Card layout and launch protocol: pspurp/core/pspurp.py.
-Built from commit bcf8f27 (branch main; clean `git archive` + make on moonfall pspdev, 2026-12-05; card-write safety
+kernel_functions.prx: PSPURP's own chain-load helper (source tools/kernel_functions in the same repository, MIT), a
+drop-in for RetroArch's (same module, library and export NID): an EBOOT on a PSP Go's internal storage (ef0:) is
+started with SystemCtrl's sctrlKernelLoadExecVSHWithApitype and the ef0 apitype 0x152, everything else with
+sceKernelLoadExecVSHMs2 exactly as RetroArch's. The app installs it next to the launcher (PSP/GAME/PSPURP/).
+Built from commit 0f65715 (branch main; clean `git archive` + build.sh, pspdev, 2026-12-05; EBOOT byte-identical on
+moonfall and the server): PSP Go internal storage: every PSPURP file on the launcher's own device (argv[0]: ms0: or
+ef0:), the index's ms0: paths moved onto it, ef0: EBOOTs started with the ef0 apitype (XMB error 80010002 before);
+USB storage mode refused on an ef0: install (it exports only the Memory Stick). PPSSPP: launcher booted under another
+device name -> EasyRPG game -> back, and an ms0: run. Earlier, bcf8f27 (branch main; clean `git archive` + make on moonfall pspdev, 2026-12-05; card-write safety
 after the lost-free-space freeze of 2026-12-05 (HOME pressed on the home screen): every card write call (newlib's
 too, --wrap) under the PSPURP card lock (the HOME menu plugin's PspurpCard, shared with the menu, pspurp-link and the
 players; local fallback), no write below 1 MB free user memory, the launcher pauses itself while the menu is open and

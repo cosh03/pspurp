@@ -3,7 +3,7 @@ host0:, the xfer transfer engine, clock command; shell / tty / crash capture in 
 PSPLink's). Source: https://github.com/cosh03/pspurp-link. Card: PSP/GAME/PSPURPLINK/ (the launcher loads
 pspurp_link.prx from there in "user" mode when the cable is in; developer mode = "dev"). link.ini: keep the user's
 copy if present (flags), else install this one.
-Built from commit c1c80df (plain build from a clean `git archive`, moonfall pspdev, 2026-12-05; card-write safety:
+Built from commit 00c5fdc (plain build from a clean `git archive`, pspdev on the server, 2026-12-05; PSP Go internal storage: the link works on the device it was loaded from (ef0:), the ms0:/ paths from the PC go there; bootstrap EBOOT and link.ini unchanged); earlier c1c80df ( card-write safety:
 every card write call (--wrap) under the PSPURP card lock of the HOME menu plugin (sctrlHENFindFunction
 PspurpCard; local fallback), waits up to 30 s while the menu is open, refused below 1 MB user / 64 KB kernel free;
 link.log flush keeps its lines when the card is busy; launcher xfer buffers leave >= 1.5 MB user memory;

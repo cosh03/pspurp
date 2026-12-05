@@ -3,7 +3,7 @@
 Card layout (contract: DESIGN.md in cosh03/pspurp-launcher, sections 1-2)::
 
     PSP/GAME/PSPURP/EBOOT.PBP                  the launcher (bundled runtime "pspurp-launcher")
-    PSP/GAME/PSPURP/kernel_functions.prx       chain-load helper (RetroArch 1.21.0 official file)
+    PSP/GAME/PSPURP/kernel_functions.prx       chain-load helper (PSPURP's drop-in for RetroArch's, PSP Go aware)
     PSP/GAME/PSPURP/pspurp.json             our manifest of the shared files (kind "pspurp")
     PSP/GAME/PSPURP/state.txt                  written by the launcher only (never touched here)
     PSP/GAME/PSPURP/device.json                written by the launcher on every start (psp_device.py reads it)
@@ -85,9 +85,10 @@ def launcher_available() -> bool:
 
 
 def kernel_prx() -> Path:
-    """kernel_functions.prx from the official RetroArch 1.21.0 files (download cache, else the bundled copy)."""
-    from . import runtimes
-    return runtimes.runtime_files()["kernel_functions.prx"].src
+    """PSPURP's own kernel_functions.prx (pspurp-launcher tools/kernel_functions): a drop-in for RetroArch's that
+    starts an EBOOT on a PSP Go's internal storage (ef0:) with the ef0 apitype; RetroArch's always uses the Memory
+    Stick one (XMB error 80010002 on a PSP Go). Bundled with the launcher runtime."""
+    return bundled_runtime(LAUNCHER_RUNTIME, "kernel_functions.prx")
 
 
 # ---- the LÖVE shared layout: kept in one place (the LÖVE player's final layout may still move files) --------

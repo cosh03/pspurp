@@ -204,11 +204,15 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    767435,
-    "64fa624241a4b70787d4d18c66a0bc8d7a826440f30552c878631f715611c8e1"
+    770235,
+    "1d116d4c89ccfef60322018acd8526365d3c779843a9e40ded5ae9e159e38993"
+   ],
+   "kernel_functions.prx": [
+    2274,
+    "74941468747eb0ff3af4efed885d5dd23d61ea0f5f782f65a47102aa8c5b2e0a"
    ]
   },
-  "version": "50a7312803b7"
+  "version": "b68ee943641e"
  },
  "tic80": {
   "files": {
@@ -253,11 +257,11 @@
  "renpy": {
   "files": {
    "EBOOT.PBP": [
-    486116,
-    "45e82da62f5ae41dbe54925cf1d00ccf3cce9d90b0cc6f43e0b2c136c0e10348"
+    488084,
+    "738aecfd39283fea26fac6fd7f1de3162d5efd7a54bf0f35e1bb5879e5d05e85"
    ]
   },
-  "version": "86e09ca83992"
+  "version": "055bdd27e7f1"
  },
  "pspurp-link": {
   "files": {
@@ -270,10 +274,10 @@
     "deb83d149db521d14690f44c599be9f2481bab158fd3e99c4a9c18d294b92a63"
    ],
    "pspurp_link.prx": [
-    105766,
-    "cea3d4fd1d2bfbd4f6b57f4adb3d5ed97c4fae0eb1ced387b1e6514d1e9be5e8"
+    106502,
+    "9ee086cf39cec2625ee7633e13574a8e250a690346866ebbe593acd852e6e696"
    ]
   },
-  "version": "cea3d4fd1d2b"
+  "version": "9ee086cf39ce"
  }
 }
