@@ -6,6 +6,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.5] — 2026-12-05
+
 ### Fixed
 - Ren'Py (experimental): a game converted by an older PSPURP could be synced to the PSP and then refuse to start
   there ("This game needs re-converting…"). The PSP page now marks such games before they go: in *Changes* they
@@ -23,6 +25,22 @@ bundled; their own histories live in their repositories. Engine-only updates are
 - **Rebuild** for Ren'Py games an older PSPURP converted, on the PSP page and the game's page: it converts the
   game again from its download on this PC, or downloads it again from its itch.io page, and the next sync copies
   the new build. When neither is available, it says so.
+- Bitsy: Bitsy's other built-in fonts (European small and large, Asian, Arabic) come with the player, so games that
+  pick one of them as their default font show it.
+
+### Changed
+- Ren'Py (experimental): chat screens are much faster (about ten times in my tests), and easier to use: L/R switch
+  between columns, the analog stick scrolls freely, the focused message stays put. Text no longer overlaps or comes
+  out at the wrong size in chat screens, password steps work, and text fields show a typing cursor.
+- PICO-8: games can save (`cstore` / `save`), and `printh`, `ls`, `stat` and `stop` work (a stopped game resumes
+  with O/X).
+- TIC-80: the audio visualiser functions (`fft` / `vqt`) work, so music-reactive games move again.
+- Bitsy: the player is now complete: drawings inside text, locked exits and endings, the game's own fonts,
+  right-to-left text and the low-resolution text mode.
+- LÖVE: stencils, a shader fallback (tints and greyscale are drawn, other shaders draw the picture unshaded instead
+  of stopping the game), the font module, and more SpriteBatch, Text, Joystick and Bezier curve methods.
+- **Re-convert your Ren'Py games:** the converter's output changed again, so games built with an earlier version
+  show *Rebuild*. Use the new **Rebuild** button (or add them again from their folder) to get the fixes.
 
 ## [0.5.4] — 2026-12-05
 
