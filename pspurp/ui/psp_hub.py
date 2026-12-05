@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxL
 from pspurp.core import human_size
 
 from . import theme
-from .psp_model import (DONE, FAILED, GROUPS, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel)
+from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel)
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
 
@@ -143,6 +143,7 @@ class ChangeRow(QWidget):
     failed with Retry / blocked)."""
     toggled = Signal(str, bool)
     retry_requested = Signal(str)
+    rebuild_requested = Signal(str)   # game id
 
     def __init__(self, change: Change, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -185,6 +186,10 @@ class ChangeRow(QWidget):
         self.retry = button("Retry")
         self.retry.clicked.connect(lambda: self.retry_requested.emit(self.key))
         lay.addWidget(self.retry)
+        self.rebuild_btn = button("Rebuild")
+        self.rebuild_btn.setToolTip("Convert it again with this PSPURP (downloads it again when needed)")
+        self.rebuild_btn.clicked.connect(lambda: self.change and self.rebuild_requested.emit(self.change.game_id))
+        lay.addWidget(self.rebuild_btn)
         self._cover_src = None
         self._shown: Optional[Change] = None
         self.change: Optional[Change] = None
@@ -232,6 +237,8 @@ class ChangeRow(QWidget):
             reason, reason_kind = c.blocked, "warn"
         elif syncing:
             chip = "Not this time"
+        elif c.rebuild:               # a Ren'Py build an older PSPURP converted: the note stands out
+            reason_kind = "danger" if c.rebuild == "too-old" else "warn"
         self.reason.setText(reason)
         style = f"color: {chip_colors(reason_kind)[0]};" if reason_kind else ""
         if force or style != self.reason.styleSheet():
@@ -240,6 +247,7 @@ class ChangeRow(QWidget):
         self.chip.setVisible(bool(chip))
         self.bar.setVisible(bar)
         self.retry.setVisible(retry)
+        self.rebuild_btn.setVisible(bool(c.rebuild and c.game_id) and not syncing and c.state == IDLE)
         if c.can_toggle:
             self.setToolTip(c.blocked)
 
@@ -343,6 +351,10 @@ class OnPspRowWidget(QWidget):
             self.cover.setPixmap(pm if not pm.isNull() else placeholder_cover("games-from-psp"))
         self.title.setText(r.title)
         state, kind = ON_PSP_STATE.get(r.state, ("", "neutral"))
+        if getattr(r, "rebuild", "") == "too-old":
+            kind = "danger"
+        elif getattr(r, "rebuild", "") and kind == "ok":
+            kind = "warn"
         if r.removal:
             state, kind = "Removal waiting for Sync", "danger"
         self.meta.setText("  ·  ".join(x for x in (r.system, state, getattr(r, "note", "")) if x))
@@ -357,6 +369,8 @@ class OnPspRowWidget(QWidget):
             self.menu.addAction("Move to PC…", lambda: self.action.emit(self.key, "move"))
         if not r.in_library:
             self.menu.addAction("Add to library", lambda: self.action.emit(self.key, "add"))
+        if r.can_rebuild:
+            self.menu.addAction("Rebuild for the PSP", lambda: self.action.emit(self.key, "rebuild"))
         self.check.setAccessibleName(f"Select {r.title}")
 
     def retheme(self) -> None:
@@ -743,6 +757,7 @@ class PspHubPage(QWidget):
                     row = ChangeRow(c, g)          # parented at once: never a stray top-level window
                     row.toggled.connect(m.set_selected)
                     row.retry_requested.connect(m.retry)
+                    row.rebuild_requested.connect(m.rebuild)
                     self.rows[c.key] = row
                 if g.rows_lay.indexOf(row) != i:
                     g.rows_lay.insertWidget(i, row)
@@ -898,6 +913,8 @@ class PspHubPage(QWidget):
             self.model.cancel_removal(key)
         elif what == "add":
             self.model.add_to_library(key)
+        elif what == "rebuild":
+            self.model.rebuild(row.game_id)
         elif what == "move":
             text = (f"“{row.title}” is copied into your library on this PC now. At the next Sync it is removed "
                     "from the PSP; its saves come along as the game's first backup.")

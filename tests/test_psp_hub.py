@@ -308,3 +308,29 @@ def test_memory_stick_check_line_over_the_link_and_usb(page_for):
     assert visible(p.health_fix) and not visible(p.health_usb)
     p.health_fix.click()
     assert ("repair_card",) in m.calls
+
+
+def test_old_renpy_build_rows_offer_rebuild(page_for):
+    """A Ren'Py game an older PSPURP converted: its Changes row shows the note (unticked) and a Rebuild button; its
+    On your PSP row says so and has "Rebuild for the PSP"."""
+    from pspurp.ui.psp_model import Change, OnPspRow
+    note = "Copy to the PSP Needs a rebuild: converted by an older PSPURP, won't start on the PSP. Not ticked"
+    m = FakePspModel(linked(), [Change("game:n", "new", "Tiny Novel", 5 << 20, note, selected=False,
+                                       game_id="n", rebuild="too-old"),
+                                Change("game:y", "new", "Yume Nikki", 38 << 20, "Copy to the PSP", game_id="y")])
+    p = page_for(m)
+    row, plain = p.rows["game:n"], p.rows["game:y"]
+    assert not row.check.isChecked() and "won't start on the PSP" in row.reason.text()
+    assert visible(row.rebuild_btn) and not visible(plain.rebuild_btn)
+    row.rebuild_btn.click()
+    assert m.calls[-1] == ("rebuild", "n")
+    row.check.setChecked(True)                      # the owner can still tick it
+    assert m.calls[-1] == ("select", "game:n", True)
+    m.set_on_psp([OnPspRow("PSP/GAME/PSPURP/games/n", "Tiny Novel", "Ren'Py", 5 << 20, "synced", True, 0,
+                           note="Needs a rebuild: converted by an older PSPURP, won't start on the PSP",
+                           rebuild="too-old", game_id="n")])
+    w = p.psp_rows["PSP/GAME/PSPURP/games/n"]
+    assert "won't start on the PSP" in w.meta.text()
+    act = next(a for a in w.menu.actions() if a.text() == "Rebuild for the PSP")
+    act.trigger()
+    assert m.calls[-1] == ("rebuild", "n")

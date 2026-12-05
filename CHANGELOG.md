@@ -6,6 +6,18 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+### Fixed
+- Ren'Py (experimental): a game converted by an older PSPURP could be synced to the PSP and then refuse to start
+  there ("This game needs re-converting…"). The PSP page now marks such games before they go: in *Changes* they
+  say *Needs a rebuild: converted by an older PSPURP, won't start on the PSP* (or, when they still start,
+  *Converted by an older PSPURP; rebuild to see more of it*) and are left unticked (tick them to copy anyway).
+  Games already on the PSP get the same note under *On your PSP*.
+
+### Added
+- **Rebuild** for Ren'Py games an older PSPURP converted, on the PSP page and the game's page: it converts the
+  game again from its download on this PC, or downloads it again from its itch.io page, and the next sync copies
+  the new build. When neither is available, it says so.
+
 ## [0.5.4] — 2026-12-05
 
 ### Fixed

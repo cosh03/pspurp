@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -43,6 +44,26 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 
 def git(repo: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+
+
+def player_format_info(repo: Path, sha: str, history: list) -> dict:
+    """``player_formats``: the script.bin formats the player at ``sha`` reads (proto/psp/vn.c); ``player_format_since``:
+    the oldest converter commit (in ``history``) writing one of them. Older builds don't start on the PSP."""
+    vn = git(repo, "show", f"{sha}:proto/psp/vn.c").decode("utf-8", "replace")
+    lo = re.search(r"#define SCRIPT_FORMAT_MIN (\d+)", vn)
+    hi = re.search(r"#define SCRIPT_FORMAT (\d+)", vn)
+    if not (lo and hi):
+        return {}
+    lo_v, hi_v = int(lo.group(1)), int(hi.group(1))
+    for c in history:
+        try:
+            src = git(repo, "show", f"{c}:proto/convert.py").decode("utf-8", "replace")
+        except subprocess.CalledProcessError:
+            continue
+        m = re.search(r"^SCRIPT_VERSION\s*=\s*(\d+)", src, re.M)
+        if m and lo_v <= int(m.group(1)) <= hi_v:
+            return {"player_formats": [lo_v, hi_v], "player_format_since": c}
+    return {"player_formats": [lo_v, hi_v]}
 
 
 def sync(repo: Path, commit: str, same_output_as: str = "") -> dict:
@@ -76,6 +97,7 @@ def sync(repo: Path, commit: str, same_output_as: str = "") -> dict:
            "files": sorted(files + list(FIXED_FILES)),
            # every converter commit up to this one, oldest first (12 characters): newer / older builds tell apart
            "history": [h[:12] for h in git(repo, "log", "--topo-order", "--reverse", "--format=%H", sha).decode().split()]}
+    pin.update(player_format_info(repo, sha, pin["history"]))
     if same_output_as:   # speed-only / internal changes: builds from that commit on are as good as this one's
         pin["output_since"] = git(repo, "rev-parse", same_output_as).decode().strip()[:12]
     (DEST / "PIN.json").write_text(json.dumps(pin, indent=1) + "\n", encoding="utf-8")

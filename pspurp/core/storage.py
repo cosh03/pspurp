@@ -386,6 +386,26 @@ def redownload(client, lib: Library, game_id: str, progress: Optional[ProgressFn
     return note
 
 
+def rebuild(client, lib: Library, game_id: str, progress: Optional[ProgressFn] = None,
+            cancel: Optional[CancelToken] = None, rtp_dir: Optional[Path] = None) -> str:
+    """"Rebuild for the PSP": convert a game again with this app's converter (a Ren'Py game an older PSPURP
+    converted). From ``rec.source`` when that download is still on this PC, else downloaded again from its itch.io
+    page (Discover's download + add pipeline). The game keeps its id, saves and settings; the next sync copies the
+    new build. Returns a note for the user ("" = nothing to add)."""
+    from .systems import renpy as R
+    rec = lib.get(game_id)
+    where = R.rebuild_source(rec)
+    if where == "file":
+        restore_from_path(lib, game_id, Path(rec.source), progress, cancel, rtp_dir=rtp_dir, accept_different=True)
+        return ""
+    if where == "itch":
+        if client is None:
+            raise PSPURPError(f"Sign in to itch.io first (Settings → itch.io account) so PSPURP can download "
+                              f"“{rec.title}” again and rebuild it.")
+        return redownload(client, lib, game_id, progress, cancel, rtp_dir=rtp_dir)
+    raise PSPURPError(f"“{rec.title}”: {R.NO_SOURCE}")
+
+
 def card_copy(lib: Library, game_id: str, card_root: Optional[Path]):
     """The game's folder on the memory stick (sync.CardGame), or None."""
     if card_root is None:

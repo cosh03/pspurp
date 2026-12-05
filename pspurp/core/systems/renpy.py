@@ -87,23 +87,72 @@ def doubtful(gdir: Path) -> str:
     return ""
 
 
-def rebuild_hint(rec, gdir: Path) -> str:
-    """"Rebuild for the PSP" note when the library's build predates this app's converter ("" otherwise). Nothing is
-    converted by itself: the original download isn't kept, so the owner adds the game again."""
-    if not RC.outdated_build(library_info(gdir)):
+def _info_folder(gdir: Path) -> Path:
+    """The folder holding pspurp-renpy.json + data.pak of a library game (its folder or one below)."""
+    gdir = Path(gdir)
+    if (gdir / RC.INFO_FILE).is_file():
+        return gdir
+    try:
+        for c in gdir.iterdir():
+            if c.is_dir() and (c / RC.INFO_FILE).is_file():
+                return c
+    except OSError:
+        pass
+    return gdir
+
+
+def build_state(gdir: Path) -> str:
+    """RC.TOO_OLD (the PSP player refuses it) / RC.OUTDATED (an older converter's build) / "" for a converted game
+    folder (library or card)."""
+    try:
+        d = _info_folder(gdir)
+        return RC.build_state(read_info(d), d)
+    except Exception:  # noqa: BLE001 - a note never breaks a list
         return ""
-    head = ("Rebuild for the PSP: this game was converted by an older PSPURP; a newer converter shows more of it. ")
+
+
+TOO_OLD_NOTE = "Needs a rebuild: converted by an older PSPURP, won't start on the PSP"
+OUTDATED_NOTE = "Converted by an older PSPURP; rebuild to see more of it"
+
+
+def build_note(state: str) -> str:
+    """The short note the PSP page shows for a build state ("" = none)."""
+    return TOO_OLD_NOTE if state == RC.TOO_OLD else OUTDATED_NOTE if state == RC.OUTDATED else ""
+
+
+def rebuild_source(rec) -> str:
+    """Where a rebuild takes the game from: "file" (``rec.source`` is still on this PC), "itch" (its itch.io page)
+    or "" (nowhere)."""
     src = str(getattr(rec, "source", "") or "")
     try:
-        here = bool(src) and Path(src).exists()
+        if src and Path(src).exists():
+            return "file"
     except (OSError, ValueError):
-        here = False
-    if here:
-        return head + f"Add it again from {src} (Library › Add game) to convert it anew."
-    if getattr(rec, "itch_url", ""):
-        return head + ("The original download isn't kept, so download it again from its itch.io page and add it "
-                       "to the library to convert it anew.")
-    return head + "The original download isn't on this PC any more: download the game again and add it to rebuild it."
+        pass
+    return "itch" if getattr(rec, "itch_url", "") else ""
+
+
+NO_SOURCE = ("The original download isn't on this PC any more and the game didn't come from itch.io, so PSPURP "
+             "can't rebuild it by itself: download the game again and add it to the library.")
+
+
+def rebuild_hint(rec, gdir: Path) -> str:
+    """"Rebuild for the PSP" note when the library's build predates this app's converter ("" otherwise); the
+    game page's Rebuild button converts it anew from its download (``storage.rebuild``)."""
+    state = build_state(gdir)
+    if not state:
+        return ""
+    if state == RC.TOO_OLD:
+        head = ("Rebuild for the PSP: this game was converted by an older PSPURP and won't start on the PSP's "
+                "Ren'Py player. ")
+    else:
+        head = "Rebuild for the PSP: this game was converted by an older PSPURP; a newer converter shows more of it. "
+    where = rebuild_source(rec)
+    if where == "file":
+        return head + f"Rebuild converts it again from {rec.source}."
+    if where == "itch":
+        return head + "Rebuild downloads it again from its itch.io page and converts it anew."
+    return head + NO_SOURCE
 
 
 def _is_pak(p: Path) -> bool:

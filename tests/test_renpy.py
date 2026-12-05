@@ -475,3 +475,156 @@ def test_speed_only_pin_does_not_ask_for_rebuilds(monkeypatch):
     monkeypatch.setattr(RC, "pin", lambda: pin)
     assert RC.outdated_build(info(old)) and not RC.outdated_build(info(mid))
     assert not RC.outdated_build(info(RC.converter_version()))
+
+
+# ---- builds an older PSPURP converted: too old to start vs only outdated -----------------------------------------
+def _fake_pak(folder: Path, fmt: int) -> None:
+    """A minimal RPK2 data.pak whose script.bin (listed first) says format ``fmt``."""
+    import struct
+    folder.mkdir(parents=True, exist_ok=True)
+    sb = b"RVN1" + struct.pack("<I", fmt) + b"\0" * 24
+    idx_len = 2 + len("script.bin") + 8
+    off = (16 + idx_len + 15) & ~15
+    head = struct.pack("<4sIII", b"RPK2", 1, idx_len, 2) + struct.pack("<H", 10) + b"script.bin" + \
+        struct.pack("<II", off, len(sb))
+    (folder / RC.PAK).write_bytes(head + b"\0" * (off - len(head)) + sb)
+
+
+def _set_pak_format(pak: Path, fmt: int) -> None:
+    """Rewrite the script.bin format of a real converted data.pak in place."""
+    import struct
+    b = bytearray(pak.read_bytes())
+    n, idx_len = struct.unpack_from("<II", b, 4)
+    ln = struct.unpack_from("<H", b, 16)[0]
+    assert bytes(b[18:18 + ln]) == b"script.bin"
+    off = struct.unpack_from("<I", b, 18 + ln)[0]
+    assert b[off:off + 4] == b"RVN1"
+    struct.pack_into("<I", b, off + 4, fmt)
+    pak.write_bytes(bytes(b))
+
+
+def test_build_state_tells_too_old_from_outdated(tmp_path):
+    hist = [h[:12] for h in RC.pin()["history"]]
+    since = RC.pin()["player_format_since"]
+    lo, hi = RC.player_formats()
+    assert (lo, hi) == (3, 6) and since in hist
+    owner_game = "82d03e2391f1"                      # the build the owner hit: script.bin format 2
+    assert hist.index(owner_game) < hist.index(since)
+    out = RC.pin().get("output_since") or RC.converter_version()
+    mid = hist[hist.index(out[:12]) - 1]             # a format the player reads, before the current output
+    info = lambda c: {"convert": {"converter": c}}    # noqa: E731
+    nopak = tmp_path / "nopak"
+    nopak.mkdir()
+    # without a readable pak: the converter commit decides
+    assert RC.build_state(info(owner_game), nopak) == RC.TOO_OLD
+    assert RC.build_state(info(hist[0])) == RC.TOO_OLD
+    assert RC.build_state(info(since), nopak) == RC.OUTDATED
+    assert RC.build_state(info(mid), nopak) == RC.OUTDATED
+    assert RC.build_state(info(RC.converter_version()), nopak) == ""
+    assert RC.build_state(info("0123456789ab"), nopak) == ""        # unknown: never called old on a guess
+    assert RC.build_state({}, nopak) == ""
+    # the pak's own script.bin format wins over the commit
+    old = tmp_path / "old"
+    _fake_pak(old, 2)
+    assert RC.script_format(old) == 2
+    assert RC.build_state(info(RC.converter_version()), old) == RC.TOO_OLD
+    ok = tmp_path / "ok"
+    _fake_pak(ok, 6)
+    assert RC.script_format(ok) == 6
+    assert RC.build_state(info(owner_game), ok) == RC.OUTDATED
+    assert RC.build_state(info(RC.converter_version()), ok) == ""
+    # a shadow placeholder / junk: unreadable, the commit decides
+    junk = tmp_path / "junk"
+    junk.mkdir()
+    (junk / RC.PAK).write_bytes(b"\0PSPURP-SHADOW\0" + b"\0" * 64)
+    assert RC.script_format(junk) == -1 and RC.build_state(info(owner_game), junk) == RC.TOO_OLD
+    # a loose script.bin (no pak)
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    (loose / "script.bin").write_bytes(b"RVN1\x02\0\0\0")
+    assert RC.script_format(loose) == 2
+    # the PSP page's notes
+    assert R.build_note(RC.TOO_OLD) == "Needs a rebuild: converted by an older PSPURP, won't start on the PSP"
+    assert R.build_note(RC.OUTDATED) == "Converted by an older PSPURP; rebuild to see more of it"
+    assert R.build_note("") == ""
+
+
+def test_rebuild_hint_and_source(tmp_path):
+    from types import SimpleNamespace
+    from pspurp.core import storage
+    gdir = tmp_path / "g"
+    _fake_pak(gdir, 2)
+    (gdir / RC.INFO_FILE).write_text(json.dumps({"convert": {"converter": "82d03e2391f1"}}))
+    download = tmp_path / "Novel.zip"
+    download.write_bytes(b"zip")
+    rec = SimpleNamespace(source=str(download), itch_url="https://x.itch.io/novel", title="Novel")
+    assert R.build_state(gdir) == RC.TOO_OLD
+    assert R.rebuild_source(rec) == "file"
+    hint = R.rebuild_hint(rec, gdir)
+    assert hint.startswith("Rebuild for the PSP") and "won't start" in hint and str(download) in hint
+    download.unlink()
+    assert R.rebuild_source(rec) == "itch" and "downloads it again from its itch.io page" in R.rebuild_hint(rec, gdir)
+    rec.itch_url = ""
+    assert R.rebuild_source(rec) == "" and R.NO_SOURCE in R.rebuild_hint(rec, gdir)
+
+    class Lib:
+        def get(self, _gid):
+            return rec
+    with pytest.raises(Exception) as e:
+        storage.rebuild(None, Lib(), "x")
+    assert "can't rebuild it by itself" in str(e.value)
+    rec.itch_url = "https://x.itch.io/novel"
+    with pytest.raises(Exception) as e:
+        storage.rebuild(None, Lib(), "x")
+    assert "Sign in to itch.io" in str(e.value)
+    _fake_pak(gdir, 6)
+    assert R.build_state(gdir) == RC.OUTDATED and "shows more of it" in R.rebuild_hint(rec, gdir)
+
+
+def test_old_builds_are_listed_unticked_with_a_rebuild_note(tmp_path, lib, card, on, novel_zip, monkeypatch):
+    """The PSP page: a Ren'Py game an older PSPURP converted is offered unticked with the note and Rebuild (the
+    owner can still tick it); the copy on the PSP is marked under "On your PSP" too."""
+    from pspurp.core.pending import Group, PendingChanges
+    from pspurp.core.settings import Settings
+    rec = import_game(novel_zip, lib)
+    gdir = lib.game_dir(rec.id)
+    folder = R._info_folder(gdir)
+    info = json.loads((folder / RC.INFO_FILE).read_text())
+    info["convert"]["converter"] = info["check"]["converter"] = "82d03e2391f1"
+    (folder / RC.INFO_FILE).write_text(json.dumps(info))
+    _set_pak_format(folder / RC.PAK, 2)
+    lib.file_index(rec.id, refresh=True)
+    assert R.build_state(gdir) == RC.TOO_OLD
+    eb = make_fake_engine(tmp_path / "fake-launcher" / "EBOOT.PBP")
+    monkeypatch.setattr(pspurp, "launcher_eboot", lambda: eb)
+    s = Settings()
+    s.layout = Layout.PSPURP
+    s.home_menu = None
+    m = PendingChanges(lib, s)
+    try:
+        m.usb_connected(card, "STICK")
+        assert m.wait_idle(120)
+        it = next(i for i in m.items() if i.game_id == rec.id and i.group == Group.NEW)
+        assert not it.selected and it.rebuild == RC.TOO_OLD
+        assert "Needs a rebuild: converted by an older PSPURP, won't start on the PSP" in it.detail
+        assert "Not ticked" in it.detail
+        m.set_selected(it.key, True)                      # the owner can still tick it
+        assert m.wait_idle(60) and m.item(it.key).selected
+        for i in m.items():
+            if i.can_toggle and i.key != it.key:
+                m.set_selected(i.key, False)
+        assert m.sync() and m.wait_idle(120)
+        assert not m.last_outcome.failed, m.last_outcome.failed
+        assert m.wait_idle(60)
+        g = next(g for g in m.on_psp if g.game_id == rec.id)
+        assert g.rebuild == RC.TOO_OLD and g.note == R.TOO_OLD_NOTE
+        # only outdated (a format the player reads): the softer note, still unticked
+        _set_pak_format(folder / RC.PAK, 6)
+        lib.file_index(rec.id, refresh=True)
+        m.library_changed(rec.id)
+        assert m.wait_idle(60)
+        up = next(i for i in m.items() if i.game_id == rec.id and i.group == Group.UPDATES)
+        assert not up.selected and up.rebuild == RC.OUTDATED
+        assert "Converted by an older PSPURP; rebuild to see more of it" in up.detail
+    finally:
+        m.close()

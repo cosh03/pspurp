@@ -135,7 +135,8 @@ class LivePspModel(PspModel):
                 key=it.key, group=getattr(it.group, "value", it.group), title=it.title, size_bytes=it.bytes,
                 reason=it.detail or it.subtitle, selected=it.selected, cover=it.icon_png or (it.icon_path or b""),
                 blocked=it.blocked, can_toggle=it.can_toggle, net_bytes=getattr(it, "net_bytes", None),
-                headroom=int(getattr(it, "headroom", 0) or 0), deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg))
+                headroom=int(getattr(it, "headroom", 0) or 0), deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg,
+                game_id=getattr(it, "game_id", "") or "", rebuild=getattr(it, "rebuild", "") or ""))
         # rows the finished sync copied show Done until a new plan arrives; a new plan starts every row clean
         if not self.syncing and self._run and getattr(self.core, "plan", None) is not self._result_plan:
             self._run.clear()
@@ -367,7 +368,7 @@ class LivePspModel(PspModel):
         for g in self.core.on_psp():
             rows.append(OnPspRow(g.key, g.title, g.system, g.size_bytes, g.state, g.in_library, g.saves,
                                  g.icon_png or (g.icon_path or b""), g.removal, g.removal_note(),
-                                 getattr(g, "note", "")))
+                                 getattr(g, "note", ""), getattr(g, "rebuild", "") or "", g.game_id or ""))
         self.on_psp = rows
         self.on_psp_as_of = self.core.on_psp_as_of()
         self.on_psp_error = self.core.card_op_error()
@@ -383,6 +384,10 @@ class LivePspModel(PspModel):
         if not self.core.add_to_library(key, then_remove):
             self.on_psp_error = "Connect the PSP first (and wait for the sync to finish)."
             self.on_psp_changed.emit()
+
+    def rebuild(self, game_id: str) -> None:
+        """Rebuild a Ren'Py game an older PSPURP converted (the app's storage_ui.rebuild_games)."""
+        self._action("rebuild", game_id)
 
     def retry(self, key: str = "") -> None:
         if not key:

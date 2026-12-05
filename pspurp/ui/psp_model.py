@@ -65,6 +65,8 @@ class Change:
     state: str = IDLE                 # IDLE / WAITING / RUNNING / DONE / FAILED
     progress: float = 0.0             # 0..1 while RUNNING
     message: str = ""                 # the running step, or why it failed
+    game_id: str = ""                 # library id ("" = none)
+    rebuild: str = ""                 # Ren'Py build an older PSPURP converted: "too-old" / "outdated" (offers Rebuild)
 
 
 @dataclass
@@ -99,6 +101,13 @@ class OnPspRow:
     removal: bool = False             # its removal waits for Sync
     removal_note: str = ""            # what happens to its saves
     note: str = ""                    # e.g. "Newer build on the PSP"
+    rebuild: str = ""                 # its Ren'Py build is old: "too-old" (won't start) / "outdated"
+    game_id: str = ""                 # library id ("" = not in the library)
+
+    @property
+    def can_rebuild(self) -> bool:
+        """The library's copy can be rebuilt from here."""
+        return bool(self.rebuild and self.game_id)
 
     @property
     def can_move(self) -> bool:
@@ -176,6 +185,7 @@ class PspModel(QObject):
     def remove_from_psp(self, keys) -> None: ...
     def cancel_removal(self, key: str) -> None: ...
     def add_to_library(self, key: str, then_remove: bool = False) -> None: ...
+    def rebuild(self, game_id: str) -> None: ...
 
 
 class FakePspModel(PspModel):
@@ -246,6 +256,9 @@ class FakePspModel(PspModel):
 
     def add_to_library(self, key: str, then_remove: bool = False) -> None:
         self.calls.append(("add", key, then_remove))
+
+    def rebuild(self, game_id: str) -> None:
+        self.calls.append(("rebuild", game_id))
 
     def set_error(self, text: str) -> None:
         self.error = text

@@ -106,6 +106,7 @@ class PendingItem:
     ready: bool = True           # its payload is staged (always true for items of a finished plan)
     net_bytes: Optional[int] = None    # how much more the PSP holds afterwards (None = ``bytes``)
     headroom: int = 0            # room needed while it's written (a file written beside its old version)
+    rebuild: str = ""            # Ren'Py build an older PSPURP converted: "too-old" (won't start) / "outdated"
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,8 @@ class OnPspGame:
     icon_path: Optional[Path] = None
     removal: bool = False        # its removal waits for Sync
     note: str = ""               # e.g. "Newer build on the PSP"
+    rebuild: str = ""            # its Ren'Py build an older PSPURP converted, and the library's copy is no newer:
+                                 # "too-old" (won't start on the PSP) / "outdated" (offers Rebuild)
 
     @property
     def in_library(self) -> bool:
@@ -980,11 +983,27 @@ class PendingChanges:
         except Exception:  # noqa: BLE001
             return ""
 
+    def _old_build(self, it) -> str:
+        """A Ren'Py game whose library build an older PSPURP converted: "too-old" (the PSP player won't start it) /
+        "outdated" / "" (current, or not Ren'Py). Such a game is listed but never pre-ticked: Rebuild it first."""
+        if not it.game_id or it.game_id not in self.lib:
+            return ""
+        rec = self.lib.get(it.game_id)
+        if rec.system != "renpy":
+            return ""
+        try:
+            from .systems import renpy as R
+            return R.build_state(self.lib.game_dir(rec.id))
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _base_selection(self, p: twoway.TwoWayPlan) -> Selection:
         sel = Selection.proposed(p)
         for it in p.items:
             if it.game_action == Direction.TO_PSP and (it.card_game is None or it.card_game.removed) \
                     and self._doubtful(it):
+                sel.games[it.key] = False
+            if it.game_action == Direction.TO_PSP and self._old_build(it):
                 sel.games[it.key] = False
         for it in p.items:
             if self._is_removed_game(it):
@@ -1110,12 +1129,16 @@ class PendingChanges:
                 room = " Left out for now: it doesn't fit on the PSP with the rest (tick it to copy anyway)." \
                     if it.key in getattr(self, "_space_unticked", ()) else ""
                 why = self._doubtful(it) if group == Group.NEW else ""
-                if why:
+                old = self._old_build(it)
+                if old:
+                    from .systems import renpy as R
+                    room += f" {R.build_note(old)}. Not ticked: press Rebuild first (or tick it to copy anyway)."
+                elif why:
                     room += f" Not ticked: its check says it {why} (tick it to copy anyway)."
                 out.append(PendingItem(f"game:{it.key}", group, detail=(it.game_detail() or it.game_label) + room,
                                        bytes=it.game_bytes, files=it.game_files, selected=on,
                                        net_bytes=it.game_net_bytes, headroom=it.game_headroom,
-                                       deferred=bool(blocked) and on, **base))
+                                       deferred=bool(blocked) and on, rebuild=old, **base))
             elif it.game_action == Direction.TO_PC:
                 if self._is_removed_game(it):
                     gid = str(it.card_game.game_id)
@@ -1404,14 +1427,31 @@ class PendingChanges:
                     icon_path = self.lib.icon0_path(e.game_id)
                 except Exception:  # noqa: BLE001
                     icon_path = None
+            note, rebuild = "Newer build on the PSP" if e.game_id in newer else "", ""
+            if e.card_game.system == "renpy" and not note:
+                note, rebuild = self._card_build_note(e)
             out.append(OnPspGame(rel, e.title, label, e.size_bytes, state, e.game_id, e.saves, e.icon_png or b"",
-                                 icon_path, rel in self._removals,
-                                 "Newer build on the PSP" if e.game_id in newer else ""))
+                                 icon_path, rel in self._removals, note, rebuild))
         connected = self._conn.state != ConnState.DISCONNECTED
         with self._lock:
             self.on_psp = out
             self.on_psp_as_of = time.time() if connected else float(sh.meta.get("seen") or sh.verified_ts or 0)
         self.on_change("on-psp")
+
+    def _card_build_note(self, e) -> tuple[str, str]:
+        """(note, build state) for a Ren'Py game on the stick an older PSPURP converted (its pspurp-renpy.json and,
+        when the shadow holds it, its pak). When the library already has a current build, the next sync fixes it."""
+        try:
+            from .systems import renpy as R
+            state = R.build_state(e.card_game.path)
+            if not state:
+                return "", ""
+            if e.game_id and e.game_id in self.lib and not R.build_state(self.lib.game_dir(e.game_id)):
+                return ("Won't start on the PSP until the next sync copies the rebuilt version" if state == "too-old"
+                        else "Sync to copy the rebuilt version"), ""
+            return R.build_note(state), state
+        except Exception:  # noqa: BLE001 - a note never breaks the list
+            return "", ""
 
     def _item_fn(self, key: str, fraction: float) -> None:
         self.item_progress[key] = fraction

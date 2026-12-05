@@ -271,6 +271,66 @@ def redownload_all(ctx: AppContext, game_ids: list[str], parent: QWidget | None 
     return job
 
 
+def rebuild_games(ctx: AppContext, game_ids: list[str], parent: QWidget | None = None) -> Optional[Job]:
+    """"Rebuild for the PSP": convert Ren'Py games an older PSPURP converted again, one after the other in the
+    background (from their download on this PC, else downloaded again from itch.io). Returns the job."""
+    from pspurp.core.systems import renpy as R
+    ids = [g for g in game_ids if g in ctx.library and g not in ctx.busy]
+    if not ids:
+        return None
+    recs = [ctx.library.get(g) for g in ids]
+    nowhere = [r for r in recs if not R.rebuild_source(r)]
+    if nowhere and len(nowhere) == len(recs):
+        show_error(parent, f"“{nowhere[0].title}” can't be rebuilt here. {R.NO_SOURCE}" if len(nowhere) == 1 else
+                   "These games can't be rebuilt here. " + R.NO_SOURCE)
+        return None
+    client = ctx.itch_client()
+    if client is None and all(R.rebuild_source(r) == "itch" for r in recs if r not in nowhere):
+        show_error(parent, "Sign in to itch.io first (Settings → itch.io account) so PSPURP can download the game "
+                           "again and rebuild it.")
+        return None
+    for g in ids:
+        ctx.set_busy(g, True)
+
+    def run(progress=None, cancel=None):
+        notes, failed, done = [], {}, []
+        for i, gid in enumerate(ids):
+            title = ctx.library.get(gid).title
+
+            def sub(f, m, i=i):
+                if progress:
+                    progress((i + max(0.0, f)) / max(1, len(ids)), m)
+            try:
+                n = storage.rebuild(client, ctx.library, gid, sub, cancel, rtp_dir=ctx.settings.rtp_path)
+                done.append(title)
+                if n:
+                    notes.append(n)
+            except PSPURPError as e:
+                failed[title] = str(e)
+        return done, notes, failed
+
+    def finish():
+        for g in ids:
+            ctx.set_busy(g, False)
+        ctx.library_changed.emit()
+
+    def ok(result):
+        finish()
+        done, notes, failed = result
+        lines = ([f"Rebuilt: {', '.join(done)}. The next sync copies the new build to the PSP."] if done else [])
+        lines += notes + [f"{t}: {m}" for t, m in failed.items()]
+        if done:
+            show_info(parent, "Rebuild finished", "\n".join(lines))
+        else:
+            show_error(parent, "\n".join(lines), title="Rebuild didn't work")
+
+    job = Job(run)
+    job.finished_ok.connect(ok)
+    job.failed.connect(lambda m, d: (finish(), show_error(parent, m, d)))
+    job.start()
+    return job
+
+
 # ---- Settings → Storage --------------------------------------------------------------------------------------
 class StorageCard(Card):
     """Library size, free disk space, the biggest games with what each level saves, and a bulk "Free up"."""

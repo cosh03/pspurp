@@ -462,9 +462,11 @@ class GameDetailDialog(QDialog):
     def _update_busy(self, _busy: bool) -> None:
         self._fill_update()
 
-    def _game_busy(self, gid: str, _busy: bool) -> None:
+    def _game_busy(self, gid: str, busy: bool) -> None:
         if gid == self.gid:
             self._fill_update()
+            if not busy and gid in self.lib:
+                self._fill_compat()        # a rebuild finished: its note goes
 
     def _fill_update(self) -> None:
         """"Updates": the newer version on itch.io with what changed and an Update button, or when it was checked."""
@@ -529,6 +531,7 @@ class GameDetailDialog(QDialog):
             if it.widget():
                 it.widget().deleteLater()
         rec = self.rec
+        self._rebuild_hint = False
         rows: list[tuple[str, str, str]] = []  # kind, text, details
         is_rpgmaker = rec.system == "rpgmaker"
         issues = list(rec.compat.issues)
@@ -554,6 +557,7 @@ class GameDetailDialog(QDialog):
                 hint = ""
             if hint:
                 rows.append(("warn", hint, ""))
+                self._rebuild_hint = True
         if rec.audio_failed:
             rows.append(("warn", f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted; they'll be silent on the PSP.",
                          "\n".join(f"{k}: {v}" for k, v in list(rec.audio_failed.items())[:40])))
@@ -596,6 +600,13 @@ class GameDetailDialog(QDialog):
             holder = QWidget()
             holder.setLayout(row)
             lay.addWidget(holder)
+        if self._rebuild_hint:
+            from pspurp.core.systems import renpy as _renpy
+            self.rebuild_btn = primary_button("Rebuild")
+            self.rebuild_btn.setToolTip("Convert it again with this PSPURP (downloads it again when needed)")
+            self.rebuild_btn.setEnabled(bool(_renpy.rebuild_source(rec)) and self.gid not in self.ctx.busy)
+            self.rebuild_btn.clicked.connect(self._rebuild)
+            lay.addWidget(self.rebuild_btn, 0, Qt.AlignmentFlag.AlignLeft)
         if rec.needs_rtp and is_rpgmaker:
             have = rtp_install.rtp_dir_for(rec.kind, self.ctx.settings.rtp_path) is not None
             self.rtp_btn = primary_button("Add RTP files" if have else "Download and add RTP files")
@@ -607,6 +618,13 @@ class GameDetailDialog(QDialog):
                 self.rtp_btn.setEnabled(False)
                 self.rtp_btn.setToolTip(storage.needs_files_tip(rec))
             lay.addWidget(self.rtp_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _rebuild(self) -> None:
+        from .storage_ui import rebuild_games
+        self.rebuild_btn.setEnabled(False)
+        self._rebuild_job = rebuild_games(self.ctx, [self.gid], self)
+        if self._rebuild_job is None:
+            self.rebuild_btn.setEnabled(True)
 
     def _fill_sources(self) -> None:
         self.source_combo.blockSignals(True)

@@ -186,5 +186,10 @@
   "ffbb7563cf1a",
   "14d7f16dbf39"
  ],
- "output_since": "14d7f16dbf39"
+ "output_since": "14d7f16dbf39",
+ "player_formats": [
+  3,
+  6
+ ],
+ "player_format_since": "7ee68086f0e2"
 }

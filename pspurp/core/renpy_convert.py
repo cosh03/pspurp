@@ -87,6 +87,77 @@ def outdated_build(info: dict) -> bool:
     return 0 <= r < (base if base >= 0 else build_rank(converter_version()))
 
 
+PLAYER_FORMATS = (3, 6)              # script.bin formats the bundled player reads (vn.c SCRIPT_FORMAT_MIN..SCRIPT_FORMAT)
+TOO_OLD, OUTDATED = "too-old", "outdated"
+
+
+def player_formats() -> tuple[int, int]:
+    """(oldest, newest) script.bin format the bundled Ren'Py player reads (PIN.json ``player_formats``)."""
+    v = pin().get("player_formats")
+    try:
+        return int(v[0]), int(v[1])
+    except (TypeError, ValueError, IndexError):
+        return PLAYER_FORMATS
+
+
+def script_format(folder: Path) -> int:
+    """The script.bin format of a converted game folder (read from ``data.pak``, or a loose ``script.bin``);
+    -1 when it can't be read (no pak, a placeholder copy, an unknown layout)."""
+    import struct
+    folder = Path(folder)
+    try:
+        with open(folder / PAK, "rb") as fh:
+            head = fh.read(16)
+            if head[:4] not in (b"RPK1", b"RPK2") or len(head) < 12:
+                return -1
+            n, idx_len = struct.unpack_from("<II", head, 4)
+            fh.seek(16 if head[:4] == b"RPK2" else 12)
+            idx = fh.read(min(idx_len, 1 << 20))
+            pos = 0
+            for _ in range(min(n, 4)):         # script.bin is listed first
+                (ln,) = struct.unpack_from("<H", idx, pos)
+                name = idx[pos + 2:pos + 2 + ln]
+                off, _size = struct.unpack_from("<II", idx, pos + 2 + ln)
+                pos += 2 + ln + 8
+                if name == b"script.bin":
+                    fh.seek(off)
+                    sb = fh.read(8)
+                    return struct.unpack_from("<I", sb, 4)[0] if sb[:4] == b"RVN1" else -1
+            return -1
+    except FileNotFoundError:
+        pass
+    except (OSError, struct.error):
+        return -1
+    try:
+        with open(folder / "script.bin", "rb") as fh:
+            sb = fh.read(8)
+        return struct.unpack_from("<I", sb, 4)[0] if sb[:4] == b"RVN1" else -1
+    except (OSError, struct.error):
+        return -1
+
+
+def build_state(info: dict, folder: Optional[Path] = None) -> str:
+    """How a converted game stands against this app's converter and PSP player:
+
+    * ``TOO_OLD``: the bundled player refuses it ("This game needs re-converting…"): its script.bin format (read
+      from the pak in ``folder`` when it can be) is older than the player reads, or, without a readable pak, it was
+      made by a converter commit before PIN.json ``player_format_since`` (the first commit writing a format the
+      player reads);
+    * ``OUTDATED``: it starts, but predates the pinned converter's output (:func:`outdated_build`);
+    * ``""``: current, or unknown (nothing is ever called old on a guess)."""
+    fmt = script_format(folder) if folder is not None else -1
+    lo, _hi = player_formats()
+    if fmt >= 0:
+        if fmt < lo:
+            return TOO_OLD
+    else:
+        since = str(pin().get("player_format_since") or "")
+        r, base = build_rank(info_converter(info)), build_rank(since) if since else -1
+        if 0 <= r < base:
+            return TOO_OLD
+    return OUTDATED if outdated_build(info) else ""
+
+
 # ---------------------------------------------------------------------------------------------- detection
 def find_game_dir(root: Path) -> Optional[Path]:
     """The shallowest ``game`` / ``x-game`` folder holding Ren'Py scripts or archives (analyze.find_gamedir's rule):

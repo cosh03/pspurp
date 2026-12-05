@@ -325,7 +325,12 @@ class MainWindow(QMainWindow):
             "disconnect_link": lambda: self.ctx.pending.disconnect_link(),
             "choose_folder": lambda path: self.psp.use_folder(Path(path)),
             "repair_card": lambda: self.psp._repair(),     # the classic page's fsck / chkdsk flow (USB drive mode)
+            "rebuild": lambda gid: self._rebuild_games([gid]),
         }, parent=self)
+
+    def _rebuild_games(self, game_ids: list) -> None:
+        from .storage_ui import rebuild_games
+        self._rebuild_job = rebuild_games(self.ctx, game_ids, self)
 
     def _psp_nav(self) -> None:
         """The sidebar's PSP entry: a connection dot, the state line and "3 to sync" (live from the PSP page's
