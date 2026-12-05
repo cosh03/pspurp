@@ -1,0 +1,916 @@
+"""initimg.py: image names a game declares from init-time Python (renpy.image(name, displayable) in loops / helper
+functions), found WITHOUT running game code: a small evaluator walks the init python blocks' syntax trees with the
+values the converter knows (define / default literals, list comprehensions, string formatting, game functions
+defined in init python). Displayable constructors (DynamicDisplayable, Composite, Transform, At, ...) are not run:
+they become their expression text with the known values filled in, registered as G.images[name] like an `image`
+statement, so screens and say statements find them (disp_file decides what the player can draw)."""
+import ast, re
+
+cv = None           # convert module (set by the caller)
+STEPS = 3_000_000   # evaluation budget for the whole game
+
+
+class Opaque:
+    """a value the evaluator does not know: kept as its expression (a name of a define, a function used as a value)"""
+    def __init__(self, node): self.node = node
+
+
+class Disp:
+    """a displayable constructor call with its arguments evaluated as far as known"""
+    def __init__(self, node): self.node = node
+
+
+class Stop(Exception): pass
+
+
+# symbolic values (DynamicDisplayable functions evaluated for the shape of what they return)
+class ListSym:
+    def __init__(self, var): self.var = var
+class ElemSym:
+    def __init__(self, var): self.var = var
+class NameSym:
+    """prefix + <an element of list variable var> + suffix"""
+    def __init__(self, var, prefix='', suffix=''): self.var, self.prefix, self.suffix = var, prefix, suffix
+class CompSym:
+    def __init__(self, args, kws): self.args, self.kws = args, kws
+class Unknown(Exception): pass
+class _Ret(Exception):
+    def __init__(self, v): self.v = v
+class _Brk(Exception): pass
+class _Cont(Exception): pass
+
+
+def to_ast(v):
+    if isinstance(v, (Opaque, Disp)): return v.node
+    if isinstance(v, (str, int, float, bool)) or v is None: return ast.Constant(v)
+    if isinstance(v, list): return ast.List([to_ast(x) for x in v], ast.Load())
+    if isinstance(v, tuple): return ast.Tuple([to_ast(x) for x in v], ast.Load())
+    if isinstance(v, dict): return ast.Dict([to_ast(k) for k in v], [to_ast(x) for x in v.values()])
+    if isinstance(v, set): return ast.Set([to_ast(x) for x in sorted(v, key=str)]) if v else ast.Call(ast.Name('set'), [], [])
+    raise Stop('value')
+
+
+def known(v):
+    if isinstance(v, (Opaque, Disp)): return False
+    if isinstance(v, (list, tuple, set)): return all(known(x) for x in v)
+    if isinstance(v, dict): return all(known(x) for x in v.values())
+    return True
+
+
+SAFE_METHODS = {
+    str: {'format', 'join', 'replace', 'lower', 'upper', 'strip', 'lstrip', 'rstrip', 'split', 'rsplit', 'startswith',
+          'endswith', 'capitalize', 'title', 'zfill', 'find', 'count', 'isdigit', 'partition', 'rpartition'},
+    list: {'append', 'extend', 'insert', 'index', 'count', 'pop', 'remove', 'reverse', 'copy'},
+    dict: {'items', 'keys', 'values', 'get', 'copy', 'update', 'setdefault'},
+    tuple: {'index', 'count'},
+}
+BUILTINS = {'range': range, 'len': len, 'str': str, 'int': int, 'float': float, 'bool': bool, 'list': list,
+            'tuple': tuple, 'dict': dict, 'enumerate': enumerate, 'zip': zip, 'sorted': sorted, 'reversed': reversed,
+            'min': min, 'max': max, 'abs': abs, 'sum': sum, 'any': any, 'all': all, 'round': round, 'set': set}
+# displayable constructors: kept as expressions (never evaluated)
+DISPLAYABLES = {'DynamicDisplayable', 'Composite', 'LiveComposite', 'Transform', 'At', 'Fixed', 'HBox', 'VBox', 'Image',
+                'im.Image', 'Solid', 'Frame', 'ConditionSwitch', 'ShowingSwitch', 'Text', 'Null', 'AlphaMask', 'Crop',
+                'im.Crop', 'im.Scale', 'im.FactorScale', 'Flatten', 'Movie', 'LayeredImageProxy', 'Window'}
+
+
+class Ev:
+    def __init__(self, G, sym=False):
+        self.G = G; self.steps = 0; self.defcache = {}; self.added = 0; self.sym = sym
+
+    def tick(self):
+        self.steps += 1
+        if self.steps > STEPS: raise Stop('budget')
+
+    # ---- names
+    def lookup(self, name, scopes):
+        for sc in reversed(scopes):
+            if name in sc: return sc[name]
+        if name in self.defcache: return self.defcache[name]
+        G = self.G
+        if name in G.pyfuncs: return Opaque(ast.Name(name, ast.Load()))
+        if name in BUILTINS: return BUILTINS[name]
+        v = Opaque(ast.Name(name, ast.Load()))
+        src = G.defines.get(name)
+        if src is not None:
+            self.defcache[name] = v          # (recursion guard)
+            try:
+                tree = ast.parse(src.strip(), mode='eval').body
+                r = self.ev(tree, [{}])
+                if known(r): v = r
+            except (Stop, SyntaxError, Exception):
+                pass
+        self.defcache[name] = v
+        return v
+
+    # ---- expressions
+    def ev(self, n, sc):
+        self.tick()
+        t = type(n)
+        if t is ast.Constant: return n.value
+        if t is ast.Name: return self.lookup(n.id, sc)
+        if t is ast.List: return [self.ev(x, sc) for x in n.elts]
+        if t is ast.Tuple: return tuple(self.ev(x, sc) for x in n.elts)
+        if t is ast.Set: return set(self.ev(x, sc) for x in n.elts)
+        if t is ast.Dict: return {self.ev(k, sc): self.ev(v, sc) for k, v in zip(n.keys, n.values)}
+        if t is ast.JoinedStr:
+            out = ''
+            for p in n.values:
+                if isinstance(p, ast.Constant): out += str(p.value)
+                else:
+                    v = self.ev(p.value, sc)
+                    if not known(v): raise Stop('fstring')
+                    spec = self.ev(p.format_spec, sc) if p.format_spec else ''
+                    if p.conversion == ord('r'): v = repr(v)
+                    elif p.conversion == ord('s'): v = str(v)
+                    out += format(v, spec)
+            return out
+        if t is ast.BinOp:
+            a, b = self.ev(n.left, sc), self.ev(n.right, sc)
+            if self.sym and isinstance(n.op, ast.Add):
+                if isinstance(a, str) and isinstance(b, (ElemSym, NameSym)):
+                    return NameSym(b.var, a + getattr(b, 'prefix', ''), getattr(b, 'suffix', ''))
+                if isinstance(a, (ElemSym, NameSym)) and isinstance(b, str):
+                    return NameSym(a.var, getattr(a, 'prefix', ''), getattr(a, 'suffix', '') + b)
+            if not (known(a) and known(b)): raise Stop('binop')
+            op = type(n.op)
+            if op is ast.Add: return a + b
+            if op is ast.Sub: return a - b
+            if op is ast.Mult:
+                r = a * b
+                if isinstance(r, (str, list)) and len(r) > 100000: raise Stop('big')
+                return r
+            if op is ast.Div: return a / b
+            if op is ast.FloorDiv: return a // b
+            if op is ast.Mod: return a % b
+            if op is ast.Pow and abs(b) < 64: return a ** b
+            raise Stop('op')
+        if t is ast.UnaryOp:
+            v = self.ev(n.operand, sc)
+            if not known(v): raise Stop('unary')
+            if isinstance(n.op, ast.Not): return not v
+            if isinstance(n.op, ast.USub): return -v
+            if isinstance(n.op, ast.UAdd): return +v
+            raise Stop('unary')
+        if t is ast.BoolOp:
+            v = None
+            for x in n.values:
+                v = self.ev(x, sc)
+                if not known(v): raise Stop('boolop')
+                if isinstance(n.op, ast.And) and not v: return v
+                if isinstance(n.op, ast.Or) and v: return v
+            return v
+        if t is ast.Compare:
+            a = self.ev(n.left, sc)
+            for op, c in zip(n.ops, n.comparators):
+                b = self.ev(c, sc)
+                if not (known(a) and known(b)):
+                    if self.sym: raise Unknown()
+                    raise Stop('compare')
+                o = type(op)
+                r = {ast.Eq: lambda: a == b, ast.NotEq: lambda: a != b, ast.Lt: lambda: a < b, ast.LtE: lambda: a <= b,
+                     ast.Gt: lambda: a > b, ast.GtE: lambda: a >= b, ast.In: lambda: a in b, ast.NotIn: lambda: a not in b,
+                     ast.Is: lambda: a is b, ast.IsNot: lambda: a is not b}[o]()
+                if not r: return False
+                a = b
+            return True
+        if t is ast.IfExp:
+            c = self.ev(n.test, sc)
+            if not known(c): raise Stop('ifexp')
+            return self.ev(n.body if c else n.orelse, sc)
+        if t is ast.Subscript:
+            v = self.ev(n.value, sc)
+            if isinstance(n.slice, ast.Slice):
+                lo = self.ev(n.slice.lower, sc) if n.slice.lower else None
+                hi = self.ev(n.slice.upper, sc) if n.slice.upper else None
+                st = self.ev(n.slice.step, sc) if n.slice.step else None
+                if not known(v): raise Stop('slice')
+                return v[lo:hi:st]
+            k = self.ev(n.slice, sc)
+            if not (known(k) and isinstance(v, (list, tuple, dict, str))): raise Stop('subscript')
+            return v[k]
+        if t in (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp):
+            out = []
+            def gen(i, scope):
+                if i == len(n.generators):
+                    out.append((self.ev(n.key, [*sc, scope]), self.ev(n.value, [*sc, scope])) if t is ast.DictComp
+                               else self.ev(n.elt, [*sc, scope]))
+                    return
+                g = n.generators[i]
+                it = self.ev(g.iter, [*sc, scope])
+                if not known(it) and not isinstance(it, (list, tuple)): raise Stop('comp iter')
+                for x in it:
+                    self.tick()
+                    s2 = dict(scope); self.bind(g.target, x, s2)
+                    if all(self.ev(c, [*sc, s2]) for c in g.ifs): gen(i + 1, s2)
+            gen(0, {})
+            if t is ast.DictComp: return dict(out)
+            if t is ast.SetComp: return set(out)
+            return out
+        if t is ast.Call: return self.call(n, sc)
+        if t is ast.Attribute:
+            if self.sym and isinstance(n.value, ast.Name) and n.value.id == 'store': return ListSym(n.attr)
+            if ast.unparse(n) == 'config.image_extensions': return ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.svg']
+            raise Stop('attribute')
+        raise Stop(t.__name__)
+
+    def call(self, n, sc):
+        fn = ast.unparse(n.func)
+        args = []
+        for a in n.args:
+            if isinstance(a, ast.Starred):
+                v = self.ev(a.value, sc)
+                if not isinstance(v, (list, tuple)): raise Stop('star')
+                args.extend(v)
+            else: args.append(self.ev(a, sc))
+        kws = {}
+        for k in n.keywords:
+            if k.arg is None: raise Stop('**kw')
+            kws[k.arg] = self.ev(k.value, sc)
+        if fn in ('os.path.basename', 'os.path.dirname', 'os.path.splitext', 'os.path.join'):
+            import posixpath
+            if not all(isinstance(a, str) for a in args): raise Stop('os.path')
+            return getattr(posixpath, fn[8:])(*args)
+        if self.sym and fn == 'getattr' and len(n.args) == 2 and ast.unparse(n.args[0]) == 'store' and isinstance(args[1], str):
+            return ListSym(args[1])
+        if self.sym and fn in ('Composite', 'LiveComposite'): return CompSym(args, kws)
+        if fn == 'renpy.list_files':        # the game's files (archives included), like Ren'Py
+            return [n for n in cv.VFSI.names() if not n.lower().endswith(('.rpy', '.rpyc', '.rpa', '.rpyb'))]
+        if fn in ('renpy.loadable', 'renpy.exists'):
+            return bool(args) and isinstance(args[0], str) and cv.VFSI.find(args[0], ('', 'images/')) is not None
+        if fn == 'renpy.image':
+            if len(args) == 2 and isinstance(args[0], (str, tuple)):
+                name = tuple(args[0].split()) if isinstance(args[0], str) else tuple(args[0])
+                if name not in self.G.images:
+                    self.G.images[name] = ast.unparse(to_ast(args[1])); self.added += 1
+            return None
+        if fn in DISPLAYABLES or (isinstance(n.func, ast.Name) and n.func.id in self.G.pyclasses):
+            # a displayable / game object: kept as its constructor call with the known values filled in
+            return Disp(ast.Call(n.func, [to_ast(a) for a in args], [ast.keyword(k, to_ast(v)) for k, v in kws.items()]))
+        if isinstance(n.func, ast.Attribute):
+            obj = self.ev(n.func.value, sc) if not fn.startswith(('renpy.', 'store.', 'persistent.', 'config.')) else Opaque(n.func.value)
+            m = n.func.attr
+            for typ, names in SAFE_METHODS.items():
+                if isinstance(obj, typ) and m in names:
+                    if not all(known(a) for a in args) and m not in ('append', 'insert', 'extend'): raise Stop('method args')
+                    r = getattr(obj, m)(*args, **kws)
+                    if m in ('items', 'keys', 'values'): r = list(r)
+                    return r
+            raise Stop('method ' + fn)
+        if isinstance(n.func, ast.Name):
+            f = self.lookup(n.func.id, sc)
+            if f in BUILTINS.values() and n.func.id in BUILTINS:
+                if not all(known(a) for a in args): raise Stop('builtin args')
+                r = f(*args, **kws)
+                return list(r) if n.func.id in ('range', 'enumerate', 'zip', 'reversed') else r
+            fd = self.G.pyfuncs.get(n.func.id)
+            if fd is not None and isinstance(f, Opaque): return self.run_func(fd, args, kws, sc)
+        raise Stop('call ' + fn)
+
+    def run_func(self, fd, args, kws, sc):
+        a = fd.args
+        if a.vararg or a.kwarg or a.kwonlyargs: raise Stop('func signature')
+        names = [x.arg for x in a.args]
+        if len(args) > len(names): raise Stop('args')
+        loc = dict(zip(names, args))
+        loc.update(kws)
+        defs = a.defaults
+        for nm, d in zip(names[len(names) - len(defs):], defs):
+            if nm not in loc: loc[nm] = self.ev(d, sc[:1])
+        if any(nm not in loc for nm in names): raise Stop('missing arg')
+        try: self.block(fd.body, [sc[0], loc])
+        except _Ret as r: return r.v
+        return None
+
+    def bind(self, target, v, scope):
+        if isinstance(target, ast.Name): scope[target.id] = v; return
+        if isinstance(target, (ast.Tuple, ast.List)):
+            if not isinstance(v, (list, tuple)) or len(v) != len(target.elts): raise Stop('unpack')
+            for t, x in zip(target.elts, v): self.bind(t, x, scope)
+            return
+        raise Stop('target')
+
+    # ---- statements
+    def block(self, body, sc):
+        for st in body: self.stmt(st, sc)
+
+    def stmt(self, st, sc):
+        self.tick()
+        t = type(st)
+        if t is ast.Expr:
+            if isinstance(st.value, ast.Constant): return
+            self.ev(st.value, sc); return
+        if t is ast.Assign:
+            v = self.ev(st.value, sc)
+            for tg in st.targets:
+                if isinstance(tg, ast.Subscript):
+                    obj, k = self.ev(tg.value, sc), self.ev(tg.slice, sc)
+                    if isinstance(obj, (list, dict)) and known(k): obj[k] = v; continue
+                    raise Stop('subscript assign')
+                self.bind(tg, v, sc[-1])
+            return
+        if t is ast.AugAssign:
+            if not isinstance(st.target, ast.Name): raise Stop('augassign')
+            cur = self.lookup(st.target.id, sc)
+            v = self.ev(ast.BinOp(ast.Constant(None), st.op, st.value), sc) if False else None
+            b = self.ev(st.value, sc)
+            if not (known(cur) and known(b)): raise Stop('augassign')
+            op = type(st.op)
+            if op is ast.Add:
+                if isinstance(cur, list): cur.extend(b); v = cur
+                else: v = cur + b
+            elif op is ast.Sub: v = cur - b
+            elif op is ast.Mult: v = cur * b
+            else: raise Stop('augop')
+            sc[-1][st.target.id] = v; return
+        if t is ast.For and self.sym:
+            it = self.ev(st.iter, sc)
+            if isinstance(it, ListSym):          # once, for "each element"
+                self.bind(st.target, ElemSym(it.var), sc[-1])
+                try: self.block(st.body, sc)
+                except (_Brk, _Cont): pass
+                return
+        if t is ast.For:
+            it = self.ev(st.iter, sc)
+            if isinstance(it, dict): it = list(it)
+            if not isinstance(it, (list, tuple, str, range, set)): raise Stop('for iter')
+            for x in list(it):
+                self.bind(st.target, x, sc[-1])
+                try: self.block(st.body, sc)
+                except _Brk: break
+                except _Cont: continue
+            else:
+                self.block(st.orelse, sc)
+            return
+        if t is ast.While:
+            while True:
+                c = self.ev(st.test, sc)
+                if not known(c): raise Stop('while')
+                if not c: break
+                try: self.block(st.body, sc)
+                except _Brk: break
+                except _Cont: continue
+            return
+        if t is ast.If and self.sym:
+            try: c = self.ev(st.test, sc)
+            except Unknown: c = False                 # (symbolic: the plain branch)
+            if isinstance(c, ListSym): c = True
+            if not known(c): c = False
+            self.block(st.body if c else st.orelse, sc); return
+        if t is ast.If:
+            c = self.ev(st.test, sc)
+            if not known(c): raise Stop('if')
+            self.block(st.body if c else st.orelse, sc); return
+        if t is ast.Return: raise _Ret(self.ev(st.value, sc) if st.value else None)
+        if t is ast.Break: raise _Brk()
+        if t is ast.Continue: raise _Cont()
+        if t in (ast.Pass, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal): return
+        if t in (ast.FunctionDef, ast.ClassDef): return       # (collected by pycompile.collect_block)
+        raise Stop(t.__name__)
+
+
+def run(G, blocks):
+    """blocks: [(priority, Line)] of init python blocks; registers renpy.image names in G.images"""
+    PY = cv.PY
+    ev = Ev(G)
+    order = sorted(range(len(blocks)), key=lambda i: (blocks[i][0], i))
+    calls = 0
+    for i in order:
+        ln = blocks[i][1]
+        tree = PY.parse(PY.block_source(ln.kids))
+        if tree is None: continue
+        if 'renpy.image' not in ast.unparse(tree) and not any(
+                isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Name)
+                and s.value.func.id in G.pyfuncs and 'renpy.image' in ast.unparse(G.pyfuncs[s.value.func.id])
+                for s in tree.body):
+            continue
+        glob = {}
+        for st in tree.body:
+            if isinstance(st, (ast.FunctionDef, ast.ClassDef)): continue
+            # only statements that (may) declare images: renpy.image calls, loops and calls of game functions
+            src = ast.unparse(st)
+            uses = 'renpy.image' in src or any(f in src and 'renpy.image' in ast.unparse(G.pyfuncs[f])
+                                               for f in re.findall(r'\b(\w+)\s*\(', src) if f in G.pyfuncs)
+            if not uses: continue
+            calls += 1
+            try: ev.stmt(st, [glob])
+            except Stop as e: cv.unsup('init python image declarations (evaluation stopped: %s)' % e, src[:80])
+            except (_Ret, _Brk, _Cont): pass
+            except Exception as e: cv.unsup('init python image declarations (error %s)' % type(e).__name__, src[:80])
+    return ev.added
+
+
+# ================================================================================================ image recipes
+# Displayables the player draws from parts: recoloured pictures (a gradient-map colorize shader evaluated on the
+# PSP per palette entry: 8-bit indexed texture + CLUT), zoomed pictures (baked), groups (Composite / Fixed /
+# layeredimage: children at offsets, each child may be a run-time switch).
+# file src for a picture: a vfs name (str) or ('img', vfs name, recolour spec or -1, zoom)
+
+def colorizer(fname):
+    """a DynamicDisplayable function of the gradient-map colorize plugin (feniks better_colorize: RGBColorize
+    colour splits interpolated by a 0..100 variable): True for its signature"""
+    fd = cv.G.pyfuncs.get(fname)
+    if fd is None or 'RGBColorize' not in cv.G.pyclasses: return False
+    names = [a.arg for a in fd.args.args]
+    return names[:2] == ['st', 'at'] and {'img', 'var_name', 'color_splits'} <= set(names) and 'RGBColorize' in ast.unparse(fd)
+
+
+def _colors(v):
+    out = []
+    for c in v:
+        if isinstance(c, ast.Constant) and isinstance(c.value, str): out.append(cv.hexcolor(c.value))
+        elif isinstance(c, (ast.Tuple, ast.List)):
+            t = [x.value for x in c.elts]
+            if all(isinstance(x, float) and x <= 1 for x in t): t = [round(x * 255) for x in t]
+            t = (t + [255])[:4]; out.append(t[0] | t[1] << 8 | t[2] << 16 | t[3] << 24)
+        else: raise Stop('colour')
+    return out
+
+
+def _split(call, maxc):
+    """RGBColorize(gray, gray_thresh, red, red_thresh, green, green_thresh, blue, blue_thresh, ...) -> 4 channels
+    (red, green, blue, gray) of maxc colours + thresholds, as its convert_input() leaves them; blend flag"""
+    names = ['gray', 'gray_thresh', 'red', 'red_thresh', 'green', 'green_thresh', 'blue', 'blue_thresh', 'rgb', 'blend', 'mesh', 'name', 'num_shades']
+    kw = dict(zip(names, call.args)); kw.update({k.arg: k.value for k in call.keywords})
+    def lst(k):
+        n = kw.get(k)
+        if n is None or (isinstance(n, ast.Constant) and n.value is None): return []
+        if not isinstance(n, (ast.List, ast.Tuple)): raise Stop('splits')
+        return list(n.elts)
+    gray = _colors(lst('gray'))
+    if not gray: raise Stop('gray')
+    ns = kw.get('num_shades'); ns = ns.value if isinstance(ns, ast.Constant) and ns.value else len(gray)
+    def thr(t):
+        t = [x.value for x in t]
+        if any(x > 1.0 for x in t): t = [x / 255.0 for x in t]
+        if not t:
+            div = float(max(1, ns - 1)); t = [1.0 / div * i for i in range(ns)]; t.reverse()
+        return (t + [0.0] * maxc)[:maxc]
+    def col(c): return (c + [c[-1]] * maxc)[:maxc]
+    gt = [x for x in lst('gray_thresh')]
+    ch = []
+    for k in ('red', 'green', 'blue'):
+        c = _colors(lst(k)) or gray; t = lst(k + '_thresh') or gt
+        ch.append((col(c), thr(t)))
+    ch.append((col(gray), thr(gt)))
+    b = kw.get('blend'); blend = not (isinstance(b, ast.Constant) and b.value is False)
+    return ch, blend
+
+
+def rc_spec(var, splits):
+    """recolour spec id: (variable, list of colour splits)"""
+    G = cv.G
+    key = (var, ast.unparse(splits))
+    idx = G.__dict__.setdefault('rc_idx', {})
+    if key in idx: return idx[key]
+    n = splits
+    if isinstance(n, ast.Name):
+        src = G.defines.get(n.id)
+        if src is None: raise Stop('splits ' + n.id)
+        n = ast.parse(src.strip(), mode='eval').body
+    if not isinstance(n, (ast.List, ast.Tuple)) or len(n.elts) < 2: raise Stop('splits')
+    try: maxc = int(G.defines.get('MAX_COLORIZE_COLORS', '7').split()[-1])
+    except ValueError: maxc = 7
+    rows = []
+    for c in n.elts:
+        if not (isinstance(c, ast.Call) and ast.unparse(c.func) == 'RGBColorize'): raise Stop('split')
+        rows.append(_split(c, maxc))
+    specs = G.__dict__.setdefault('rc_specs', [])
+    idx[key] = len(specs); specs.append((cv.var_id(var), maxc, rows))
+    return idx[key]
+
+
+def null_file(): return ('solid', 0)
+
+
+def _fid_src(fid):
+    f = cv.G.files[fid]; return f['kind'], f['src']
+
+
+def colour_val(e):
+    """a colour argument: "#rgb" literal or a define'd name -> '#..' string, else None"""
+    if isinstance(e, ast.Constant) and isinstance(e.value, str): v = e.value
+    else:
+        try: v = cv.SCR.sval(ast.unparse(e))
+        except Exception: return None
+    return v if isinstance(v, str) and v.startswith('#') else None
+
+def bake_ops(kw):
+    """Transform(..., matrixcolor=ColorizeMatrix(a, b), rotate=k*90) -> picture ops baked into the texture
+    (('cm', '#black', '#white'), ('rot', quarter turns)); None = not bakeable"""
+    ops = []
+    m = kw.get('matrixcolor')
+    if m is not None:
+        if not (isinstance(m, ast.Call) and ast.unparse(m.func) == 'ColorizeMatrix' and len(m.args) == 2): return None
+        a, b = colour_val(m.args[0]), colour_val(m.args[1])
+        if a is None or b is None: return None
+        ops.append(('cm', a, b))
+    r = kw.get('rotate')
+    if r is not None:
+        v = r.value if isinstance(r, ast.Constant) else -r.operand.value if isinstance(r, ast.UnaryOp) and isinstance(r.op, ast.USub) and isinstance(r.operand, ast.Constant) else None
+        if not isinstance(v, (int, float)) or v % 90: return None
+        if int(v) % 360: ops.append(('rot', int(v) // 90 % 4))
+    return tuple(ops)
+
+def ops_file(f, ops):
+    """a plain picture file tuple with baked ops (colourize / quarter turns); None when f is not a plain picture"""
+    if f is None or not ops: return f
+    kind, src = f
+    if kind == 'solid' and all(o[0] == 'cm' for o in ops):
+        c = src; r, g, b = c & 255, c >> 8 & 255, c >> 16 & 255
+        for o in ops:
+            lo, hi = cv.hexcolor(o[1]), cv.hexcolor(o[2])
+            r, g, b = [(lo >> s_ & 255) + v * ((hi >> s_ & 255) - (lo >> s_ & 255)) // 255 for v, s_ in ((r, 0), (g, 8), (b, 16))]
+        return ('solid', r | g << 8 | b << 16 | (c & 0xff000000))
+    if kind != 'file': return None
+    if isinstance(src, str): return ('file', ('img', src, -1, 1.0, ops))
+    if isinstance(src, tuple) and src[0] == 'img' and src[2] < 0: return ('file', src[:4] + (tuple(src[4]) + ops if len(src) > 4 else ops,))
+    return None
+
+def zoom_file(f, z):
+    """a file tuple drawn at zoom z"""
+    if f is None or abs(z - 1) < 1e-6: return f
+    kind, src = f
+    if kind == 'file':
+        if isinstance(src, str): return ('file', ('img', src, -1, z))
+        if isinstance(src, tuple) and src[0] == 'img':
+            q = src[3]; return ('file', ('img', src[1], src[2], (q[0] * z, q[1] * z) if isinstance(q, tuple) else q * z) + tuple(src[4:]))
+        return None
+    if kind == 'solid': return f
+    if kind == 'cswitch':
+        rows = [(e, cv.file_id(*(zoom_file(_fid_src(fid), z) or null_file()))) for e, fid in cv.G.cswitches[src]]
+        return _cswitch_rows(rows)
+    if kind == 'group':
+        w, h, kids = cv.G.groups[src]
+        return group(None if w is None else w * z, None if h is None else h * z,
+                     [(x * z, y * z, cv.file_id(*(zoom_file(_fid_src(fid), z) or null_file()))) for x, y, fid in kids])
+    return None
+
+
+def _cswitch_rows(rows):
+    sw = cv.G.__dict__.setdefault('cswitches', []); idx = cv.G.__dict__.setdefault('cswitch_idx', {})
+    key = tuple(rows)
+    if key not in idx: idx[key] = len(sw); sw.append(list(rows))
+    return ('cswitch', idx[key])
+
+
+def cond_switch(pairs, depth):
+    """[(condition text or None = else, displayable text)] -> a run-time switch (branches the player can't draw
+    show nothing); None when there is nothing to draw"""
+    rows = []
+    for cond, d in pairs:
+        f = cv.disp_file(d, depth + 1) if d else None
+        try:
+            tree = ast.parse(str(cond) if cond is not None else 'True', mode='eval').body
+            out = []; cv.emit_e(tree, out); out.append(cv.E_END)
+        except Exception:
+            cv.unsup('image condition', str(cond)); continue
+        e = len(cv.G.exprs); cv.G.exprs.extend(out)
+        rows.append((e, cv.file_id(*(f or null_file()))))
+    return _cswitch_rows(rows) if rows else None
+
+
+def group(w, h, kids):
+    """children (x, y, file id) drawn in order inside a w x h box (None: the children's size)"""
+    gs = cv.G.__dict__.setdefault('groups', []); idx = cv.G.__dict__.setdefault('group_idx', {})
+    key = (w, h, tuple(kids))
+    if key not in idx: idx[key] = len(gs); gs.append((w, h, list(kids)))
+    return ('group', idx[key])
+
+
+def var_rx(name):
+    """the values a variable may take, as a regex: start value "body1" -> "body<digits>" (one family), else any"""
+    G = cv.G
+    dv = G.vars.get(name, G.defines.get(name))
+    try: dv = ast.literal_eval(dv.strip()) if isinstance(dv, str) else None
+    except Exception: dv = None
+    if isinstance(dv, str) and re.fullmatch(r'[A-Za-z_]*\d+', dv): return re.sub(r'\d+', r'\\d+', dv)
+    return '[^/]+?'
+
+
+def pattern_files(path, depth):
+    """an image path with [var] parts -> run-time switch over the files it can name: [(condition, vfs name)]"""
+    bits = re.split(r'\[([^\]]+)\]', path)
+    vars_ = bits[1::2]
+    rx = re.compile('^' + ''.join(re.escape(b) if i % 2 == 0 else '(%s)' % var_rx(b) for i, b in enumerate(bits)) + '$')
+    out = []
+    for nm in cv.VFSI.names():
+        m = rx.match(nm)
+        if m: out.append((' and '.join('%s == %r' % (v, g) for v, g in zip(vars_, m.groups())), nm))
+    return out
+
+
+def dyn_shape(fname, kw, depth):
+    """DynamicDisplayable(game function, **constants): the function run symbolically; a Composite whose children
+    are images named after the elements of a list variable -> group with an 'each' child"""
+    G = cv.G
+    fd = G.pyfuncs.get(fname)
+    if fd is None: return None
+    ev = Ev(G, sym=True)
+    vals = {}
+    for k, v in kw.items():
+        x = ev.ev(v, [{}])
+        if not known(x): return None
+        vals[k] = x
+    try: r = ev.run_func(fd, [0.0, 0.0], vals, [{}])
+    except (Stop, Unknown, _Brk, _Cont): return None
+    if isinstance(r, tuple) and r: r = r[0]
+    if not isinstance(r, CompSym) or not r.args: return None
+    a = r.args; w, h = a[0] if isinstance(a[0], tuple) and len(a[0]) == 2 else (None, None)
+    kids = []
+    for i in range(1, len(a) - 1, 2):
+        pos, d = a[i], a[i + 1]
+        if not (isinstance(pos, tuple) and len(pos) == 2): return None
+        if isinstance(d, NameSym): f = each_file(d, depth + 1)
+        elif isinstance(d, str): f = cv.disp_file(repr(d), depth + 1)
+        elif isinstance(d, Disp): f = cv.disp_file(ast.unparse(d.node), depth + 1)
+        else: return None
+        if f: kids.append((float(pos[0]), float(pos[1]), cv.file_id(*f)))
+    return group(w, h, kids) if kids else None
+
+
+def each_file(ns, depth):
+    """images named prefix + element + suffix for every element of list variable ns.var -> ('each', idx)"""
+    G = cv.G
+    cands = []
+    for words in list(G.images):
+        nm = ' '.join(words)
+        if nm.startswith(ns.prefix) and nm.endswith(ns.suffix) and len(nm) > len(ns.prefix) + len(ns.suffix):
+            el = nm[len(ns.prefix):len(nm) - len(ns.suffix)]
+            f = cv.disp_file(repr(nm), depth + 1) if depth < 6 else None
+            if f: cands.append((G.s(el), cv.file_id(*f)))
+    if not cands or len(cands) > 128: cv.unsup('images per list element (%d candidates)' % len(cands), ns.prefix); return None
+    es = G.__dict__.setdefault('eaches', [])
+    es.append((cv.var_id(ns.var), cands))
+    return ('each', len(es) - 1)
+
+
+GRAD_W, GRAD_H = 720, 41     # logical size of a gradient fill (stretched into its box when drawn)
+def gradient(call):
+    """F(*colours) where F is the gradient shader transform of the colorize plugin (or a game function calling it)
+    -> a horizontal gradient picture ('file', ('grad', colours))"""
+    G = cv.G
+    fn = call.func.id
+    if fn != 'multicolor_image_transform':
+        fd = G.pyfuncs.get(fn)
+        if fd is None or 'multicolor_image_transform' not in ast.unparse(fd): return None
+        src = ast.unparse(fd); m = re.search(r'mid_shade\s*=\s*(\d+)', src); shade = int(m.group(1)) if m else 0
+    else: shade = 0
+    cols = []
+    for a in call.args:
+        n = a.value if isinstance(a, ast.Starred) else a
+        if isinstance(n, ast.Name) and n.id in G.defines: n = ast.parse(G.defines[n.id].strip(), mode='eval').body
+        items = n.elts if isinstance(a, ast.Starred) and isinstance(n, (ast.List, ast.Tuple)) else [n]
+        for it in items:
+            if isinstance(it, ast.Call) and ast.unparse(it.func) == 'RGBColorize' and it.args and isinstance(it.args[0], (ast.List, ast.Tuple)):
+                g = _colors(it.args[0].elts); cols.append(g[min(shade, len(g) - 1)])
+            elif isinstance(it, ast.Constant) and isinstance(it.value, str): cols.append(cv.hexcolor(it.value))
+            else: return None
+    if not cols: return None
+    if len(cols) > 8: cols = cols[::-(-len(cols) // 8)]
+    return ('file', ('grad', tuple(cols)))
+
+
+def grad_image(cols):
+    import numpy as np
+    from PIL import Image
+    c = np.array([[(v >> (8 * k)) & 255 for k in range(4)] for v in cols], np.float32)
+    n = len(c); u = np.linspace(0, 1, GRAD_W)
+    if n == 1: row = np.repeat(c, GRAD_W, 0)
+    else:
+        t = u * (n - 1); i = np.minimum(t.astype(int), n - 2); f = (t - i)[:, None]
+        row = c[i] * (1 - f) + c[i + 1] * f
+    return Image.fromarray(np.repeat(row[None].astype(np.uint8), GRAD_H, 0), 'RGBA')
+
+
+def disp_extra(call, depth):
+    """displayables the player draws from parts -> file tuple, or False (not handled here)"""
+    G = cv.G
+    fname = ast.unparse(call.func)
+    kw = {k.arg: k.value for k in call.keywords if k.arg}
+    try:
+        if fname == 'DynamicDisplayable' and call.args and isinstance(call.args[0], ast.Name) and colorizer(call.args[0].id):
+            fd = G.pyfuncs[call.args[0].id]
+            pn = [a.arg for a in fd.args.args][2:]
+            a = dict(zip(pn, call.args[1:])); a.update(kw)
+            img, var, spl = a.get('img'), a.get('var_name'), a.get('color_splits')
+            if not (isinstance(img, ast.Constant) and isinstance(img.value, str) and isinstance(var, ast.Constant)) or spl is None:
+                raise Stop('colorize arguments')
+            vn = var.value
+            pers = a.get('var_is_persistent')
+            if isinstance(pers, ast.Constant) and pers.value: vn = 'persistent.' + vn
+            sp = rc_spec(vn, spl)
+            if '[' in img.value:
+                cands = pattern_files(img.value, depth)
+                if not cands: raise Stop('no files for ' + img.value)
+                if len(cands) > 64: raise Stop('%d files for %s' % (len(cands), img.value))
+                rows = []
+                for cond, nm in cands:
+                    tree = ast.parse(cond, mode='eval').body; out = []; cv.emit_e(tree, out); out.append(cv.E_END)
+                    e = len(G.exprs); G.exprs.extend(out)
+                    rows.append((e, cv.file_id('file', ('img', nm, sp, 1.0))))
+                return _cswitch_rows(rows)
+            n = cv.VFSI.find(img.value, ('', 'images/'))
+            if not n: raise Stop('file missing ' + img.value)
+            return ('file', ('img', n, sp, 1.0))
+        if fname == 'DynamicDisplayable' and call.args and isinstance(call.args[0], ast.Name) and len(call.args) == 1:
+            r = dyn_shape(call.args[0].id, kw, depth)
+            if r: return r
+            return False
+        if fname == 'At' and len(call.args) == 2 and isinstance(call.args[1], ast.Call) and isinstance(call.args[1].func, ast.Name):
+            g = gradient(call.args[1])           # At(x, multicolor_image(*colours)): the plugin's gradient shader
+            if g: return g
+        if fname in ('VBox', 'HBox') and call.args and not kw:     # stacked children (Null(width/height) = a gap)
+            kids = []; off = 0.0; vert = fname == 'VBox'
+            for a in call.args:
+                an = ast.unparse(a)
+                m = re.fullmatch(r'Null\((?:width|height)\s*=\s*(\d+)\)', an.replace(' ', ''))
+                if m: off += float(m.group(1)); continue
+                f = cv.disp_file(an, depth + 1)
+                if f is None: return False
+                kids.append((0.0 if vert else off, off if vert else 0.0, cv.file_id(*f)))
+                off += GRAD_H if vert else GRAD_W        # (sizes known after the images: fills only)
+            return group(None, None, kids) if kids else None
+        if fname in ('Composite', 'LiveComposite') and call.args:
+            sz = call.args[0]
+            w, h = (ast.literal_eval(sz) if isinstance(sz, (ast.Tuple, ast.List)) else (None, None))
+            kids = []
+            for i in range(1, len(call.args) - 1, 2):
+                pos = ast.literal_eval(call.args[i])
+                f = cv.disp_file(ast.unparse(call.args[i + 1]), depth + 1)
+                if f is None: continue
+                kids.append((float(pos[0]), float(pos[1]), cv.file_id(*f)))
+            return group(w, h, kids) if kids else None
+        if fname == 'Fixed' and call.args and not kw:
+            kids = [cv.file_id(*f) for f in (cv.disp_file(ast.unparse(a), depth + 1) for a in call.args) if f]
+            return group(None, None, [(0.0, 0.0, k) for k in kids]) if kids else None
+        if fname == 'Transform' and len(call.args) == 1 and ({'matrixcolor', 'rotate'} & set(kw)) and \
+                set(kw) <= {'matrixcolor', 'rotate', 'zoom'}:
+            ops = bake_ops(kw)
+            if ops is None: return False
+            f = cv.disp_file(ast.unparse(call.args[0]), depth + 1)
+            if 'zoom' in kw:
+                z = kw['zoom']
+                if not (isinstance(z, ast.Constant) and isinstance(z.value, (int, float))): return False
+                f = zoom_file(f, float(z.value))
+            return ops_file(f, ops) or False
+        if fname in ('Transform', 'At') and call.args and set(kw) <= {'zoom'} and (fname == 'Transform' or len(call.args) == 1):
+            z = kw.get('zoom')
+            if z is not None and not (isinstance(z, ast.Constant) and isinstance(z.value, (int, float))): return False
+            f = cv.disp_file(ast.unparse(call.args[0]), depth + 1)
+            return zoom_file(f, float(z.value) if z is not None else 1.0)
+        if fname == 'Transform' and len(call.args) == 1 and kw and set(kw) <= {'zoom', 'xzoom', 'yzoom'}:
+            # xzoom / yzoom (negative = mirrored): baked into a plain picture
+            zs = {}
+            for k_, e in kw.items():
+                v = e.value if isinstance(e, ast.Constant) else -e.operand.value if isinstance(e, ast.UnaryOp) and isinstance(e.op, ast.USub) and isinstance(e.operand, ast.Constant) else None
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or v == 0: return False
+                zs[k_] = float(v)
+            z = zs.get('zoom', 1.0); zx, zy = z * zs.get('xzoom', 1.0), z * zs.get('yzoom', 1.0)
+            f = cv.disp_file(ast.unparse(call.args[0]), depth + 1)
+            if zx == zy and zx > 0: return zoom_file(f, zx)
+            if f is None or f[0] != 'file': return False
+            src = f[1]
+            if isinstance(src, str): return ('file', ('img', src, -1, (zx, zy)))
+            if isinstance(src, tuple) and src[0] == 'img' and not isinstance(src[3], tuple):
+                return ('file', ('img', src[1], src[2], (src[3] * zx, src[3] * zy)))
+            return False
+    except Stop as e:
+        cv.unsup('displayable %s (%s)' % (fname, e), ast.unparse(call)[:60]); return None
+    except (ValueError, SyntaxError):
+        return False
+    return False
+
+
+def layered_file(ref, depth):
+    """layeredimage `tag [attributes]` as a picture: always layers, if/elif/else layers (run-time switches), the
+    named attributes else each group's default"""
+    lay = cv.G.layered[ref[0]]
+    want = set(ref[1:]); kids = []
+    for attr, grp, d, dflt in lay:
+        if isinstance(d, tuple) and d and d[0] == '__cond__':
+            f = cond_switch(d[1], depth)
+        elif attr is None:
+            f = cv.disp_file(d if d.startswith(('"', "'")) else repr(d), depth + 1) if d else None
+        else:
+            same = [a2 for a2, g2, _, _ in lay if grp != -1 and g2 == grp]
+            if not (attr in want or (dflt and not any(a2 in want for a2 in same))): continue
+            f = cv.disp_file(d if d.startswith(('"', "'")) or '(' in d else repr(d), depth + 1) if d else None
+        if f: kids.append((0.0, 0.0, cv.file_id(*f)))
+    return group(None, None, kids) if kids else None
+
+
+def write_tex_t8(img, path, extra_scale, crop=True):
+    """8-bit indexed texture (RTX2 format 2) + its 256-entry RGBA palette (the player recolours the palette)"""
+    import numpy as np, struct, zlib
+    from PIL import Image
+    a = np.asarray(img.convert('RGBA'))
+    ow, oh = img.size; ox = oy = 0
+    alpha = a[:, :, 3]
+    if crop:
+        ys, xs = np.nonzero(alpha > 0)
+        if len(xs) == 0: xs = ys = np.array([0])
+        ox, oy = int(xs.min()), int(ys.min())
+        a = a[oy:ys.max() + 1, ox:xs.max() + 1]
+    h, w = a.shape[:2]
+    rgb = a[:, :, :3].astype(np.int16); al = a[:, :, 3]
+    vis = al > 0
+    gray = bool((np.abs(rgb[:, :, 0] - rgb[:, :, 1])[vis] <= 1).all() and (np.abs(rgb[:, :, 2] - rgb[:, :, 1])[vis] <= 1).all())
+    idx = np.zeros((h, w), np.uint8); pal = np.zeros((256, 4), np.uint8)
+    if gray:
+        v = rgb.max(axis=2).astype(np.int32)
+        key = np.where(vis, v * 256 + al, -1)
+        u, inv, cnt = np.unique(key[vis], return_inverse=True, return_counts=True)
+        if len(u) <= 255:
+            m = np.zeros((h, w), np.int32); m[vis] = inv + 1; idx = m.astype(np.uint8)
+            pal[1:len(u) + 1] = np.stack([u // 256, u // 256, u // 256, u % 256], 1)
+        else:
+            src = Image.fromarray(np.stack([v.astype(np.uint8), al, np.zeros_like(al)], 2), 'RGB')
+            q = src.quantize(255, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+            qi = np.asarray(q).astype(np.int32) + 1
+            qp = np.array(q.getpalette()[:255 * 3], np.uint8).reshape(-1, 3)
+            idx = np.where(vis, qi, 0).astype(np.uint8)
+            pal[1:len(qp) + 1] = np.stack([qp[:, 0], qp[:, 0], qp[:, 0], qp[:, 1]], 1)
+    else:
+        q = Image.fromarray(a, 'RGBA').quantize(255, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+        qi = np.asarray(q).astype(np.int32) + 1
+        qp = np.array(q.getpalette('RGBA')[:255 * 4], np.uint8).reshape(-1, 4)
+        idx = np.where(vis, qi, 0).astype(np.uint8)
+        pal[1:len(qp) + 1] = qp
+        pal[1:, 3] = np.where(pal[1:, 3] == 0, 1, pal[1:, 3])
+    TILE = cv.TILE
+    tiles = []
+    for ty in range(0, h, TILE):
+        for tx in range(0, w, TILE):
+            tw, th = min(TILE, w - tx), min(TILE, h - ty)
+            stride = (tw + 15) & ~15
+            buf = np.zeros((th, stride), np.uint8); buf[:, :tw] = idx[ty:ty + th, tx:tx + tw]
+            tiles.append((tx, ty, tw, th, stride, zlib.compress(buf.tobytes(), cv.ZLEVEL)))
+    hdr = struct.pack('<4sHHHhhHHIH', b'RTX2', 2, w, h, ox, oy, ow, oh, int(extra_scale * 1000), len(tiles))
+    for tx, ty, tw, th, stride, z in tiles: hdr += struct.pack('<HHHHHI', tx, ty, tw, th, stride, len(z))
+    path.write_bytes(hdr + pal.tobytes() + b''.join(t[5] for t in tiles))
+    return dict(fmt=2, w=w, h=h, ox=ox, oy=oy, ow=ow, oh=oh, tiles=len(tiles))
+
+
+def sections(sc):
+    """GRP1 + RCL1 sections (after LFP1)"""
+    import struct
+    G = cv.G
+    b = b''
+    gs = [(f['id'], G.groups[f['src']]) for f in G.files if f['kind'] == 'group']
+    b += b'GRP1' + struct.pack('<I', len(gs))
+    for fid, (w, h, kids) in gs:
+        b += struct.pack('<ii', fid, len(kids)) + b''.join(struct.pack('<ffi', x * sc, y * sc, k) for x, y, k in kids)
+    ea = [(f['id'], G.eaches[f['src']]) for f in G.files if f['kind'] == 'each']
+    b += b'EACH' + struct.pack('<I', len(ea))
+    for fid, (var, cands) in ea:
+        b += struct.pack('<iii', fid, var, len(cands)) + b''.join(struct.pack('<ii', sid, k) for sid, k in cands)
+    specs = G.__dict__.get('rc_specs', [])
+    b += b'RCL1' + struct.pack('<I', len(specs))
+    for var, maxc, rows in specs:
+        b += struct.pack('<iii', var, maxc, len(rows))
+        for ch, blend in rows:
+            b += struct.pack('<i', int(blend))
+            for cols, th in ch: b += struct.pack('<%dI' % maxc, *cols) + struct.pack('<%df' % maxc, *th)
+    return b
+
+
+def group_sizes(sc):
+    """a group's box: its given size, else its children's (files' sizes, switches' biggest branch)"""
+    G = cv.G
+    def size(fid, d=0):
+        f = G.files[fid]
+        if d > 6: return 0, 0
+        if f['kind'] == 'file': return f.get('ow', 0), f.get('oh', 0)
+        if f['kind'] in ('cswitch', 'each'):
+            ss = [size(k, d + 1) for _, k in (G.cswitches[f['src']] if f['kind'] == 'cswitch' else G.eaches[f['src']][1])]
+            return max([s[0] for s in ss] + [0]), max([s[1] for s in ss] + [0])
+        if f['kind'] == 'group':
+            w, h, kids = G.groups[f['src']]
+            if w is not None: return round(w * sc), round(h * sc)
+            ss = [(x * sc + size(k, d + 1)[0], y * sc + size(k, d + 1)[1]) for x, y, k in kids]
+            return max([s[0] for s in ss] + [0]), max([s[1] for s in ss] + [0])
+        return 0, 0
+    for f in G.files:
+        if f['kind'] == 'each': f['ow'], f['oh'] = (int(v) for v in size(f['id']))
+    for f in G.files:
+        if f['kind'] == 'group':
+            f['ow'], f['oh'] = (int(v) for v in size(f['id']))
+
+
+def pattern_images(s, depth):
+    """an image name / path with [var] parts ("mc_eyes_[shape]_open") -> run-time switch over every image name
+    (or file, for paths) it can produce, condition: each variable equals its part"""
+    G = cv.G
+    bits = re.split(r'\[([^\]]+)\]', s)
+    vars_ = bits[1::2]
+    if not vars_ or not all(re.fullmatch(r'[A-Za-z_][\w.]*', v) for v in vars_): return None
+    rx = re.compile('^' + ''.join(re.escape(b) if i % 2 == 0 else '(%s)' % var_rx(b) for i, b in enumerate(bits)) + '$')
+    path = '/' in s or '.' in s.rsplit('/', 1)[-1]
+    names = [n for n in cv.VFSI.names()] if path else [' '.join(w) for w in G.images]
+    pairs = []
+    for nm in names:
+        m = rx.match(nm[7:] if path and nm.startswith('images/') and not s.startswith('images/') else nm)
+        if m: pairs.append((' and '.join('%s == %r' % (v, g) for v, g in zip(vars_, m.groups())), repr(nm)))
+    if not pairs: return None
+    if len(pairs) > 64: cv.unsup('image name with [var] (%d candidates)' % len(pairs), s); return None
+    return cond_switch(pairs, depth)

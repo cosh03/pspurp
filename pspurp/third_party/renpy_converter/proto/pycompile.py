@@ -5,7 +5,7 @@ augmented item assignment, game functions and Action classes used as screen acti
 convert.compile_python (the existing one-line subset); this module only adds structure. Nothing here runs game
 code: it is all ast work on the PC.
 """
-import ast, copy, re
+import ast, copy, os, re, sys
 
 cv = None                      # the convert module (set by convert.main, like screens.cv)
 
@@ -42,13 +42,32 @@ def parse(src):
 
 class Py2Names(ast.NodeTransformer):
     """d.has_key(k) -> k in d; iteritems/itervalues/iterkeys -> items/values/keys; xrange -> range"""
+    def visit_Attribute(self, n):          # store.persistent.x -> persistent.x (store.<name> alone stays: handled as a variable)
+        self.generic_visit(n)
+        v = n.value
+        if isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name) and v.value.id == 'store':
+            n.value = ast.copy_location(ast.Name(v.attr, ast.Load()), v)
+        return n
+    def visit_Expr(self, n):               # setattr(store, "x", v) -> store.x = v
+        self.generic_visit(n)
+        c = n.value
+        if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == 'setattr' and len(c.args) == 3 and not c.keywords \
+                and isinstance(c.args[0], ast.Name) and c.args[0].id == 'store' and isinstance(c.args[1], ast.Constant) and isinstance(c.args[1].value, str):
+            return ast.copy_location(ast.Assign([ast.Attribute(ast.Name('store', ast.Load()), c.args[1].value, ast.Store())], c.args[2]), n)
+        return n
     def visit_Call(self, n):
         self.generic_visit(n)
+        if isinstance(n.func, ast.Name) and n.func.id == 'getattr' and len(n.args) == 2 and not n.keywords and isinstance(n.args[0], ast.Name) \
+                and n.args[0].id == 'store' and isinstance(n.args[1], ast.Constant) and isinstance(n.args[1].value, str):
+            return ast.copy_location(ast.Attribute(ast.Name('store', ast.Load()), n.args[1].value, ast.Load()), n)   # getattr(store, "x")
         if isinstance(n.func, ast.Attribute) and n.func.attr == 'has_key' and len(n.args) == 1:
             return ast.copy_location(ast.Compare(n.args[0], [ast.In()], [n.func.value]), n)
         if isinstance(n.func, ast.Attribute) and n.func.attr in ('iteritems', 'itervalues', 'iterkeys'):
             n.func.attr = n.func.attr[4:]
         if isinstance(n.func, ast.Name) and n.func.id == 'xrange': n.func.id = 'range'
+        # one language on the PSP: translation lookups are the text itself
+        fn = ast.unparse(n.func)
+        if fn in ('renpy.translate_string', '_', '__', '_p') and len(n.args) == 1 and not n.keywords: return n.args[0]
         return n
 
 # ----------------------------------------------------------------------------------------------- collect (init python)
@@ -105,11 +124,23 @@ def tmp_var(kind):
 def emit_jump_fix():
     cv.emit(cv.OP['JUMP']); at = len(cv.G.code); cv.emit(-1); return at
 
+ACT_CTX = [False]
 def leaf(st, ctx, src_line):
     """one simple statement through convert.compile_python (after rewrites); False when not compiled"""
+    ACT_CTX[0] = bool(ctx.action)
     if isinstance(st, ast.AugAssign) and isinstance(st.target, ast.Subscript):     # x[k] += n -> x[k] = x[k] + n
         load = ast.Subscript(st.target.value, st.target.slice, ast.Load())
         st = ast.Assign([st.target], ast.BinOp(load, st.op, st.value))
+    if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Attribute) \
+            and isinstance(st.targets[0].value, ast.Name) and st.targets[0].value.id == 'store' and not is_local('store'):
+        if not any(isinstance(x, ast.Name) and is_local(x.id) for x in ast.walk(st.value)):   # store.x = v: the global x
+            before = cv.LOG.get('expression', 0); e = cv.compile_expr(_src(st.value))
+            cv.emit(cv.OP['SET'], cv.var_id(st.targets[0].attr), e); return cv.LOG.get('expression', 0) == before
+        out = []                                          # (v uses the function's locals)
+        try: cv.emit_e(st.value, out)
+        except Exception: return False
+        out.append(cv.E_END); e = len(cv.G.exprs); cv.G.exprs.extend(out)
+        cv.emit(cv.OP['SET'], cv.var_id(st.targets[0].attr), e); return True
     if isinstance(st, ast.Assign) and len(st.targets) > 1:                         # a = b = v
         ok = leaf(ast.Assign([st.targets[-1]], st.value), ctx, src_line)
         for t in st.targets[:-1]: ok = leaf(ast.Assign([t], ast.Name(_src(st.targets[-1]), ast.Load())), ctx, src_line) and ok
@@ -125,6 +156,17 @@ def leaf(st, ctx, src_line):
         for i, x in enumerate(tg):
             ok = leaf(ast.Assign([x], ast.Subscript(ast.Name(tv, ast.Load()), ast.Constant(i), ast.Load())), ctx, src_line) and ok
         return ok
+    if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and is_disp_desc(st.value):
+        return True             # a displayable built only to be measured (renpy.render reads it from the source)
+    if isinstance(st, ast.Assign) and len(st.targets) == 1 and is_measure(st.value):
+        r = measure_expr(st.value, ctx)
+        if r is None: return False
+        tv = tmp_var('m'); i = len(cv.G.exprs); cv.G.exprs.extend(r.code + [cv.E_END])
+        cv.emit(cv.OP['SET'], cv.var_id(tv), i)               # [w, h] in a temporary, then the targets
+        tg = st.targets[0]
+        if isinstance(tg, (ast.Tuple, ast.List)):
+            return all([leaf(ast.Assign([x], ast.Subscript(ast.Name(tv, ast.Load()), ast.Constant(k), ast.Load())), ctx, src_line) for k, x in enumerate(tg.elts)])
+        return leaf(ast.Assign([tg], ast.Name(tv, ast.Load())), ctx, src_line)
     if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
         c = st.value; fn = _src(c.func)
         if CUR[0] is not None and fn in INTERACTIVE and not CUR[0].get('inter'):   # called inside expressions: no interactions
@@ -138,16 +180,17 @@ def leaf(st, ctx, src_line):
             if isinstance(a, ast.Constant) and isinstance(a.value, str):
                 cv.emit(cv.OP['JUMP' if fn == 'renpy.jump' else 'CALL']); cv.target(a.value); return True
             cv.emit(cv.OP['JUMPV'], cv.compile_expr(_src(a)), int(fn == 'renpy.call')); return True
-        if fn == 'renpy.return_statement' or fn == 'renpy.end_interaction':
-            return True
+        if fn in ('renpy.return_statement', 'renpy.end_interaction', 'renpy.restart_interaction', 'renpy.retain_after_load'):
+            return True               # screens are laid out again every frame; nothing to restart / retain
         if fn == 'renpy.say' and len(c.args) >= 2 and (CUR[0] is not None or not isinstance(c.args[1], ast.Constant)):
             return say_expr(c.args[0], c.args[1])
         if isinstance(c.func, ast.Name) and is_char_name(c.func.id) and c.args and not is_local(c.func.id):
             return say_expr(c.func, c.args[0])
         if fn in ('renpy.show_screen', 'renpy.hide_screen', 'renpy.call_screen'):
-            t = '$ ' + _src(c)
+            t = '$ ' + _src(c); n0 = len(cv.G.code)
             r = cv.SCR.stmt('$', cv.lex(t), t)
-            return bool(r)
+            # a partly supported screen is still shown / called (its dropped parts are in the screen report)
+            return bool(r) or (len(cv.G.code) > n0 and cv.G.code[n0] == cv.SCR.OP_SCREEN)
         if fn == 'random.shuffle' or fn == 'renpy.random.shuffle':
             if c.args and isinstance(c.args[0], (ast.Name, ast.Attribute)):
                 tgt = _src(c.args[0]); e = cv.compile_expr(tgt, extra=[cv.E_SHUFFLE])
@@ -316,7 +359,9 @@ def inline_func(fd, args, keywords, ctx, action=None):
     c2.subst.update({k: S(ctx, v) for k, v in sub.items() if k.startswith('self.')})
     cv.G.inline_depth += 1
     start = len(cv.G.code)
-    ok = compile_stmts(fd.body, c2) and ok
+    FD_STACK.append(fd)
+    try: ok = compile_stmts(fd.body, c2) and ok
+    finally: FD_STACK.pop()
     cv.G.inline_depth -= 1
     for r in c2.ret: cv.G.code[r] = len(cv.G.code)
     if not ok and not ctx.action:
@@ -327,10 +372,16 @@ def inline_func(fd, args, keywords, ctx, action=None):
 class Attempt:
     """compile something; on failure undo its code and its report lines (so a fallback can run instead)"""
     def __enter__(self):
-        self.code = len(cv.G.code); self.log = cv.LOG.copy(); self.ex = dict(cv.EXAMPLES); self.rep = set(REPORTED); return self
+        self.code = len(cv.G.code); self.nfix = len(cv.G.fixups); self.log = cv.LOG.copy(); self.ex = dict(cv.EXAMPLES); self.rep = set(REPORTED)
+        self.scr = (len(cv.SCR.IDS), len(cv.SCR.ACT), len(cv.SCR.JUMPFIX)); return self
     def undo(self):
-        del cv.G.code[self.code:]; cv.LOG.clear(); cv.LOG.update(self.log); cv.EXAMPLES.clear(); cv.EXAMPLES.update(self.ex)
+        del cv.G.code[self.code:]; del cv.G.fixups[self.nfix:]; cv.LOG.clear(); cv.LOG.update(self.log); cv.EXAMPLES.clear(); cv.EXAMPLES.update(self.ex)
         REPORTED.clear(); REPORTED.update(self.rep)
+        # screens compiled meanwhile had their action code in the dropped part: forget them (compiled again when used)
+        ni, na, nj = self.scr
+        for nm in [k for k, v in cv.SCR.IDS.items() if v >= ni]: del cv.SCR.IDS[nm]
+        for k in [k for k in cv.SCR.DEFS if k >= ni]: del cv.SCR.DEFS[k]
+        del cv.SCR.ACT[na:]; del cv.SCR.JUMPFIX[nj:]
     def __exit__(self, *a): return False
 
 def python_block(ln, ctx_label):
@@ -575,6 +626,15 @@ def method_sig(meth):
             if isinstance(st, ast.FunctionDef) and st.name == meth: return st
     return None
 
+def recv_class(recv):
+    """the game class a receiver expression is known to hold (self, a store object made by `Cls(...)`), or None"""
+    if isinstance(recv, ast.Name) and recv.id == 'self' and CUR[0] is not None and CUR[0].get('cls'): return CUR[0]['cls']['name']
+    if isinstance(recv, ast.Name) and not is_local(recv.id):
+        src = cv.G.defines.get(recv.id)
+        m = re.match(r'\s*([A-Za-z_]\w*)\(', src) if isinstance(src, str) else None
+        if m and m.group(1) in cv.G.pyclasses and class_idx(m.group(1)) is not None: return m.group(1)
+    return None
+
 def enclosing_base():
     c = CUR[0] and CUR[0].get('cls')
     return c['base'] if c else None
@@ -590,6 +650,13 @@ def emit_obj(n, out):
         root = _root(n)
         if root == 'store' and isinstance(n.value, ast.Name):
             return emit_obj(ast.Name(n.attr, ast.Load()), out) or (out.extend([E('E_VAR'), cv.var_id(n.attr)]) or True)
+        if root == 'store' and not is_local('store'):          # store.obj.attr: the store variable obj's attribute
+            class _Strip(ast.NodeTransformer):
+                def visit_Attribute(self, a):
+                    if isinstance(a.value, ast.Name) and a.value.id == 'store': return ast.copy_location(ast.Name(a.attr, ast.Load()), a)
+                    self.generic_visit(a); return a
+            n2 = _Strip().visit(copy.deepcopy(n))
+            return emit_obj(n2, out)
         if root == 'persistent' and isinstance(n.value, ast.Attribute) and not is_local(root):    # persistent.obj.attr
             e(n.value); out += [E('E_GETATTR'), cv.G.s(n.attr), cv.var_id(ast.unparse(n))]; return True
         if root in NAMESPACES and not is_local(root): return False
@@ -693,7 +760,8 @@ def emit_obj(n, out):
     if root in NAMESPACES and not is_local(root) and not fs.startswith(('persistent.', 'store.')): return False
     if fs.startswith(('renpy.', 'config.', 'gui.')): return False
     if meth not in BUILTIN_METHODS and not method_in_game(meth): raise ValueError     # str.format, ...: not in the VM
-    sig = method_sig(meth)
+    rc = recv_class(recv); r_ = find_method(rc, meth) if rc else None
+    sig = r_[2]['methods'][meth][0] if r_ else method_sig(meth)
     args = order_args(sig, n.args, n.keywords, skip=1) if sig is not None and n.keywords else list(n.args)
     if n.keywords and sig is None: raise ValueError
     e(recv)
@@ -739,6 +807,13 @@ def obj_stmt(st, src):
             c = st.value; fn = ast.unparse(c.func)
             if fn in ('print', 'renpy.log') and len(c.args) <= 1:
                 cv.emit(OP['LOG'], ex(c.args[0]) if c.args else -1); return True
+            if fn == 'print' and not any(isinstance(a, ast.Starred) for a in c.args):     # print(a, b, ...): one line, ' '-joined
+                parts = []
+                for k_, a_ in enumerate(c.args):
+                    if k_: parts.append(ast.Constant(' '))
+                    o_ = []; emit_fmt_value(a_, 's', '', o_); parts.append(o_)
+                out = []; emit_cat(parts, out); out.append(cv.E_END)
+                i = len(cv.G.exprs); cv.G.exprs.extend(out); cv.emit(OP['LOG'], i); return True
             if isinstance(c.func, ast.Attribute):
                 root = _root(c.func.value)
                 if plain_global(c.func.value) and c.func.attr in ('append', 'add', 'remove', 'discard', 'clear') \
@@ -751,7 +826,7 @@ def obj_stmt(st, src):
                 if c.func.id not in cv.G.pyclasses and c.func.id not in ('setattr', '_pspurp_focus') and not (
                         c.func.id in cv.G.decls and not is_char_name(c.func.id) and method_in_game('__call__')): return None
             out = []
-            STMT_TOP[0] = True; SCALL[0] = False
+            STMT_TOP[0] = not ACT_CTX[0]; SCALL[0] = False      # (screen actions never wait: calls stay nested)
             try:
                 if not emit_more(c, out) and not emit_obj(c, out): return None
             finally: STMT_TOP[0] = False
@@ -793,6 +868,69 @@ def speaker_character(cname, src):
     col = next((v for k, v in bound.items() if k.endswith('color') and isinstance(v, ast.Constant) and isinstance(v.value, str) and v.value.startswith('#')), None)
     if col is not None: out += ', who_color=%r' % col.value
     return out + ')'
+
+def speaker_arms(name, src):
+    """a speaker object whose class __call__ dispatches on store state to Character attributes made in __init__
+    (`if store.game_state == "interlude": self.nvl(what=text)`): [(condition source or None, Character source)]
+    per arm whose body is one such call; arms that do something else are left out (they keep the plain
+    speaker_character fallback). The object's own attributes in conditions read the object (name.attr)."""
+    try: call = ast.parse(src.strip(), mode='eval').body
+    except SyntaxError: return None
+    if not isinstance(call, ast.Call): return None
+    cname = ast.unparse(call.func); c = cname; fd = fc = None
+    while c in cv.G.pyclasses and (fd is None or fc is None):
+        cd = cv.G.pyclasses[c]
+        for st in cd.body:
+            if isinstance(st, ast.FunctionDef) and st.name == '__init__' and fd is None: fd = st
+            if isinstance(st, ast.FunctionDef) and st.name == '__call__' and fc is None: fc = st
+        c = ast.unparse(cd.bases[0]) if cd.bases else None
+    if fd is None or fc is None: return None
+    bound = {}
+    for p, a in zip(params_of(fd)[1:], call.args): bound[p] = a
+    bound.update({k.arg: k.value for k in call.keywords if k.arg})
+    for a, d in zip(fd.args.args[len(fd.args.args) - len(fd.args.defaults):], fd.args.defaults): bound.setdefault(a.arg, d)
+    def const(e):
+        if isinstance(e, ast.Constant): return e.value
+        if isinstance(e, ast.Name) and e.id in bound and isinstance(bound[e.id], ast.Constant): return bound[e.id].value
+        raise KeyError
+    attrs = {}
+    class Sub(ast.NodeTransformer):        # __init__ parameters -> their constant arguments; self.x -> name.x
+        def visit_Name(self, n):
+            return ast.copy_location(bound[n.id], n) if n.id in bound and isinstance(bound[n.id], ast.Constant) else n
+        def visit_Attribute(self, n):
+            self.generic_visit(n)
+            if isinstance(n.value, ast.Name) and n.value.id == 'self':
+                return ast.copy_location(ast.Attribute(ast.Name(name, ast.Load()), n.attr, ast.Load()), n)
+            return n
+    def walk(body):
+        for st in body:
+            if isinstance(st, ast.If):
+                try: walk(st.body if const(st.test) else st.orelse)
+                except KeyError: pass
+            elif isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Attribute) and \
+                    ast.unparse(st.targets[0].value) == 'self' and isinstance(st.value, ast.Call) and ast.unparse(st.value.func) in ('Character', 'NVLCharacter', 'ADVCharacter'):
+                attrs[st.targets[0].attr] = ast.unparse(Sub().visit(copy.deepcopy(st.value)))
+    walk(fd.body)
+    if not attrs: return None
+    out = []
+    def arm(cond, body):
+        if len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Call):
+            f = body[0].value.func
+            if isinstance(f, ast.Attribute) and ast.unparse(f.value) == 'self' and f.attr in attrs:
+                out.append((cond, attrs[f.attr])); return True
+        return False
+    def chain(st, conds):
+        if not isinstance(st, ast.If): return
+        t = ast.unparse(Sub().visit(copy.deepcopy(st.test)))
+        if len(st.body) == 1 and isinstance(st.body[0], ast.If): chain_in(st.body[0], [t] + conds)
+        else: arm(' and '.join('(%s)' % x for x in conds + [t]), st.body)
+        neg = conds + ['not (%s)' % t]
+        if len(st.orelse) == 1 and isinstance(st.orelse[0], ast.If): chain(st.orelse[0], conds + ['not (%s)' % t])
+        elif st.orelse: arm(' and '.join('(%s)' % x for x in neg), st.orelse)
+    def chain_in(st, conds): chain(st, conds)
+    for st in fc.body:
+        if isinstance(st, ast.If): chain(st, [])
+    return out or None
 
 def method_in_game(m):
     return any(isinstance(st, ast.FunctionDef) and st.name == m for cd in cv.G.pyclasses.values() for st in cd.body)
@@ -841,9 +979,11 @@ def compile_sub(si):
     try:
         body = fd.body
         if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant): body = body[1:]
+        FD_STACK.append(fd)
         for st in Py2Names().visit(ast.Module(body, [])).body: compile_stmt(st, ctx)
     finally:
         CUR[0] = prev; G.inline_depth = saved_depth
+        if FD_STACK and FD_STACK[-1] is fd: FD_STACK.pop()
     s['nl'] = min(max(len(loc), 1), 255)              # comprehension variables became locals too
     cv.emit(cv.OP['PRET'], -1)
 
@@ -1012,6 +1152,7 @@ def iter_list(node, out):
 STMT_TOP = [False]; SCALL = [False]
 def emit_more(n, out):
     """round-2 expression forms; True when emitted"""
+    if isinstance(n, RawExpr): out.extend(n.code); return True
     if isinstance(n, ast.JoinedStr):
         parts = []
         for v in n.values:
@@ -1030,6 +1171,20 @@ def emit_more(n, out):
     if not isinstance(n, ast.Call): return False
     f = n.func; fs = ast.unparse(f)
     if any(k.arg is None for k in n.keywords) or any(isinstance(a, ast.Starred) for a in n.args): return False
+    if fs == 'ui.adjustment' and '_PspurpAdjustment' in cv.G.pyclasses:       # Ren'Py's Adjustment: a prelude class
+        return emit_obj(ast.Call(ast.Name('_PspurpAdjustment', ast.Load()), n.args, n.keywords), out)
+    kl = {k.arg: k.value for k in n.keywords}
+    if isinstance(kl.get('key'), ast.Lambda) and set(kl) <= {'key', 'reverse'} and \
+            ((isinstance(f, ast.Name) and f.id == 'sorted' and not is_local('sorted') and len(n.args) == 1) or
+             (isinstance(f, ast.Attribute) and f.attr == 'sort' and not n.args)):
+        lam = kl['key']; rv = kl.get('reverse', ast.Constant(False))
+        if not isinstance(rv, ast.Constant) or len(lam.args.args) != 1 or lam.args.defaults: raise ValueError
+        p = lam.args.args[0].arg; seq = n.args[0] if isinstance(f, ast.Name) else f.value
+        pairs = ast.ListComp(ast.List([lam.body, ast.Name(p, ast.Load())], ast.Load()),
+                             [ast.comprehension(ast.Name(p, ast.Store()), seq, [], 0)])
+        if isinstance(f, ast.Attribute): cv.emit_e(seq, out)           # list.sort(key=...): sorted in place, None
+        comprehension(pairs, out)
+        out += [E('E_AGG'), (15 if isinstance(f, ast.Attribute) else 13) + bool(rv.value)]; return True
     fv_ = f.value if isinstance(f, ast.Attribute) else None
     if isinstance(fv_, ast.Call) and isinstance(fv_.func, ast.Name) and fv_.func.id in ('_', '__', '_p') and len(fv_.args) == 1: fv_ = fv_.args[0]
     if isinstance(f, ast.Attribute) and f.attr == 'format' and isinstance(fv_, ast.Constant) and isinstance(fv_.value, str):
@@ -1060,6 +1215,14 @@ def emit_more(n, out):
         args = [ast.Constant(0), a[0], ast.Constant(1)] if len(a) == 1 else [a[0], a[1], a[2] if len(a) > 2 else ast.Constant(1)]
         for x in args: cv.emit_e(x, out)
         out += [E('E_AGG'), 11]; return True
+    if nm == 'eval' and len(a) == 1 and not kw:
+        # eval("expr"): the expression itself; eval(name_string): the store variable of that name (a run-time
+        # string: getattr(store, s))
+        if isinstance(a[0], ast.Constant):
+            if not isinstance(a[0].value, str): return False
+            try: cv.emit_e(ast.parse(a[0].value.strip(), mode='eval').body, out); return True
+            except SyntaxError: return False
+        out += [cv.E_INT, 0]; cv.emit_e(a[0], out); out.append(E('E_GETATTRN')); return True
     if nm in ('getattr', 'setattr') and len(a) >= 2 and not (isinstance(a[1], ast.Constant) and isinstance(a[1].value, str)):
         cv.emit_e(a[0], out); cv.emit_e(a[1], out)
         if nm == 'setattr':
@@ -1078,8 +1241,9 @@ def run_actions(arg, ctx):
     for it in items:
         if isinstance(it, ast.Constant) and it.value is None: continue
         fn = ast.unparse(it.func) if isinstance(it, ast.Call) else None
-        if fn and fn in cv.SCR.CODE_ACTIONS and fn not in cv.G.pyclasses:
-            off = cv.SCR.code_actions(it)
+        if fn and ((fn in cv.SCR.CODE_ACTIONS and fn not in cv.G.pyclasses) or
+                   (fn in cv.G.pyclasses and class_idx(fn) is None)):      # (an Action subclass: its native action subroutine)
+            off = cv.SCR.code_actions(S(ctx, it))       # (the function's arguments filled in: Scroll(vp_id, ...))
             if off is None: continue                     # nothing that runs on the PSP (Notify, NullAction ...)
             i = len(cv.G.exprs); cv.G.exprs.extend([E('E_RUNACT'), off, cv.E_END]); cv.emit(cv.OP['EVAL'], i)
             continue
@@ -1093,7 +1257,7 @@ def run_actions(arg, ctx):
 
 # ---- calls that interact: a function / method whose body (or a game function it calls) says, pauses, calls a
 # screen or jumps runs as a VM-level call (OP_SCALL) from a statement; inside an expression it stays unsupported
-INTER_CALLS = {'renpy.pause', 'renpy.say', 'renpy.input', 'renpy.call_screen', 'renpy.jump', 'renpy.call',
+INTER_CALLS = {'renpy.pause', 'renpy.transition', 'renpy.say', 'renpy.input', 'renpy.call_screen', 'renpy.jump', 'renpy.call',
                'renpy.with_statement', 'renpy.movie_cutscene', 'renpy.display_menu', 'narrator', 'renpy.call_in_new_context'}
 _INTER = {}
 def is_char_name(nm):
@@ -1196,9 +1360,319 @@ class DictInputValue(InputValue):
     def set_text(self, s):
         self.dict[self.key] = s
 '''
+# Python's datetime module (date / datetime / timedelta) and Ren'Py's ui.adjustment(), compiled like game classes.
+# Times are whole days (proleptic ordinals) + milliseconds of the day (the VM's floats are single precision).
+PRELUDE_DT = '''
+class timedelta(object):
+    def __init__(self, days=0, seconds=0, microseconds=0, milliseconds=0, minutes=0, hours=0, weeks=0):
+        ms = (seconds + minutes * 60 + hours * 3600) * 1000 + milliseconds + microseconds // 1000
+        ms = int(ms + 0.5) if ms >= 0 else -int(0.5 - ms)
+        d = int(days) + int(weeks) * 7 + ms // 86400000
+        self._set(d, ms % 86400000)
+    def _set(self, d, ms):
+        self.days = d
+        self._ms = ms
+        self.seconds = ms // 1000
+        self.microseconds = (ms % 1000) * 1000
+    def total_seconds(self):
+        return self.days * 86400.0 + self._ms / 1000.0
+    def __add__(self, o):
+        if isinstance(o, timedelta):
+            return timedelta(days=self.days + o.days, milliseconds=self._ms + o._ms)
+        return o.__add__(self)
+    def __sub__(self, o):
+        return timedelta(days=self.days - o.days, milliseconds=self._ms - o._ms)
+    def __lt__(self, o):
+        return self.days < o.days or (self.days == o.days and self._ms < o._ms)
+    def __gt__(self, o):
+        return o.__lt__(self)
+    def __le__(self, o):
+        return not o.__lt__(self)
+    def __ge__(self, o):
+        return not self.__lt__(o)
+    def __str__(self):
+        s = self._ms // 1000
+        t = "%d:%02d:%02d" % (s // 3600, (s // 60) % 60, s % 60)
+        if self.days:
+            return "%d day%s, %s" % (self.days, "" if self.days == 1 or self.days == -1 else "s", t)
+        return t
+
+class date(object):
+    _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    _DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    _DBM = [0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    def __init__(self, year, month, day):
+        self._ord = date._ymd2ord(year, month, day)
+        self.year = year
+        self.month = month
+        self.day = day
+    @staticmethod
+    def _leap(y):
+        return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+    @staticmethod
+    def _ymd2ord(y, m, d):
+        y1 = y - 1
+        n = y1 * 365 + y1 // 4 - y1 // 100 + y1 // 400 + date._DBM[m] + d
+        if m > 2 and date._leap(y):
+            n += 1
+        return n
+    @staticmethod
+    def _ord2ymd(n):
+        y = (n * 400) // 146097 + 1
+        while date._ymd2ord(y, 1, 1) > n:
+            y -= 1
+        while date._ymd2ord(y + 1, 1, 1) <= n:
+            y += 1
+        m = 12
+        while m > 1 and date._ymd2ord(y, m, 1) > n:
+            m -= 1
+        return [y, m, n - date._ymd2ord(y, m, 1) + 1]
+    @staticmethod
+    def _fromord(n):
+        t = date._ord2ymd(n)
+        return date(t[0], t[1], t[2])
+    @staticmethod
+    def today():
+        return datetime.now().date()
+    def toordinal(self):
+        return self._ord
+    def weekday(self):
+        return (self._ord + 6) % 7
+    def isoweekday(self):
+        return (self._ord + 6) % 7 + 1
+    def __add__(self, o):
+        return date._fromord(self._ord + o.days)
+    def __sub__(self, o):
+        if isinstance(o, timedelta):
+            return date._fromord(self._ord - o.days)
+        return timedelta(days=self._ord - o._ord)
+    def __lt__(self, o):
+        return self._ord < o._ord
+    def __gt__(self, o):
+        return self._ord > o._ord
+    def __le__(self, o):
+        return self._ord <= o._ord
+    def __ge__(self, o):
+        return self._ord >= o._ord
+    def strftime(self, fmt):
+        return datetime._fmt(fmt, self.year, self.month, self.day, 0, 0, 0, self.weekday(), self._ord)
+    def __str__(self):
+        return "%04d-%02d-%02d" % (self.year, self.month, self.day)
+
+class datetime(object):
+    def __init__(self, year, month, day, hour=0, minute=0, second=0, microsecond=0):
+        self._ord = date._ymd2ord(year, month, day)
+        self._ms = ((hour * 60 + minute) * 60 + second) * 1000 + microsecond // 1000
+        self.year = year
+        self.month = month
+        self.day = day
+        self.hour = hour
+        self.minute = minute
+        self.second = second
+        self.microsecond = (microsecond // 1000) * 1000
+    @staticmethod
+    def _make(o, ms):
+        o = o + ms // 86400000
+        ms = ms % 86400000
+        t = date._ord2ymd(o)
+        s = ms // 1000
+        return datetime(t[0], t[1], t[2], s // 3600, (s // 60) % 60, s % 60, (ms % 1000) * 1000)
+    @staticmethod
+    def now():
+        return datetime(2024, 1, 1)
+    @staticmethod
+    def today():
+        return datetime.now()
+    @staticmethod
+    def fromtimestamp(t):
+        s = int(t)
+        return datetime._make(719163 + s // 86400, (s % 86400) * 1000)
+    @staticmethod
+    def _fmt(fmt, y, m, d, hh, mm, ss, wd, o):
+        out = ""
+        i = 0
+        while i < len(fmt):
+            c = fmt[i]
+            if c != "%" or i + 1 >= len(fmt):
+                out += c
+                i += 1
+                continue
+            k = fmt[i + 1]
+            i += 2
+            if k == "Y":
+                out += "%04d" % y
+            elif k == "y":
+                out += "%02d" % (y % 100)
+            elif k == "m":
+                out += "%02d" % m
+            elif k == "d":
+                out += "%02d" % d
+            elif k == "H":
+                out += "%02d" % hh
+            elif k == "I":
+                out += "%02d" % ((hh + 11) % 12 + 1)
+            elif k == "p":
+                out += "AM" if hh < 12 else "PM"
+            elif k == "M":
+                out += "%02d" % mm
+            elif k == "S":
+                out += "%02d" % ss
+            elif k == "B":
+                out += date._MONTHS[m - 1]
+            elif k == "b":
+                out += date._MONTHS[m - 1][:3]
+            elif k == "A":
+                out += date._DAYS[wd]
+            elif k == "a":
+                out += date._DAYS[wd][:3]
+            elif k == "j":
+                out += "%03d" % (o - date._ymd2ord(y, 1, 1) + 1)
+            elif k == "%":
+                out += "%"
+            else:
+                out += "%" + k
+        return out
+    @staticmethod
+    def strptime(s, fmt):
+        v = [1900, 1, 1, 0, 0, 0]
+        pm = -1
+        i = 0
+        j = 0
+        while i < len(fmt) and j <= len(s):
+            c = fmt[i]
+            if c != "%" or i + 1 >= len(fmt):
+                i += 1
+                j += 1
+                continue
+            k = fmt[i + 1]
+            i += 2
+            if k == "B" or k == "b":
+                w = 0
+                while w < 12:
+                    nm = date._MONTHS[w]
+                    if k == "b":
+                        nm = nm[:3]
+                    if s[j:j + len(nm)].lower() == nm.lower():
+                        v[1] = w + 1
+                        j += len(nm)
+                        break
+                    w += 1
+                continue
+            if k == "p":
+                pm = 1 if s[j:j + 2].upper() == "PM" else 0
+                j += 2
+                continue
+            mx = 4 if k == "Y" else 2
+            e = j
+            while e < len(s) and e - j < mx and s[e].isdigit():
+                e += 1
+            n = int(s[j:e]) if e > j else 0
+            j = e
+            if k == "Y":
+                v[0] = n
+            elif k == "y":
+                v[0] = 2000 + n if n < 69 else 1900 + n
+            elif k == "m":
+                v[1] = n
+            elif k == "d":
+                v[2] = n
+            elif k == "H" or k == "I":
+                v[3] = n
+            elif k == "M":
+                v[4] = n
+            elif k == "S":
+                v[5] = n
+        if pm == 1 and v[3] < 12:
+            v[3] += 12
+        if pm == 0 and v[3] == 12:
+            v[3] = 0
+        return datetime(v[0], v[1], v[2], v[3], v[4], v[5])
+    def date(self):
+        return date(self.year, self.month, self.day)
+    def time(self):
+        return self._ms
+    def toordinal(self):
+        return self._ord
+    def weekday(self):
+        return (self._ord + 6) % 7
+    def timestamp(self):
+        return (self._ord - 719163) * 86400.0 + self._ms / 1000.0
+    def strftime(self, fmt):
+        return datetime._fmt(fmt, self.year, self.month, self.day, self.hour, self.minute, self.second, self.weekday(), self._ord)
+    def replace(self, year=None, month=None, day=None, hour=None, minute=None, second=None):
+        return datetime(self.year if year is None else year, self.month if month is None else month, self.day if day is None else day,
+                        self.hour if hour is None else hour, self.minute if minute is None else minute, self.second if second is None else second)
+    def __add__(self, o):
+        return datetime._make(self._ord + o.days, self._ms + o._ms)
+    def __sub__(self, o):
+        if isinstance(o, timedelta):
+            return datetime._make(self._ord - o.days, self._ms - o._ms)
+        return timedelta(days=self._ord - o._ord, milliseconds=self._ms - o._ms)
+    def __lt__(self, o):
+        return self._ord < o._ord or (self._ord == o._ord and self._ms < o._ms)
+    def __gt__(self, o):
+        return o.__lt__(self)
+    def __le__(self, o):
+        return not o.__lt__(self)
+    def __ge__(self, o):
+        return not self.__lt__(o)
+    def __str__(self):
+        return "%04d-%02d-%02d %02d:%02d:%02d" % (self.year, self.month, self.day, self.hour, self.minute, self.second)
+'''
+PRELUDE_ADJ = '''
+class _PspurpAdjustment(object):
+    def __init__(self, range=1, value=0, step=None, page=None, changed=None, adjustable=None, ranged=None, force_step=False):
+        self.range = range
+        self.value = value
+        self.page = page if page is not None else 0
+        self.step = step
+        self.changed = changed
+        self.adjustable = adjustable
+        self.ranged = ranged
+    def change(self, value):
+        if value < 0:
+            value = 0
+        if value > self.range:
+            value = self.range
+        self.value = value
+'''
+# Ren'Py's menu items as the choice screen sees them: caption, action (returns the item's value), args / kwargs
+PRELUDE_MENU = '''
+class _PspurpChoiceReturn(object):
+    def __init__(self, value, sensitive=True):
+        self.value = value
+        self.sensitive = sensitive
+    def __call__(self):
+        renpy.run(Return(self.value))
+    def get_sensitive(self):
+        return self.sensitive
+    def get_selected(self):
+        return False
+
+class _PspurpMenuEntry(object):
+    def __init__(self, caption, value, kwargs):
+        self.caption = caption
+        self.action = _PspurpChoiceReturn(value)
+        self.chosen = False
+        self.args = []
+        self.kwargs = kwargs
+    def __getitem__(self, i):
+        if i == 0:
+            return self.caption
+        return self.action
+'''
 def add_prelude(srcs):
     """the prelude's classes the game uses (and does not define itself)"""
     text = '\n'.join(srcs.values())
+    if re.search(r'\b(datetime|timedelta)\b', text) and re.search(r'\bimport\b[^\n]*\b(datetime|timedelta)\b', text):
+        for st in ast.parse(PRELUDE_DT).body:
+            if isinstance(st, ast.ClassDef) and st.name not in cv.G.pyclasses: cv.G.pyclasses[st.name] = st
+    if re.search(r'^\s*screen\s+choice\s*\(\s*items\s*,', text, re.M):     # a choice screen with more than items
+        for st in ast.parse(PRELUDE_MENU).body:
+            if isinstance(st, ast.ClassDef) and st.name not in cv.G.pyclasses: cv.G.pyclasses[st.name] = st
+    if re.search(r'\bui\.adjustment\(', text):
+        for st in ast.parse(PRELUDE_ADJ).body:
+            if isinstance(st, ast.ClassDef) and st.name not in cv.G.pyclasses: cv.G.pyclasses[st.name] = st
     if not re.search(r'\b(\w*InputValue)\b|\binput\b', text): return
     for st in ast.parse(PRELUDE).body:
         if isinstance(st, ast.ClassDef) and st.name not in cv.G.pyclasses: cv.G.pyclasses[st.name] = st
@@ -1215,3 +1689,103 @@ def say_expr(who, what):
     cid = cv.char_id(wn) if wn != 'None' else -1
     cv.emit(cv.OP['SAY'], cid, cv.G.s('\x01e%d\x02' % i), 0)
     return True
+
+
+# ---- renpy.render(d, w, h, st, at).get_size(): games measure a displayable they describe in code (a VBox of
+# TextButtons for a menu's height, a Text for a narration box). The description becomes a synthetic screen (screen
+# language written from the constructor calls; list arguments `*[TextButton(c[0], ...) for c in items]` become a
+# `for`), its free names are the screen's parameters, and the player measures it with the screen layout (E_MEASURE).
+FD_STACK = []
+class RawExpr(ast.expr):
+    _fields = ()
+    def __init__(self, code): super().__init__(); self.code = code
+MEASURE_N = [0]
+SL_KIDS = {'VBox': 'vbox', 'HBox': 'hbox', 'Fixed': 'fixed', 'Window': 'frame', 'Frame': None}
+def is_measure(v):
+    return (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == 'get_size' and not v.args and
+            isinstance(v.func.value, ast.Call) and _src(v.func.value.func) == 'renpy.render' and v.func.value.args)
+def _assign_of(fd, name):
+    vals = [st.value for st in ast.walk(ast.Module(fd.body, [])) if isinstance(st, ast.Assign) and len(st.targets) == 1 and
+            isinstance(st.targets[0], ast.Name) and st.targets[0].id == name] if fd is not None else []
+    return vals[0] if len(vals) == 1 else None
+SL_CTX = [None]
+def _local_value(fd, name):
+    """the expression a function local was assigned (inlined bodies: renamed pyc__l_<fn>_<name>), with the call
+    site's substitutions"""
+    if fd is None: return None
+    pre = 'pyc__l_%s_' % fd.name
+    v = _assign_of(fd, name[len(pre):] if name.startswith(pre) else name)
+    return S(SL_CTX[0], v) if v is not None and SL_CTX[0] is not None else v
+def _sl(node, fd, ind, out, used, loopv, depth=0):
+    """screen-language lines for a displayable constructor expression; False when not describable"""
+    pad = '    ' * ind
+    if depth > 8: return False
+    if isinstance(node, ast.Name) and node.id not in loopv:
+        v = _local_value(fd, node.id)
+        return v is not None and _sl(v, fd, ind, out, used, loopv, depth + 1)
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name): return False
+    fn = node.func.id
+    def props(skip=()):
+        ps = []
+        for k in node.keywords:
+            if k.arg is None or k.arg in skip: return None
+            ps.append('%s %s' % (k.arg, _src(k.value)))
+            for x in ast.walk(k.value):
+                if isinstance(x, ast.Name): used.add(x.id)
+        return ' '.join(ps)
+    if fn in ('Text', 'TextButton') and node.args:
+        ps = props()
+        if ps is None: return False
+        for x in ast.walk(node.args[0]):
+            if isinstance(x, ast.Name): used.add(x.id)
+        out.append('%s%s %s %s' % (pad, 'text' if fn == 'Text' else 'textbutton', _src(node.args[0]), ps)); return True
+    if fn in ('VBox', 'HBox', 'Fixed'):
+        ps = props()
+        if ps is None: return False
+        out.append('%s%s:' % (pad, SL_KIDS[fn]))
+        if ps: out.append('%s    %s' % (pad, ps))
+        for a in node.args:
+            if isinstance(a, ast.Starred):
+                lc = a.value
+                if isinstance(lc, ast.Name): lc = _local_value(fd, lc.id)
+                if not (isinstance(lc, ast.ListComp) and len(lc.generators) == 1 and not lc.generators[0].ifs): return False
+                g = lc.generators[0]
+                for x in ast.walk(g.iter):
+                    if isinstance(x, ast.Name): used.add(x.id)
+                tv = {x.id for x in ast.walk(g.target) if isinstance(x, ast.Name)}
+                out.append('%s    for %s in %s:' % (pad, _src(g.target), _src(g.iter)))
+                if not _sl(lc.elt, fd, ind + 2, out, used, loopv | tv, depth + 1): return False
+            elif not _sl(a, fd, ind + 1, out, used, loopv, depth + 1): return False
+        return True
+    return False
+def measure_expr(v, ctx):
+    """renpy.render(d, w, h, ...).get_size() -> RawExpr pushing [w, h] (E_MEASURE), None when not describable"""
+    call = v.func.value; fd = FD_STACK[-1] if FD_STACK else None
+    lines = []; used = set(); SL_CTX[0] = ctx
+    if not _sl(call.args[0], fd, 1, lines, used, set()): return None
+    params = set(params_of(fd)) | assigned_names(fd.body) if fd is not None else set()
+    ps = sorted(n for n in used if n in params and n != 'self')
+    MEASURE_N[0] += 1; name = '__pspurp_measure%d' % MEASURE_N[0]
+    src = 'screen %s(%s):\n%s\n' % (name, ', '.join(ps), '\n'.join(lines))
+    tree = cv.blocks(src, '<measure>')
+    scr = next((l for l in cv.walk(tree) if l.text.startswith('screen ')), None)
+    if scr is None: return None
+    cv.SCR.SCREENS[name] = ('(%s)' % ', '.join(ps), scr)
+    sid = cv.SCR.screen_id(name)
+    if not cv.SCR.DEFS[sid].get('root'): return None
+    out = []
+    try:
+        for p in ps: cv.emit_e(S(ctx, ast.Name(p, ast.Load())), out)
+        for k, d in ((1, cv.G.screen_w), (2, cv.G.screen_h)):
+            a = call.args[k] if len(call.args) > k else ast.Constant(d)
+            if _src(a) in ('config.screen_width', 'config.screen_height'): a = ast.Constant(d)
+            cv.emit_e(a, out)
+    except Exception:
+        return None
+    out += [E('E_MEASURE'), sid, int(round(cv.geom()[0] * 10000)), len(ps)] + [cv.var_id(cv.SCR.mangle(name, p)) for p in ps]
+    return RawExpr(out)
+
+DISP_DESC = {'Text', 'TextButton', 'VBox', 'HBox', 'Fixed'}
+def is_disp_desc(v):
+    if isinstance(v, ast.ListComp): v = v.elt
+    return isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in DISP_DESC and v.func.id not in cv.G.pyclasses

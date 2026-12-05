@@ -53,6 +53,6 @@ def test_syrup_imports_end_to_end(lib):
     with open(gdir / "data.pak", "rb") as f:
         f.seek(m["script.bin"][0])
         magic, version = struct.unpack("<4sI", f.read(8))
-    assert (magic, version) == (b"RVN1", 5)
+    assert (magic, version) == (b"RVN1", 6)
     assert (gdir / "title.png").is_file()
     assert (gdir / "data.pak").stat().st_size < 40 * 1024 * 1024
