@@ -59,20 +59,20 @@
   }
  },
  "pico8": {
-  "version": "3ce36d97fb9b",
+  "version": "7688437ebe84",
   "files": {
    "EBOOT.PBP": [
-    2133228,
-    "10000eb5d15433a994994efecf000fdd26877aafc059640ad808dbd7123a5877"
+    2136652,
+    "3323ff8a3eb232d9489613d873674b31a5d592ea7a3b923f6649f68bf1cc8154"
    ]
   }
  },
  "bitsy": {
-  "version": "c953d314a0c6",
+  "version": "7c19b0d7da9f",
   "files": {
    "EBOOT.PBP": [
-    297240,
-    "eb32fd2b9914766dc71694d13f2cd19b314bd1ec208f43074a6f1429d04bd835"
+    300664,
+    "bb51e0f29948e7fe4d67a55c6091a2784b4036cb2c9cd3245fb2128ab9380b80"
    ],
    "fonts/arabic.txt": [
     31274,
@@ -97,11 +97,11 @@
   }
  },
  "love": {
-  "version": "c4b2eac2d4a3",
+  "version": "4ba24613ce56",
   "files": {
    "EBOOT.PBP": [
-    937514,
-    "ec824f48a8a654e661f7fd66ddf4e9fd9ea8541a45509bf335e56a150a69d7ad"
+    942498,
+    "e322c0580a962ce7914f9b95d28190b1c2a555ec812bc75ba7afa10de2b9b205"
    ],
    "default.ttf": [
     65932,
@@ -204,60 +204,60 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    761419,
-    "2096ef2669e8d1a2f5dd6d52d4b1efaeb1727b11ca1c19cd531cff5b2019705d"
+    767435,
+    "64fa624241a4b70787d4d18c66a0bc8d7a826440f30552c878631f715611c8e1"
    ]
   },
-  "version": "c803b685634e"
+  "version": "50a7312803b7"
  },
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    905696,
-    "ba1f2bf10c44f39adb1f35bd63ef06f6d7710355796f298a5a70284f31864577"
+    909136,
+    "3b3589582bf776daf38eb5fef7d54ed0b1d226509685fcb2cf85845844427454"
    ]
   },
-  "version": "676e102bd74d"
+  "version": "77e7e3408119"
  },
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6716552,
-    "422c83c6c10d600ed2a466975633aad6d6bf61a6e81b6cc23b611c6a7398a320"
+    6724424,
+    "74e4b90ea5dd9010eb3d72c3c9d98de64fbf6c967140c307c1777386bac70aa1"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "a9e6e05d7403"
+  "version": "4ca1161c107e"
  },
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    123998,
-    "2964dca708e44e7c831048ee0ce9aa2220e01a9f73ed68ed3888723c393a8221"
+    131234,
+    "e1d79204b97a5053809cc7ed62ba3b70fac9cbac0587062c16615743ffb8e4f6"
    ]
   },
-  "version": "2964dca708e4"
+  "version": "e1d79204b97a"
  },
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1496282,
-    "b9a0bb88b329d31233ff133437339335a2302b997b78d1eeecb037190261dd2f"
+    1501250,
+    "1b86f62c4ad6ff561dac4eaa6755974bfc6092be8988e322cd4452421de63064"
    ]
   },
-  "version": "66beff603cb4"
+  "version": "199fae38f21b"
  },
  "renpy": {
   "files": {
    "EBOOT.PBP": [
-    482180,
-    "8097e869a86680654794751f0f7b0db1f3254c21c01f7ba9661b619b5c976626"
+    486116,
+    "45e82da62f5ae41dbe54925cf1d00ccf3cce9d90b0cc6f43e0b2c136c0e10348"
    ]
   },
-  "version": "ac103074bb8e"
+  "version": "86e09ca83992"
  },
  "pspurp-link": {
   "files": {
@@ -270,10 +270,10 @@
     "deb83d149db521d14690f44c599be9f2481bab158fd3e99c4a9c18d294b92a63"
    ],
    "pspurp_link.prx": [
-    101802,
-    "5f8e994b26388209f187555db177cbaa5ec09daa852a9ee332dbe44bde5d999d"
+    105766,
+    "cea3d4fd1d2bfbd4f6b57f4adb3d5ed97c4fae0eb1ced387b1e6514d1e9be5e8"
    ]
   },
-  "version": "5f8e994b2638"
+  "version": "cea3d4fd1d2b"
  }
 }
