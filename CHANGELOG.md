@@ -6,6 +6,21 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.4] — 2026-12-05
+
+### Fixed
+- Ren'Py (experimental): a crash in busy chat screens (the picture list ran past its buffer), screens that stayed
+  open after a game was done with them, and missing pictures in games like The Shop of Good Memories.
+- Downloads whose zip holds a compressed game named only `.bz2` / `.gz` / `.xz` (like PIG's Linux build,
+  `PIG.bz2`) now unpack when added.
+
+### Changed
+- Ren'Py (experimental): more games are playable. I filled the engine gaps found in PIG, the Under Heaven Or Hell
+  demo and Killer Chat's routes: chat screens that scroll, typing into a game's own text fields with the on-screen
+  keyboard, pictures named at run time, high-resolution pictures, and more of the Python these games use.
+- **Re-convert your Ren'Py games:** the converter's output changed, so games built with an earlier version show
+  *Rebuild for the PSP*. Add them again from their folder (or re-download them) to get the fixes.
+
 ## [0.5.3] — 2026-12-05
 
 ### Fixed
