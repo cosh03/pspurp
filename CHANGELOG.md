@@ -6,7 +6,16 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.6] — 2026-12-05
+
 ### Fixed
+- Ren'Py (experimental): loading a save brings back its music, ambience and the voice line that was playing, instead
+  of a silent scene until the next track starts.
+- Ren'Py (experimental): waking the PSP from sleep keeps music and voice playing where they were (no more cut after
+  about a second).
+- **Syncing over the link no longer drops on slow or full memory sticks:** while the PSP was still busy writing, the
+  PC could hear nothing for too long and give up on a healthy sync ("link lost"). The PSP now answers at least every
+  half second, and the PC waits longer when many files or megabytes are still on their way.
 - Rebuild (Ren'Py games an older PSPURP converted) gave no sign it was working. The button now turns into the
   rebuild: *Queued for rebuild*, then a bar with the step and its percentage (*Downloading from itch.io* →
   *Unpacking* → *Converting*) and a Cancel button, on the PSP page's *Changes* and *On your PSP* rows and on the
@@ -15,6 +24,12 @@ bundled; their own histories live in their repositories. Engine-only updates are
 - While a rebuild converted, the PSP page could plan with the game's temporary copy in the library and then fail
   ("That game is no longer in the library") when the copy went. The copy is no longer listed or planned, and a
   plan that meets a library change mid-way is made again at once.
+
+### Changed
+- **Faster syncs over the link for many new files:** up to about 40% faster in my tests (500 small files: 10.7 files
+  a second instead of 7.6). New files go straight to their final name on the PSP, and a sync cut off half-way
+  (cable out, crash) is tidied up the next time the PSP connects. Needs the new PC link, which the next sync installs.
+- Ren'Py: games converted by PSPURP 0.5.5 need no rebuild; the converter's output did not change.
 
 ## [0.5.5] — 2026-12-05
 
