@@ -197,6 +197,38 @@ class SyncOutcome:
     finished_at: float = 0.0
 
 
+def _go_storage(card_root: Path, usb_root: Optional[Path] = None) -> tuple[bool, str]:
+    """(a PSP Go?, "ef0"/"ms0" PSPURP runs from). ``usb_root``: the mounted drive (its USB LUN tells ef0 from ms0
+    when the launcher's report doesn't); over the link the report alone decides."""
+    from . import menu_plugin, psp_device
+    root = usb_root or card_root
+    try:
+        info = psp_device.psp_info(root)
+        if info.model is None or info.model.key != "go":
+            return False, ""
+        conn = None if usb_root is not None else psp_device.Connection(psp_device.UNKNOWN)
+        return True, menu_plugin.device_prefix(root, info.report, conn)
+    except OSError:
+        return False, ""
+
+
+def _other_go_drive(root: Path) -> Optional[Path]:
+    """The PSP Go's other drive (its XMB USB connection shows internal storage and Memory Stick), or None."""
+    from . import card as cardmod, psp_device
+    mine = Path(root).resolve()
+    others = []
+    for c in cardmod.find_cards():
+        r = Path(c.root)
+        if r.resolve() == mine:
+            continue
+        try:
+            if psp_device.detect_connection(r).kind == psp_device.USB:
+                others.append(r)
+        except OSError:
+            continue
+    return others[0] if len(others) == 1 else None
+
+
 def _lower_priority() -> None:
     try:
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)   # Linux: per thread
@@ -268,6 +300,9 @@ class PendingChanges:
         self._move_request: Optional[tuple[str, float]] = None   # (category, asked at): move PSPURP on USB drive
         self._moving = False
         self.install_note = ""                # the last install move's result ("" = nothing to say)
+        self._storage_request: Optional[tuple[str, Path, float]] = None  # PSP Go: (to "ef0"/"ms0", that drive, asked at)
+        self._storage_cache: tuple = (None, (False, ""))
+        self.moved_to: Optional[Path] = None  # the drive PSPURP moved to (the app switches to it)
         self._deferred: set[str] = set()
         self._progress = Progress()
         self._dirty = True
@@ -622,6 +657,73 @@ class PendingChanges:
             self._cv.notify_all()
         return ""
 
+    # ---- PSP Go: internal storage (ef0:) or the Memory Stick (ms0:) -------------------------------------------------
+    def install_storage(self) -> tuple[bool, str]:
+        """(this is a PSP Go, the device PSPURP runs from "ef0"/"ms0"); (False, "") before the card was read."""
+        sh, fs = self._shadow, self._fs
+        if sh is None or not sh.verified_ts:
+            return False, ""
+        usb = fs is not None and fs.kind == "usb-storage"
+        root = Path(fs.root) if usb else sh.card_root
+        key = (str(root), sh.verified_ts)
+        if self._storage_cache[0] != key:
+            self._storage_cache = (key, _go_storage(sh.card_root, root if usb else None))
+        return self._storage_cache[1]
+
+    def request_storage_move(self, dev: str) -> str:
+        """Move PSPURP to the PSP Go's other storage. "" : moving now; else the reason it can't. Needs both drives
+        on this PC (the Go's XMB USB connection): the link and our USB drive mode only reach one of them."""
+        from . import pspurp as base
+        go, cur = self.install_storage()
+        if not go:
+            return "Only a PSP Go has a second storage."
+        if dev == cur:
+            return ""
+        with self._lock:
+            if self.busy:
+                return "Wait until the sync is done, then try again."
+            fs = self._fs
+        if fs is None:
+            return "Connect the PSP first."
+        both = ("On the PSP Go, quit to the XMB, put the Memory Stick in, open Settings → USB Connection, "
+                "then pick the storage here again (both drives have to show on this PC).")
+        if fs.kind != "usb-storage":
+            return "Moving to the " + base.STORAGES.get(dev, dev) + " needs the PSP Go's own USB connection. " + both
+        other = _other_go_drive(Path(fs.root))
+        if other is None:
+            return "Only one of the PSP Go's drives is on this PC. " + both
+        with self._lock:
+            self._storage_request = (dev, other, time.time())
+            self.install_note = ""
+            self._dirty = True
+            self._cv.notify_all()
+        return ""
+
+    def _run_storage_move(self, fs) -> bool:
+        from . import pspurp as base
+        with self._lock:
+            req = self._storage_request
+            self._storage_request = None
+            if req is None or fs is None or fs.kind != "usb-storage" or time.time() - req[2] > self.MOVE_WAIT_S:
+                return False
+            self._moving = True
+        name = base.STORAGES.get(req[0], req[0])
+        self._set_progress(Progress(Phase.SYNCING, 0.0, f"Moving PSPURP to the {name}…"))
+        try:
+            base.move_install_storage(Path(fs.root), req[1], req[0])
+            self.install_note = f"PSPURP is now on the {name}. Its games and saves moved with it."
+            self.moved_to = req[1]
+        except (OSError, PSPURPError) as e:
+            self.install_note = str(e) if isinstance(e, PSPURPError) else f"PSPURP couldn't be moved ({e})."
+        finally:
+            with self._lock:
+                self._moving = False
+            self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+        self.on_change("install")
+        if self.moved_to is not None:
+            self.on_change("moved")
+        return True
+
     def _run_install_move(self, fs) -> bool:
         """The worker: a waiting move on a mounted stick. True when it ran (the card is read again after)."""
         from . import pspurp as base
@@ -923,6 +1025,8 @@ class PendingChanges:
             return
         if self._move_request is not None and self._run_install_move(fs):
             verify, full = True, True           # every path in PSPURP's folder changed: read the card again
+        if self._storage_request is not None and self._run_storage_move(fs):
+            verify, full = True, True           # (the app switches to the other drive: "moved")
         if fs is not None and (connecting or usb_attach) and \
                 (not sh.verified or time.time() - sh.verified_ts > VERIFY_EVERY_S or not sh.meta.get(CHECKED_FIX)):
             verify = True       # (CHECKED_FIX: shadows from builds whose folder moves the PSP silently dropped)

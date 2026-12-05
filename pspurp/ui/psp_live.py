@@ -380,10 +380,19 @@ class LivePspModel(PspModel):
         where, cats = fn()
         note = self.core.install_note() if hasattr(self.core, "install_note") else ""
         waiting = self.install.waiting_usb and not note and self.status.connection != USB
-        cur = InstallView(where, list(cats), note or (self.install.note if waiting else ""), waiting)
+        go, dev = self.core.install_storage() if hasattr(self.core, "install_storage") else (False, "")
+        cur = InstallView(where, list(cats), note or (self.install.note if waiting else ""), waiting, go, dev)
         if cur != self.install:
             self.install = cur
             self.install_changed.emit()
+
+    def move_storage(self, dev: str) -> None:
+        """PSP Go: move PSPURP to its internal storage ("ef0") or the Memory Stick ("ms0")."""
+        fn = getattr(self.core, "request_storage_move", None)
+        if fn is None:
+            return
+        self.install = replace(self.install, note=fn(dev), waiting_usb=False)
+        self.install_changed.emit()
 
     def move_install(self, category: str) -> None:
         """Move PSPURP into ``category`` (a CAT_ folder, "" = PSP/GAME itself). Over the link the PSP switches to

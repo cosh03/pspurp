@@ -570,6 +570,20 @@ class PspHubPage(QWidget):
                                       "ARK). PSPURP moves with its games and saves.")
         self.install_combo.activated.connect(self._install_picked)
         irow.addWidget(self.install_combo)
+        # PSP Go only: internal storage (ef0:) or the Memory Stick (ms0:)
+        self.storage_label = QLabel("Storage:")
+        self.storage_label.setObjectName("Muted")
+        irow.addWidget(self.storage_label)
+        self.storage_combo = QComboBox()
+        self.storage_combo.setAccessibleName("PSP Go storage")
+        self.storage_combo.setToolTip("Where PSPURP lives on the PSP Go: its internal storage or the Memory Stick. "
+                                      "Moving copies PSPURP with its games and saves over the PSP Go's USB "
+                                      "connection (both drives on this PC).")
+        from pspurp.core.pspurp import STORAGES
+        for dev, name in STORAGES.items():
+            self.storage_combo.addItem(name, dev)
+        self.storage_combo.activated.connect(self._storage_picked)
+        irow.addWidget(self.storage_combo)
         irow.addStretch(1)
         self.status_card.body.addWidget(self.install_row)
         self.install_note = edge_note("info", "", muted=True)
@@ -750,8 +764,30 @@ class PspHubPage(QWidget):
         cb.setCurrentIndex(items.index(inst.category) if inst.category else 0)
         cb.blockSignals(False)
         cb.setEnabled(s.connection != NOT_CONNECTED and not self.model.syncing and not inst.waiting_usb)
+        go = inst.go and bool(inst.storage)
+        self.storage_label.setVisible(go)
+        self.storage_combo.setVisible(go)
+        sc = self.storage_combo
+        sc.blockSignals(True)
+        sc.setCurrentIndex(max(sc.findData(inst.storage), 0))
+        sc.blockSignals(False)
+        sc.setEnabled(cb.isEnabled())
         self.install_note.label.setText(inst.note)
         self.install_note.setVisible(bool(inst.note))
+
+    def _storage_picked(self, index: int) -> None:
+        dev = self.storage_combo.itemData(index)
+        if not dev or dev == self.model.install.storage:
+            self._render_install()
+            return
+        name = self.storage_combo.itemText(index)
+        if not self._confirm("Move PSPURP", f"Move PSPURP to the PSP Go's {name}? Its games, saves and players "
+                             "are copied over, then removed from the other drive. This needs the PSP Go's USB "
+                             "connection (XMB: Settings → USB Connection) with the Memory Stick in.", "Move"):
+            self._render_install()
+            return
+        self.model.move_storage(dev)
+        self._render_install()
 
     def _install_picked(self, index: int) -> None:
         from PySide6.QtWidgets import QInputDialog

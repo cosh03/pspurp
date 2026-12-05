@@ -72,6 +72,8 @@ class PendingChangesModel(QObject):
             self.healthChanged.emit()
         elif what == "install":
             self.installChanged.emit()
+        elif what == "moved":
+            self._moved()
         elif what == "on-psp":
             self.onPspChanged.emit()
         elif what == "library":
@@ -217,6 +219,25 @@ class PendingChangesModel(QObject):
 
     def request_install_move(self, category: str) -> str:
         return self.core.request_install_move(category)
+
+    def install_storage(self) -> tuple[bool, str]:
+        return self.core.install_storage()
+
+    def request_storage_move(self, dev: str) -> str:
+        return self.core.request_storage_move(dev)
+
+    def _moved(self) -> None:
+        """PSPURP moved to the PSP Go's other drive: the app uses that drive from now on."""
+        to, self.core.moved_to = self.core.moved_to, None
+        if to is None or self.ctx is None:
+            return
+        from pspurp.core.card import card_from_path
+        from pspurp.core.errors import CardError
+        try:
+            card = card_from_path(Path(to))
+        except (CardError, OSError):
+            return
+        self.ctx.set_card(card)
 
     def install_note(self) -> str:
         return self.core.install_note

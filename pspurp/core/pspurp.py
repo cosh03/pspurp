@@ -428,6 +428,131 @@ def move_install(card_root: Path, category: str) -> str:
     return new_rel
 
 
+# ---- PSP Go: internal storage (ef0:) or the Memory Stick (ms0:) ----------------------------------------------------
+# A PSP Go's XMB USB connection shows both as two drives; PSPURP moves from one to the other with the PC copying
+# (the link and our USB drive mode only reach the device the launcher runs from). docs/INSTALL-LOCATION.md.
+STORAGES = {"ef0": "Internal storage (ef0:)", "ms0": "Memory Stick (ms0:)"}
+_MOVE_MARGIN = 4 << 20
+
+
+def _tree_bytes(p: Path) -> int:
+    n = 0
+    for dp, _dn, fn in os.walk(p):
+        for f in fn:
+            with contextlib.suppress(OSError):
+                n += os.path.getsize(os.path.join(dp, f))
+    return n
+
+
+def _set_device_hint(base: Path, dev: str) -> None:
+    """device.json in the moved install names the new device until the launcher writes it again."""
+    f = plancache.child_ci(base, "device.json")
+    if f is None:
+        return
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    for k in ("storage", "boot_device"):
+        if k in data:
+            data[k] = dev
+    data.setdefault("storage", dev)
+    _write_atomic(f, json.dumps(data, indent=2).encode())
+
+
+def move_install_storage(src_root: Path, dst_root: Path, dst_dev: str) -> str:
+    """Move PSPURP from one PSP Go drive (``src_root``) to the other (``dst_root``, the device ``dst_dev``):
+    the install folder (same place under PSP/GAME), PSP/PSPURP (journal, controls, home.txt) and the link's
+    folder are copied, checked by size, then removed from the old drive. The old drive's home.txt names the new
+    place (HOME-menu plugin files there keep working). Returns the place under PSP/GAME."""
+    from .errors import CardError
+    if dst_dev not in STORAGES:
+        raise CardError(f"Unknown storage “{dst_dev}”.")
+    src, dst = Path(src_root), Path(dst_root)
+    old = find_install(src)
+    if old is None:
+        raise CardError("PSPURP isn't installed on this drive, so there's nothing to move.")
+    if find_install(dst) is not None:
+        raise CardError(f"There already is a PSPURP on the {STORAGES[dst_dev]}. Delete it there first "
+                        "(or pick that drive in PSPURP to use it).")
+    sgroot = cardmod.game_root(src)
+    s_inst = sgroot / old
+    s_state = src / "PSP" / "PSPURP"
+    s_link = plancache.child_ci(sgroot, "PSPURPLINK")
+    parts = [(s_inst, ("GAME",) + tuple(old.split("/")))]
+    if s_state.is_dir():
+        parts.append((s_state, ("PSPURP",)))
+    if s_link is not None and s_link.is_dir():
+        parts.append((s_link, ("GAME", "PSPURPLINK")))
+    need = sum(_tree_bytes(p) for p, _ in parts) + _MOVE_MARGIN
+    try:
+        free = shutil.disk_usage(dst).free
+    except OSError:
+        free = None
+    if free is not None and free < need:
+        raise CardError(f"Not enough free space on the {STORAGES[dst_dev]}: {need >> 20} MB needed, "
+                        f"{free >> 20} MB free.")
+    dpsp = dst / "PSP"
+    if dpsp.is_dir():
+        dpsp = plancache.child_ci(dst, "PSP") or dpsp
+    done: list[Path] = []
+    try:
+        for p, rel in parts:
+            target = dpsp.joinpath(*rel)
+            tmp = target.with_name(target.name + ".moving")
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(p, tmp, dirs_exist_ok=False)
+            if _tree_bytes(tmp) != _tree_bytes(p):
+                raise OSError("the copy's size doesn't match")
+            if target.exists():                        # PSP/PSPURP or PSPURPLINK already there: the copy wins
+                shutil.copytree(tmp, target, dirs_exist_ok=True)
+                shutil.rmtree(tmp)
+            else:
+                os.rename(tmp, target)
+            done.append(target)
+    except OSError as e:
+        for t in [dpsp.joinpath(*rel) for _, rel in parts]:
+            tmp = t.with_name(t.name + ".moving")
+            with contextlib.suppress(OSError):
+                if tmp.exists():
+                    shutil.rmtree(tmp)
+        with contextlib.suppress(OSError):
+            if done and done[0] == dpsp.joinpath(*parts[0][1]):
+                shutil.rmtree(done[0])             # the install copy only; the old drive is untouched
+        raise CardError(f"PSPURP couldn't be copied to the {STORAGES[dst_dev]} ({e.strerror or e}). "
+                        "Nothing was removed from the old drive.") from e
+    new_base = dpsp.joinpath("GAME", *old.split("/"))
+    _set_device_hint(new_base, dst_dev)
+    from . import psp_device
+    sp, sdata = psp_device._prefs(src)
+    dp, ddata = psp_device._prefs(dst)
+    if dp is None:
+        dp = cardmod.game_root(dst, create=True).parent / psp_device.PREFS_FILE
+    merged = {**sdata, **ddata, INSTALL_PREF: old}
+    line = f"{dst_dev}:/PSP/GAME/{old}\n".encode()
+    try:
+        _write_atomic(dp, json.dumps(merged, indent=2).encode())
+        _write_atomic(dst.joinpath(*HOME_REL), line)
+    except OSError as e:
+        raise CardError(f"The {STORAGES[dst_dev]} is write-protected or full.") from e
+    # the old drive: drop the install and the link's icon (the Go's XMB lists both drives), point home.txt over
+    for p, _ in parts:
+        if p != s_state:
+            shutil.rmtree(p, ignore_errors=True)
+    cat = category_of(old)
+    if cat:
+        with contextlib.suppress(OSError):
+            (sgroot / cat).rmdir()
+    with contextlib.suppress(OSError):
+        if s_state.is_dir():
+            _write_atomic(s_state / "home.txt", line)
+    return old
+
+
 def games_dir(card_root: Path) -> Path:
     return _ci(card_dir(card_root), GAMES_DIR)
 
