@@ -783,3 +783,15 @@ def test_stream_in_a_game_keeps_a_journal_with_busy_entries(tmp_path: Path) -> N
     with pt.PspTransfer.connect(fake.connector) as t:
         assert t.recover() == 1
     _no_leftovers(fake)
+
+
+def test_a_slow_card_with_batched_answers_is_not_a_lost_link(tmp_path: Path) -> None:
+    """HW 2026-12-05: the PSP answered every ~100 files; with MBs already in the pipe the PC heard nothing for longer
+    than its 20 s limit and dropped a healthy link mid-batch. The limit now grows with the unanswered data."""
+    fake = FakePsp(tmp_path / "card")
+    fake.reply_every, fake.slow_file = 40, 0.03              # ~1.2 s between answers
+    items = mk(tmp_path, n=80, size=500)
+    with pt.PspTransfer.connect(fake.connector, timeout=0.6) as t:   # silence limit 0.6 s + the pipe's share
+        for stream in (False, True):
+            r = t.push_batch(items, compare="none", stream=stream)
+            assert r.ok and all(f.status == "ok" for f in r.files)

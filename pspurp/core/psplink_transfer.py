@@ -765,6 +765,8 @@ class PspTransfer:
         return res
 
     SPACE_MARGIN = 1 << 20
+    STALL_PER_FILE = 0.5      # s of silence allowed per unanswered file in the pipe (FAT work ~0.1-0.3 s per file)
+    STALL_RATE = 256 * 1024   # bytes/s: the slowest card write rate assumed for data in the pipe
 
     def _announce(self, files: int, nbytes: int, label: str) -> None:
         """BATCH (link version 3+): the totals for the PSP's progress window. Older links would end the session on
@@ -940,6 +942,8 @@ class PspTransfer:
         pending = set(plan)
         last_cb = waited = 0.0
         seen_bytes = done_bytes[0]
+        acked = [0, 0]                 # files, bytes the PSP has answered for
+        sent0 = done_bytes[0]
         try:
             while pending:
                 if cancel is not None and cancel.is_set() and sent_all.is_set():
@@ -953,7 +957,11 @@ class PspTransfer:
                     waited += 0.5
                     if done_bytes[0] != seen_bytes:   # still streaming: the PSP is busy writing, not gone
                         seen_bytes, waited = done_bytes[0], 0.0
-                    if waited > self._w.timeout:
+                    # silence is only "gone" once the PSP has had time for what is already in the pipe (socket
+                    # buffers + relay hold MBs: on a slow card that is many seconds of FAT work per batch of answers)
+                    in_files = max(0, len(seqmap) - acked[0])
+                    in_bytes = max(0, done_bytes[0] - sent0 - acked[1])
+                    if waited > self._w.timeout + self.STALL_PER_FILE * in_files + in_bytes / self.STALL_RATE:
                         raise
                     if progress and time.monotonic() - last_cb > 0.2:
                         progress(done_bytes[0], total, files_done[0], files_total, current[0])
@@ -963,6 +971,8 @@ class PspTransfer:
                     continue
                 i, off = seqmap[seq]
                 st, crc, n, _ms, _p = _result(pl)
+                acked[0] += 1
+                acked[1] += prep[i][1] - off
                 it = prep[i][0]
                 results[i] = FileResult(it.dest, "ok" if st == 0 else "error", st, status_text(st), n, crc, off)
                 pending.discard(i)

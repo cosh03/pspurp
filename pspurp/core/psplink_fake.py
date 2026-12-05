@@ -47,6 +47,8 @@ class FakePsp:
         self.jnl_clean = True                 # False = the engine just "loaded" after a crash: check the journal
         self.jnl_active = False
         self.recovered = 0
+        self.reply_every = 0                  # > 0: PUT answers leave only every n files (the PSP's batched replies)
+        self.slow_file = 0.0                  # seconds of FAT work per PUT
         self.batches: list = []               # (files, bytes, label) of every BATCH
         self._threads: list = []
 
@@ -150,6 +152,10 @@ class FakePsp:
                 self.log.append((typ, pl[24:].decode() if typ == pt.T_PUT else pl.decode(errors="replace")))
                 if self._cmd(typ, flags, seq, pl) == "stop":
                     break
+                if typ == pt.T_PUT and self.reply_every:
+                    self._puts = getattr(self, "_puts", 0) + 1
+                    if self._puts % self.reply_every:
+                        continue
                 self._flush()
         except (OSError, _Dropped):
             pass
@@ -373,6 +379,8 @@ class FakePsp:
         _abort_impl(f, tmp, flags)
 
     def _put(self, flags, seq, pl):
+        if self.slow_file:
+            time.sleep(self.slow_file)
         size, off, want, mtime = pt._PUT.unpack_from(pl)
         p = pl[pt._PUT.size:].decode()
         left = size - off if off <= size else 0
