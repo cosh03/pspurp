@@ -122,6 +122,19 @@ class HistoryEntry:
     stopped: bool = False
 
 
+@dataclass
+class InstallView:
+    """Where PSPURP is on the stick: PSP/GAME/<where> ("PSPURP" or "CAT_x/PSPURP"); "" = not known yet."""
+    where: str = ""
+    categories: list = field(default_factory=list)    # CAT_* folders in PSP/GAME
+    note: str = ""                                    # the last move's result / what happens next
+    waiting_usb: bool = False                         # a move waits for USB drive mode
+
+    @property
+    def category(self) -> str:
+        return self.where.rpartition("/")[0]
+
+
 class PspModel(QObject):
     """The interface the page binds to. Subclasses keep the attributes current and emit the signals."""
     status_changed = Signal()
@@ -133,6 +146,7 @@ class PspModel(QObject):
     clock_changed = Signal()
     on_psp_changed = Signal()
     health_changed = Signal()
+    install_changed = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -147,6 +161,7 @@ class PspModel(QObject):
         self.auto_sync = False
         self.error = ""               # a problem the page shows with a Retry button
         self.clock = ClockView()
+        self.install = InstallView()
 
     # --- reads ---
     def change(self, key: str) -> Optional[Change]:
@@ -186,6 +201,7 @@ class PspModel(QObject):
     def cancel_removal(self, key: str) -> None: ...
     def add_to_library(self, key: str, then_remove: bool = False) -> None: ...
     def rebuild(self, game_id: str) -> None: ...
+    def move_install(self, category: str) -> None: ...
 
 
 class FakePspModel(PspModel):
@@ -239,6 +255,14 @@ class FakePspModel(PspModel):
 
     def repair_card(self) -> None:
         self.calls.append(("repair_card",))
+
+    def set_install(self, **kw) -> None:
+        self.install = replace(self.install, **kw)
+        self.install_changed.emit()
+
+    def move_install(self, category: str) -> None:
+        self.calls.append(("move_install", category))
+        self.set_install(where=f"{category}/PSPURP" if category else "PSPURP")
 
     def set_on_psp(self, rows: list, as_of: float = 0.0) -> None:
         self.on_psp, self.on_psp_as_of = list(rows), as_of

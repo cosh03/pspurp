@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import shutil
 
+import contextlib
 import hashlib
 import io
 import json
@@ -48,7 +49,7 @@ INDEX_REL = "library/index.json"
 COVERS_REL = "library/covers"
 GAMES_DIR = "games"
 PLAYERS_DIR = "players"
-MS0_BASE = "ms0:/PSP/GAME/PSPURP"
+MS0_BASE = "ms0:/PSP/GAME/PSPURP"           # the default place; ms0_base() is where the card in use has it
 MS0_RETROARCH = "ms0:/PSP/GAME/RetroArch"
 MS0_RA_SAVES = "ms0:/PSP/RETROARCH/SAVEFILES"
 PART_SUFFIX = ".pspurp-part"
@@ -190,8 +191,240 @@ def _ci(parent: Path, name: str) -> Path:
     return plancache.child_ci(parent, name) or parent / name
 
 
+# ---- where PSPURP lives under PSP/GAME (docs/INSTALL-LOCATION.md) ---------------------------------------------
+# PSP/GAME/PSPURP by default, or PSP/GAME/CAT_<name>/PSPURP: a category folder of Game Categories Lite / ARK, so the
+# one XMB icon can sit in a category. The card says where: an existing install wins (also one moved by hand), then
+# the owner's choice for this stick (PSP/PSPURP.JSON "install_dir"), then the default. The launcher finds its own
+# folder at run time (argv[0]) and records it in PSP/PSPURP/home.txt for the HOME menu, the link and the players.
+CATEGORY_PREFIX = "CAT_"
+HOME_REL = ("PSP", "PSPURP", "home.txt")
+INSTALL_PREF = "install_dir"
+_CAT_BAD = re.compile(r"[^A-Za-z0-9 _.\-()!&+']+")
+_active = PSPURP_DIR      # the install of the card in use (set by card_dir): what the ms0:/ paths we write name
+
+
+def is_category(name: str) -> bool:
+    return len(name) > len(CATEGORY_PREFIX) and name[:len(CATEGORY_PREFIX)].upper() == CATEGORY_PREFIX
+
+
+def category_name(label: str) -> str:
+    """"Ports" / "CAT_Ports" → "CAT_Ports" (FAT-safe, at most 32 characters); "" when nothing usable is left."""
+    s = (label or "").strip()
+    if s[:len(CATEGORY_PREFIX)].upper() == CATEGORY_PREFIX:
+        s = s[len(CATEGORY_PREFIX):]
+    s = _CAT_BAD.sub("", s).strip(" .")[:28].strip(" .")
+    return CATEGORY_PREFIX + s if s else ""
+
+
+def install_rel_for(category: str) -> str:
+    """Place under PSP/GAME for a category folder ("" = the top level)."""
+    return f"{category}/{PSPURP_DIR}" if category else PSPURP_DIR
+
+
+def category_of(rel: str) -> str:
+    """"CAT_Ports/PSPURP" → "CAT_Ports"; "PSPURP" → ""."""
+    return rel.rpartition("/")[0]
+
+
+def _has_install(d: Path) -> bool:
+    return plancache.child_ci(d, "EBOOT.PBP") is not None or plancache.child_ci(d, MANIFEST) is not None
+
+
+def list_categories(card_root: Path) -> list[str]:
+    """The category folders in PSP/GAME (CAT_*), sorted by name."""
+    groot = cardmod.game_root(Path(card_root))
+    return sorted((n for n in plancache.listdir(groot) if is_category(n) and (groot / n).is_dir()), key=str.lower)
+
+
+def find_install(card_root: Path) -> Optional[str]:
+    """Where PSPURP is on this card ("PSPURP" or "CAT_x/PSPURP", in the card's own spelling), None if nowhere.
+    A PSP/GAME/PSPURP folder always counts (as before); in a category folder only one with the launcher or our
+    manifest does."""
+    groot = cardmod.game_root(Path(card_root))
+    top = plancache.child_ci(groot, PSPURP_DIR)
+    if top is not None and top.is_dir():
+        return top.name
+    for cat in list_categories(card_root):
+        d = plancache.child_ci(groot / cat, PSPURP_DIR)
+        if d is not None and d.is_dir() and _has_install(d):
+            return f"{cat}/{d.name}"
+    return None
+
+
+def preferred_install(card_root: Path) -> str:
+    """The owner's choice for this stick (PSP/PSPURP.JSON), "" when none."""
+    from . import psp_device
+    _, data = psp_device._prefs(Path(card_root))
+    v = str(data.get(INSTALL_PREF) or "")
+    cat = category_of(v)
+    return install_rel_for(cat) if (not cat or is_category(cat)) and v.rpartition("/")[2].upper() == PSPURP_DIR else ""
+
+
+def install_rel(card_root: Path) -> str:
+    return find_install(card_root) or preferred_install(card_root) or PSPURP_DIR
+
+
 def card_dir(card_root: Path) -> Path:
-    return _ci(cardmod.game_root(Path(card_root)), PSPURP_DIR)
+    """PSPURP's folder on this card (see :func:`install_rel`). Also makes it the one :func:`ms0_base` names."""
+    global _active
+    rel = install_rel(card_root)
+    _active = rel
+    d = cardmod.game_root(Path(card_root))
+    for part in rel.split("/"):
+        d = _ci(d, part)
+    return d
+
+
+def use_install(rel: str) -> None:
+    """Name this install in the ms0:/ paths from now on (card_dir does it for the card it is asked about)."""
+    global _active
+    _active = rel or PSPURP_DIR
+
+
+def active_install() -> str:
+    return _active
+
+
+@contextlib.contextmanager
+def installed_at(rel: str):
+    """``ms0:/`` paths for an install at ``rel`` inside the block (an export: always the default place)."""
+    global _active
+    old, _active = _active, rel or PSPURP_DIR
+    try:
+        yield
+    finally:
+        _active = old
+
+
+def base_rel() -> str:
+    """"PSP/GAME/PSPURP" or "PSP/GAME/CAT_x/PSPURP": the install in use, card-relative."""
+    return f"PSP/GAME/{_active}"
+
+
+def ms0_base() -> str:
+    return f"ms0:/{base_rel()}"
+
+
+def split_install(rel: str) -> Optional[list[str]]:
+    """The parts of a card-relative path after the PSPURP folder (top level or in a category folder; any case),
+    None when the path isn't in one. "PSP/GAME/CAT_x/PSPURP/games/a" → ["games", "a"]."""
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p]
+    if parts and ":" in parts[0]:
+        parts[0] = parts[0].split(":", 1)[1]
+        if not parts[0]:
+            parts = parts[1:]
+    low = [p.lower() for p in parts]
+    if len(low) >= 3 and low[:2] == ["psp", "game"]:
+        if low[2] == "pspurp":
+            return parts[3:]
+        if len(low) >= 4 and is_category(parts[2]) and low[3] == "pspurp":
+            return parts[4:]
+    return None
+
+
+def install_prefix(rel: str) -> str:
+    """The PSPURP folder part of a card-relative path inside it ("PSP/GAME/CAT_x/PSPURP"), "" if not inside one."""
+    rest = split_install(rel)
+    if rest is None:
+        return ""
+    parts = [p for p in card_rel_str(rel).split("/") if p]
+    return "/".join(parts[:len(parts) - len(rest)])
+
+
+def card_rel_str(rel: str) -> str:
+    p = str(rel).replace("\\", "/")
+    if ":" in p.split("/", 1)[0]:
+        p = p.split(":", 1)[1]
+    return "/".join(s for s in p.split("/") if s and s != ".")
+
+
+def home_line(card_root: Path, rel: str) -> str:
+    """home.txt for ``rel`` (keeps the device an existing home.txt names: ef0 on a PSP Go)."""
+    dev = "ms0"
+    try:
+        old = Path(card_root).joinpath(*HOME_REL).read_text(encoding="utf-8", errors="replace").strip()
+        if re.match(r"^[a-z]{2}0:/", old):
+            dev = old[:3]
+    except OSError:
+        pass
+    return f"{dev}:/PSP/GAME/{rel}\n"
+
+
+def write_install_choice(card_root: Path, rel: str) -> None:
+    """Remember ``rel`` for this stick (PSP/PSPURP.JSON) and tell the PSP side (PSP/PSPURP/home.txt)."""
+    from . import psp_device
+    from .errors import CardError
+    root = Path(card_root)
+    p, data = psp_device._prefs(root)
+    if p is None:
+        p = cardmod.game_root(root, create=True).parent / psp_device.PREFS_FILE
+    data[INSTALL_PREF] = rel
+    try:
+        _write_atomic(p, json.dumps(data, indent=2).encode())
+        home = root.joinpath(*HOME_REL)
+        home.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(home, home_line(root, rel).encode())
+    except OSError as e:
+        raise CardError("The memory stick is write-protected or full, so the install location couldn't be "
+                        "saved.") from e
+
+
+def _rebase_index(base: Path, old_ms0: str, new_ms0: str) -> None:
+    """Point the launch paths in library/index.json at the moved folder (the next sync writes it anyway)."""
+    f = base / INDEX_REL
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    low = old_ms0.lower() + "/"
+
+    def fix(v):
+        if isinstance(v, str):
+            return new_ms0 + v[len(old_ms0):] if v.lower().startswith(low) else v
+        if isinstance(v, list):
+            return [fix(x) for x in v]
+        if isinstance(v, dict):
+            return {k: fix(x) for k, x in v.items()}
+        return v
+    new = fix(data)
+    if new != data:
+        _write_atomic(f, index_text(new).encode())
+
+
+def move_install(card_root: Path, category: str) -> str:
+    """Move PSPURP (launcher, players, games, saves, the library) to PSP/GAME/<category>/PSPURP ("" = the top
+    level) on a mounted stick: one rename. Remembers the choice either way; returns the new place under PSP/GAME.
+    An empty category folder left behind is removed."""
+    from .errors import CardError
+    root = Path(card_root)
+    if category and not is_category(category):
+        raise CardError(f"“{category}” isn't a category folder name (they start with {CATEGORY_PREFIX}).")
+    groot = cardmod.game_root(root, create=True)
+    old = find_install(root)
+    cat_dir = (plancache.child_ci(groot, category) or groot / category) if category else groot
+    new_rel = install_rel_for(cat_dir.name if category else "")
+    if old is not None and old.lower() != new_rel.lower():
+        src = groot / old
+        dst = cat_dir / PSPURP_DIR
+        if plancache.child_ci(cat_dir, PSPURP_DIR) is not None:
+            raise CardError(f"There already is a PSPURP folder in {cat_dir.name}. Move or delete it first.")
+        try:
+            cat_dir.mkdir(parents=True, exist_ok=True)
+            os.rename(src, dst)
+        except OSError as e:
+            raise CardError(f"PSPURP couldn't be moved on the memory stick ({e.strerror or e}).") from e
+        old_cat = category_of(old)
+        if old_cat:
+            try:
+                (groot / old_cat).rmdir()          # only when empty
+            except OSError:
+                pass
+        _rebase_index(dst, f"ms0:/PSP/GAME/{old}", f"ms0:/PSP/GAME/{new_rel}")
+    elif old is not None:
+        new_rel = old
+    write_install_choice(root, new_rel)
+    use_install(new_rel)
+    return new_rel
 
 
 def games_dir(card_root: Path) -> Path:
@@ -205,7 +438,7 @@ def card_id(game_id: str) -> str:
 
 
 def ms0_game(gid: str, rel: str = "") -> str:
-    return f"{MS0_BASE}/{GAMES_DIR}/{gid}" + (f"/{rel}" if rel else "")
+    return f"{ms0_base()}/{GAMES_DIR}/{gid}" + (f"/{rel}" if rel else "")
 
 
 def read_base_manifest(card_root: Path) -> Optional[dict]:
@@ -225,7 +458,7 @@ def launch_entry(system: str, gid: str, rom: str = "", player: str = "") -> dict
         return {"eboot": f"{MS0_RETROARCH}/cores/{CORES[system]}_libretro.PBP",
                 "argv0": f"{MS0_RETROARCH}/EBOOT.PBP", "args": [ms0_game(gid, rom)]}
     player = player if VARIANT_PLAYERS.get(player) == system else PLAYERS.get(system, system)
-    eb = f"{MS0_BASE}/{PLAYERS_DIR}/{player}/EBOOT.PBP"
+    eb = f"{ms0_base()}/{PLAYERS_DIR}/{player}/EBOOT.PBP"
     arg = ms0_game(gid, rom) if system in ("pico8", "tic80") else ms0_game(gid)
     return {"eboot": eb, "argv0": eb, "args": [arg]}
 
@@ -243,7 +476,7 @@ def saves_hint(system: str, gid: str, rom: str = "", folder: Optional[Path] = No
     if system == "pico8" and folder is not None:
         from .systems.pico8 import cartdata_keys
         keys = cartdata_keys(folder)
-        return f"{MS0_BASE}/{PLAYERS_DIR}/pico8/cdata/{keys[0]}.p8d.txt" if keys else None
+        return f"{ms0_base()}/{PLAYERS_DIR}/pico8/cdata/{keys[0]}.p8d.txt" if keys else None
     if system == "tic80" and rom:
         return ms0_game(gid, Path(rom).stem + ".pmem")
     return None   # Bitsy: no saves

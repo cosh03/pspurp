@@ -35,6 +35,17 @@ from .cardfs import card_rel
 SHARED_SAVE_DIRS = ("PSP/RETROARCH/SAVEFILES", "PSP/RETROARCH/SAVESTATES", "PSP/GAME/PSPURP/players/pico8/cdata")
 
 
+def shared_save_dirs() -> tuple:
+    """SHARED_SAVE_DIRS with PICO-8's cartdata in the install in use (it may sit in a category folder)."""
+    from . import pspurp
+    return SHARED_SAVE_DIRS[:2] + (f"{pspurp.base_rel()}/players/pico8/cdata",)
+
+
+def _games_rel(game: str) -> str:
+    from . import pspurp
+    return f"{pspurp.base_rel()}/games/{game}"
+
+
 @dataclass(frozen=True)
 class Running:
     kind: str = ""          # "launcher" | "game" | ""
@@ -54,7 +65,7 @@ class Running:
             out.append(self.dir)
         if self.eboot and "/" in self.eboot:
             out.append(self.eboot.rsplit("/", 1)[0])
-        out += SHARED_SAVE_DIRS
+        out += shared_save_dirs()
         return tuple(dict.fromkeys(out))
 
 
@@ -127,7 +138,7 @@ def parse_hello(d, now: Optional[float] = None) -> Hello:
         game = "" if game == "-" else game
         gdir = card_rel(d.get("game_dir", "") or "")
         if not gdir and game and r == "game":
-            gdir = f"PSP/GAME/PSPURP/games/{game}"
+            gdir = _games_rel(game)
         running = Running(str(r), card_rel(d.get("eboot", "") or ""), gdir, "", game)
     mb = lambda k: (_int(d[k]) << 20) if _int(d.get(k)) is not None else None   # noqa: E731
     free = mb("card_free_mb") if "card_free_mb" in d else _int(d.get("free"))
@@ -208,7 +219,7 @@ def _entry(seq: int, t: float, typ: str, kv: dict) -> Optional[JournalEntry]:
         g = kv.get("game", "")
         if not g or g == "-":
             return None
-        return JournalEntry(seq, "play", f"PSP/GAME/PSPURP/games/{g}", t=t, type=typ)
+        return JournalEntry(seq, "play", _games_rel(g), t=t, type=typ)
     return None          # state, game, unknown: no file operation
 
 

@@ -32,6 +32,7 @@ class PendingChangesModel(QObject):
     itemProgress = Signal(str, float)        # item key, 0..1 while the sync writes it
     clockChanged = Signal()
     onPspChanged = Signal()
+    installChanged = Signal()                # install_location() / install_note(): PSPURP's place on the stick
     healthChanged = Signal()                 # health(): the memory stick check's line                  # on_psp(): the games on the stick, removals waiting, card_op_error                  # clock(): status line, notice, zone suggestion
 
     _relay = Signal(str)                     # worker thread -> UI thread
@@ -69,6 +70,8 @@ class PendingChangesModel(QObject):
             self.progressChanged.emit(p.phase.value, p.fraction, p.message)
         elif what == "health":
             self.healthChanged.emit()
+        elif what == "install":
+            self.installChanged.emit()
         elif what == "on-psp":
             self.onPspChanged.emit()
         elif what == "library":
@@ -208,6 +211,15 @@ class PendingChangesModel(QObject):
 
     def deep_check_after_usb(self) -> None:
         self.core.deep_check_after_usb()
+
+    def install_location(self) -> tuple[str, list[str]]:
+        return self.core.install_location()
+
+    def request_install_move(self, category: str) -> str:
+        return self.core.request_install_move(category)
+
+    def install_note(self) -> str:
+        return self.core.install_note
 
     def running_title(self) -> str:
         """The running game's title (library, else the card's manifest; the id only as a last resort)."""

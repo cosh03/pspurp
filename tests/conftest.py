@@ -156,6 +156,14 @@ def rar4_stored(files: dict) -> bytes:
 
 
 @pytest.fixture(autouse=True)
+def _install_place_reset():
+    """PSPURP's place on the card (core/pspurp.py: the card in use's install): no test leaks a category folder."""
+    yield
+    from pspurp.core import pspurp
+    pspurp.use_install(pspurp.PSPURP_DIR)
+
+
+@pytest.fixture(autouse=True)
 def _experimental_engines_reset():
     """Ren'Py / the experimental Discover lists: every AppContext switches them; no test leaks its choice."""
     yield

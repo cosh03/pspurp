@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
 from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HealthView,
-                        HistoryEntry, OnPspRow, PspModel, PspStatus)
+                        HistoryEntry, InstallView, OnPspRow, PspModel, PspStatus)
 
 HISTORY_KEY = "psp_history"
 HISTORY_MAX = 10
@@ -47,6 +47,8 @@ class LivePspModel(PspModel):
             core.onPspChanged.connect(self._pull_on_psp)
         if hasattr(core, "healthChanged"):
             core.healthChanged.connect(self._pull_health)
+        if hasattr(core, "installChanged"):
+            core.installChanged.connect(self._pull_install)
         self.auto_sync = bool(getattr(settings, "auto_sync_on_connect", False))
         self.history = [HistoryEntry(*h) for h in settings.extra.get(HISTORY_KEY, [])][:HISTORY_MAX]
         self._run: dict[str, str] = {}        # key -> state for the sync in flight (or the one just finished)
@@ -66,6 +68,7 @@ class LivePspModel(PspModel):
         self._pull_status()
         self._pull_changes()
         self._pull_clock()
+        self._pull_install()
         if hasattr(core, "on_psp"):
             self._pull_on_psp()
 
@@ -74,6 +77,7 @@ class LivePspModel(PspModel):
         if what == "connection":
             self._pull_status()
             self.status_changed.emit()
+            self._pull_install()
         elif what == "items":
             self._pull_changes()
             self.changes_changed.emit()
@@ -361,6 +365,35 @@ class LivePspModel(PspModel):
 
     def repair_card(self) -> None:
         self._action("repair_card")
+
+    # --- where PSPURP is on the stick ---
+    def _pull_install(self) -> None:
+        fn = getattr(self.core, "install_location", None)
+        if fn is None:
+            return
+        where, cats = fn()
+        note = self.core.install_note() if hasattr(self.core, "install_note") else ""
+        waiting = self.install.waiting_usb and not note and self.status.connection != USB
+        cur = InstallView(where, list(cats), note or (self.install.note if waiting else ""), waiting)
+        if cur != self.install:
+            self.install = cur
+            self.install_changed.emit()
+
+    def move_install(self, category: str) -> None:
+        """Move PSPURP into ``category`` (a CAT_ folder, "" = PSP/GAME itself). Over the link the PSP switches to
+        USB drive mode first: its own file system can't move a folder to another folder."""
+        fn = getattr(self.core, "request_install_move", None)
+        if fn is None:
+            return
+        why = fn(category)
+        if why == "usb":
+            self.install = replace(self.install, waiting_usb=True,
+                                   note="The PSP switches to USB drive mode, then PSPURP moves (a few seconds).")
+            self.install_changed.emit()
+            self.connect_usb()
+            return
+        self.install = replace(self.install, note=why, waiting_usb=False)
+        self.install_changed.emit()
 
     # --- On your PSP ---
     def _pull_on_psp(self) -> None:

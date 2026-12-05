@@ -602,13 +602,13 @@ TITLE_OF: Optional[Callable[[str], str]] = None
 
 def batch_label(dests) -> str:
     """"ARR World" (one game's folder), "2 games", "PSPURP players" or "PSPURP files"."""
+    from . import pspurp
     games, other, players = set(), False, False
     for d in dests:
-        rel = card_rel(d)
-        parts = rel.split("/")
-        if len(parts) > 4 and parts[:4] == ["PSP", "GAME", "PSPURP", "games"]:
-            games.add(parts[4])
-        elif len(parts) > 3 and parts[:4] == ["PSP", "GAME", "PSPURP", "players"]:
+        parts = pspurp.split_install(card_rel(d)) or []
+        if len(parts) > 1 and parts[0] == "games":
+            games.add(parts[1])
+        elif parts and parts[0] == "players":
             players = True
         else:
             other = True

@@ -56,13 +56,8 @@ def config_path(card_root: Path) -> Path:
 
 def pspurp_config_path(card_root: Path) -> Optional[Path]:
     """players/easyrpg/config.ini of the PSPURP layout, when that player is on the card."""
-    groot = cardmod.game_root(card_root)
-    d = groot / "PSPURP" / "players" / "easyrpg"
-    if groot.is_dir():
-        for c in groot.iterdir():
-            if c.name.lower() == "pspurp":
-                d = c / "players" / "easyrpg"
-                break
+    from . import pspurp
+    d = pspurp.card_dir(card_root) / "players" / "easyrpg"
     return d / CONFIG_NAME if d.is_dir() else None
 
 

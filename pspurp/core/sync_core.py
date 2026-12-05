@@ -161,11 +161,14 @@ def item_key(shadow: ShadowCard, rel: str) -> str:
     "players" for the rest (launcher, players, RetroArch, the game list)."""
     import json
     from . import sync
+    from . import pspurp
     parts = rel.split("/")
     folder = None
-    if len(parts) > 5 and [p.lower() for p in parts[:4]] == ["psp", "game", "pspurp", "games"]:
-        folder = "/".join(parts[:5])
-    elif len(parts) > 3 and parts[0].lower() == "psp" and parts[1].lower() == "game" and parts[2].lower() != "pspurp":
+    inner = pspurp.split_install(rel)
+    if inner is not None:
+        if len(inner) > 2 and inner[0].lower() == "games":
+            folder = "/".join(parts[:len(parts) - len(inner) + 2])
+    elif len(parts) > 3 and parts[0].lower() == "psp" and parts[1].lower() == "game":
         folder = "/".join(parts[:3])
     if folder:
         try:

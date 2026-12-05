@@ -47,6 +47,13 @@ class ShadowError(PSPURPError):
     pass
 
 
+def _in_launcher_library(rel: str) -> bool:
+    """A file in the launcher's library/ (covers, index.json) wherever PSPURP is (a category folder too)."""
+    from . import pspurp
+    rest = pspurp.split_install(rel)
+    return bool(rest) and rest[0].lower() == "library"
+
+
 def wants_real(rel: str, size: int) -> bool:
     """Is this card file one the sync reads (so the shadow keeps a real copy)?"""
     low = rel.lower()
@@ -54,7 +61,7 @@ def wants_real(rel: str, size: int) -> bool:
         return True       # too small to carry the placeholder marker (and cheap to fetch)
     if size > REAL_MAX:
         return False
-    if any(low.startswith(d) for d in REAL_DIRS):
+    if any(low.startswith(d) for d in REAL_DIRS) or _in_launcher_library(rel):
         return True
     if low.endswith(".p8") or low.endswith(".p8.png"):
         return True       # PICO-8 carts: their cartdata() keys say which shared cdata/ saves are the game's
@@ -487,9 +494,11 @@ class ShadowCard:
         if not self.meta.get("pending_check"):
             return False
         with self.lock:
-            tops = [r for r in self.entries if r.startswith("PSP/GAME/PSPURP/") and r.count("/") == 3]
+            from . import pspurp
+            home = card_rel(str(pspurp.card_dir(self.card_root).relative_to(self.card_root)))
+            tops = [r for r in self.entries if r.startswith(home + "/") and r.count("/") == home.count("/") + 1]
             names = {r.rsplit("/", 1)[1] for r in self.entries if r.startswith(PENDING_DIR + "/")}
-            tops += [f"PSP/GAME/PSPURP/{n}" for n in names]
+            tops += [f"{home}/{n}" for n in names]
             self.verify(fs, [PENDING_DIR] + sorted(set(tops)), full=False)
             self.meta["pending_check"] = any(r.startswith(PENDING_DIR + "/") for r in self.entries)
             self.save()

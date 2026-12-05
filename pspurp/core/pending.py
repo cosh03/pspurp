@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import plancache, sync_core, twoway
-from .cardfs import CardFS, MountedCardFS
+from .cardfs import CardFS, MountedCardFS, card_rel
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken
 from .link_state import Hello, JournalEntry, Running
@@ -265,6 +265,9 @@ class PendingChanges:
         self.health_report = None             # card_health.HealthReport of the last check
         self._health_manual = False           # the owner asked: show the result even when all is well
         self._health_after_usb = False        # switched to USB drive mode for the deep check: run it there
+        self._move_request: Optional[tuple[str, float]] = None   # (category, asked at): move PSPURP on USB drive
+        self._moving = False
+        self.install_note = ""                # the last install move's result ("" = nothing to say)
         self._deferred: set[str] = set()
         self._progress = Progress()
         self._dirty = True
@@ -303,7 +306,8 @@ class PendingChanges:
     @property
     def busy(self) -> bool:
         op = getattr(self, "_card_op", None)
-        return (self._sync_thread is not None and self._sync_thread.is_alive()) or (op is not None and op.is_alive())
+        return (self._sync_thread is not None and self._sync_thread.is_alive()) or (op is not None and op.is_alive()) \
+            or getattr(self, "_moving", False)
 
     @property
     def known(self) -> bool:
@@ -586,6 +590,62 @@ class PendingChanges:
         self._health_after_usb = True
         self._health_manual = True
 
+    # ---- where PSPURP is installed: PSP/GAME/PSPURP or a category folder (docs/INSTALL-LOCATION.md) -----------
+    MOVE_WAIT_S = 300.0      # a move asked over the link waits this long for USB drive mode
+
+    def install_location(self) -> tuple[str, list[str]]:
+        """(PSPURP's place under PSP/GAME as last read, the category folders there); ("", []) before the card was read."""
+        from . import pspurp as base
+        sh = self._shadow
+        if sh is None or not sh.verified_ts:
+            return "", []
+        try:
+            return base.install_rel(sh.card_root), base.list_categories(sh.card_root)
+        except OSError:
+            return "", []
+
+    def request_install_move(self, category: str) -> str:
+        """Move PSPURP to PSP/GAME/<category>/PSPURP ("" = the top level). "" : moving now (USB drive mode);
+        "usb": the PSP has to switch to USB drive mode first (the PSP can't move folders itself), the move runs
+        once the stick is mounted; else the reason it can't."""
+        with self._lock:
+            if self.busy:
+                return "Wait until the sync is done, then try again."
+            fs = self._fs
+            if fs is None:
+                return "Connect the PSP first."
+            self._move_request = (category, time.time())
+            self.install_note = ""
+            if fs.kind != "usb-storage":
+                return "usb"
+            self._dirty = True
+            self._cv.notify_all()
+        return ""
+
+    def _run_install_move(self, fs) -> bool:
+        """The worker: a waiting move on a mounted stick. True when it ran (the card is read again after)."""
+        from . import pspurp as base
+        with self._lock:
+            req = self._move_request
+            if req is None or fs is None or fs.kind != "usb-storage":
+                return False                    # (over the link it waits for USB drive mode)
+            self._move_request = None
+            if time.time() - req[1] > self.MOVE_WAIT_S:
+                return False                    # asked long ago: not a surprise move at a later plug-in
+            self._moving = True
+        self._set_progress(Progress(Phase.SYNCING, 0.0, "Moving PSPURP…"))
+        try:
+            rel = base.move_install(fs.root, req[0])
+            self.install_note = f"PSPURP is now in PSP/GAME/{rel}. Its games and saves moved with it."
+        except (OSError, PSPURPError) as e:
+            self.install_note = str(e) if isinstance(e, PSPURPError) else f"PSPURP couldn't be moved ({e})."
+        finally:
+            with self._lock:
+                self._moving = False
+            self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+        self.on_change("install")
+        return True
+
     def _run_health(self, sh, fs) -> None:
         from . import card_health
         try:
@@ -861,6 +921,8 @@ class PendingChanges:
                 self._connect_pending = False
                 self._want_verify = False
             return
+        if self._move_request is not None and self._run_install_move(fs):
+            verify, full = True, True           # every path in PSPURP's folder changed: read the card again
         if fs is not None and (connecting or usb_attach) and \
                 (not sh.verified or time.time() - sh.verified_ts > VERIFY_EVERY_S or not sh.meta.get(CHECKED_FIX)):
             verify = True       # (CHECKED_FIX: shadows from builds whose folder moves the PSP silently dropped)
@@ -1033,7 +1095,8 @@ class PendingChanges:
                 gl = sync.game_layout(rec, layout)
             except Exception:  # noqa: BLE001
                 continue
-            dest = (f"PSP/GAME/PSPURP/games/{base.card_id(rec.id)}" if gl == Layout.PSPURP
+            dest = (f"{card_rel(str(base.card_dir(sh.card_root).relative_to(sh.card_root)))}/games/{base.card_id(rec.id)}"
+                    if gl == Layout.PSPURP
                     else f"PSP/GAME/{rec.folder}")
             if any(r.startswith(dest + "/") for r in sh.entries):
                 continue          # the shadow knows this folder: the plan is right about it

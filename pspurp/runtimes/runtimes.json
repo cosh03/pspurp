@@ -188,11 +188,11 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    757115,
-    "6de6ffaad9a7adc13cf5cea8e3f72ae8c5dc8b09f9d947a0ef2a39020484d5eb"
+    761419,
+    "2096ef2669e8d1a2f5dd6d52d4b1efaeb1727b11ca1c19cd531cff5b2019705d"
    ]
   },
-  "version": "824642678ab3"
+  "version": "c803b685634e"
  },
  "tic80": {
   "files": {
@@ -219,11 +219,11 @@
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    119762,
-    "07064193015521c8e94ded36aa124024a257adda3526e262825fe301548c44f0"
+    123998,
+    "2964dca708e44e7c831048ee0ce9aa2220e01a9f73ed68ed3888723c393a8221"
    ]
   },
-  "version": "070641930155"
+  "version": "2964dca708e4"
  },
  "love-physics": {
   "files": {
@@ -254,10 +254,10 @@
     "deb83d149db521d14690f44c599be9f2481bab158fd3e99c4a9c18d294b92a63"
    ],
    "pspurp_link.prx": [
-    92554,
-    "ed724d7873c65d51d23481b29b700c275818121675e3976f163d441bdb12d496"
+    95874,
+    "e830534228a2caa208ba0108a54536f11a051fccd604efc18c173626dd88e7b2"
    ]
   },
-  "version": "ed724d7873c6"
+  "version": "e830534228a2"
  }
 }

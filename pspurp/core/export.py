@@ -100,7 +100,8 @@ def export_for_psp(lib: Library, game_ids: list[str], dest: Path, layout: Layout
         rt_entries, texts = runtimes.export_entries()
         entries = [(arc, sync.StagedFile(rf.src, rf.size, rf.sha)) for arc, rf in rt_entries] + entries
     if layout == Layout.PSPURP:
-        t_entries, t_manifests, t_texts = _pspurp_entries(lib, game_ids, engine)
+        with pspurp.installed_at(pspurp.PSPURP_DIR):      # an export always goes to PSP/GAME/PSPURP
+            t_entries, t_manifests, t_texts = _pspurp_entries(lib, game_ids, engine)
         entries = t_entries + entries
         manifests.update(t_manifests)
         texts = {**texts, **t_texts}

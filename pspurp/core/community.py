@@ -628,8 +628,8 @@ def gather_report(card_root: Optional[Path], library=None, max_games: int = 5,
             if p is not None:
                 out.device_report = _tail(p.read_text(encoding="utf-8", errors="replace"), 16 * 1024)
                 out.notes.append("Device report from the memory stick")
-            from .card import game_root
-            base = game_root(Path(card_root)) / "PSPURP"
+            from . import pspurp
+            base = pspurp.card_dir(Path(card_root))
             for name in ("launcher.log", "menu.log"):
                 f = base / name
                 if f.is_file():

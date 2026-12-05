@@ -508,6 +508,25 @@ class PspHubPage(QWidget):
         self.health_fix.clicked.connect(lambda: self.model.repair_card())
         hrow.addWidget(self.health_fix, 0, Qt.AlignmentFlag.AlignTop)
         self.status_card.body.addWidget(self.health_row)
+        # where PSPURP sits on the stick: PSP/GAME itself or a category folder (Game Categories / ARK: CAT_<name>)
+        self.install_row = QWidget()
+        irow = QHBoxLayout(self.install_row)
+        irow.setContentsMargins(0, 0, 0, 0)
+        irow.setSpacing(theme.sp(1))
+        ilabel = QLabel("Install location on the PSP:")
+        ilabel.setObjectName("Muted")
+        irow.addWidget(ilabel)
+        irow.addWidget(QLabel("PSP/GAME/"))
+        self.install_combo = QComboBox()
+        self.install_combo.setAccessibleName("Install location on the PSP")
+        self.install_combo.setToolTip("Put PSPURP inside an XMB category folder (CAT_…, for Game Categories or "
+                                      "ARK). PSPURP moves with its games and saves.")
+        self.install_combo.activated.connect(self._install_picked)
+        irow.addWidget(self.install_combo)
+        irow.addStretch(1)
+        self.status_card.body.addWidget(self.install_row)
+        self.install_note = edge_note("info", "", muted=True)
+        self.status_card.body.addWidget(self.install_note)
         self.actions = ResponsiveRow()
         self.usb_btn = button("Connect as USB drive", "card")
         self.usb_btn.setToolTip("Switch the PSP from the link to USB drive mode (the PSP shows “USB mode”)")
@@ -616,11 +635,14 @@ class PspHubPage(QWidget):
         m.changes_changed.connect(self._render_changes)
         m.item_changed.connect(self._render_item)
         m.sync_changed.connect(self._render_changes)
+        m.sync_changed.connect(self._render_install)
         m.history_changed.connect(self._render_history)
         m.error_changed.connect(self._render_changes)
         m.clock_changed.connect(self._render_clock)
         m.on_psp_changed.connect(self._render_on_psp)
         m.health_changed.connect(self._render_health)
+        m.install_changed.connect(self._render_install)
+        m.status_changed.connect(self._render_install)
         m.status_changed.connect(self._render_on_psp)
         m.status_changed.connect(self._render_clock)
         # "2 min ago" keeps moving without anything else changing
@@ -646,6 +668,7 @@ class PspHubPage(QWidget):
         self._render_history()
         self._render_clock()
         self._render_on_psp()
+        self._render_install()
 
     def _render_health(self) -> None:
         h, s = self.model.health, self.model.status
@@ -660,6 +683,55 @@ class PspHubPage(QWidget):
                                    and self.model.can("connect_usb"))
         self.health_fix.setVisible(h.can_repair and not h.checking and s.connection == USB
                                    and self.model.can("repair_card"))
+
+    TOP_LEVEL = "(top level)"
+    NEW_CATEGORY = "New category…"
+
+    def _render_install(self) -> None:
+        inst = self.model.install
+        s = self.model.status
+        known = bool(inst.where)
+        self.install_row.setVisible(known)
+        cats = list(inst.categories)
+        if inst.category and inst.category not in cats:
+            cats.append(inst.category)
+        items = [self.TOP_LEVEL] + sorted(cats, key=str.lower) + [self.NEW_CATEGORY]
+        cb = self.install_combo
+        cb.blockSignals(True)
+        cb.clear()
+        cb.addItems(items)
+        cb.setCurrentIndex(items.index(inst.category) if inst.category else 0)
+        cb.blockSignals(False)
+        cb.setEnabled(s.connection != NOT_CONNECTED and not self.model.syncing and not inst.waiting_usb)
+        self.install_note.label.setText(inst.note)
+        self.install_note.setVisible(bool(inst.note))
+
+    def _install_picked(self, index: int) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        from pspurp.core import pspurp as base
+        text = self.install_combo.itemText(index)
+        cur = self.model.install.category
+        if text == self.NEW_CATEGORY:
+            name, ok = QInputDialog.getText(self, "New category", "Category name (the folder is CAT_<name>):")
+            cat = base.category_name(name) if ok else ""
+            if not cat:
+                self._render_install()
+                return
+        else:
+            cat = "" if text == self.TOP_LEVEL else text
+        if cat.lower() == cur.lower():
+            self._render_install()
+            return
+        where = f"PSP/GAME/{cat}/PSPURP" if cat else "PSP/GAME/PSPURP"
+        usb = self.model.status.connection == LINK
+        if not self._confirm("Move PSPURP", f"Move PSPURP to {where}? Its games, saves and players move with it."
+                             + (" The PSP switches to USB drive mode for the move." if usb else "")
+                             + (" On the PSP, the PSPURP icon then shows in that category." if cat else ""),
+                             "Move"):
+            self._render_install()
+            return
+        self.model.move_install(cat)
+        self._render_install()
 
     def _render_clock(self) -> None:
         c, connected = self.model.clock, self.model.status.connection != NOT_CONNECTED

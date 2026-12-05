@@ -249,8 +249,9 @@ def _copy_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo, dest: Path) -> None
 
 
 def pspurp_dir(card_root: Path) -> Optional[Path]:
-    g = cardmod.game_root(Path(card_root))
-    return cardmod._ci(g, "PSPURP") if g.is_dir() else None
+    from . import pspurp
+    d = pspurp.card_dir(card_root)
+    return d if d.is_dir() else None
 
 
 def write_staged(card_root: Path, item: dict) -> bool:

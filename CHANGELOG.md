@@ -14,6 +14,12 @@ bundled; their own histories live in their repositories. Engine-only updates are
   Games already on the PSP get the same note under *On your PSP*.
 
 ### Added
+- Install PSPURP inside an XMB category folder. The PSP page has *Install location on the PSP:
+  PSP/GAME/ [ (top level) ▾ ]*: pick a `CAT_…` folder on the memory stick (Game Categories Lite / ARK categories)
+  or *New category…*, and PSPURP moves there with its games, saves and players (one rename on the stick; over the
+  link the PSP switches to USB drive mode for the move). The choice is kept per memory stick, and a PSPURP moved
+  into a category folder by hand is found. Nothing changes for existing installs (PSP/GAME/PSPURP stays the
+  default). Needs the new launcher and HOME-menu plugin, which the next sync installs.
 - **Rebuild** for Ren'Py games an older PSPURP converted, on the PSP page and the game's page: it converts the
   game again from its download on this PC, or downloads it again from its itch.io page, and the next sync copies
   the new build. When neither is available, it says so.
