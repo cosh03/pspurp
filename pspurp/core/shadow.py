@@ -308,7 +308,16 @@ class ShadowCard:
         return self.card_root / card_rel(rel)
 
     def rel_of(self, p: Path) -> str:
-        return Path(p).relative_to(self.card_root).as_posix()
+        return self._rel_str(str(p))
+
+    def _rel_str(self, s: str) -> str:
+        """Card-relative posix path of a path string under ``card_root`` (plain prefix cut: ``Path.relative_to``
+        was half the CPU of a check)."""
+        pre = str(self.card_root) + os.sep
+        if s.startswith(pre):
+            r = s[len(pre):]
+            return r.replace(os.sep, "/") if os.sep != "/" else r
+        return Path(s).relative_to(self.card_root).as_posix()
 
     def _bump(self) -> None:
         self.generation += 1
@@ -633,15 +642,15 @@ class ShadowCard:
         out: dict[str, Snap] = {}
         if not self.card_root.is_dir():
             return out
-        stack = [self.card_root]
+        stack = [str(self.card_root)]
         while stack:
             d = stack.pop()
             for e in os.scandir(d):
                 st = e.stat(follow_symlinks=False)
-                rel = Path(e.path).relative_to(self.card_root).as_posix()
+                rel = self._rel_str(e.path)
                 if e.is_dir(follow_symlinks=False):
                     out[rel] = Snap(st.st_ino, 0, st.st_mtime_ns, True)
-                    stack.append(Path(e.path))
+                    stack.append(e.path)
                 elif not e.name.endswith(cfs.PART_SUFFIX):
                     out[rel] = Snap(st.st_ino, st.st_size, st.st_mtime_ns, False)
         return out
