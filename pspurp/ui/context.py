@@ -42,6 +42,8 @@ class AppContext(QObject):
         self.rtp_error: str = ""                         # plain message of the last failed RTP download
         from .download_queue import DownloadQueue
         self.downloads = DownloadQueue(self)             # itch.io downloads in the background, one at a time
+        from .rebuild_queue import RebuildQueue
+        self.rebuilds = RebuildQueue(self)               # "Rebuild for the PSP", one at a time, with progress
         from pspurp.core.lists import GameLists
         self.lists = GameLists()                         # Liked + the player's game lists (lists.json, app data)
         from pspurp.core import community

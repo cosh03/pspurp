@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from enum import Enum
@@ -175,6 +176,8 @@ class Library:
         self.root = Path(root)
         self._lock = threading.RLock()
         self._games: dict[str, GameRecord] = {}
+        self._staged: set[str] = set()        # temporary imports (a rebuild's new copy): not listed, not saved
+        self._staging = threading.local()
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             (self.root / "games").mkdir(exist_ok=True)
@@ -388,7 +391,7 @@ class Library:
 
     def save(self) -> None:
         with self._lock:
-            data = {"version": 1, "games": [asdict(g) for g in self._games.values()]}
+            data = {"version": 1, "games": [asdict(g) for g in self._games.values() if g.id not in self._staged]}
             f = self.root / LIBRARY_FILE
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -396,7 +399,37 @@ class Library:
 
     # ---- queries -----------------------------------------------------
     def games(self) -> list[GameRecord]:
-        return sorted(self._games.values(), key=lambda g: g.title.lower())
+        staged = self._staged
+        return sorted((g for g in list(self._games.values()) if g.id not in staged), key=lambda g: g.title.lower())
+
+    @contextmanager
+    def staging(self):
+        """Games this thread imports inside the block are temporary copies (Rebuild / Download again / Locate
+        files import the game anew, then move the files into the existing game and drop the copy): ``get`` finds
+        them, but ``games()`` (the library page, the PSP page's sync plan) and library.json never see them, so a
+        plan made meanwhile neither offers the copy nor trips over it when it goes."""
+        prev = getattr(self._staging, "on", False)
+        self._staging.on = True
+        try:
+            yield
+        finally:
+            self._staging.on = prev
+
+    def register(self, rec: GameRecord) -> None:
+        """An importer adds its new record (staged when the import runs inside ``staging()``)."""
+        with self._lock:
+            if getattr(self._staging, "on", False):
+                self._staged.add(rec.id)
+            self._games[rec.id] = rec
+
+    def is_staged(self, game_id: str) -> bool:
+        return game_id in self._staged
+
+    def drop_staged(self, game_id: str) -> None:
+        """The temporary copy's record goes (its files were moved into the game it rebuilt)."""
+        with self._lock:
+            self._games.pop(game_id, None)
+            self._staged.discard(game_id)
 
     def get(self, game_id: str) -> GameRecord:
         try:
@@ -627,6 +660,7 @@ class Library:
             self.get(game_id)
             rmtree_force(self.entry_dir(game_id))
             del self._games[game_id]
+            self._staged.discard(game_id)
             self.save()
 
     def move_to(self, new_root: Path, progress: Optional[ProgressFn] = None,

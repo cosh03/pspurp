@@ -204,7 +204,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
             needs_rtp=needs_rtp, title_name=found.title_name, audio_failed=dict(conv.failed),
             rtp_added=rtp_added, system="rpgmaker",
         )
-        library._games[gid] = rec  # registered before helpers that look it up
+        library.register(rec)  # registered before helpers that look it up
         library.make_default_images(gid)
         rep(0.96, "Almost done…")
         check(cancel)
@@ -219,6 +219,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
     except BaseException as e:
         shutil.rmtree(entry, ignore_errors=True)
         if library._games.pop(gid, None) is not None:
+            library._staged.discard(gid)
             library.save()
         if isinstance(e, (PSPURPError, Cancelled, KeyboardInterrupt)):
             raise
@@ -279,7 +280,7 @@ def _import_other(det: systems.Detected, gid: str, gdir: Path, library: Library,
         needs_rtp=False, audio_failed=dict(prep.audio_failed), system=sysm.id, rom=prep.rom,
         import_notes=list(prep.notes), ext_checked=True, title_auto=prep.title_auto,
     )
-    library._games[gid] = rec
+    library.register(rec)
     library.make_default_images(gid)
     rep(0.96, "Almost done…")
     check(cancel)

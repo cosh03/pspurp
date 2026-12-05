@@ -303,6 +303,7 @@ class MainWindow(QMainWindow):
         self.settings.welcome_requested.connect(self.show_onboarding)
         ctx.downloads.changed.connect(self._downloads_badge)
         self._downloads_badge()
+        ctx.rebuilds.drained.connect(self._rebuilds_drained)
         self.show_page(0)
 
     def _link_changed(self, state: str, label: str, icon: str) -> None:
@@ -325,12 +326,23 @@ class MainWindow(QMainWindow):
             "disconnect_link": lambda: self.ctx.pending.disconnect_link(),
             "choose_folder": lambda path: self.psp.use_folder(Path(path)),
             "repair_card": lambda: self.psp._repair(),     # the classic page's fsck / chkdsk flow (USB drive mode)
-            "rebuild": lambda gid: self._rebuild_games([gid]),
-        }, parent=self)
+        }, rebuilds=self.ctx.rebuilds, parent=self)
 
-    def _rebuild_games(self, game_ids: list) -> None:
-        from .storage_ui import rebuild_games
-        self._rebuild_job = rebuild_games(self.ctx, game_ids, self)
+    def _rebuilds_drained(self, items: list) -> None:
+        """A run of rebuilds ended: one plain summary (each row / game page shows its own result in place)."""
+        from .rebuild_queue import DONE
+        done = [it for it in items if it.state == DONE]
+        failed = [it for it in items if it.state != DONE]
+        lines = [f"Rebuilt: {', '.join(it.title for it in done)}. The next sync copies the new build to the PSP."] \
+            if done else []
+        lines += [it.message for it in done if it.message]
+        lines += [f"{it.title}: {it.error}" for it in failed]
+        if failed:
+            show_error(self, "\n".join(lines), "\n\n".join(it.details for it in failed if it.details),
+                       title="Rebuild didn't work" if not done else "Some rebuilds didn't work")
+        else:
+            from .widgets import show_info
+            show_info(self, "Rebuild finished", "\n".join(lines))
 
     def _psp_nav(self) -> None:
         """The sidebar's PSP entry: a connection dot, the state line and "3 to sync" (live from the PSP page's

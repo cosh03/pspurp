@@ -1014,8 +1014,13 @@ class PendingChanges:
             with plancache.planning_pass():
                 p = sync_core.plan(self.lib, sh, layout, free, total, sorted(self._remove_ids), home_menu=home)
         except (OSError, PSPURPError) as e:
-            print(f"pending: plan failed: {e}", file=sys.stderr)
+            changed = self._fingerprint() != key[-1]
+            print(f"pending: plan failed: {e}" + (" (the library changed meanwhile: planning again)" if changed else ""),
+                  file=sys.stderr)
             self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+            if changed:           # a game came or went while planning: the next pass sees the library as it is now
+                with self._lock:
+                    self._dirty = True
             return
         if not getattr(self, "_rechecking", False) and self._check_new_targets(sh, p, layout):
             self._rechecking = True          # a "new" game is on the card already (copied out of band): re-read it

@@ -292,7 +292,7 @@ def _adopt_import(lib: Library, game_id: str, new: GameRecord) -> None:
                 origin[k] = new.origin[k]
         rec.origin = origin
         rec.files_state = FULL
-        lib._games.pop(new.id, None)
+        lib.drop_staged(new.id)
         rmtree_force(nentry)
         lib.refresh(game_id)
         idx = lib.file_index(game_id)
@@ -331,7 +331,8 @@ def restore_from_path(lib: Library, game_id: str, path: Path, progress: Optional
                               "Pick the original download, or the game's folder.")
     new = None
     try:
-        new = import_game(path, lib, rtp_dir=rtp_dir, progress=rep.sub(0.05, 0.95), cancel=cancel)
+        with lib.staging():         # the copy stays out of the library list and the PSP page's plan
+            new = import_game(path, lib, rtp_dir=rtp_dir, progress=rep.sub(0.05, 0.95), cancel=cancel)
         if new.system != rec.system:
             raise PSPURPError(f"That's a {new.sys.long_label or new.sys.label} game, not a "
                               f"{rec.sys.long_label or rec.sys.label} one like “{rec.title}”.")
@@ -376,7 +377,8 @@ def redownload(client, lib: Library, game_id: str, progress: Optional[ProgressFn
     game = itch.ItchGame(url=rec.itch_url, title=rec.title, game_id=itch_id, download_key_id=key, owned=bool(key))
     new = None
     try:
-        new = itch.download_and_import(client, game, up, lib, rtp_dir=rtp_dir, progress=progress, cancel=cancel)
+        with lib.staging():         # the copy stays out of the library list and the PSP page's plan
+            new = itch.download_and_import(client, game, up, lib, rtp_dir=rtp_dir, progress=progress, cancel=cancel)
         if new.system != rec.system:
             raise PSPURPError(f"The download of “{rec.title}” is a different kind of game now ({new.sys.label}).")
         _adopt_import(lib, game_id, new)
@@ -384,6 +386,22 @@ def redownload(client, lib: Library, game_id: str, progress: Optional[ProgressFn
     finally:
         _drop_import(lib, new)
     return note
+
+
+DOWNLOADING, UNPACKING, CONVERTING = "downloading", "unpacking", "converting"
+
+
+def rebuild_phase(source: str, fraction: float) -> str:
+    """Which step a rebuild is at, from its overall progress: itch.download_and_import spends 0..0.45 on the
+    download, restore_from_path 0..0.05 on the checksum; import_game then opens / unpacks for its first 30 % and
+    converts for the rest."""
+    if source == "itch":
+        start, span = 0.45, 0.55
+        if fraction < start:
+            return DOWNLOADING
+    else:
+        start, span = 0.05, 0.9
+    return UNPACKING if fraction < start + 0.3 * span else CONVERTING
 
 
 def rebuild(client, lib: Library, game_id: str, progress: Optional[ProgressFn] = None,

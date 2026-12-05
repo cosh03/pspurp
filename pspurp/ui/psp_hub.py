@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxL
 from pspurp.core import human_size
 
 from . import theme
-from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel)
+from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel,
+                        REBUILD_ACTIVE)
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
 
@@ -144,6 +145,7 @@ class ChangeRow(QWidget):
     toggled = Signal(str, bool)
     retry_requested = Signal(str)
     rebuild_requested = Signal(str)   # game id
+    cancel_rebuild_requested = Signal(str)   # game id
 
     def __init__(self, change: Change, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -190,6 +192,11 @@ class ChangeRow(QWidget):
         self.rebuild_btn.setToolTip("Convert it again with this PSPURP (downloads it again when needed)")
         self.rebuild_btn.clicked.connect(lambda: self.change and self.rebuild_requested.emit(self.change.game_id))
         lay.addWidget(self.rebuild_btn)
+        self.rb_cancel = button("Cancel")
+        self.rb_cancel.setToolTip("Stop the rebuild (the game stays as it was)")
+        self.rb_cancel.clicked.connect(
+            lambda: self.change and self.cancel_rebuild_requested.emit(self.change.game_id))
+        lay.addWidget(self.rb_cancel)
         self._cover_src = None
         self._shown: Optional[Change] = None
         self.change: Optional[Change] = None
@@ -219,7 +226,21 @@ class ChangeRow(QWidget):
         reason, reason_kind = c.reason, ""
         chip, chip_kind = "", "neutral"
         bar = retry = False
-        if c.state == RUNNING:
+        rb_active = c.rb_state in REBUILD_ACTIVE and c.state == IDLE and not syncing
+        if rb_active:                 # a rebuild queued / running: Queued, or a bar with the step and its %
+            reason = c.rb_text
+            if c.rb_state == "queued":
+                chip = "Queued"
+            else:
+                bar = True
+                self.bar.setValue(int(max(0.0, min(1.0, c.rb_progress)) * 1000))
+        elif c.rb_state == "done" and c.state == IDLE and not syncing:
+            chip, chip_kind = "Rebuilt", "ok"
+            reason, reason_kind = c.rb_text, "ok"
+        elif c.rb_state == "failed" and c.state == IDLE and not syncing:
+            chip, chip_kind = "Rebuild failed", "danger"
+            reason, reason_kind = c.rb_text, "danger"
+        elif c.state == RUNNING:
             bar = True
             self.bar.setValue(int(max(0.0, min(1.0, c.progress)) * 1000))
             if c.message:
@@ -247,7 +268,10 @@ class ChangeRow(QWidget):
         self.chip.setVisible(bool(chip))
         self.bar.setVisible(bar)
         self.retry.setVisible(retry)
-        self.rebuild_btn.setVisible(bool(c.rebuild and c.game_id) and not syncing and c.state == IDLE)
+        self.rebuild_btn.setVisible(bool(c.rebuild and c.game_id) and not syncing and c.state == IDLE
+                                    and not rb_active and c.rb_state != "done")
+        self.rebuild_btn.setText("Try again" if c.rb_state == "failed" else "Rebuild")
+        self.rb_cancel.setVisible(rb_active)
         if c.can_toggle:
             self.setToolTip(c.blocked)
 
@@ -327,6 +351,18 @@ class OnPspRowWidget(QWidget):
         self.size.setObjectName("Muted")
         self.size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         lay.addWidget(self.size)
+        self.bar = QProgressBar()             # its rebuild's progress
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedWidth(96)
+        self.bar.setFixedHeight(10)
+        self.bar.setVisible(False)
+        lay.addWidget(self.bar)
+        self.rb_cancel = button("Cancel")
+        self.rb_cancel.setToolTip("Stop the rebuild (the game stays as it was)")
+        self.rb_cancel.clicked.connect(lambda: self.action.emit(self.key, "cancel_rebuild"))
+        self.rb_cancel.setVisible(False)
+        lay.addWidget(self.rb_cancel)
         self.menu_btn = QToolButton()
         self.menu_btn.setText("⋯")
         self.menu_btn.setAccessibleName("Actions")
@@ -357,7 +393,15 @@ class OnPspRowWidget(QWidget):
             kind = "warn"
         if r.removal:
             state, kind = "Removal waiting for Sync", "danger"
-        self.meta.setText("  ·  ".join(x for x in (r.system, state, getattr(r, "note", "")) if x))
+        note = getattr(r, "note", "")
+        rb = getattr(r, "rb_state", "")
+        if rb:                                # its rebuild says where it is, in place of the old-build note
+            note = r.rb_text
+            kind = {"done": "ok", "failed": "danger"}.get(rb, "info")
+        self.meta.setText("  ·  ".join(x for x in (r.system, state, note) if x))
+        self.bar.setVisible(rb in REBUILD_ACTIVE and rb != "queued")
+        self.bar.setValue(int(max(0.0, min(1.0, getattr(r, "rb_progress", 0.0))) * 1000))
+        self.rb_cancel.setVisible(rb in REBUILD_ACTIVE)
         self.edge.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
         self.size.setText(human_size(r.size_bytes) if r.size_bytes else "")
         self.menu.clear()
@@ -370,7 +414,10 @@ class OnPspRowWidget(QWidget):
         if not r.in_library:
             self.menu.addAction("Add to library", lambda: self.action.emit(self.key, "add"))
         if r.can_rebuild:
-            self.menu.addAction("Rebuild for the PSP", lambda: self.action.emit(self.key, "rebuild"))
+            self.menu.addAction("Rebuild again" if getattr(r, "rb_state", "") == "failed" else "Rebuild for the PSP",
+                                lambda: self.action.emit(self.key, "rebuild"))
+        elif getattr(r, "rebuilding", False):
+            self.menu.addAction("Cancel rebuild", lambda: self.action.emit(self.key, "cancel_rebuild"))
         self.check.setAccessibleName(f"Select {r.title}")
 
     def retheme(self) -> None:
@@ -830,6 +877,7 @@ class PspHubPage(QWidget):
                     row.toggled.connect(m.set_selected)
                     row.retry_requested.connect(m.retry)
                     row.rebuild_requested.connect(m.rebuild)
+                    row.cancel_rebuild_requested.connect(m.cancel_rebuild)
                     self.rows[c.key] = row
                 if g.rows_lay.indexOf(row) != i:
                     g.rows_lay.insertWidget(i, row)
@@ -987,6 +1035,8 @@ class PspHubPage(QWidget):
             self.model.add_to_library(key)
         elif what == "rebuild":
             self.model.rebuild(row.game_id)
+        elif what == "cancel_rebuild":
+            self.model.cancel_rebuild(row.game_id)
         elif what == "move":
             text = (f"“{row.title}” is copied into your library on this PC now. At the next Sync it is removed "
                     "from the PSP; its saves come along as the game's first backup.")

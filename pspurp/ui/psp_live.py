@@ -27,7 +27,8 @@ LINK_FRESH_S = 30     # on USB with no link hello for this long: "the PSP isn't 
 
 class LivePspModel(PspModel):
     def __init__(self, core, settings, save_settings: Callable[[], None] = lambda: None,
-                 actions: Optional[dict] = None, seen_before: bool = False, parent: QObject | None = None) -> None:
+                 actions: Optional[dict] = None, seen_before: bool = False, parent: QObject | None = None,
+                 rebuilds=None) -> None:
         """``core``: a PendingChangesModel (``ctx.pending``). ``actions``: optional callables for what it doesn't do
         itself — "connect_usb", "disconnect", "choose_folder"."""
         super().__init__(parent)
@@ -35,6 +36,10 @@ class LivePspModel(PspModel):
         self.settings = settings
         self.save_settings = save_settings
         self.actions = dict(actions or {})
+        self.rebuilds = rebuilds      # ui/rebuild_queue.RebuildQueue: its state shows on the rows it concerns
+        if rebuilds is not None:
+            rebuilds.changed.connect(self._on_rebuilds)
+            rebuilds.progress.connect(self._on_rebuild_progress)
         core.connectionChanged.connect(lambda: self._on_core("connection"))
         core.itemsChanged.connect(lambda: self._on_core("items"))
         core.progressChanged.connect(lambda *_: self._on_core("progress"))
@@ -140,7 +145,8 @@ class LivePspModel(PspModel):
                 reason=it.detail or it.subtitle, selected=it.selected, cover=it.icon_png or (it.icon_path or b""),
                 blocked=it.blocked, can_toggle=it.can_toggle, net_bytes=getattr(it, "net_bytes", None),
                 headroom=int(getattr(it, "headroom", 0) or 0), deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg,
-                game_id=getattr(it, "game_id", "") or "", rebuild=getattr(it, "rebuild", "") or ""))
+                game_id=getattr(it, "game_id", "") or "", rebuild=getattr(it, "rebuild", "") or "",
+                **self._rb(getattr(it, "game_id", "") or "")))
         # rows the finished sync copied show Done until a new plan arrives; a new plan starts every row clean
         if not self.syncing and self._run and getattr(self.core, "plan", None) is not self._result_plan:
             self._run.clear()
@@ -401,7 +407,8 @@ class LivePspModel(PspModel):
         for g in self.core.on_psp():
             rows.append(OnPspRow(g.key, g.title, g.system, g.size_bytes, g.state, g.in_library, g.saves,
                                  g.icon_png or (g.icon_path or b""), g.removal, g.removal_note(),
-                                 getattr(g, "note", ""), getattr(g, "rebuild", "") or "", g.game_id or ""))
+                                 getattr(g, "note", ""), getattr(g, "rebuild", "") or "", g.game_id or "",
+                                 **self._rb(g.game_id or "")))
         self.on_psp = rows
         self.on_psp_as_of = self.core.on_psp_as_of()
         self.on_psp_error = self.core.card_op_error()
@@ -419,8 +426,42 @@ class LivePspModel(PspModel):
             self.on_psp_changed.emit()
 
     def rebuild(self, game_id: str) -> None:
-        """Rebuild a Ren'Py game an older PSPURP converted (the app's storage_ui.rebuild_games)."""
-        self._action("rebuild", game_id)
+        """Rebuild a Ren'Py game an older PSPURP converted (queued in the app's RebuildQueue)."""
+        if self.rebuilds is not None:
+            self.rebuilds.enqueue([game_id])
+        else:
+            self._action("rebuild", game_id)
+
+    def cancel_rebuild(self, game_id: str) -> None:
+        if self.rebuilds is not None:
+            self.rebuilds.cancel(game_id)
+
+    # --- rebuilds -> rows ---
+    def _rb(self, game_id: str) -> dict:
+        """The rebuild fields of a row for ``game_id`` (empty when it has none)."""
+        it = self.rebuilds.item_for(game_id) if (self.rebuilds is not None and game_id) else None
+        if it is None:
+            return {}
+        return dict(rb_state=it.state, rb_progress=it.fraction, rb_text=it.label())
+
+    def _on_rebuilds(self) -> None:
+        """A rebuild was queued / started / ended / cancelled: every row it concerns shows it."""
+        self._pull_changes()
+        self.changes_changed.emit()
+        if hasattr(self.core, "on_psp"):
+            self._pull_on_psp()
+
+    def _on_rebuild_progress(self, it) -> None:
+        fields = self._rb(it.game_id)
+        for i, c in enumerate(self.changes):
+            if c.game_id == it.game_id:
+                self.changes[i] = replace(c, **fields)
+                self.item_changed.emit(c.key)
+        rows = [i for i, r in enumerate(self.on_psp) if r.game_id == it.game_id]
+        for i in rows:
+            self.on_psp[i] = replace(self.on_psp[i], **fields)
+        if rows:
+            self.on_psp_changed.emit()
 
     def retry(self, key: str = "") -> None:
         if not key:

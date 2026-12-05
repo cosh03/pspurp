@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+import shiboken6
 from PIL import Image
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QGuiApplication
@@ -18,7 +19,7 @@ from .image_tools import CropWidget, PspPreview, pil_to_pixmap
 from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
-from .widgets import (Card, Chip, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
+from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, title_label)
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
@@ -179,6 +180,10 @@ class GameDetailDialog(QDialog):
             conns.append((gu.changed, gu.changed.connect(self._update_changed)))   # new size, notes after an update
             conns.append((gu.busy_changed, gu.busy_changed.connect(self._update_busy)))
         conns.append((ctx.busy_changed, ctx.busy_changed.connect(self._game_busy)))
+        rq = getattr(ctx, "rebuilds", None)
+        if rq is not None:
+            conns.append((rq.changed, rq.changed.connect(self._rebuilds_changed)))
+            conns.append((rq.progress, rq.progress.connect(self._rebuild_progress)))
         self.finished.connect(lambda *_: [sig.disconnect(c) for sig, c in conns])
         hints = [h for h in (self.rec.sys.controls_hint, self.rec.sys.saves_hint, self.rec.sys.settings_hint) if h]
         ctl = self._controls_line()
@@ -532,6 +537,10 @@ class GameDetailDialog(QDialog):
                 it.widget().deleteLater()
         rec = self.rec
         self._rebuild_hint = False
+        self.rb_panel = None
+        rq = getattr(self.ctx, "rebuilds", None)
+        rb = rq.item_for(self.gid) if rq is not None else None
+        self._rb_state = rb.state if rb is not None else ""
         rows: list[tuple[str, str, str]] = []  # kind, text, details
         is_rpgmaker = rec.system == "rpgmaker"
         issues = list(rec.compat.issues)
@@ -600,9 +609,17 @@ class GameDetailDialog(QDialog):
             holder = QWidget()
             holder.setLayout(row)
             lay.addWidget(holder)
-        if self._rebuild_hint:
+        if rb is not None and rb.state in ("done", "failed"):
+            lay.addWidget(edge_note("ok" if rb.state == "done" else "danger", rb.label()))
+        if rb is not None and rb.active:
+            # the Rebuild button became the rebuild: Queued / the step and its %, a bar, Cancel
+            self.rb_panel = ProgressPanel()
+            self.rb_panel.cancel_requested.connect(lambda: rq.cancel(self.gid))
+            self._show_rebuild(rb)
+            lay.addWidget(self.rb_panel)
+        elif self._rebuild_hint:
             from pspurp.core.systems import renpy as _renpy
-            self.rebuild_btn = primary_button("Rebuild")
+            self.rebuild_btn = primary_button("Try again" if rb is not None and rb.state == "failed" else "Rebuild")
             self.rebuild_btn.setToolTip("Convert it again with this PSPURP (downloads it again when needed)")
             self.rebuild_btn.setEnabled(bool(_renpy.rebuild_source(rec)) and self.gid not in self.ctx.busy)
             self.rebuild_btn.clicked.connect(self._rebuild)
@@ -621,10 +638,35 @@ class GameDetailDialog(QDialog):
 
     def _rebuild(self) -> None:
         from .storage_ui import rebuild_games
-        self.rebuild_btn.setEnabled(False)
-        self._rebuild_job = rebuild_games(self.ctx, [self.gid], self)
-        if self._rebuild_job is None:
-            self.rebuild_btn.setEnabled(True)
+        rebuild_games(self.ctx, [self.gid], self)     # the queue's change redraws this card with its progress
+
+    def _show_rebuild(self, it) -> None:
+        if self.rb_panel is None or not shiboken6.isValid(self.rb_panel):
+            return
+        if it.state == "queued":
+            self.rb_panel.bar.setRange(0, 0)         # moving bar: waiting for the rebuild before it
+        else:
+            self.rb_panel.bar.setRange(0, 1000)
+            self.rb_panel.bar.setValue(int(it.fraction * 1000))
+        text = it.label()
+        if it.message and it.message != "Stopping…" and it.state != "queued":
+            text += f"  ·  {it.message}"
+        self.rb_panel.message.setText(text)
+
+    def _rebuilds_changed(self) -> None:
+        """A rebuild was queued / started / ended / cancelled: redraw the card when this game's state moved."""
+        if self.gid not in self.lib:
+            return
+        it = self.ctx.rebuilds.item_for(self.gid)
+        if (it.state if it is not None else "") != getattr(self, "_rb_state", ""):
+            self.rec = self.lib.get(self.gid)
+            self._fill_compat()
+        elif it is not None:
+            self._show_rebuild(it)
+
+    def _rebuild_progress(self, it) -> None:
+        if it.game_id == self.gid:
+            self._show_rebuild(it)
 
     def _fill_sources(self) -> None:
         self.source_combo.blockSignals(True)

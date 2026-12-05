@@ -6,6 +6,16 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+### Fixed
+- Rebuild (Ren'Py games an older PSPURP converted) gave no sign it was working. The button now turns into the
+  rebuild: *Queued for rebuild*, then a bar with the step and its percentage (*Downloading from itch.io* →
+  *Unpacking* → *Converting*) and a Cancel button, on the PSP page's *Changes* and *On your PSP* rows and on the
+  game page. Several rebuilds run one after the other, the rest show *Queued*. When it ends the row goes back to
+  normal (*Rebuilt* for a few seconds) or shows the error in place with *Try again*; a summary follows.
+- While a rebuild converted, the PSP page could plan with the game's temporary copy in the library and then fail
+  ("That game is no longer in the library") when the copy went. The copy is no longer listed or planned, and a
+  plan that meets a library change mid-way is made again at once.
+
 ## [0.5.5] — 2026-12-05
 
 ### Fixed

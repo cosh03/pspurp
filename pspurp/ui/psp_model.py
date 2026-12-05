@@ -28,6 +28,8 @@ GROUP_LABEL = dict(GROUPS)
 
 # row states while a sync runs
 IDLE, WAITING, RUNNING, DONE, FAILED = "", "waiting", "running", "done", "failed"
+# a rebuild in the queue or running (ui/rebuild_queue.ACTIVE)
+REBUILD_ACTIVE = ("queued", "downloading", "unpacking", "converting")
 
 
 @dataclass
@@ -67,6 +69,10 @@ class Change:
     message: str = ""                 # the running step, or why it failed
     game_id: str = ""                 # library id ("" = none)
     rebuild: str = ""                 # Ren'Py build an older PSPURP converted: "too-old" / "outdated" (offers Rebuild)
+    rb_state: str = ""                # its rebuild (ui/rebuild_queue): "" / queued / downloading / unpacking /
+                                      # converting / done / failed
+    rb_progress: float = 0.0          # 0..1 while it runs
+    rb_text: str = ""                 # "Rebuilding: Converting… 34%" / "Queued for rebuild" / the error
 
 
 @dataclass
@@ -103,11 +109,18 @@ class OnPspRow:
     note: str = ""                    # e.g. "Newer build on the PSP"
     rebuild: str = ""                 # its Ren'Py build is old: "too-old" (won't start) / "outdated"
     game_id: str = ""                 # library id ("" = not in the library)
+    rb_state: str = ""                # its rebuild, as Change.rb_state
+    rb_progress: float = 0.0
+    rb_text: str = ""
+
+    @property
+    def rebuilding(self) -> bool:
+        return self.rb_state in REBUILD_ACTIVE
 
     @property
     def can_rebuild(self) -> bool:
         """The library's copy can be rebuilt from here."""
-        return bool(self.rebuild and self.game_id)
+        return bool(self.rebuild and self.game_id) and not self.rebuilding and self.rb_state != "done"
 
     @property
     def can_move(self) -> bool:
@@ -201,6 +214,7 @@ class PspModel(QObject):
     def cancel_removal(self, key: str) -> None: ...
     def add_to_library(self, key: str, then_remove: bool = False) -> None: ...
     def rebuild(self, game_id: str) -> None: ...
+    def cancel_rebuild(self, game_id: str) -> None: ...
     def move_install(self, category: str) -> None: ...
 
 
@@ -283,6 +297,9 @@ class FakePspModel(PspModel):
 
     def rebuild(self, game_id: str) -> None:
         self.calls.append(("rebuild", game_id))
+
+    def cancel_rebuild(self, game_id: str) -> None:
+        self.calls.append(("cancel_rebuild", game_id))
 
     def set_error(self, text: str) -> None:
         self.error = text

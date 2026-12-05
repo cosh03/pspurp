@@ -105,6 +105,9 @@ part of a PSPURP game's build hash. PICO-8 saves there: shared `players/pico8/cd
 
 ## Library — `library.py`
 - `Library(settings.library_path)`; `.games() -> list[GameRecord]` (sorted by title), `.get(id)`, `id in lib`.
+  `with lib.staging():` imports made by this thread inside are temporary copies (rebuild / download again / locate
+  files): `get` finds them, `games()` and library.json don't; importers add records with `register(rec)`;
+  `drop_staged(id)` removes the copy's record.
 - `GameRecord`: `id, title, folder, launcher_folder, kind, source, added, notes, disc_id, size_bytes,
   needs_rtp, report, audio_failed, rtp_added, icon_source, icon_box, system, rom, import_notes`; `.sys` (its
   `GameSystem`), `.experimental`; `kind` is the plain engine name ("RPG Maker 2003", "Game Boy Advance", "PICO-8"…); `.status -> GameStatus`
