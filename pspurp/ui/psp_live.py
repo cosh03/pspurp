@@ -64,6 +64,8 @@ class LivePspModel(PspModel):
         self._running_key = ""               # the row the sync is writing now
         self._result_plan = None          # the core's plan when the last sync finished (row states belong to it)
         self._dev_link = False
+        self._du: dict[str, tuple[int, int, float]] = {}    # card folder -> (free, total, monotonic time read)
+        self._du_jobs: set[str] = set()
         self._link_at = 0.0           # monotonic time of the last link hello this session (0 = none yet)
         self._usb_asked = False       # the owner pressed Connect as USB drive (a deliberate switch: no hint)
         self._link_timer = QTimer(self)
@@ -101,11 +103,7 @@ class LivePspModel(PspModel):
         if hello is not None and hello.free_bytes is not None:
             free, total = hello.free_bytes, hello.total_bytes or 0
         elif conn == USB and c.card_root is not None:
-            try:
-                du = shutil.disk_usage(c.card_root)
-                free, total = du.free, du.total
-            except OSError:
-                pass
+            free, total = self._disk_usage(c.card_root)
         if not total and self.status.total_bytes:        # keep the last known numbers while away
             free, total = self.status.free_bytes, self.status.total_bytes
         self._ever = self._ever or conn != NOT_CONNECTED or bool(c.last_seen) or bool(core.known)
@@ -122,6 +120,26 @@ class LivePspModel(PspModel):
             busy="Checking the memory stick…" if phase == "verifying" else "",
             storage_closed=self._dev_link and conn == NOT_CONNECTED,
             no_link=self._no_link(conn))
+
+    DU_EVERY_S = 5.0
+
+    def _disk_usage(self, root) -> tuple[int, int]:
+        """(free, total) of the mounted stick: the last known numbers; a refresh (a slow USB stick can stall
+        statvfs) runs in a Job and re-pulls the status when it lands."""
+        from .jobs import run_job
+        key = str(root)
+        got = self._du.get(key)
+        if (got is None or time.monotonic() - got[2] > self.DU_EVERY_S) and key not in self._du_jobs:
+            def done(res, key=key) -> None:
+                self._du_jobs.discard(key)
+                if res is not None:
+                    self._du[key] = (res[0], res[1], time.monotonic())
+                    self._pull_status()
+                    self.status_changed.emit()
+            self._du_jobs.add(key)
+            self._du_job = run_job(_disk_usage, root, on_done=done, on_fail=lambda *_: self._du_jobs.discard(key),
+                                   parent=self, with_progress=False)
+        return (got[0], got[1]) if got else (0, 0)
 
     def _running_title(self, running) -> str:
         if running is None or running.kind != "game":
@@ -473,3 +491,11 @@ class LivePspModel(PspModel):
         self._run.pop(key + "#msg", None)
         self.core.set_selected(key, True)
         self.core.sync(keys={key})
+
+
+def _disk_usage(root) -> Optional[tuple[int, int]]:
+    try:
+        du = shutil.disk_usage(root)
+    except OSError:
+        return None
+    return du.free, du.total
