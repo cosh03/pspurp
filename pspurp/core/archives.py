@@ -370,7 +370,9 @@ def nested_archives(folder: Path) -> list[Path]:
     """Archives inside an extracted tree (installer payloads etc.), excluding the RPG Maker runtime."""
     out = []
     for p in Path(folder).rglob("*"):
-        if p.is_file() and archive_ext(p) and p.name.lower() != "rpg_rt.exe":
+        # a tarball named only by its compression ("PIG.bz2" in a Ren'Py Linux zip) counts when its content is a tar
+        if p.is_file() and (archive_ext(p) or p.suffix.lower() in (".gz", ".bz2", ".xz") and sniff(p) == ArchiveKind.TAR) \
+                and p.name.lower() != "rpg_rt.exe":
             if p.suffix.lower() == ".exe" and p.stat().st_size < 64 * 1024:
                 continue
             out.append(p)
