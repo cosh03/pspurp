@@ -27,6 +27,9 @@ HELLO = "pspurp-hello"
 JOURNAL = "pspurp-journal"
 INPUT = "pspurp-input"
 STALE_S = 25.0
+BUSY_GRACE_S = 60.0            # extra hello age tolerated while a sync / transfer holds the link (the launcher skips
+                               # hello writes during an active xfer); the transfer's own stall allowance wins if larger
+RETRY_S = (1.0, 2.0, 5.0)      # connect retries while the PSP's transfer isn't ready (no relay-client churn)
 POLL_S = 1.0
 FIND_EVERY_S = 5.0
 COMMAND_GAP_S = 0.5            # the launcher reads pspurp-input every 250 ms: never overwrite an unread command
@@ -61,6 +64,10 @@ class LinkWatcher:
         self._acked = (None, 0)
         self._last_find = -1e9
         self._last_cmd = -1e9
+        self._retry_at = -1e9            # no connect attempt before this (backoff after "transfer not ready")
+        self._retries = 0
+        self._connecting = False         # a HELLO is pending: never open a second relay client meanwhile
+        self._busy_at = -1e9             # last tick the link was held by a sync / transfer
         self._seq = int(clock() * 10) % 1_000_000_000
         self._queue: list[str] = []
         self._lock = threading.RLock()
@@ -109,9 +116,17 @@ class LinkWatcher:
                 self.root = self.find_host0()
             on_bus = self.usb_mode() == psp_link.USB_LINK
             hmt = self._mtime(HELLO) if self.root is not None else None
-            fresh = on_bus and hmt is not None and now - hmt <= STALE_S
+            if self.connected and self._link_busy():
+                self._busy_at = now
+            # a long push leaves the hello unwritten: while (or just after) the link is held, it only counts as
+            # stale after STALE_S + the transfer's stall allowance; dropping then would close the socket mid-push
+            limit = STALE_S + self._grace() if now - self._busy_at <= STALE_S else STALE_S
+            fresh = on_bus and hmt is not None and now - hmt <= limit
             if not fresh:
+                if on_bus and self.connected and self._link_busy():
+                    return                       # never drop while a sync / transfer holds the link
                 self.suppressed = False
+                self._retries, self._retry_at = 0, -1e9     # a new plug-in connects at once
                 if self.connected:
                     self._drop()
                 if not on_bus:
@@ -127,16 +142,55 @@ class LinkWatcher:
                 self._ack()
             self._flush_commands(now)
 
+    def _link_busy(self) -> bool:
+        """A sync / card op runs, or the link session is in use right now (its I/O lock is held or the transport
+        has requests in flight)."""
+        if getattr(self.pending, "busy", False):
+            return True
+        fs = self.fs
+        if fs is None:
+            return False
+        lock = getattr(fs, "_io", None)
+        if lock is not None and hasattr(lock, "acquire"):
+            if not lock.acquire(blocking=False):
+                return True
+            lock.release()
+        t = getattr(fs, "t", None)
+        inflight = getattr(t, "in_flight", 0) if t is not None else 0
+        try:
+            return bool(inflight() if callable(inflight) else inflight)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _grace(self) -> float:
+        t = getattr(self.fs, "t", None)
+        stall = getattr(t, "stall_allowance", None)
+        try:
+            stall = float(stall() if callable(stall) else stall) if stall is not None else 0.0
+        except Exception:  # noqa: BLE001
+            stall = 0.0
+        return max(BUSY_GRACE_S, stall)
+
     def _connect(self, hmt: float) -> None:
+        now = self.clock()
+        if self._connecting or self.fs is not None or now < self._retry_at:
+            return                               # one session only; a HELLO is pending or we're backing off
         text = self._read(HELLO)
         if not text:
             return
-        hello = parse_hello(text, now=self.clock())
+        hello = parse_hello(text, now=now)
+        self._connecting = True
         try:
             fs = self.fs_factory(hello)
         except (PSPURPError, OSError) as e:
-            print(f"link watch: transfer not ready: {e}", file=sys.stderr)
+            delay = RETRY_S[min(self._retries, len(RETRY_S) - 1)]
+            self._retries += 1
+            self._retry_at = self.clock() + delay
+            print(f"link watch: transfer not ready (retry in {delay:g} s): {e}", file=sys.stderr)
             return
+        finally:
+            self._connecting = False
+        self._retries, self._retry_at = 0, -1e9
         jtext = self._read(JOURNAL)
         self.fs, self.hello, self.connected = fs, hello, True
         self._hello_mt, self._journal_mt = hmt, self._mtime(JOURNAL)
@@ -172,13 +226,21 @@ class LinkWatcher:
         self.pending.link_disconnected()
 
     def _close_fs(self) -> None:
+        """Close through the session's I/O lock (never mid-request); a caller stuck past the timeout means the
+        PSP is gone, close anyway so it fails fast."""
         fs, self.fs = self.fs, None
         close = getattr(fs, "close", None)
-        if close is not None:
-            try:
-                close()
-            except Exception:  # noqa: BLE001
-                pass
+        if close is None:
+            return
+        lock = getattr(fs, "_io", None)
+        got = lock.acquire(timeout=5.0) if lock is not None and hasattr(lock, "acquire") else False
+        try:
+            close()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            if got:
+                lock.release()
 
     # ---- commands to the launcher ---------------------------------------------------------------------
     def command(self, text: str) -> None:
