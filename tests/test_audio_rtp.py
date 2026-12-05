@@ -63,6 +63,35 @@ def test_convert_game_audio(tmp_path):
     assert again.converted == [] and again.skipped >= 4
 
 
+def _write_u8_wav(path: Path, rate: int = 22050) -> None:
+    import wave
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(1)  # 8-bit unsigned PCM, like OFF's system sounds
+        w.setframerate(rate)
+        w.writeframes(bytes((128 + (i % 40) - 20) for i in range(2000)))
+
+
+def test_8bit_wav_needs_conversion(tmp_path):
+    w = tmp_path / "Type1.WAV"
+    _write_u8_wav(w)
+    i = audio.wav_info(w)
+    assert i.format_tag == WAVE_PCM and i.rate == 22050 and i.bits == 8
+    assert audio.needs_conversion(w, music=False) and audio.needs_conversion(w, music=True)
+
+
+@needs_ffmpeg
+def test_8bit_sound_becomes_16bit(tmp_path):
+    g = make_game(tmp_path / "g")
+    (g / "Sound").mkdir(exist_ok=True)
+    _write_u8_wav(g / "Sound" / "Type1.WAV")
+    res = audio.convert_game_audio(g)
+    assert not res.failed and "Sound/Type1.WAV" in [r.replace("\\", "/") for r in res.converted]
+    i = audio.wav_info(g / "Sound" / "Type1.WAV")
+    assert i.format_tag == WAVE_PCM and i.rate == 22050 and i.bits == 16 and i.channels == 1
+    assert audio.convert_game_audio(g).converted == []
+
+
 @needs_ffmpeg
 def test_convert_failure_is_reported(tmp_path):
     g = make_game(tmp_path / "g")
