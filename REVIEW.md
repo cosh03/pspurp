@@ -37,20 +37,15 @@ Quick single-file runs: `/tmp/rv_sync.sh <pytest args>` (syncs to `~/rev-pspurp-
 - PSP transfer: framed binary protocol (no shell strings); Ren'Py worker: own process group, killed on
   cancel/timeout; runtimes/RTP downloads sha256-checked; importer copies skip symlinks.
 
+## Owner decisions (branch desktop-dec, tests/test_desktop_decisions.py)
+- (a) Library move is refused while other library work runs: `Job` marks library work (it gets the Library,
+  or `work="…"`), `AppContext.library_busy()` adds the pending worker / sync; the Move button is disabled with
+  a tooltip saying why, and during a move the download/rebuild queues and the pending worker are held back.
+- (b) Only the bundled official 7-Zip is used (`paths.find_7z`); without it 7z/RAR fallbacks fail with a clear
+  "7-Zip helper is missing" message. Comment about links fixed.
+- (d) `core/atomic.atomic_write_json` (unique tmp, fsync, os.replace with retry) in lists, liked_lists,
+  list_sharing, psp_device, translate/pipeline (compat_cache writes no files).
+
 ## Open / needs owner decision
-- Same fixed-name `.tmp` pattern without a lock in liked_lists, list_sharing, lists, compat_cache,
-  psp_device, translate/pipeline. They look UI-thread-only, so I left them alone; worth a shared
-  `atomic_write_json(path, data)` helper (unique tmp + fsync) one day.
 0. Engine updates (core/updates.py) are trusted by TLS + GitHub repo only (no signature/sha in the release).
    Fine for now; a signed manifest would protect against a compromised release.
-1. **Library move vs. background work** (ui/settings_page.py `_move_library`, core/library.py `move_to`).
-   (The stale-library part is fixed in c4bc89d; this is the remaining race.)
-   moving copies a file list, then deletes the old files. Anything the pending/convert worker, sync
-   or save backup writes during the move stays in the old folder (or a library.json written by another
-   thread is overwritten/lost). Suggest: refuse to move while jobs/pending/sync run, or pause them
-   (needs an app-wide "busy" check). The Move button is also not disabled while a move runs (a 2nd
-   click only fails with "pick an empty folder", harmless).
-2. **7z CLI fallback** (core/archives.py `_run_7z`): comment says `-snl-` but the switch isn't passed.
-   Bundled official 7-Zip 26 refuses dangerous (outside) links by default, so release builds are fine;
-   a dev run with an old system p7zip could follow a crafted link. Option: list with `7z l -slt` first
-   and refuse archives that contain symlinks, or always require the bundled 7zz.
