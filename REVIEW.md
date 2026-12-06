@@ -14,6 +14,10 @@ Quick single-file runs: `/tmp/rv_sync.sh <pytest args>` (syncs to `~/rev-pspurp-
   update that bundles a newer engine the old download kept being used forever. Now the download is used only
   if its engine.json build >= the bundled one (no engine.json = placed by hand, still wins). test_sync's fake
   engine release moved from engine-3 to engine-30 (above the real bundled build 8).
+- c4bc89d Move library: AppContext.replace_library swapped ctx.library but the pending/sync worker
+  (core/pending.py PendingChanges) kept the old Library (root deleted by the move) and its card shadow, so
+  sync/plan worked on a vanished folder until restart. New PendingChanges.set_library (reopens the card shadow
+  under the new root, re-plans); test in tests/test_pending.py.
 
 ## Checked, OK
 - zip/tar/rar extraction: `_safe_target` + resolve check, tar data_filter, links/devices skipped.
@@ -29,7 +33,8 @@ Quick single-file runs: `/tmp/rv_sync.sh <pytest args>` (syncs to `~/rev-pspurp-
 ## Open / needs owner decision
 0. Engine updates (core/updates.py) are trusted by TLS + GitHub repo only (no signature/sha in the release).
    Fine for now; a signed manifest would protect against a compromised release.
-1. **Library move vs. background work** (ui/settings_page.py `_move_library`, core/library.py `move_to`):
+1. **Library move vs. background work** (ui/settings_page.py `_move_library`, core/library.py `move_to`).
+   (The stale-library part is fixed in c4bc89d; this is the remaining race.)
    moving copies a file list, then deletes the old files. Anything the pending/convert worker, sync
    or save backup writes during the move stays in the old folder (or a library.json written by another
    thread is overwritten/lost). Suggest: refuse to move while jobs/pending/sync run, or pause them
