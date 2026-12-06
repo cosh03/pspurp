@@ -72,7 +72,7 @@ def engine_build(tag: str) -> int:
 
 
 def installed_engine_info() -> dict:
-    for p in (paths.app_data_dir() / "engine" / "engine.json", paths.package_dir() / "engine" / "engine.json"):
+    for p in (paths.engine_eboot().parent / "engine.json", paths.package_dir() / "engine" / "engine.json"):
         if p.exists() and (p.parent / "EBOOT.PBP").exists():
             try:
                 return json.loads(p.read_text(encoding="utf-8"))

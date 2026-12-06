@@ -321,7 +321,7 @@ RELEASES = json.dumps([
      "assets": [{"name": "PSPURP-windows.exe", "browser_download_url": "https://x/w.exe", "size": 5},
                 {"name": "PSPURP-x86_64.AppImage", "browser_download_url": "https://x/l.AppImage", "size": 6}]},
     {"tag_name": "v9.0.0", "prerelease": True, "assets": []},
-    {"tag_name": "engine-3", "name": "Engine 3", "body": "faster",
+    {"tag_name": "engine-30", "name": "Engine 30", "body": "faster",
      "assets": [{"name": "EBOOT.PBP", "browser_download_url": "https://x/EBOOT.PBP", "size": 7}]},
     {"tag_name": "engine-2", "assets": [{"name": "EBOOT.PBP", "browser_download_url": "https://x/e2"}]},
     {"tag_name": "v0.0.9", "assets": []},
@@ -330,9 +330,9 @@ RELEASES = json.dumps([
 
 def test_update_check():
     r = updates.check_for_updates("0.1.0", fetch=lambda url: RELEASES, engine_build_installed=1)
-    assert r.app.tag == "v0.2.0" and r.engine.tag == "engine-3" and not r.error
+    assert r.app.tag == "v0.2.0" and r.engine.tag == "engine-30" and not r.error
     assert r.app_download is not None
-    none = updates.check_for_updates("0.2.0", fetch=lambda url: RELEASES, engine_build_installed=3)
+    none = updates.check_for_updates("0.2.0", fetch=lambda url: RELEASES, engine_build_installed=30)
     assert none.app is None and none.engine is None
 
 
@@ -350,10 +350,10 @@ def test_download_engine_update(app_home, tmp_path, lib, card, two_games):
     rel = updates.check_for_updates("0.1.0", fetch=lambda url: RELEASES, engine_build_installed=1).engine
     new = make_fake_engine(tmp_path / "new.PBP")
     p = pbp.Pbp.read(new)
-    p.sections["DATA.PSP"] += b"engine-3"
+    p.sections["DATA.PSP"] += b"engine-30"
     path = updates.download_engine_update(rel, fetch=lambda url: p.build())
     assert path == app_home / "engine" / "EBOOT.PBP"
-    assert updates.installed_engine_info()["build"] == 3
+    assert updates.installed_engine_info()["build"] == 30
     assert _status(lib, card)[a.id] == SyncState.OUTDATED
     with pytest.raises(PSPURPError):
         updates.download_engine_update(rel, fetch=lambda url: b"garbage")

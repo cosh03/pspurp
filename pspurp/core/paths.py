@@ -101,8 +101,19 @@ def bundled_engine_eboot() -> Path:
 
 
 def engine_eboot() -> Path:
-    """Engine EBOOT in use: a downloaded update in app data wins over the bundled one."""
+    """Engine EBOOT in use: a downloaded update in app data wins over the bundled one, unless the app has been
+    updated since and bundles a newer engine build (then the stale download would hold it back forever)."""
     upd = app_data_dir() / "engine" / "EBOOT.PBP"
-    if upd.is_file():
+    if upd.is_file() and (not (upd.parent / "engine.json").is_file()   # placed by hand: trust it
+                          or engine_build_of(upd.parent) >= engine_build_of(bundled_engine_eboot().parent)):
         return upd
     return bundled_engine_eboot()
+
+
+def engine_build_of(folder: Path) -> int:
+    """The build number in ``folder/engine.json`` (0: missing or unreadable)."""
+    import json
+    try:
+        return int(json.loads((Path(folder) / "engine.json").read_text(encoding="utf-8")).get("build") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0

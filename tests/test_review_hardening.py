@@ -43,3 +43,21 @@ def test_python_errors_go_to_crash_log(tmp_path, monkeypatch):
     log = (tmp_path / "crash.log").read_text(encoding="utf-8")
     assert "ValueError: slot boom" in log and "thread worker-x" in log and "ZeroDivisionError" in log
     assert seen == ["sys", "thread"]   # the previous hooks still run
+
+
+def test_stale_downloaded_engine_does_not_shadow_newer_bundled_one(tmp_path, monkeypatch):
+    import json
+    from pspurp.core import paths, updates
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path))
+    bundled = paths.bundled_engine_eboot()
+    bundled_build = paths.engine_build_of(bundled.parent)
+    assert bundled_build > 0
+    d = paths.app_data_dir() / "engine"
+    d.mkdir(parents=True)
+    (d / "EBOOT.PBP").write_bytes(b"old")
+    (d / "engine.json").write_text(json.dumps({"build": bundled_build - 1, "tag": "old"}))
+    assert paths.engine_eboot() == bundled
+    assert updates.installed_engine_info()["build"] == bundled_build
+    (d / "engine.json").write_text(json.dumps({"build": bundled_build + 1, "tag": "new"}))
+    assert paths.engine_eboot() == d / "EBOOT.PBP"
+    assert updates.installed_engine_info()["build"] == bundled_build + 1
