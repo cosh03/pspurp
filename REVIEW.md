@@ -18,6 +18,11 @@ Quick single-file runs: `/tmp/rv_sync.sh <pytest args>` (syncs to `~/rev-pspurp-
   (core/pending.py PendingChanges) kept the old Library (root deleted by the move) and its card shadow, so
   sync/plan worked on a vanished folder until restart. New PendingChanges.set_library (reopens the card shadow
   under the new root, re-plans); test in tests/test_pending.py.
+- 95b3f5b Settings.save: UI + worker threads (psp_clock.remember, backup_before_update) shared one fixed
+  settings.tmp: concurrent saves raised FileNotFoundError / could tear the file. Now under a lock (test
+  reproduces the failure without it).
+- 447ba27 psp_snapshot: card poll (PSP page job) and the sync worker both write it; now locked, incl. the
+  read-modify-write in mark_synced.
 
 ## Checked, OK
 - zip/tar/rar extraction: `_safe_target` + resolve check, tar data_filter, links/devices skipped.
@@ -31,6 +36,9 @@ Quick single-file runs: `/tmp/rv_sync.sh <pytest args>` (syncs to `~/rev-pspurp-
   cancel/timeout; runtimes/RTP downloads sha256-checked; importer copies skip symlinks.
 
 ## Open / needs owner decision
+- Same fixed-name `.tmp` pattern without a lock in liked_lists, list_sharing, lists, compat_cache,
+  psp_device, translate/pipeline. They look UI-thread-only, so I left them alone; worth a shared
+  `atomic_write_json(path, data)` helper (unique tmp + fsync) one day.
 0. Engine updates (core/updates.py) are trusted by TLS + GitHub repo only (no signature/sha in the release).
    Fine for now; a signed manifest would protect against a compromised release.
 1. **Library move vs. background work** (ui/settings_page.py `_move_library`, core/library.py `move_to`).
