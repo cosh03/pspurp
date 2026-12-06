@@ -55,7 +55,37 @@ def _enable_crash_log() -> None:
         faulthandler.enable(file=f, all_threads=True)
         _enable_crash_log.file = f   # keep the file open for the whole run
     except OSError:
-        pass
+        return
+    _log_python_errors(f)
+
+
+def _log_python_errors(f) -> None:
+    """An exception in a Qt slot or a plain thread is only printed to stderr, which the windowed build doesn't
+    have: also append it to crash.log (the default hooks still run)."""
+    import sys
+    import threading
+    import traceback
+    old_hook, old_thread_hook = sys.excepthook, threading.excepthook
+
+    def write(kind: str, et, ev, tb) -> None:
+        try:
+            f.write(f"--- {kind} {__import__('datetime').datetime.now():%H:%M:%S}\n")
+            f.write("".join(traceback.format_exception(et, ev, tb)))
+            f.flush()
+        except (OSError, ValueError):
+            pass
+
+    def hook(et, ev, tb) -> None:
+        write("unhandled error", et, ev, tb)
+        old_hook(et, ev, tb)
+
+    def thread_hook(a) -> None:
+        if a.exc_type is not SystemExit:
+            write(f"unhandled error in thread {a.thread.name if a.thread else '?'}", a.exc_type, a.exc_value,
+                  a.exc_traceback)
+        old_thread_hook(a)
+
+    sys.excepthook, threading.excepthook = hook, thread_hook
 
 
 def main(argv: list[str] | None = None) -> int:

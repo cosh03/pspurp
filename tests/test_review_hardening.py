@@ -22,3 +22,24 @@ def test_rel_inside() -> None:
     assert not sync._rel_inside("/etc/x")
     assert not sync._rel_inside("C:/x")
     assert not sync._rel_inside("")
+
+
+def test_python_errors_go_to_crash_log(tmp_path, monkeypatch):
+    import sys
+    import threading
+    from pspurp.ui import app
+    seen = []
+    monkeypatch.setattr(sys, "excepthook", lambda *a: seen.append("sys"))
+    monkeypatch.setattr(threading, "excepthook", lambda a: seen.append("thread"))
+    with open(tmp_path / "crash.log", "a", encoding="utf-8") as f:
+        app._log_python_errors(f)
+        try:
+            raise ValueError("slot boom")
+        except ValueError:
+            sys.excepthook(*sys.exc_info())
+        t = threading.Thread(target=lambda: 1 / 0, name="worker-x")
+        t.start()
+        t.join()
+    log = (tmp_path / "crash.log").read_text(encoding="utf-8")
+    assert "ValueError: slot boom" in log and "thread worker-x" in log and "ZeroDivisionError" in log
+    assert seen == ["sys", "thread"]   # the previous hooks still run
