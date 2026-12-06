@@ -150,7 +150,7 @@ class RebuildQueue(QObject):
 
     # --- the worker -----------------------------------------------------------------------
     def _kick(self) -> None:
-        if self.job is not None:
+        if self.job is not None or getattr(self.ctx, "library_moving", False):   # end_library_move kicks again
             return
         it = next((x for x in self.items if x.state == QUEUED), None)
         if it is None:
@@ -158,7 +158,7 @@ class RebuildQueue(QObject):
         it.state = DOWNLOADING if it.source == "itch" else UNPACKING
         it.fraction, it.message = 0.0, ""
         job = Job(self.runner, self.ctx.itch_client(), self.ctx.library, it.game_id,
-                  rtp_dir=self.ctx.settings.rtp_path)
+                  rtp_dir=self.ctx.settings.rtp_path, work="a rebuild for the PSP")
         job.item = it
         job.progress.connect(self._progress)
         job.finished_ok.connect(self._done)

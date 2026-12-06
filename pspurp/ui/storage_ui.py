@@ -264,7 +264,7 @@ def redownload_all(ctx: AppContext, game_ids: list[str], parent: QWidget | None 
         msg = "\n".join(notes + [f"{t}: {m}" for t, m in failed.items()]) or "All of them are back."
         show_info(parent, "Downloads finished", msg)
 
-    job = Job(run)
+    job = Job(run, work="re-downloading games")
     job.finished_ok.connect(done)
     job.failed.connect(lambda m, d: show_error(parent, m, d))
     job.start()
@@ -577,14 +577,14 @@ class BackupsCard(Card):
 
     def _backup_now(self) -> None:
         self._start(backup.create_backup, self.kind.currentData(), backup.folder_of(self.ctx.settings),
-                    self._places(), on_done=lambda info: show_info(
+                    self._places(), work="a backup", on_done=lambda info: show_info(
                         self, "Backup saved", f"{info.path.name}\n{human_size(info.size)} in {info.path.parent}"))
 
     def auto_check(self) -> None:
         if self.job is not None or not backup.auto_due(self.ctx.settings):
             return
         settings = self.ctx.settings
-        self._start(backup.run_auto, settings, self._places(), quiet=True, on_done=lambda _i: self.ctx.save_settings())
+        self._start(backup.run_auto, settings, self._places(), quiet=True, work="a backup", on_done=lambda _i: self.ctx.save_settings())
 
     def _restore(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Restore a backup", str(backup.folder_of(self.ctx.settings)),
@@ -646,7 +646,7 @@ class RestoreDialog(_JobDialog):
 
     def _go(self) -> None:
         self._run(backup.restore, self.path, backup.Places.current(self.ctx.library.root),
-                  backup.folder_of(self.ctx.settings), on_done=self._done)
+                  backup.folder_of(self.ctx.settings), work="restoring a backup", on_done=self._done)
 
     def _done(self, res: backup.RestoreResult) -> None:
         from pspurp.core import Library, Settings

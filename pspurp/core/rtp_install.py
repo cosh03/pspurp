@@ -252,8 +252,8 @@ def _unpack(file: Path, dest: Path, rep: Reporter, cancel: Optional[CancelToken]
         file = inner
     check(cancel)
     if not paths.find_7z():
-        raise ToolMissingError("The 7-Zip helper is missing, so the RTP installer can't be unpacked. Install 7-Zip (7z) "
-                               "or choose an RTP folder you installed yourself in Settings.")
+        raise ToolMissingError("The RTP installer can't be unpacked: " + paths.SEVEN_ZIP_MISSING +
+                               " Or choose an RTP folder you installed yourself in Settings.")
     rep(0.3, "Unpacking the installer (it is never run)…")
     out = dest / "exe"
     if not archives._run_7z(file, out, cancel):

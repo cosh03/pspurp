@@ -10,7 +10,6 @@ from __future__ import annotations
 from .dates import mon
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import card as cardmod
+from .atomic import atomic_write_json
 
 # ---- models ---------------------------------------------------------------------------------------------
 
@@ -243,10 +243,8 @@ def write_card_model(card_root: Path, model: Optional[PspModel], firmware: str =
     if p is None:
         raise CardError("This memory stick has no PSP folder.")
     data["psp"] = {"model": model.key if model else "", "firmware": firmware.strip()}
-    tmp = p.with_name(p.name + ".tmp")
     try:
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(tmp, p)
+        atomic_write_json(p, data)
     except OSError as e:
         raise CardError("The memory stick is write-protected or full, so the PSP model couldn't be saved.") from e
 

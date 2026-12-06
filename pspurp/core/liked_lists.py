@@ -3,12 +3,12 @@ shows them offline. The server (GET /lists/liked) is the truth; :meth:`LikedList
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 from . import paths
+from .atomic import atomic_write_json
 from .lists import GameList, GameRef
 
 FILE_NAME = "liked-lists.json"
@@ -88,12 +88,8 @@ class LikedLists:
                 continue
 
     def save(self) -> None:
-        self.file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.file.with_name(self.file.name + ".tmp")
-        tmp.write_text(json.dumps({"version": 1, "fetched": self.fetched,
-                                   "lists": [x.to_dict() for x in self.items]}, indent=1, ensure_ascii=False),
-                       encoding="utf-8")
-        os.replace(tmp, self.file)
+        atomic_write_json(self.file, {"version": 1, "fetched": self.fetched,
+                                      "lists": [x.to_dict() for x in self.items]}, indent=1)
 
     def get(self, list_id: str) -> Optional[LikedList]:
         list_id = list_id[len(PREFIX):] if list_id.startswith(PREFIX) else list_id

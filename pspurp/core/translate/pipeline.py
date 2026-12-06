@@ -9,12 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Union
 
 from .. import paths
+from ..atomic import atomic_write_json
 from ..errors import PSPURPError
 from ..jobs import CancelToken, ProgressFn, Reporter, check
 from . import po, prompts
@@ -135,10 +135,7 @@ class _Cache:
         return self.data["entries"]
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.path)
+        atomic_write_json(self.path, self.data, indent=None)
 
 
 def _game_id(game) -> Optional[str]:

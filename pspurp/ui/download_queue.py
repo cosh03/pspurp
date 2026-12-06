@@ -170,7 +170,7 @@ class DownloadQueue(QObject):
 
     # --- the worker -------------------------------------------------------------------
     def _kick(self) -> None:
-        if self.job is not None:
+        if self.job is not None or getattr(self.ctx, "library_moving", False):   # end_library_move kicks again
             return
         it = next((x for x in self.items if x.state == QUEUED), None)
         if it is None:
@@ -180,7 +180,7 @@ class DownloadQueue(QObject):
             return   # waits until signed in (itch_changed kicks again)
         it.state, it.fraction, it.message = DOWNLOADING, 0.0, "Starting…"
         job = Job(self.runner, client, it.game, it.upload, self.ctx.library,
-                  rtp_dir=self.ctx.settings.rtp_path, auto_rtp=self.ctx.settings.auto_rtp)
+                  rtp_dir=self.ctx.settings.rtp_path, auto_rtp=self.ctx.settings.auto_rtp, work="an itch.io download")
         job.item = it
         job.progress.connect(self._progress)
         job.finished_ok.connect(self._done)

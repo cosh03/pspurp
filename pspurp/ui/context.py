@@ -135,7 +135,7 @@ class AppContext(QObject):
             return out
 
         self.rtp_error = ""
-        job = Job(run)
+        job = Job(run, work="the RTP download")
         job.progress.connect(self.rtp_progress)
         job.finished_ok.connect(lambda _r: self._rtp_job_ended(""))
         job.failed.connect(lambda m, _d: self._rtp_job_ended(m))
@@ -231,6 +231,49 @@ class AppContext(QObject):
         else:
             self.busy.discard(game_id)
         self.busy_changed.emit(game_id, busy)
+
+    # --- app-wide "busy" check (a library move must not race other library work) -----------
+    library_moving = False
+
+    def library_busy(self) -> list[str]:
+        """What is using the library right now, in words ("an itch.io download", …); empty = nothing.
+        A library move is refused while this isn't empty: anything written meanwhile would stay behind."""
+        from .jobs import Job
+        out = ["moving the library"] if self.library_moving else []
+        out += [w for w in Job.library_work() if w not in out]
+        p = getattr(self, "_pending", None)
+        if p is not None and p.core.busy:
+            out.append("a sync with the PSP")
+        elif p is not None and p.core.working:
+            out.append("preparing the next sync")
+        if self.busy and not out:
+            out.append("work on a game")
+        return out
+
+    def begin_library_move(self) -> list[str]:
+        """Start a library move: returns [] and holds back new library work (download/rebuild queues, the
+        pending worker), or returns what is still running (then nothing changed). Call end_library_move after."""
+        busy = self.library_busy()
+        if busy:
+            return busy
+        p = getattr(self, "_pending", None)
+        if p is not None:
+            p.core.hold(True)
+            if p.core.working or p.core.busy:   # it started just now
+                p.core.hold(False)
+                return ["preparing the next sync"]
+        self.library_moving = True
+        return []
+
+    def end_library_move(self) -> None:
+        if not self.library_moving:
+            return
+        self.library_moving = False
+        p = getattr(self, "_pending", None)
+        if p is not None:
+            p.core.hold(False)
+        self.downloads._kick()
+        self.rebuilds._kick()
 
     def replace_library(self, lib: Library) -> None:
         self.library = lib

@@ -267,6 +267,7 @@ class PendingChanges:
         self._health_after_usb = False        # switched to USB drive mode for the deep check: run it there
         self._move_request: Optional[tuple[str, float]] = None   # (category, asked at): move PSPURP on USB drive
         self._moving = False
+        self._holds = 0                       # hold(): the library is being moved, the worker must not touch it
         self.install_note = ""                # the last install move's result ("" = nothing to say)
         self._deferred: set[str] = set()
         self._progress = Progress()
@@ -756,6 +757,20 @@ class PendingChanges:
         if self._cancel is not None:
             self._cancel.cancel()
 
+    @property
+    def working(self) -> bool:
+        """The worker is planning / staging right now (it may be writing card copies into the library)."""
+        return self._working
+
+    def hold(self, on: bool) -> None:
+        """``hold(True)`` … ``hold(False)``: keep the worker away from the library (a library move runs);
+        the work it skipped is done after the last release."""
+        with self._lock:
+            self._holds = max(0, self._holds + (1 if on else -1))
+            if not self._holds:
+                self._dirty = True
+            self._cv.notify_all()
+
     def close(self) -> None:
         with self._lock:
             self._stop = True
@@ -884,14 +899,14 @@ class PendingChanges:
                 while not self._stop and not (self._dirty or self._want_verify or self._journal or self._hello_changed or
                                               getattr(self, "_connect_pending", False)):
                     self._cv.wait(POLL_S)
-                    if not self._stop and not self.busy:
+                    if not self._stop and not self.busy and not self._holds:
                         fp = self._fingerprint()
                         if fp != self._last_fp:
                             self._last_fp = fp
                             self._dirty = True
                 if self._stop:
                     return
-                if self.busy:
+                if self.busy or self._holds:
                     self._cv.wait(0.2)
                     continue
                 fs = self._fs

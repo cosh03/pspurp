@@ -122,7 +122,7 @@ class GameUpdates(QObject):
             h = ThrottledHttp(http, MANUAL_DELAY if manual else AUTO_DELAY, cancel=cancel)
             return gu.check_games(ItchClient(token, h), lib, todo, progress, cancel)
 
-        job = Job(work)
+        job = Job(work, work="checking games for updates")
         job.finished_ok.connect(lambda res: self._checked(res, manual and not quiet, parent))
         job.failed.connect(lambda m, d: self._check_failed(m, d, manual, parent))
         job.cancelled.connect(lambda: self._check_ended())

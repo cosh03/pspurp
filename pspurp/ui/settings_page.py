@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
                                QLineEdit, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
@@ -159,9 +159,14 @@ class SettingsPage(QWidget):
         self.lib_path.setWordWrap(True)
         self.lib_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row.addWidget(self.lib_path, 1)
-        mv = button("Move…", "folder")
+        self.move_btn = mv = button("Move…", "folder")
         mv.clicked.connect(self._move_library)
         row.addWidget(mv)
+        self.move_job = None
+        self._move_timer = QTimer(self)                  # downloads / syncs / backups start and end on their own
+        self._move_timer.setInterval(1000)
+        self._move_timer.timeout.connect(self._update_move_btn)
+        self._move_timer.start()
         card.body.addLayout(row)
         self.lib_size = muted_label("")
         card.body.addWidget(self.lib_size)
@@ -445,26 +450,52 @@ class SettingsPage(QWidget):
             self.ctx.save_settings()
 
     # --- library --------------------------------------------------------------
+    @staticmethod
+    def _busy_text(busy: list[str]) -> str:
+        what = busy[0] if len(busy) == 1 else ", ".join(busy[:-1]) + " and " + busy[-1]
+        return f"The library can't be moved while {what} {'is' if len(busy) == 1 else 'are'} running. " \
+               "Try again when it has finished."
+
+    def _update_move_btn(self) -> None:
+        """Move is only possible while nothing else uses the library (and no move runs); say why not."""
+        busy = self.ctx.library_busy()
+        self.move_btn.setEnabled(not busy)
+        self.move_btn.setToolTip(self._busy_text(busy) if busy else "Move the library to another folder or drive.")
+
     def _move_library(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Choose an empty folder for the library")
-        if not d:
-            return
-        if not confirm(self, "Move the library?", f"All games and save backups will be moved to\n{d}\n\nThis can take a while for a big library.", "Move"):
+        busy = self.ctx.library_busy()
+        if not busy:
+            d = QFileDialog.getExistingDirectory(self, "Choose an empty folder for the library")
+            if not d:
+                return
+            if not confirm(self, "Move the library?", f"All games and save backups will be moved to\n{d}\n\nThis can take a while for a big library.", "Move"):
+                return
+            busy = self.ctx.begin_library_move()   # something may have started while the dialogs were open
+        if busy:
+            self._update_move_btn()
+            show_error(self, self._busy_text(busy), title="Can't move the library now")
             return
         self.move_progress.setVisible(True)
         self.move_progress.reset()
-        self.move_job = Job(self.ctx.library.move_to, Path(d))
+        self.move_job = Job(self.ctx.library.move_to, Path(d), work="moving the library")
         self.move_job.progress.connect(self.move_progress.update_progress)
         self.move_progress.cancel_requested.connect(self.move_job.cancel)
         self.move_job.finished_ok.connect(self._moved)
-        self.move_job.failed.connect(lambda m, dd: (self.move_progress.setVisible(False), show_error(self, m, dd)))
-        self.move_job.cancelled.connect(lambda: self.move_progress.setVisible(False))
+        self.move_job.failed.connect(lambda m, dd: self._move_ended(lambda: show_error(self, m, dd)))
+        self.move_job.cancelled.connect(lambda: self._move_ended())
         self.move_job.start()
+        self._update_move_btn()
+
+    def _move_ended(self, then=None) -> None:
+        self.move_progress.setVisible(False)
+        self.ctx.end_library_move()
+        self._update_move_btn()
+        if then is not None:
+            then()
 
     def _moved(self, lib) -> None:
-        self.move_progress.setVisible(False)
         self.ctx.replace_library(lib)
-        show_info(self, "Library moved", f"Your library now lives in {lib.root}.")
+        self._move_ended(lambda: show_info(self, "Library moved", f"Your library now lives in {lib.root}."))
 
     # --- RTP ------------------------------------------------------------------
     def _pick_rtp(self) -> None:

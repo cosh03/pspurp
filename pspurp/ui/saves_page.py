@@ -177,7 +177,7 @@ class SavesPage(QWidget):
         if self.current is None or self.ctx.card is None:
             return
         self.backup_btn.setEnabled(False)
-        job = Job(backup_saves, self.ctx.library, self.current, self.ctx.card.root, with_progress=False)
+        job = Job(backup_saves, self.ctx.library, self.current, self.ctx.card.root, with_progress=False, work="a save backup")
         job.finished_ok.connect(self._backup_one_done)
         job.failed.connect(lambda m, d: (self.backup_btn.setEnabled(True), show_error(self, m, d)))
         job.start()
@@ -193,7 +193,7 @@ class SavesPage(QWidget):
         if self.ctx.card is None:
             return
         self.backup_all_btn.setEnabled(False)
-        job = Job(backup_all, self.ctx.library, self.ctx.card.root, with_progress=False)
+        job = Job(backup_all, self.ctx.library, self.ctx.card.root, with_progress=False, work="a save backup")
         job.finished_ok.connect(self._backup_all_done)
         job.failed.connect(lambda m, d: (self.backup_all_btn.setEnabled(True), show_error(self, m, d)))
         job.start()

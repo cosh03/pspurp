@@ -176,8 +176,8 @@ def _run_7z(src: Path, dest: Path, cancel: Optional[CancelToken]) -> bool:
     if not exe:
         return False
     dest.mkdir(parents=True, exist_ok=True)
-    # -p- : no password prompt. Links: official 7-Zip >= 22 (the bundled 7zz / 7z.exe) refuses links that
-    # point outside dest (no -snld); _remove_links below drops the rest. See REVIEW.md about old p7zip.
+    # Only the bundled official 7-Zip runs (paths.find_7z): it refuses links that point outside dest unless
+    # -snld is given (we don't), and _remove_links below drops the links left inside. -p-: no password prompt.
     cmd = [exe, "x", "-y", "-p-", "-bd", "-o" + str(dest), str(src)]
     kw = {}
     if os.name == "nt":
@@ -222,6 +222,8 @@ def _extract_7z(src: Path, dest: Path, rep: Reporter, cancel) -> None:
     check(cancel)
     if _run_7z(src, dest, cancel):
         return
+    if not paths.find_7z():
+        raise ArchiveError("This 7z file needs the 7-Zip helper to unpack. " + paths.SEVEN_ZIP_MISSING) from err
     raise ArchiveError("This 7z file could not be unpacked. It may be damaged.") from err
 
 
@@ -257,7 +259,9 @@ def _extract_rar(src: Path, dest: Path, rep: Reporter, cancel) -> None:
         pass
     if _run_7z(src, dest, cancel):
         return
-    raise ArchiveError("This RAR file could not be unpacked. RAR support needs the “unrar” or “7z” helper.")
+    if not paths.find_7z():
+        raise ArchiveError("This RAR file needs the 7-Zip helper to unpack. " + paths.SEVEN_ZIP_MISSING)
+    raise ArchiveError("This RAR file could not be unpacked. It may be damaged.")
 
 
 def _extract_lzh(src: Path, dest: Path, rep: Reporter, cancel, start: int = 0) -> None:

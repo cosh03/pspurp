@@ -84,16 +84,17 @@ SEVEN_ZIP_NAMES = ("7z", "7zz", "7za")
 
 
 def find_7z() -> Optional[str]:
-    """Any bundled 7-Zip build wins over a system one (7za can't read RAR)."""
+    """The bundled 7-Zip (official 7zz / 7z.exe, pspurp/bin), or None. A system 7z is never used: old p7zip
+    builds follow links in a crafted archive out of the target folder; the official 7-Zip >= 22 refuses them."""
     for n in SEVEN_ZIP_NAMES:
         p = bundled_tool(n)
         if p:
             return p
-    for n in SEVEN_ZIP_NAMES:
-        p = shutil.which(n)
-        if p:
-            return p
     return None
+
+
+SEVEN_ZIP_MISSING = ("PSPURP's 7-Zip helper is missing from this installation (it should be in the “bin” folder "
+                     "next to the program). Reinstall PSPURP to get it back.")
 
 
 def bundled_engine_eboot() -> Path:

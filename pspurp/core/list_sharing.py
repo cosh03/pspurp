@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
 from . import paths
+from .atomic import atomic_write_json
 
 FILE_NAME = "list-shares.json"
 DEBOUNCE_S = 30.0
@@ -92,13 +92,7 @@ class ListSharing:
             self.shares = {}
 
     def save(self) -> None:
-        self.file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.file.with_name(self.file.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"version": 1, "lists": {k: asdict(v) for k, v in self.shares.items()}}, fh, indent=2)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, self.file)
+        atomic_write_json(self.file, {"version": 1, "lists": {k: asdict(v) for k, v in self.shares.items()}})
 
     # --- state ----------------------------------------------------------------
     def get(self, list_id: str) -> Optional[Share]:

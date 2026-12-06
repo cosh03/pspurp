@@ -23,8 +23,13 @@ class Job(QThread):
 
     _live: set = set()   # keep running jobs alive until they finish
 
-    def __init__(self, fn: Callable[..., Any], *args: Any, with_progress: bool = True, **kwargs: Any) -> None:
+    def __init__(self, fn: Callable[..., Any], *args: Any, with_progress: bool = True, work: str = "",
+                 **kwargs: Any) -> None:
+        """``work``: what the job does to the library, as words for "Wait until … has finished" (a library move
+        is refused while such a job runs). A job that gets the Library (an argument, or a Library method) is
+        library work on its own; pass ``work`` for a nicer name or for closures that use ``ctx.library``."""
         super().__init__()
+        self.work = work or ("a task that uses the library" if _uses_library(fn, args, kwargs) else "")
         self._fn, self._args, self._kwargs = fn, args, kwargs
         self._with_progress = with_progress
         self.token = CancelToken()
@@ -42,6 +47,18 @@ class Job(QThread):
 
     def cancel(self) -> None:
         self.token.cancel()
+
+    @classmethod
+    def library_work(cls) -> list[str]:
+        """Names of the running jobs that read or write the library (see ``work``), no repeats."""
+        out: list[str] = []
+        for j in list(cls._live):
+            try:
+                if j.work and j.isRunning() and j.work not in out:
+                    out.append(j.work)
+            except RuntimeError:   # its C++ object is gone already
+                pass
+        return out
 
     @classmethod
     def shutdown_all(cls, timeout_ms: int = 3000) -> list:
@@ -107,3 +124,9 @@ def run_job(fn: Callable[..., Any], *args: Any, on_done: Callable[[Any], None] |
         job.cancelled.connect(on_cancel)
     job.start()
     return job
+
+
+def _uses_library(fn, args, kwargs) -> bool:
+    from pspurp.core.library import Library
+    return isinstance(getattr(fn, "__self__", None), Library) or \
+        any(isinstance(a, Library) for a in (*args, *kwargs.values()))

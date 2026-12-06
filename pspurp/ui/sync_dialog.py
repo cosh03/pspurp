@@ -679,7 +679,7 @@ class SyncDialog(QDialog):
         self.stack.setCurrentIndex(1)
         self.progress.reset()
         self.ctx.sync_active = True
-        self.job = Job(run_two_way, self.plan, self.sel, lib=self.ctx.library)
+        self.job = Job(run_two_way, self.plan, self.sel, lib=self.ctx.library, work="a sync with the PSP")
         self.job.progress.connect(self.progress.update_progress)
         self.job.finished_ok.connect(self._done)
         self.job.failed.connect(self._failed)

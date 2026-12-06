@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import paths
+from .atomic import atomic_write_json
 
 VERSION = 1
 LIKED_ID = "liked"
@@ -305,19 +306,7 @@ class GameLists:
         data = dict(self.extra)
         data["version"] = max(VERSION, self.loaded_version)
         data["lists"] = [gl.to_dict() for gl in self.lists]
-        tmp = self.file.with_name(self.file.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, ensure_ascii=False)
-            fh.flush()
-            os.fsync(fh.fileno())
-        for attempt in range(5):   # Windows: a virus scanner may hold the old file for a moment
-            try:
-                os.replace(tmp, self.file)
-                break
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.1 * (attempt + 1))
+        atomic_write_json(self.file, data)   # retries a moment when a virus scanner holds the old file
 
     # --- lists --------------------------------------------------------------
     @property
