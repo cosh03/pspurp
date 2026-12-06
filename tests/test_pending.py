@@ -648,3 +648,16 @@ def test_card_check_over_the_link_reports_lost_space(lib, card, world, model, mo
     h = model.health
     assert h.kind == "warn" and h.needs_usb and not h.can_repair
     assert "About 300 MB of the memory stick is lost" in h.text and "USB drive mode" in h.text
+
+
+def test_moved_library_is_used_after_set_library(lib, card, world, model, tmp_path):
+    """Settings → Move…: the sync worker must follow the library to its new folder (review 2026-12-06)."""
+    connect(model, card)
+    new = lib.move_to(tmp_path / "moved-lib")
+    model.set_library(new)
+    assert model.wait_idle()
+    assert model.lib is new and (model._shadow is None or str(model._shadow.root).startswith(str(new.root)))
+    c = import_game(game_src(tmp_path / "s" / "Echo", "Echo Game"), new)
+    model.library_changed(c.id, "import")
+    assert model.wait_idle()
+    assert f"game:{c.id}" in keys(model, Group.NEW)

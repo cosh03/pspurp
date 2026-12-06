@@ -387,6 +387,19 @@ class PendingChanges:
 
     settings_changed = library_changed
 
+    def set_library(self, lib) -> None:
+        """The library moved to another folder (Settings → Move…): drop everything tied to the old root (the
+        shadow of the card lives in ``<library>/psp-shadow``, moved along) and plan again against the new one."""
+        with self._lock:
+            self.lib = lib
+            if self._shadow is not None:   # same card, its shadow folder now under the new root
+                from .shadow import ShadowCard
+                self._shadow = ShadowCard(Path(lib.root) / "psp-shadow" / self._shadow.root.name)
+            self._plan = None
+            self._plan_key = ()
+            self._dirty = True
+            self._cv.notify_all()
+
     def link_connected(self, fs: CardFS, hello: Hello, journal: Optional[list] = None) -> None:
         """pspurp-link is up: ``fs`` = LinkCardFS, ``hello`` = the PSP's status, ``journal`` = changes since the
         last connect (None when the link has no journal yet: the card is verified instead)."""

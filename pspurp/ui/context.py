@@ -234,6 +234,8 @@ class AppContext(QObject):
 
     def replace_library(self, lib: Library) -> None:
         self.library = lib
+        if getattr(self, "_pending", None) is not None:
+            self._pending.core.set_library(lib)   # the sync worker kept the old (moved away) library
         self.settings.library_dir = str(lib.root)
         self.save_settings()
         self.library_changed.emit()
