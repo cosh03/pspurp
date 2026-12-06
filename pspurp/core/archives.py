@@ -176,7 +176,8 @@ def _run_7z(src: Path, dest: Path, cancel: Optional[CancelToken]) -> bool:
     if not exe:
         return False
     dest.mkdir(parents=True, exist_ok=True)
-    # -snl- : never create symlinks; -p- : no password prompt
+    # -p- : no password prompt. Links: official 7-Zip >= 22 (the bundled 7zz / 7z.exe) refuses links that
+    # point outside dest (no -snld); _remove_links below drops the rest. See REVIEW.md about old p7zip.
     cmd = [exe, "x", "-y", "-p-", "-bd", "-o" + str(dest), str(src)]
     kw = {}
     if os.name == "nt":
