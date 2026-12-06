@@ -13,6 +13,7 @@ from .dates import mon
 import hashlib
 import json
 import os
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -39,11 +40,15 @@ def load(lib: Library) -> Optional[dict]:
     return d if isinstance(d, dict) and d.get("version") == VERSION else None
 
 
+_LOCK = threading.RLock()   # the card poll (PSP page) and the sync worker both write the snapshot
+
+
 def _write(lib: Library, data: dict) -> None:
     f = snapshot_path(lib)
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, f)
+    with _LOCK:
+        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, f)
 
 
 def _digest(fingerprint) -> str:
@@ -124,12 +129,13 @@ def record(lib: Library, card_root: Path, layout: Layout, status, label: str = "
 
 def mark_synced(lib: Library) -> None:
     """End of a sync: the next ``record`` keeps this date as "last synced"."""
-    d = load(lib) or {"version": VERSION}     # no snapshot yet: the card read after the sync fills it in
-    d["synced"] = now_iso()
-    try:
-        _write(lib, d)
-    except OSError:
-        pass
+    with _LOCK:
+        d = load(lib) or {"version": VERSION}     # no snapshot yet: the card read after the sync fills it in
+        d["synced"] = now_iso()
+        try:
+            _write(lib, d)
+        except OSError:
+            pass
 
 
 # ------------------------------------------------------------------ comparing (the card is away)
