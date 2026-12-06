@@ -50,10 +50,23 @@ def test_small_sync_and_cancel_while_waiting(lib, card, world, monkeypatch):
         m.link_connected(cardfs.LinkCardFS(FakeLink(card)), hello())
         assert m.wait_idle()
         m.usb_sync_possible = lambda: True
+        monkeypatch.setattr(pending, "USB_SYNC_MIN_FILES", 10 ** 6)
         assert not m.usb_sync_wanted()                 # a few files: the link is fine
         monkeypatch.setattr(pending, "USB_SYNC_MIN_FILES", 1)
         assert m.sync() and "want-usb" in events
         m.cancel()
         assert m._usb_sync is None and m.progress.message == "Sync cancelled."
+    finally:
+        m.close()
+
+
+def test_usb_route_is_off_by_default(lib, card, world):
+    events: list = []
+    m = _model(lib, events)
+    try:
+        m.link_connected(cardfs.LinkCardFS(FakeLink(card)), hello())
+        assert m.wait_idle()
+        m.usb_sync_possible = lambda: True
+        assert pending.USB_SYNC_MIN_FILES == 0 and not m.usb_sync_wanted()
     finally:
         m.close()

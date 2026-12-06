@@ -206,9 +206,11 @@ def _lower_priority() -> None:
 
 PROGRESS_HZ = 10      # progress / per-row progress events sent to the UI at most this often
 # A sync over the link with at least this many files runs in USB drive mode instead (the PSP switches, the
-# sync runs on the mounted stick, then it is ejected and the PSP is back on the link). Each file costs the link
-# ~0.1 s of memory stick work on the PSP; the switch there and back costs ~30 s.
-USB_SYNC_MIN_FILES = 200
+# sync runs on the mounted stick, then it is ejected and the PSP is back on the link). 0 = never: measured on
+# hardware 2026-12-06 (300 files, 4.9 MB) the link takes 29 s (10.3 files/s), USB drive mode 89 s (3.4 files/s:
+# udisks mounts vfat with "flush", every file is written through), and USB mode stores non-ASCII names in
+# another encoding than the PSP's file system uses (it reads names as Shift-JIS bytes; the link writes UTF-8).
+USB_SYNC_MIN_FILES = 0
 USB_SYNC_WAIT_S = 120  # the stick isn't mounted this long after the switch was asked: sync over the link
 
 
@@ -759,7 +761,8 @@ class PendingChanges:
             n = sum(i.files for i in self._items(p, self._selection(p))
                     if i.selected and not i.blocked and (keys is None or i.key in keys))
             hello = self._conn.hello
-        if n < USB_SYNC_MIN_FILES or (hello is not None and not getattr(hello, "in_launcher", True)):
+        if USB_SYNC_MIN_FILES <= 0 or n < USB_SYNC_MIN_FILES or \
+                (hello is not None and not getattr(hello, "in_launcher", True)):
             return False          # (a game running: the PSP can't switch to USB drive mode)
         try:
             return bool(self.usb_sync_possible())

@@ -193,7 +193,7 @@ class PspModel(QObject):
         and back)."""
         if self.status.connection == LINK and not (self.usb_sync_files and files >= self.usb_sync_files):
             return 2.0 + nbytes / 1.5e6 + files * 0.1
-        return (30.0 if self.status.connection == LINK else 2.0) + nbytes / 6e6 + files * 0.02
+        return (30.0 if self.status.connection == LINK else 2.0) + nbytes / 6e6 + files * 0.3   # vfat "flush" mount
 
     usb_sync_files = 0                # the app moves syncs with at least this many files to USB drive mode (0: never)
 
