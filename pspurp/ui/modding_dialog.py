@@ -9,7 +9,7 @@ from typing import Optional
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QCheckBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from pspurp.core import modding
@@ -213,7 +213,7 @@ class YourPspPanel(Card):
     changed = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
-        super().__init__(parent, margin=14, spacing=6)
+        super().__init__(parent, margin=theme.sp(4), spacing=theme.sp(2))
         self.ctx = ctx
         self.info: Optional[PspInfo] = None
         self.conn = Connection()
@@ -229,6 +229,15 @@ class YourPspPanel(Card):
         self.mod_btn = primary_button("Mod this PSP…", "psp")
         self.mod_btn.clicked.connect(self._open_wizard)
         head.addWidget(self.mod_btn)
+        # the wizard stays reachable once CFW is permanent: re-check it, or read how other models are done
+        self.guide_btn = QPushButton("Modding guide…")
+        self.guide_btn.setFlat(True)
+        self.guide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.guide_btn.setToolTip("Open the modding wizard: what your PSP runs and what each step does")
+        self.guide_btn.setStyleSheet("QPushButton { border: none; padding: 0; color: palette(link); "
+                                     "text-decoration: underline; background: transparent; }")
+        self.guide_btn.clicked.connect(self._open_wizard)
+        head.addWidget(self.guide_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self.body.addLayout(head)
         self.line1 = WrapLabel("")
         self.line1.setStyleSheet("font-weight: 600;")
@@ -251,7 +260,10 @@ class YourPspPanel(Card):
             self.line2.setText("")
             self.line3.setText("")
             self.mod_btn.setVisible(False)
+            self.guide_btn.setVisible(False)
+            self.setVisible(False)   # no memory stick: nothing to say about the PSP
             return
+        self.setVisible(True)
         fw = info.firmware or "unknown"
         if model is None:
             self.line1.setText("Unknown — choose your model")
@@ -276,6 +288,7 @@ class YourPspPanel(Card):
         else:
             self.mod_btn.setVisible(True)
             self.mod_btn.setText("Make CFW permanent…" if rep is not None and rep.modded else "Mod this PSP…")
+        self.guide_btn.setVisible(not self.mod_btn.isVisibleTo(self))
 
     def _choose_model(self) -> None:
         if self.card_root is None:

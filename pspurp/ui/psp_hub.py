@@ -593,6 +593,7 @@ class PspHubPage(QWidget):
         self.actions.add_stretch()
         self.status_card.body.addWidget(self.actions)
         lay.addWidget(self.status_card)
+        self._lay = lay   # set_device_panel() slots the 'Your PSP' card in right below the connection card
 
         # --- changes ---
         self.changes_card = Card(margin=theme.sp(4), spacing=theme.sp(2))
@@ -706,6 +707,11 @@ class PspHubPage(QWidget):
         self.render()
 
     # --- rendering ----------------------------------------------------------
+    def set_device_panel(self, panel: QWidget) -> None:
+        """Show the 'Your PSP' card (model, firmware, CFW, modding wizard) below the connection card. Its owner
+        keeps feeding it; the panel hides itself while no memory stick is known."""
+        self._lay.insertWidget(self._lay.indexOf(self.status_card) + 1, panel)
+
     def render(self) -> None:
         self.auto.blockSignals(True)
         self.auto.setChecked(self.model.auto_sync)

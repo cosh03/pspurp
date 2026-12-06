@@ -334,3 +334,27 @@ def test_old_renpy_build_rows_offer_rebuild(page_for):
     act = next(a for a in w.menu.actions() if a.text() == "Rebuild for the PSP")
     act.trigger()
     assert m.calls[-1] == ("rebuild", "n")
+
+
+def test_device_panel_sits_below_connection_and_keeps_the_wizard(page_for, tmp_path):
+    """'Your PSP' (model / firmware / CFW + modding wizard) is shown in the hub right below the connection card;
+    once CFW is permanent the primary button goes, but the 'Modding guide…' link still opens the wizard."""
+    from pspurp.core.psp_device import Connection, psp_info
+    from pspurp.ui.modding_dialog import YourPspPanel
+    from test_modding import LAUNCHER_JSON
+    p = page_for(FakePspModel(linked(), demo_changes()))
+    panel = YourPspPanel(None)
+    p.set_device_panel(panel)
+    lay = p._lay
+    assert lay.indexOf(panel) == lay.indexOf(p.status_card) + 1
+    panel.show_info(None, None, Connection())
+    assert not visible(panel)                      # no stick: no card
+    d = tmp_path / "PSP" / "GAME" / "PSPURP"
+    d.mkdir(parents=True)
+    (d / "device.json").write_text(LAUNCHER_JSON)
+    panel.show_info(tmp_path, psp_info(tmp_path), Connection())
+    assert visible(panel) and visible(panel.mod_btn) and not visible(panel.guide_btn)
+    assert panel.mod_btn.text() == "Make CFW permanent…"
+    (d / "device.json").write_text(LAUNCHER_JSON.replace('"permanent": false', '"permanent": true'))
+    panel.show_info(tmp_path, psp_info(tmp_path), Connection())
+    assert not visible(panel.mod_btn) and visible(panel.guide_btn)

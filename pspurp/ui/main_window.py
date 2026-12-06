@@ -237,6 +237,7 @@ class MainWindow(QMainWindow):
         self.psp.hide()
         self.psp_model = self._make_psp_model()
         self.psp_hub = PspHubPage(self.psp_model)
+        self.psp_hub.set_device_panel(self.psp.psp_panel)   # the classic page still surveys the PSP; the hub shows it
         self.saves = SavesPage(ctx)
         self.settings = SettingsPage(ctx)
         self.lists = GameListsPage(ctx)
