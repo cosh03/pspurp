@@ -923,3 +923,15 @@ def test_browser_only_tic80_game_offers_its_embedded_cart():
     # a page without an embedded TIC-80 player offers nothing
     http.routes[("GET", idx)] = (200, b"<canvas></canvas><script src='godot.js'></script>")
     assert itch.embedded_cart_upload("https://dev.itch.io/tic", http) is None
+
+
+@pytest.mark.parametrize("raw,want", [("..", "upload-2.zip"), ("", "upload-2.zip"), ("a\\..\\evil.zip", "evil.zip"),
+                                      ("dir/x.zip", "x.zip"), ('we:ird?.zip', "we_ird_.zip")])
+def test_download_upload_server_filename_is_sanitised(tmp_path, raw, want):
+    data = b"x" * 1000
+    http = _download_http(tmp_path, data)
+    c = itch.ItchClient("T", http)
+    g = itch.ItchGame("https://dev.itch.io/pocket-quest", "Pocket Quest", game_id=100)
+    out = itch.download_upload(c, g, itch.Upload(2, raw, size=len(data)), tmp_path / "dl",
+                               url="https://cdn.example/PocketQuest.zip")
+    assert out.parent == tmp_path / "dl" and out.name == want and out.read_bytes() == data

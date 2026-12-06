@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from . import detect, paths
+from .names import safe_file_part
 from .errors import NoGameFoundError, PSPURPError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, rmtree_force
@@ -1780,7 +1781,9 @@ def download_upload(client: ItchClient, game: ItchGame, upload: Upload, dest_dir
     url = url or client.download_url(upload, game.game_id, game.download_key_id)
     check(cancel)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    name = Path(upload.filename).name or f"upload-{upload.id}.zip"
+    # the name comes from the server: keep only the last part (either slash) and make it a plain file name
+    name = upload.filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    name = safe_file_part(name) if name not in ("", ".", "..") else f"upload-{upload.id}.zip"
     target = dest_dir / name
     part = dest_dir / (name + ".part")
     total = 0
