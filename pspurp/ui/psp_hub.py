@@ -924,9 +924,10 @@ class PspHubPage(QWidget):
             active = [c for c in changes if c.state in (WAITING, RUNNING, DONE, FAILED)]
             done = sum(1 for c in active if c.state in (DONE, FAILED))
             left = sum(c.size_bytes * (1 - c.progress) for c in active if c.state in (WAITING, RUNNING))
+            left_files = int(sum(c.files * (1 - c.progress) for c in active if c.state in (WAITING, RUNNING)))
             lead = f"Syncing {min(done + 1, len(active))} of {len(active)}"
             if left:
-                lead += f"  ·  {human_size(int(left))} to go, {duration(m.estimate_seconds(int(left)))}"
+                lead += f"  ·  {human_size(int(left))} to go, {duration(m.estimate_seconds(int(left), left_files))}"
             lead += ". Keep the PSP connected."
         elif not changes:
             lead = "" if connected else "Nothing waiting. Your library and the PSP matched when it was last seen."
@@ -944,7 +945,7 @@ class PspHubPage(QWidget):
         self.sync_btn.setEnabled(bool(sel) and not s.busy)
         if sel:
             self.sync_btn.setText(f"Sync {items(len(sel))}  ·  {human_size(nbytes)}  ·  "
-                                  f"{duration(m.estimate_seconds(nbytes))}")
+                                  f"{duration(m.estimate_seconds(nbytes, sum(c.files for c in sel)))}")
         else:
             self.sync_btn.setText("Sync")
         self.sync_btn.setAccessibleName(self.sync_btn.text())

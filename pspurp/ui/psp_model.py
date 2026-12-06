@@ -73,6 +73,7 @@ class Change:
                                       # converting / done / failed
     rb_progress: float = 0.0          # 0..1 while it runs
     rb_text: str = ""                 # "Rebuilding: Converting… 34%" / "Queued for rebuild" / the error
+    files: int = 0                    # files written (each costs memory stick work: what makes the link slow)
 
 
 @dataclass
@@ -186,10 +187,15 @@ class PspModel(QObject):
     def selected_bytes(self) -> int:
         return sum(c.size_bytes for c in self.selected())
 
-    def estimate_seconds(self, nbytes: int) -> float:
-        """Rough copy time over the current connection (the link is slower than a USB drive)."""
-        rate = 1.5e6 if self.status.connection == LINK else 6e6
-        return 2.0 + nbytes / rate
+    def estimate_seconds(self, nbytes: int, files: int = 0) -> float:
+        """Rough copy time over the current connection: bytes, plus per file the memory stick's FAT work (the
+        PSP's own file system over the link ~0.1 s; a big sync moves to USB drive mode, ~30 s to switch there
+        and back)."""
+        if self.status.connection == LINK and not (self.usb_sync_files and files >= self.usb_sync_files):
+            return 2.0 + nbytes / 1.5e6 + files * 0.1
+        return (30.0 if self.status.connection == LINK else 2.0) + nbytes / 6e6 + files * 0.02
+
+    usb_sync_files = 0                # the app moves syncs with at least this many files to USB drive mode (0: never)
 
     def can(self, action: str, connection: str = "") -> bool:
         """Whether an action is available (the page hides the button otherwise)."""

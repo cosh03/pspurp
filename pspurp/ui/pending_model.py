@@ -34,6 +34,7 @@ class PendingChangesModel(QObject):
     onPspChanged = Signal()
     installChanged = Signal()                # install_location() / install_note(): PSPURP's place on the stick
     healthChanged = Signal()                 # health(): the memory stick check's line                  # on_psp(): the games on the stick, removals waiting, card_op_error                  # clock(): status line, notice, zone suggestion
+    usbWanted = Signal(str)                  # "open": USB drive mode for a big sync, "eject": back to the link
 
     _relay = Signal(str)                     # worker thread -> UI thread
 
@@ -84,6 +85,8 @@ class PendingChangesModel(QObject):
             self.itemProgress.emit(key, self.core.item_progress.get(key, 0.0))
         elif what == "result":
             self.syncFinished.emit(self.core.last_outcome)
+        elif what in ("want-usb", "want-eject"):
+            self.usbWanted.emit("open" if what == "want-usb" else "eject")
 
     def _card_changed(self, card) -> None:
         # the stick mounted (USB storage) / gone

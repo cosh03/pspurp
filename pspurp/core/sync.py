@@ -7,6 +7,7 @@ manifest are never touched.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -49,6 +50,25 @@ class StagedFile:
 
 
 _SHA_CACHE: dict[tuple, str] = {}
+log = logging.getLogger(__name__)
+
+
+def fold_case(files: dict) -> tuple[dict, list[str]]:
+    """The memory stick's FAT is case-insensitive: of paths that differ only in upper/lower case (a zip made on
+    Linux can hold both ``Sound/Absorb1.wav`` and ``Sound/absorb1.wav``) only one can exist on the card. Writing
+    both makes the second one fail ("already exists") or replace the first, and the check then reports one of
+    them as missing or damaged at every sync. Keeps the first of each group in sorted order (stable from sync to
+    sync); returns (kept files, dropped paths)."""
+    seen: dict[str, str] = {}
+    out, dropped = {}, []
+    for rel in sorted(files):
+        k = rel.lower()
+        if k in seen:
+            dropped.append(rel)
+            continue
+        seen[k] = rel
+        out[rel] = files[rel]
+    return (out, dropped) if dropped else (files, [])
 
 
 def _cached_sha(p: Path) -> str:
@@ -100,6 +120,10 @@ def staged_files(lib: Library, game_id: str, layout: Layout, engine: Optional[Pa
         out["EBOOT.PBP"] = StagedFile(eb, eb.stat().st_size, _cached_sha(eb))
     elif gl == Layout.PSPURP:
         out = pspurp.game_files(rec.system, out)     # the shared player has the rest (LÖVE wrapper)
+    out, dropped = fold_case(out)
+    if dropped:
+        log.info("%s: %d file(s) differ from another only in upper/lower case; the memory stick holds one of "
+                 "each (left out: %s)", rec.title, len(dropped), ", ".join(dropped[:5]))
     return out
 
 
@@ -455,7 +479,7 @@ def damaged_files(cg: CardGame) -> list[str]:
     """Game files on the card (from its manifest) that are missing or have another size than the copy we
     made, e.g. emptied to 0 bytes by a file-system repair. Saves don't count. Only a stat per file: fast."""
     out = []
-    for rel, v in (cg.manifest.get("files") or {}).items():
+    for rel, v in fold_case(cg.manifest.get("files") or {})[0].items():
         if is_save(rel):
             continue
         try:
