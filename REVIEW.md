@@ -3,6 +3,8 @@
 Full suite runs on the server: copy of this branch in `~/rev-pspurp` (venv `.venv`), log `~/rev-pspurp/pytest.log`.
 Quick single-file runs: `/tmp/rv_sync.sh <pytest args>` (syncs to `~/rev-pspurp-t`).
 
+**Full suite on the final commit (7f8a839, server): 892 passed, 9 skipped, 0 failed (16 min).**
+
 ## Fixed (each commit has a test)
 - 4105d91 itch download: the upload filename comes from the server; `..`, path parts (either slash) and
   FAT-bad characters could break the download or name the file badly. Now sanitised (tests/test_itch.py).
