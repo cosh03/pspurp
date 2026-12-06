@@ -10,6 +10,10 @@ Quick single-file runs: `/tmp/rv_sync.sh <pytest args>` (syncs to `~/rev-pspurp-
   the game folder. Now ignored (tests/test_review_hardening.py).
 - b3f45d6 Crash log: exceptions in Qt slots / plain threads only went to stderr (none in the windowed
   build), so they were lost. Now also appended to crash.log; default hooks still run.
+- 315cab3 Engine: a downloaded engine update (app data) always beat the bundled engine, so after an app
+  update that bundles a newer engine the old download kept being used forever. Now the download is used only
+  if its engine.json build >= the bundled one (no engine.json = placed by hand, still wins). test_sync's fake
+  engine release moved from engine-3 to engine-30 (above the real bundled build 8).
 
 ## Checked, OK
 - zip/tar/rar extraction: `_safe_target` + resolve check, tar data_filter, links/devices skipped.
@@ -19,8 +23,12 @@ Quick single-file runs: `/tmp/rv_sync.sh <pytest args>` (syncs to `~/rev-pspurp-
 - pkexec udev rule install: fixed script, no user input in the shell string.
 - Library save under RLock, tmp + os.replace. Packaging downloads sha256-pinned.
 - pyflakes: no undefined names; 172 unused imports (not touched; cosmetic).
+- PSP transfer: framed binary protocol (no shell strings); Ren'Py worker: own process group, killed on
+  cancel/timeout; runtimes/RTP downloads sha256-checked; importer copies skip symlinks.
 
 ## Open / needs owner decision
+0. Engine updates (core/updates.py) are trusted by TLS + GitHub repo only (no signature/sha in the release).
+   Fine for now; a signed manifest would protect against a compromised release.
 1. **Library move vs. background work** (ui/settings_page.py `_move_library`, core/library.py `move_to`):
    moving copies a file list, then deletes the old files. Anything the pending/convert worker, sync
    or save backup writes during the move stays in the old folder (or a library.json written by another
