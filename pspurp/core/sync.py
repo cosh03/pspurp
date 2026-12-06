@@ -1009,11 +1009,18 @@ def _copy_verified(sf: StagedFile, dst: Path, cancel: Optional[CancelToken], on_
                         "The memory stick may be full or damaged.")
 
 
+def _rel_inside(rel: str) -> bool:
+    """A manifest path that stays inside its game folder (the manifest lives on the card, so a damaged or
+    hand-edited one must never make a sync delete files elsewhere)."""
+    parts = str(rel).replace("\\", "/").split("/")
+    return bool(rel) and not str(rel).startswith(("/", "\\")) and ".." not in parts and ":" not in parts[0]
+
+
 def _delete_managed(folder: Path, rels, keep_manifest: bool = False, system: str = "rpgmaker") -> None:
     sysm = systems.get(system)
     deleted = []
     for rel in rels:
-        if is_save(rel) or sysm.is_user_file(rel):
+        if is_save(rel) or sysm.is_user_file(rel) or not _rel_inside(rel):
             continue
         p = folder / rel
         try:
