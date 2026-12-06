@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Optional
 
 from . import paths
+
+_SAVE_LOCK = threading.Lock()
 
 
 class Layout(str, Enum):
@@ -75,8 +78,9 @@ class Settings:
     def save(self, file: Optional[Path] = None) -> None:
         file = Path(file or paths.settings_file())
         file.parent.mkdir(parents=True, exist_ok=True)
-        d = asdict(self)
-        d["layout"] = self.layout.value
-        tmp = file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, indent=2), encoding="utf-8")
-        os.replace(tmp, file)
+        with _SAVE_LOCK:   # the UI and worker threads (PSP clock answer, update backup) both save
+            d = asdict(self)
+            d["layout"] = self.layout.value
+            tmp = file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(d, indent=2), encoding="utf-8")
+            os.replace(tmp, file)

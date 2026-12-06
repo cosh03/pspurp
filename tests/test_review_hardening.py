@@ -61,3 +61,22 @@ def test_stale_downloaded_engine_does_not_shadow_newer_bundled_one(tmp_path, mon
     (d / "engine.json").write_text(json.dumps({"build": bundled_build + 1, "tag": "new"}))
     assert paths.engine_eboot() == d / "EBOOT.PBP"
     assert updates.installed_engine_info()["build"] == bundled_build + 1
+
+
+def test_settings_save_from_many_threads(tmp_path):
+    import json
+    import threading
+    from pspurp.core.settings import Settings
+    s, f, errors = Settings(), tmp_path / "settings.json", []
+
+    def worker(i):
+        try:
+            for j in range(30):
+                s.extra[f"k{i}"] = j
+                s.save(f)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+    ts = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errors and json.loads(f.read_text())["extra"]
