@@ -87,7 +87,7 @@ class RebuildQueue(QObject):
     def enqueue(self, game_ids) -> list[RebuildItem]:
         """Queue games for a rebuild (a game already waiting or running stays as it is). A game that can't be
         rebuilt here (no download on this PC and not from itch.io, or not signed in) fails at once, in place."""
-        from pspurp.core.systems import renpy as R
+        from pspurp.core.systems import base as R
         out = []
         self._hold = True
         try:

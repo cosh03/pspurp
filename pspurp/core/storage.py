@@ -410,7 +410,7 @@ def rebuild(client, lib: Library, game_id: str, progress: Optional[ProgressFn] =
     converted). From ``rec.source`` when that download is still on this PC, else downloaded again from its itch.io
     page (Discover's download + add pipeline). The game keeps its id, saves and settings; the next sync copies the
     new build. Returns a note for the user ("" = nothing to add)."""
-    from .systems import renpy as R
+    from .systems import base as R
     rec = lib.get(game_id)
     where = R.rebuild_source(rec)
     if where == "file":

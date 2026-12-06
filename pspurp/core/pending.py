@@ -1079,18 +1079,13 @@ class PendingChanges:
             return ""
 
     def _old_build(self, it) -> str:
-        """A Ren'Py game whose library build an older PSPURP converted: "too-old" (the PSP player won't start it) /
-        "outdated" / "" (current, or not Ren'Py). Such a game is listed but never pre-ticked: Rebuild it first."""
+        """A game whose library copy an older PSPURP made (systems' ``build_state``): "too-old" (the PSP won't start
+        it) / "outdated" / "" (current). Such a game is listed but never pre-ticked: Rebuild it first."""
         if not it.game_id or it.game_id not in self.lib:
             return ""
         rec = self.lib.get(it.game_id)
-        if rec.system != "renpy":
-            return ""
-        try:
-            from .systems import renpy as R
-            return R.build_state(self.lib.game_dir(rec.id))
-        except Exception:  # noqa: BLE001
-            return ""
+        from .systems.base import build_state_of
+        return build_state_of(rec, self.lib.game_dir(rec.id))
 
     def _base_selection(self, p: twoway.TwoWayPlan) -> Selection:
         sel = Selection.proposed(p)
@@ -1524,7 +1519,7 @@ class PendingChanges:
                 except Exception:  # noqa: BLE001
                     icon_path = None
             note, rebuild = "Newer build on the PSP" if e.game_id in newer else "", ""
-            if e.card_game.system == "renpy" and not note:
+            if e.card_game.system == "renpy" and not note:     # small info file; other systems would read the card
                 note, rebuild = self._card_build_note(e)
             out.append(OnPspGame(rel, e.title, label, e.size_bytes, state, e.game_id, e.saves, e.icon_png or b"",
                                  icon_path, rel in self._removals, note, rebuild))
@@ -1538,14 +1533,16 @@ class PendingChanges:
         """(note, build state) for a Ren'Py game on the stick an older PSPURP converted (its pspurp-renpy.json and,
         when the shadow holds it, its pak). When the library already has a current build, the next sync fixes it."""
         try:
-            from .systems import renpy as R
-            state = R.build_state(e.card_game.path)
+            from . import systems
+            from .systems.base import build_note, build_state_of
+            rec = self.lib.get(e.game_id) if e.game_id and e.game_id in self.lib else None
+            state = systems.get(e.card_game.system).build_state(e.card_game.path, rec)
             if not state:
                 return "", ""
-            if e.game_id and e.game_id in self.lib and not R.build_state(self.lib.game_dir(e.game_id)):
+            if rec is not None and not build_state_of(rec, self.lib.game_dir(rec.id)):
                 return ("Won't start on the PSP until the next sync copies the rebuilt version" if state == "too-old"
                         else "Sync to copy the rebuilt version"), ""
-            return R.build_note(state), state
+            return build_note(state), state
         except Exception:  # noqa: BLE001 - a note never breaks the list
             return "", ""
 

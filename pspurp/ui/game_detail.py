@@ -558,15 +558,14 @@ class GameDetailDialog(QDialog):
             rows.append((kind, issue.message, "\n".join(issue.files[:40]) + ("\n…" if len(issue.files) > 40 else "")))
         for note in (rec.import_notes or []):
             rows.append(("info", note, ""))
-        if rec.system == "renpy":
-            from pspurp.core.systems import renpy as _renpy
-            try:
-                hint = _renpy.rebuild_hint(rec, self.ctx.library.game_dir(rec.id))
-            except Exception:  # noqa: BLE001 - a hint never breaks the page
-                hint = ""
-            if hint:
-                rows.append(("warn", hint, ""))
-                self._rebuild_hint = True
+        from pspurp.core.systems import base as _sysbase
+        try:
+            hint = _sysbase.rebuild_hint(rec, self.ctx.library.game_dir(rec.id))
+        except Exception:  # noqa: BLE001 - a hint never breaks the page
+            hint = ""
+        if hint:
+            rows.append(("warn", hint, ""))
+            self._rebuild_hint = True
         if rec.audio_failed:
             rows.append(("warn", f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted; they'll be silent on the PSP.",
                          "\n".join(f"{k}: {v}" for k, v in list(rec.audio_failed.items())[:40])))
@@ -618,10 +617,10 @@ class GameDetailDialog(QDialog):
             self._show_rebuild(rb)
             lay.addWidget(self.rb_panel)
         elif self._rebuild_hint:
-            from pspurp.core.systems import renpy as _renpy
+            from pspurp.core.systems.base import rebuild_source
             self.rebuild_btn = primary_button("Try again" if rb is not None and rb.state == "failed" else "Rebuild")
             self.rebuild_btn.setToolTip("Convert it again with this PSPURP (downloads it again when needed)")
-            self.rebuild_btn.setEnabled(bool(_renpy.rebuild_source(rec)) and self.gid not in self.ctx.busy)
+            self.rebuild_btn.setEnabled(bool(rebuild_source(rec)) and self.gid not in self.ctx.busy)
             self.rebuild_btn.clicked.connect(self._rebuild)
             lay.addWidget(self.rebuild_btn, 0, Qt.AlignmentFlag.AlignLeft)
         if rec.needs_rtp and is_rpgmaker:

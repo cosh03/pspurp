@@ -270,6 +270,24 @@ def test_pico8_missing_include_is_reported(tmp_path, lib):
     assert any("gone.lua" in n for n in rec.import_notes)
 
 
+def test_pico8_old_import_without_includes_gets_a_rebuild_hint(tmp_path, lib):
+    from pspurp.core.systems import base
+    z = tmp_path / "game_standalone.zip"
+    z.write_bytes(zip_bytes({"game.p8": _p8("#include shared.lua\n"), "shared.lua": "x=1\n"}))
+    rec = import_game(z, lib)
+    gdir = lib.game_dir(rec.id)
+    assert base.build_state_of(rec, gdir) == "" and base.rebuild_hint(rec, gdir) == ""
+    # what PSPURP before the include fix left in the library: the cart as downloaded, no .lua next to it
+    (gdir / "game.p8").write_text(_p8("#include shared.lua\n"))
+    assert base.build_state_of(rec, gdir) == base.TOO_OLD
+    assert "Rebuild for the PSP" in base.rebuild_hint(rec, gdir) and "#include" in base.rebuild_hint(rec, gdir)
+    # includes the current import already reported missing: a rebuild can't fix those, no hint
+    z2 = tmp_path / "other.zip"
+    z2.write_bytes(zip_bytes({"other.p8": _p8("#include gone.lua\n")}))
+    rec2 = import_game(z2, lib)
+    assert base.build_state_of(rec2, lib.game_dir(rec2.id)) == ""
+
+
 def test_pico8_desktop_export_gives_its_carts(tmp_path, lib):
     pod = pod_bytes([("intoruins_main.p8", MAIN_CART), ("intoruins.p8", STARTER)])
     assert [n for n, _ in p8png.carts_from_pod(pod)] == ["intoruins_main.p8", "intoruins.p8"]

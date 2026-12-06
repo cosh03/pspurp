@@ -190,6 +190,54 @@ def folder_game_size(folder: Path, user_file) -> int:
     return n
 
 
+TOO_OLD, OUTDATED = "too-old", "outdated"        # build states (same values as renpy_convert's)
+TOO_OLD_NOTE = "Needs a rebuild: converted by an older PSPURP, won't start on the PSP"
+OUTDATED_NOTE = "Converted by an older PSPURP; rebuild to see more of it"
+NO_SOURCE = ("The original download isn't on this PC any more and the game didn't come from itch.io, so PSPURP "
+             "can't rebuild it by itself: download the game again and add it to the library.")
+
+
+def build_note(state: str) -> str:
+    """The short note the PSP page shows for a build state ("" = none)."""
+    return TOO_OLD_NOTE if state == TOO_OLD else OUTDATED_NOTE if state == OUTDATED else ""
+
+
+def rebuild_source(rec) -> str:
+    """Where a rebuild takes the game from: "file" (``rec.source`` is still on this PC), "itch" (its itch.io page)
+    or "" (nowhere)."""
+    src = str(getattr(rec, "source", "") or "")
+    try:
+        if src and Path(src).exists():
+            return "file"
+    except (OSError, ValueError):
+        pass
+    return "itch" if getattr(rec, "itch_url", "") else ""
+
+
+def build_state_of(rec, gdir: Path, system=None) -> str:
+    """The library game's build state (its system's ``build_state``; "" when it can't tell)."""
+    try:
+        return (system or rec.sys).build_state(gdir, rec)
+    except Exception:  # noqa: BLE001 - a note never breaks a list
+        return ""
+
+
+def rebuild_hint(rec, gdir: Path, system=None) -> str:
+    """"Rebuild for the PSP" note when the library's copy was made by an older PSPURP that the PSP can't run (or
+    shows less of) ("" otherwise); the game page's Rebuild button makes it anew (``storage.rebuild``)."""
+    system = system or rec.sys
+    state = build_state_of(rec, gdir, system)
+    if not state:
+        return ""
+    head = "Rebuild for the PSP: " + system.rebuild_reason(state) + " "
+    where = rebuild_source(rec)
+    if where == "file":
+        return head + f"Rebuild makes it again from {rec.source}."
+    if where == "itch":
+        return head + "Rebuild downloads it again from its itch.io page and makes it anew."
+    return head + NO_SOURCE
+
+
 class GameSystem:
     """Base class; every system overrides what differs. Instances are stateless."""
 
@@ -223,6 +271,17 @@ class GameSystem:
     # ---- import ---------------------------------------------------------------------------------
     def prepare(self, det: Detected, gdir: Path, rep: Reporter, cancel: Optional[CancelToken]) -> Prepared:
         raise NotImplementedError
+
+    def build_state(self, gdir: Path, rec=None) -> str:
+        """TOO_OLD (an older PSPURP made this game folder, library or card, and the PSP can't run it) / OUTDATED
+        (a newer PSPURP makes a better one) / "" (current). ``rec`` = the library record when known. A non-empty
+        state offers "Rebuild for the PSP" (``storage.rebuild``: made again from its download)."""
+        return ""
+
+    def rebuild_reason(self, state: str) -> str:
+        """Why a rebuild is offered (first sentence of the hint)."""
+        return ("this game was made by an older PSPURP and won't start on the PSP." if state == TOO_OLD else
+                "this game was made by an older PSPURP; this one makes a better version.")
 
     def player_for(self, gdir: Path) -> str:
         """The player this game needs when it isn't the system's usual one (GameRecord.player); "" = the usual one."""

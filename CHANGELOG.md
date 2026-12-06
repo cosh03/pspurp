@@ -9,6 +9,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
 ## [0.5.8] — 2026-12-05
 
 ### Fixed
+- PICO-8 games an older PSPURP added without their carts' `#include` files (they stop at "can't find included
+  file", e.g. POOM) now get "Rebuild for the PSP", which downloads them again and puts the files into the carts.
 - **PSPURP now works when it is installed on the PSP Go's internal storage.** Starting a game there showed a black
   screen and then "error 80010002". The launcher now finds everything on the storage it runs from, starts games the
   way the PSP Go needs, and games come back to the launcher the same way. The PC link also uses that storage.

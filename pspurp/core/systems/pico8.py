@@ -16,7 +16,7 @@ from PIL import Image
 
 from ..report import CompatReport, Issue, Severity
 from . import webexport
-from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256, folder_game_size,
+from .base import (TOO_OLD, CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256, folder_game_size,
                    humanise_name, read_launch_file, resolve_card_path, pspurp_player_dir, walk_files, write_launch_file)
 
 LABEL_BOX = (16, 24, 144, 152)   # the 128x128 label inside a 160x205 .p8.png cart
@@ -394,6 +394,26 @@ class Pico8System(GameSystem):
         write_launch_file(gdir, self.id, main)
         rep(1.0, "Cart ready.")
         return Prepared(det.title, main, notes, title_auto=det.title_auto)
+
+    def build_state(self, gdir: Path, rec=None) -> str:
+        # PSPURP before 2026-12-03 copied .p8 carts without their #include files (the player stops at "can't find
+        # included file"); today's import puts them into the carts. Missing includes the current import already
+        # reported (pico8_missing_include) aren't fixed by a rebuild.
+        if rec is not None and any(i.get("code") == "pico8_missing_include"
+                                   for i in (getattr(rec, "report", None) or {}).get("issues", [])):
+            return ""
+        try:
+            for p in Path(gdir).iterdir():
+                if p.is_file() and p.name.lower().endswith(".p8") and b"#include" in p.read_bytes() \
+                        and unresolved_includes(p):
+                    return TOO_OLD
+        except OSError:
+            pass
+        return ""
+
+    def rebuild_reason(self, state: str) -> str:
+        return ("an older PSPURP copied this game's carts without the files they #include, so it won't start "
+                "on the PSP.")
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)
