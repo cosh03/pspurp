@@ -1130,9 +1130,11 @@ def test_sync_dialog_starts_from_the_psp_page_ticks(ctx, qtbot, tmp_path, monkey
         def exec(self):
             return 0
     monkeypatch.setattr(psp_page, "SyncDialog", Dlg)
-    page = psp_page.PspPage(ctx)
-    qtbot.addWidget(page)
-    page._plan_ready(plan)
+    from types import SimpleNamespace
+    from unittest import mock
+    page = SimpleNamespace(ctx=ctx, sync_btn=mock.Mock(), manage=lambda: None)   # no live page (its poll thread)
+    page._page_selection = lambda p: psp_page.PspPage._page_selection(page, p)
+    psp_page.PspPage._plan_ready(page, plan)
     assert seen.get("selection") is page_sel
     dlg = SyncDialog(ctx, plan, None, selection=page_sel)
     qtbot.addWidget(dlg)
