@@ -396,6 +396,7 @@ def test_abgr4444_swizzle_layout():
     rnd = random.Random(3)
     w, h = 21, 13
     px = [rnd.getrandbits(32) | 0x10000000 for _ in range(w * h)]
+    q4 = lambda v: (v * 15 + 127) // 255                # nearest of the 16 levels the player expands (n * 0x11)
     out = ags_repack.to_abgr4444_swz(struct.pack(f"<{w * h}I", *px), w, h)
     sw, sh = 24, 16
     assert len(out) == sw * sh * 2
@@ -403,6 +404,18 @@ def test_abgr4444_swizzle_layout():
     for y in range(h):
         for x in range(w):
             c = px[y * w + x]
-            a, r, g, b = c >> 28, c >> 20 & 15, c >> 12 & 15, c >> 4 & 15
+            a, r, g, b = (q4(c >> s & 0xFF) for s in (24, 16, 8, 0))
             o = (y & ~7) * rb + (x * 2 // 16) * 128 + (y & 7) * 16 + (x * 2) % 16
             assert struct.unpack_from("<H", out, o)[0] == (a << 12 | b << 8 | g << 4 | r if a else 0)
+
+
+def test_4444_frames_take_the_nearest_level():
+    """4444 card sprites keep the nearest of the 16 levels the player expands (n * 0x11), not the top nibble:
+    a smooth dark fog of greys 13..17 truncated to 0 / 17 showed black contours (Winter's Night view 242)."""
+    from pspurp.core.systems import ags_repack
+    px = [0xFF0F0F0F, 0xFF111111, 0xF80D0D0D, 0x7F888888, 0x08FFFFFF, 0x09FFFFFF, 0xFFFFFFFF, 0x00FF00FF]
+    want = [0xF111, 0xF111, 0xF111, 0x7888, 0x0000, 0x1FFF, 0xFFFF, 0x0000]   # ARGB4444
+    out = struct.unpack("<8H", ags_repack.to_argb4444(struct.pack("<8I", *px), 8, 1))
+    assert list(out) == want
+    swz = struct.unpack("<8H", ags_repack.to_abgr4444_swz(struct.pack("<8I", *px), 8, 1)[:16])
+    assert list(swz) == [(v & 0xF000) | (v & 0xF) << 8 | (v & 0xF0) | (v >> 8 & 0xF) for v in want]   # ABGR

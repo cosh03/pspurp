@@ -271,12 +271,17 @@ SPR_FMT_ABGR4444_SWZ = 0x41               # v7: big-animation frames in the PSP 
 SPR_FMT_ARGB4444 = 0x40                   # read as a signed byte by AGS: must stay below 0x80
 
 
+# 8-bit channel -> the nearest of the 16 levels the player expands back (n * 0x11). Taking the top nibble (what the
+# player's own 4444 texture conversion does) is up to 15/255 off: smooth dark fog of greys 13..17 became 0 / 17,
+# black contours (Winter's Night view 242). No dither (it showed as a stipple over faint full-screen layers).
+_LUT_Q4 = [(v * 15 + 127) // 255 for v in range(256)]
+
+
 def to_argb4444(raw: bytes, w: int, h: int) -> bytes:
-    """32-bit AGS pixels (little-endian ARGB) -> little-endian ARGB4444, each channel's top 4 bits (what the
-    player's 4444 textures keep anyway; a dither showed as a stipple over faint full-screen layers); fully
-    transparent pixels become 0."""
+    """32-bit AGS pixels (little-endian ARGB) -> little-endian ARGB4444, each channel the nearest 4-bit level
+    (_LUT_Q4); pixels whose alpha level is 0 become 0."""
     im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
-    r, g, b, a = (c.point(lambda v: v >> 4) for c in im.split())
+    r, g, b, a = (c.point(_LUT_Q4) for c in im.split())
     keep = a.point(lambda v: 255 if v else 0)
     r, g, b = (ImageChops.multiply(c, keep) for c in (r, g, b))
     hi = ImageChops.add(a.point(lambda v: v << 4), r)
@@ -302,11 +307,12 @@ _LUT_LT4 = [255 if v < 4 else 0 for v in range(256)]
 
 
 def to_abgr4444_swz(raw: bytes, w: int, h: int) -> bytes:
-    """32-bit AGS pixels -> exactly the PSP player's texture of a big-animation frame (ali3dpsp.cpp convert_row,
-    GU_PSM_4444: R in the low nibble, 0 where alpha >> 4 == 0), rows padded to a multiple of 8 texels and 8
-    rows, swizzled in 16-byte x 8-row blocks (swz_put): the player copies it into the texture as it is."""
+    """32-bit AGS pixels -> the PSP player's texture of a big-animation frame (ali3dpsp.cpp convert_row layout,
+    GU_PSM_4444: R in the low nibble, 0 where the alpha level is 0; channels the nearest level, _LUT_Q4), rows
+    padded to a multiple of 8 texels and 8 rows, swizzled in 16-byte x 8-row blocks (swz_put): the player copies
+    it into the texture as it is."""
     im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
-    r, g, b, a = (c.point(lambda v: v >> 4) for c in im.split())
+    r, g, b, a = (c.point(_LUT_Q4) for c in im.split())
     keep = a.point(lambda v: 255 if v else 0)
     r, g, b = (ImageChops.multiply(c, keep) for c in (r, g, b))
     lo = ImageChops.add(g.point(lambda v: v << 4), r)
@@ -518,7 +524,7 @@ def _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags,
         if bpp == 4 and game_depth >= 2 and exact:
             # the player's load path (draw.cpp PrepareSpriteForUseImpl): alpha-channel sprites stay 32-bit,
             # the rest -> 565 by gfx_util ConvertBitmap32To16 (keep_mask); big animation frames 4444 (the
-            # player's texture format for them: the same top nibbles)
+            # player's texture format for them, nearest levels)
             if flags is None or k >= len(flags):
                 rec = _packed(4, w, h, pixels)
             elif flags[k] & SPF_ALPHACHANNEL:
