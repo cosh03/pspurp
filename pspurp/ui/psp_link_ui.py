@@ -1,20 +1,28 @@
 """The PSP button: polls the PSP's USB link (core/psp_link.py) once a second, shows the state on the sidebar
-button and drives "open storage" / eject for the PSP page."""
+button and drives "open storage" / eject for the PSP page. The polling (usb_mode, find_host0, start_host, the
+status file, the USB-access check) runs in its own thread; the UI thread only applies the result."""
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Signal
 
 from pspurp.core import psp_link as pl
 
 from .context import AppContext
 
 
+FIND_EVERY_S = 10.0     # rescan /proc for usbhostfs_pc at most this often while a host0: is known
+START_EVERY_S = 10.0    # start a host at most this often
+
+
 class PspLinkController(QObject):
     changed = Signal(str, str, str)   # state, label, icon name
     problem = Signal(str)             # the PSP didn't answer, the link isn't reachable, …
+    _polled = Signal(object)          # poll thread -> UI thread: (usb, root, status, usb_needed)
 
     def __init__(self, ctx: AppContext, page, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -23,6 +31,10 @@ class PspLinkController(QObject):
         self.root: Optional[Path] = None
         self.cmd_line = ""
         self._started_host = -1e9
+        self._found_at = -1e9
+        self._poll_root: Optional[Path] = None
+        self._wake = threading.Event()
+        self._stop = threading.Event()
         self._asked_usb = False
         self._usb_denied_ticks = 0   # the prompt needs the "no access" verdict on a few ticks in a row
         self.requested = False   # the open storage now was asked for by us (the PSP returns to PSPLink after the eject)
@@ -31,33 +43,67 @@ class PspLinkController(QObject):
         page.eject_begun.connect(self._eject_begun)
         page.eject_done.connect(self._eject_done)
         ctx.card_changed.connect(lambda _c: self._emit())   # opened / closed: refresh the sidebar label
-        self.timer = QTimer(self)
-        self.timer.setInterval(1000)
-        self.timer.timeout.connect(self.tick)
-        self.timer.start()
-        QTimer.singleShot(0, self.tick)
+        self._polled.connect(self._apply)
+        self._thread = threading.Thread(target=self._poll_loop, name="pspurp-link-poll", daemon=True)
+        self._thread.start()
+        self.destroyed.connect(lambda *_: self._stop.set())
 
-    # --- polling ---
+    # --- polling (own thread) ---
+    def _poll_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._polled.emit(self.poll())
+            except RuntimeError:          # the controller is gone (app exit)
+                return
+            except Exception as e:  # noqa: BLE001 - the poller must survive anything
+                import sys
+                print(f"psp link poll: {e!r}", file=sys.stderr)
+            self._wake.wait(1.0)
+            self._wake.clear()
+
+    def poll(self) -> tuple:
+        """One poll, off the UI thread: (usb mode, host0:, status, USB access setup needed)."""
+        usb = pl.usb_mode()
+        root = status = None
+        needed = False
+        if usb == pl.USB_LINK:
+            root = self._host0()
+            status = pl.read_status(root)
+            if status is None and not self._asked_usb:
+                from pspurp.core import link_relay
+                needed = link_relay.usb_setup_needed()
+        return usb, root, status, needed
+
     def _host0(self) -> Optional[Path]:
-        """Attach to whichever usbhostfs_pc runs (any tool's); start one (ours, stopped at exit) if none does,
-        at most every 10 s."""
-        import time
-        self.root = pl.find_host0()
-        if self.root is None and time.monotonic() - self._started_host > 10:
-            self._started_host = time.monotonic()
-            self.root = pl.start_host()
-        return self.root
+        """Attach to whichever usbhostfs_pc runs (any tool's), rescanning /proc only while none is known or every
+        FIND_EVERY_S; start one (ours, stopped at exit) if none does, at most every START_EVERY_S."""
+        now = time.monotonic()
+        root = self._poll_root
+        if root is None or now - self._found_at > FIND_EVERY_S or not root.is_dir():
+            self._found_at = now
+            root = pl.find_host0()
+            if root is None and now - self._started_host > START_EVERY_S:
+                self._started_host = now
+                root = pl.start_host()
+            self._poll_root = root
+        return root
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
 
     USB_DENIED_TICKS = 3
 
-    def _usb_setup(self, connected: bool = False) -> None:
+    def _usb_setup(self, connected: bool = False, needed: Optional[bool] = None) -> None:
         """Linux, first time: the PSP's link is on the bus but this user can't open it -> offer the udev rule.
         Never while a relay talks to the PSP (``connected``: its status file answers), and only after the
         verdict held for a few ticks (a re-enumerating PSP briefly has a root-only node until udev runs)."""
         from pspurp.core import link_relay
         if self._asked_usb:
             return
-        if connected or self.m.state != pl.NOT_CONNECTED or not link_relay.usb_setup_needed():
+        if needed is None:
+            needed = link_relay.usb_setup_needed()
+        if connected or self.m.state != pl.NOT_CONNECTED or not needed:
             self._usb_denied_ticks = 0
             return
         self._usb_denied_ticks += 1
@@ -71,14 +117,24 @@ class PspLinkController(QObject):
         box.button(QMessageBox.No).setText("Not now")
         if box.exec() != QMessageBox.Yes:
             return
-        ok, msg = link_relay.install_usb_rule()
-        (QMessageBox.information if ok else QMessageBox.warning)(self.page, "USB access", msg)
+        from .jobs import run_job
+
+        def done(res) -> None:
+            ok, msg = res
+            (QMessageBox.information if ok else QMessageBox.warning)(self.page, "USB access", msg)
+        # pkexec / udevadm can take a while: never on the UI thread
+        self._rule_job = run_job(link_relay.install_usb_rule, on_done=done,
+                                 on_fail=lambda m, _tb: done((False, m)), parent=self, with_progress=False)
 
     def tick(self) -> None:
-        usb = pl.usb_mode()
-        status = pl.read_status(self._host0()) if usb == pl.USB_LINK else None
+        """Poll now (the result arrives on the UI thread through ``_apply``)."""
+        self._wake.set()
+
+    def _apply(self, polled: tuple) -> None:
+        usb, root, status, needed = polled
+        self.root = root
         if usb == pl.USB_LINK:
-            self._usb_setup(connected=status is not None)
+            self._usb_setup(connected=status is not None, needed=needed)
         snap = pl.Snapshot(usb=usb, status=status, card_mounted=self.ctx.card is not None)
         for act in self.m.update(snap):
             self._do(act)
@@ -91,7 +147,7 @@ class PspLinkController(QObject):
         elif act == "mount":
             self.page.mount_psp(pl.is_psp_block)
         elif act == "send_open":
-            root = self.root or self._host0()
+            root = self.root            # found / started by the poll thread (never start a host on the UI thread)
             if root is None:
                 self.m.state, self.m.message = pl.CONNECTED, ("PSPURP can't reach the PSP's link (usbhostfs_pc is not "
                                                               "running). Start psplink-host/devhost.sh and try again.")

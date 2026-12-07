@@ -1198,14 +1198,15 @@ class PendingChanges:
         cg = it.card_game
         return it.game_id == "" and cg is not None and cg.managed and it.game_action == Direction.TO_PC
 
-    def _check_new_targets(self, sh, p: twoway.TwoWayPlan, layout: Layout) -> bool:
+    def _check_new_targets(self, sh, p: twoway.TwoWayPlan, layout: Layout, fresh: bool = False) -> bool:
         """Games the plan would copy whole: is their folder on the card after all (another tool or process copied
-        them)? One stat each; when one is there, that folder is read back into the shadow. True: re-plan."""
+        them)? One pipelined stat for all; when one is there, that folder is read back into the shadow. True: re-plan.
+        Replans reuse the "missing" answers until the shadow changes; ``fresh`` (right before a sync) asks again."""
         fs = self._fs
         if fs is None:
             return False
         from . import pspurp as base, sync
-        found = []
+        found, dests = [], []
         for it in p.items:
             if it.game_action != Direction.TO_PSP or (it.card_game is not None and not it.card_game.removed):
                 continue
@@ -1219,13 +1220,32 @@ class PendingChanges:
             dest = (f"{card_rel(str(base.card_dir(sh.card_root).relative_to(sh.card_root)))}/games/{base.card_id(rec.id)}"
                     if gl == Layout.PSPURP
                     else f"PSP/GAME/{rec.folder}")
-            if any(r.startswith(dest + "/") for r in sh.entries):
-                continue          # the shadow knows this folder: the plan is right about it
+            dests.append(dest)
+        if not dests:
+            return False
+        # "missing" answers hold until the shadow changes (a re-read / sync bumps its generation)
+        key = (id(sh), sh.generation)
+        if fresh or getattr(self, "_missing_key", None) != key:
+            self._missing_key, self._missing = key, set()
+        ask = [d for d in dests if d not in self._missing]
+        if ask:                       # the shadow knows a folder: the plan is right about it
+            depths = {d.count("/") + 1 for d in ask}
+            known = {"/".join(parts[:k]) for r in sh.entries for parts in (r.split("/"),) for k in depths
+                     if len(parts) > k}
+            ask = [d for d in ask if d not in known]
+        if ask:
+            many = getattr(fs, "stat_many", None)
             try:
-                if fs.stat(dest + "/pspurp.json") is not None:
-                    found.append(dest)
+                if many is not None:        # one pipelined request for every folder
+                    got = many([d + "/pspurp.json" for d in ask])
+                    found = [d for d in ask if got.get(d + "/pspurp.json") is not None]
+                else:
+                    for d in ask:
+                        if fs.stat(d + "/pspurp.json") is not None:
+                            found.append(d)
             except (OSError, PSPURPError):
-                continue
+                return False
+            self._missing.update(d for d in ask if d not in found)
         if not found:
             return False
         try:
@@ -1399,7 +1419,7 @@ class PendingChanges:
                     self._want_verify = False
             self._replan()           # no-op when nothing changed since the last background plan
             p0 = self._plan
-            if p0 is not None and self._check_new_targets(sh, p0, self._layout()):
+            if p0 is not None and self._check_new_targets(sh, p0, self._layout(), fresh=True):
                 self._replan(force=True)     # a "new" game turned out to be on the card already
             with self._lock:
                 p = self._plan
@@ -1676,3 +1696,10 @@ def _only(p: twoway.TwoWayPlan, sel: Selection, keys: set) -> Selection:
         if f"drop:{it.key}" in keys:
             out.remove[it.key] = sel.remove.get(it.key, False)
     return out
+
+
+# ---- timed spans in the desktop log (core/perf.py) ----
+from . import perf as _perf  # noqa: E402
+PendingChanges._replan = _perf.timed("plan")(PendingChanges._replan)
+PendingChanges._run_sync = _perf.timed("sync")(PendingChanges._run_sync)
+PendingChanges._check_new_targets = _perf.timed("probe-new")(PendingChanges._check_new_targets)

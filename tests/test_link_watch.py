@@ -1,0 +1,175 @@
+"""LinkWatcher: busy guard (never drop / reopen a link a sync or transfer holds), one session, retry backoff."""
+from __future__ import annotations
+
+import os
+import threading
+import time
+
+from pspurp.core import link_watch as lw
+from pspurp.core.errors import PSPURPError
+
+HELLO_TEXT = "v=1\n"
+
+
+class Clock:
+    def __init__(self):
+        self.t = time.time()
+
+    def __call__(self):
+        return self.t
+
+
+class Pending:
+    def __init__(self):
+        self.busy = False
+        self.events = []
+        self.on_after_sync = self.on_disconnect_request = None
+
+    def link_connected(self, fs, hello, journal):
+        self.events.append("connected")
+
+    def link_hello(self, hello):
+        self.events.append("hello")
+
+    def link_disconnected(self):
+        self.events.append("disconnected")
+
+    def link_journal(self, j):
+        pass
+
+    def journal_applied(self):
+        return None, 0
+
+
+class FS:
+    def __init__(self):
+        self._io = threading.RLock()
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+
+def setup(tmp_path, fail=0):
+    host0 = tmp_path / "host0"
+    host0.mkdir()
+    clock, pend = Clock(), Pending()
+    made, tries = [], []
+
+    def factory(hello):
+        tries.append(clock.t)
+        if len(tries) <= fail:
+            raise PSPURPError("not ready")
+        made.append(FS())
+        return made[-1]
+    w = lw.LinkWatcher(pend, find_host0=lambda: host0, usb_mode=lambda: "link", fs_factory=factory, clock=clock)
+    return w, host0, clock, pend, made, tries
+
+
+def hello(host0, t):
+    (host0 / lw.HELLO).write_text(HELLO_TEXT)
+    os.utime(host0 / lw.HELLO, (t, t))
+
+
+def test_stale_hello_never_drops_a_busy_link(tmp_path):
+    w, host0, clock, pend, made, _ = setup(tmp_path)
+    hello(host0, clock.t)
+    w.tick()
+    assert w.connected and len(made) == 1
+    pend.busy = True                                   # a long push: the launcher stops writing the hello
+    clock.t += lw.STALE_S + 30
+    w.tick()
+    assert w.connected and made[0].closed == 0
+    pend.busy = False                                  # just finished: still inside the grace
+    clock.t += 5
+    w.tick()
+    assert w.connected and made[0].closed == 0
+    clock.t += lw.STALE_S + lw.BUSY_GRACE_S            # really gone
+    w.tick()
+    assert not w.connected and made[0].closed == 1 and pend.events[-1] == "disconnected"
+
+
+def test_held_io_lock_counts_as_busy(tmp_path):
+    w, host0, clock, pend, made, _ = setup(tmp_path)
+    hello(host0, clock.t)
+    w.tick()
+    held, release = threading.Event(), threading.Event()
+
+    def worker():
+        with made[0]._io:
+            held.set()
+            release.wait(5)
+    th = threading.Thread(target=worker)
+    th.start()
+    held.wait(5)
+    clock.t += lw.STALE_S + 1
+    w.tick()
+    assert w.connected and made[0].closed == 0
+    release.set()
+    th.join()
+
+
+def test_transfer_hooks_in_flight_and_stall_allowance(tmp_path):
+    w, host0, clock, pend, made, _ = setup(tmp_path)
+    hello(host0, clock.t)
+    w.tick()
+
+    class T:
+        in_flight = 3
+        stall_allowance = 200.0
+    made[0].t = T()
+    clock.t += lw.STALE_S + 150
+    w.tick()
+    assert w.connected
+    assert w._grace() == 200.0
+
+
+def test_unplug_drops_even_when_busy(tmp_path):
+    w, host0, clock, pend, made, _ = setup(tmp_path)
+    hello(host0, clock.t)
+    w.tick()
+    pend.busy = True
+    w.usb_mode = lambda: "none"
+    w.tick()
+    assert not w.connected and made[0].closed == 1
+
+
+def test_retry_backoff_1_2_5_and_no_second_session(tmp_path):
+    w, host0, clock, pend, made, tries = setup(tmp_path, fail=4)
+    t0 = clock.t
+    for _ in range(20):                                # 10 s of ticks at 0.5 s
+        hello(host0, clock.t)
+        w.tick()
+        clock.t += 0.5
+    gaps = [round(b - a, 1) for a, b in zip(tries, tries[1:])]
+    assert gaps[:4] == [1.0, 2.0, 5.0, 5.0][:len(gaps[:4])]
+    assert len(tries) <= 4                             # was one attempt per tick (20)
+    assert tries[0] == t0
+    for _ in range(12):
+        hello(host0, clock.t)
+        w.tick()
+        clock.t += 0.5
+    assert w.connected and len(made) == 1
+    w.tick()
+    assert len(made) == 1                              # connected: never a second session
+
+
+def test_close_waits_for_the_io_lock(tmp_path):
+    w, host0, clock, pend, made, _ = setup(tmp_path)
+    hello(host0, clock.t)
+    w.tick()
+    fs = made[0]
+    order = []
+
+    def worker():
+        with fs._io:
+            time.sleep(0.2)
+            order.append("io done")
+    th = threading.Thread(target=worker)
+    th.start()
+    time.sleep(0.05)
+    orig = fs.close
+    fs.close = lambda: (order.append("close"), orig())
+    w.disconnect()
+    th.join()
+    assert order == ["io done", "close"]
