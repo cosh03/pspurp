@@ -49,6 +49,7 @@ class FakePsp:
         self.recovered = 0
         self.reply_every = 0                  # > 0: PUT answers leave only every n files (the PSP's batched replies)
         self.slow_file = 0.0                  # seconds of FAT work per PUT
+        self.real_eexist = False              # True: PF_NEW over an existing file fails "already exists" (the PSP)
         self.batches: list = []               # (files, bytes, label) of every BATCH
         self._threads: list = []
 
@@ -453,13 +454,17 @@ class FakePsp:
         if err and err not in (pt.XE_PATH, pt.XE_BUSY, pt.XE_RESUME) and tmp is not None:
             tmp.unlink(missing_ok=True)
         if not err and not flags & pt.PF_NOPART:
-            if lp.exists():
+            if lp.exists() and flags & pt.PF_NEW and self.real_eexist:
+                err = pt.SCE_EEXIST          # the PSP skips the remove for a new file; FAT rename doesn't replace
+                tmp.unlink(missing_ok=True)
+            elif lp.exists():
                 assert not flags & pt.PF_NEW, "PF_NEW sent for an existing file"
                 lp.unlink()
-            if not flags & pt.PF_NEW:
-                self.ops["remove"] += 1
-            tmp.rename(lp)
-            self.ops["rename"] += 1
+            if not err:
+                if not flags & pt.PF_NEW:
+                    self.ops["remove"] += 1
+                tmp.rename(lp)
+                self.ops["rename"] += 1
         if not err and flags & pt.PF_MTIME and mtime:
             os.utime(lp, (mtime, mtime))
             self.ops["chstat"] += 1

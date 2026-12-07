@@ -205,6 +205,13 @@ def _lower_priority() -> None:
 
 
 PROGRESS_HZ = 10      # progress / per-row progress events sent to the UI at most this often
+# A sync over the link with at least this many files runs in USB drive mode instead (the PSP switches, the
+# sync runs on the mounted stick, then it is ejected and the PSP is back on the link). 0 = never: measured on
+# hardware 2026-12-06 (300 files, 4.9 MB) the link takes 29 s (10.3 files/s), USB drive mode 89 s (3.4 files/s:
+# udisks mounts vfat with "flush", every file is written through), and USB mode stores non-ASCII names in
+# another encoding than the PSP's file system uses (it reads names as Shift-JIS bytes; the link writes UTF-8).
+USB_SYNC_MIN_FILES = 0
+USB_SYNC_WAIT_S = 120  # the stick isn't mounted this long after the switch was asked: sync over the link
 
 
 class _Throttle:
@@ -266,6 +273,9 @@ class PendingChanges:
         self._health_manual = False           # the owner asked: show the result even when all is well
         self._health_after_usb = False        # switched to USB drive mode for the deep check: run it there
         self._move_request: Optional[tuple[str, float]] = None   # (category, asked at): move PSPURP on USB drive
+        self._usb_sync: Optional[tuple] = None   # (keys, asked at): a big sync waits for USB drive mode
+        self._usb_sync_eject = False            # this sync was moved to USB drive mode: eject after it
+        self.usb_sync_possible: Callable[[], bool] = lambda: False   # the app: whether it can switch the PSP
         self._moving = False
         self._holds = 0                       # hold(): the library is being moved, the worker must not touch it
         self.install_note = ""                # the last install move's result ("" = nothing to say)
@@ -758,11 +768,41 @@ class PendingChanges:
             self._cv.notify_all()
 
     # ================================================================== sync
-    def sync(self, keys: Optional[set] = None) -> bool:
-        """Start syncing the selected items (``keys``: only these). False when it can't start now."""
+    def usb_sync_wanted(self, keys: Optional[set] = None) -> bool:
+        """Whether a sync of the selection (``keys``: only these) over the link goes to USB drive mode instead:
+        many small files are several times faster on the mounted stick."""
+        with self._lock:
+            fs, p = self._fs, self._plan
+            if fs is None or fs.kind != "link" or p is None:
+                return False
+            n = sum(i.files for i in self._items(p, self._selection(p))
+                    if i.selected and not i.blocked and (keys is None or i.key in keys))
+            hello = self._conn.hello
+        if USB_SYNC_MIN_FILES <= 0 or n < USB_SYNC_MIN_FILES or \
+                (hello is not None and not getattr(hello, "in_launcher", True)):
+            return False          # (a game running: the PSP can't switch to USB drive mode)
+        try:
+            return bool(self.usb_sync_possible())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def sync(self, keys: Optional[set] = None, via_usb: Optional[bool] = None) -> bool:
+        """Start syncing the selected items (``keys``: only these). False when it can't start now. Over the link,
+        a big sync (``usb_sync_wanted``; ``via_usb`` forces the choice) first switches the PSP to USB drive mode:
+        on_change("want-usb") asks the UI to do that, the sync starts once the stick is read, and
+        on_change("want-eject") afterwards brings the PSP back to the link."""
+        if via_usb is None:
+            via_usb = self.usb_sync_wanted(keys)
         with self._lock:
             if self.busy or self._fs is None or self._shadow is None:
                 return False
+            if via_usb and self._fs.kind == "link":
+                self._usb_sync = (keys, time.time())
+                self._set_progress(Progress(Phase.SYNCING, 0.0, "Switching the PSP to USB drive mode (faster for "
+                                                                "many files)…"))
+                self.on_change("want-usb")
+                return True
+            self._usb_sync = None
             self._cancel = CancelToken()
             self._sync_thread = threading.Thread(target=self._run_sync, args=(keys, self._cancel),
                                                  name="pspurp-sync", daemon=True)
@@ -771,6 +811,9 @@ class PendingChanges:
             return True
 
     def cancel(self) -> None:
+        if self._usb_sync is not None:
+            self._usb_sync = None              # still waiting for USB drive mode: nothing was written
+            self._set_progress(Progress(Phase.IDLE, 1.0, "Sync cancelled."))
         if self._cancel is not None:
             self._cancel.cancel()
 
@@ -916,6 +959,8 @@ class PendingChanges:
                 while not self._stop and not (self._dirty or self._want_verify or self._journal or self._hello_changed or
                                               getattr(self, "_connect_pending", False)):
                     self._cv.wait(POLL_S)
+                    if self._usb_sync is not None and time.time() - self._usb_sync[1] > USB_SYNC_WAIT_S:
+                        break                   # USB drive mode didn't come up: settle the waiting sync
                     if not self._stop and not self.busy and not self._holds:
                         fp = self._fingerprint()
                         if fp != self._last_fp:
@@ -1027,6 +1072,20 @@ class PendingChanges:
             dirty = self._dirty
         if dirty:
             self._replan()
+        if self._usb_sync is not None and fs is None and time.time() - self._usb_sync[1] > USB_SYNC_WAIT_S:
+            self._usb_sync = None                  # the PSP went away: nothing was written, Sync again later
+            self._set_progress(Progress(Phase.IDLE, 1.0, "The PSP didn't come up as a USB drive. Sync again."))
+        if self._usb_sync is not None and fs is not None:
+            keys, asked = self._usb_sync
+            if fs.kind == "usb-storage" and self._plan is not None and sh.verified and not self.busy:
+                self._usb_sync = None
+                if self.sync(keys, via_usb=False):
+                    self._usb_sync_eject = True
+            elif fs.kind == "link" and time.time() - asked > USB_SYNC_WAIT_S and not self.busy:
+                self._usb_sync = None              # USB drive mode didn't come: the link does it after all
+                print("pending: USB drive mode didn't come up; syncing over the link", file=sys.stderr)
+                self.sync(keys, via_usb=False)
+            return
         if connecting and fs is not None and getattr(self.settings, "auto_sync_on_connect", False) \
                 and fs.kind == "link" and self._plan is not None:
             self.sync()
@@ -1402,6 +1461,10 @@ class PendingChanges:
         self._set_progress(Progress(Phase.IDLE, 1.0, "Sync cancelled." if out.cancelled else "Sync finished."))
         self.on_change("result")
         self.on_change("items")
+        if self._usb_sync_eject:
+            self._usb_sync_eject = False
+            if fs is not None and fs.kind == "usb-storage":
+                self.on_change("want-eject")     # the PSP goes back to the link
 
     def _removal_fn(self, sh, removals: dict):
         """Runs inside the sync (on the shadow, same replay): delete each folder by the Manage rules."""

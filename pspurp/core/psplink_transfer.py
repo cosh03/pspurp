@@ -72,6 +72,7 @@ _CLOCK = struct.Struct("<iQii")     # status, unix utc, tz minutes, dst
 CLOCK_KEEP = -100000
 
 # status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
+SCE_EEXIST = 0x80010011     # sceIo "already exists"
 XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF, XE_SPACE, XE_XDIR = (
     0x8F580001 + i for i in range(12))
 _MESSAGES = {
@@ -745,8 +746,10 @@ class PspTransfer:
                 if journaled() and plan:
                     self._verify(prep, plan, results, to_direct)
                     self._commit()
-                # CRC failures: one more try from scratch
-                retry = [i for i in plan if results[i] and results[i].code in (XE_CRC, XE_RESUME, XE_SIZE)]
+                # CRC failures: one more try from scratch. "Already exists": the file was sent as new (PF_NEW, the
+                # PSP skips the remove before the rename) but is there after all (FAT matched another case of the
+                # name, or it appeared meanwhile): the next try looks again and replaces it
+                retry = [i for i in plan if results[i] and results[i].code in (XE_CRC, XE_RESUME, XE_SIZE, SCE_EEXIST)]
                 if retry and attempts < 2:
                     attempts += 1
                     for i in retry:

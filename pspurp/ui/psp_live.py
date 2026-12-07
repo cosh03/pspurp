@@ -44,6 +44,12 @@ class LivePspModel(PspModel):
         core.itemsChanged.connect(lambda: self._on_core("items"))
         core.progressChanged.connect(lambda *_: self._on_core("progress"))
         core.syncFinished.connect(lambda *_: self._on_core("result"))
+        if hasattr(core, "usbWanted"):
+            core.usbWanted.connect(self._on_usb_wanted)
+            if "usb_sync_ok" in self.actions:      # a big sync may go to USB drive mode (the app can switch)
+                core.core.usb_sync_possible = lambda: self.can("connect_usb") and bool(self.actions["usb_sync_ok"]())
+                from pspurp.core.pending import USB_SYNC_MIN_FILES
+                self.usb_sync_files = USB_SYNC_MIN_FILES
         if hasattr(core, "clockChanged"):
             core.clockChanged.connect(self._pull_clock)
         if hasattr(core, "itemProgress"):
@@ -142,6 +148,7 @@ class LivePspModel(PspModel):
                 msg = self._run.get(it.key + "#msg", "")
             out.append(Change(
                 key=it.key, group=getattr(it.group, "value", it.group), title=it.title, size_bytes=it.bytes,
+                files=int(getattr(it, "files", 0) or 0),
                 reason=it.detail or it.subtitle, selected=it.selected, cover=it.icon_png or (it.icon_path or b""),
                 blocked=it.blocked, can_toggle=it.can_toggle, net_bytes=getattr(it, "net_bytes", None),
                 headroom=int(getattr(it, "headroom", 0) or 0), deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg,
@@ -357,6 +364,14 @@ class LivePspModel(PspModel):
     def connect_usb(self) -> None:
         self._usb_asked = True
         self._action("connect_usb")
+
+    def _on_usb_wanted(self, what: str) -> None:
+        """The core moved a big sync to USB drive mode ("open"), or it is done there ("eject": the PSP goes back
+        to the link by itself once the stick is ejected)."""
+        if what == "open":
+            self.connect_usb()
+        elif what == "eject" and self.status.connection == USB and self.can("disconnect"):
+            self._action("disconnect")
 
     def disconnect(self) -> None:
         self._action("disconnect_link" if self.status.connection == LINK else "disconnect")
