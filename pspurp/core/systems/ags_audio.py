@@ -30,7 +30,9 @@ from typing import Callable, Optional
 
 from .ags_repack import RepackError, _toc_bytes, card_dir, read_library, MAIN_DATA
 
-AUDIO_VERSION = 1
+AUDIO_VERSION = 1                       # MP3/PCM card copies: need the player that sniffs the clip format and
+                                        # decodes MP3 on the Media Engine (pspurp-ags e5d495350, shipped in
+                                        # runtimes/ags together with card copy REPACK_VERSION 7)
 AUDIO_META = "audio.json"
 RATE = 44100                       # the player's mixer rate (audio_core.cpp ALC_FREQUENCY)
 MP3_KBPS = 256                     # owner: 256 kbps, or the source bitrate if higher (MP3 tops out at 320)

@@ -29,7 +29,7 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageChops
 
-TEXTURE_LAYOUT_FRAMES = True          # needs the player with kSprFmt_PspAbgr4444Swz (ags-psp-git ags-sprtex)
+TEXTURE_LAYOUT_FRAMES = True          # needs the player with kSprFmt_PspAbgr4444Swz (pspurp-ags e5d495350, runtimes/ags)
 REPACK_VERSION = 7                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door; 5: ARGB4444
                                         # 6: every 32-bit game, records in read order, big-animation frames 4444
                                         # 7: big-animation frames in the player's texture layout (fmt 0x41)
