@@ -32,9 +32,10 @@ from PIL import Image, ImageChops
 TEXTURE_LAYOUT_FRAMES = True          # needs the player with kSprFmt_PspAbgr4444Swz (pspurp-ags e5d495350, runtimes/ags)
                                       # records out of number order (v6+) need pspurp-ags >= 1575dafe5: older players
                                       # loaded the wrong record when sprites were read in number order
-REPACK_VERSION = 7                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door; 5: ARGB4444
+REPACK_VERSION = 8                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door; 5: ARGB4444
                                         # 6: every 32-bit game, records in read order, big-animation frames 4444
                                         # 7: big-animation frames in the player's texture layout (fmt 0x41)
+                                        # 8: 4444 channels take the nearest level (round), not the top nibble
 MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files of 8/16-bit games are not worth a second copy
 SPRITE_FILE = "acsprset.spr"
 INDEX_FILE = "sprindex.dat"
