@@ -6,6 +6,20 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+### Added
+- **PSP Go: choose where games go.** Beside the install location you can pick the Go's internal storage (ef0:) or
+  the Memory Stick (ms0:), and move installed games between them.
+
+### Changed
+- Syncing over the PC link is faster: all new games of a sync go over in one stream, the plan checks the card in one
+  pipelined pass, and the PSP page no longer waits on the link or the USB stick's free space.
+- A sync or transfer in progress keeps its link open; the link watcher no longer drops it.
+
+### Fixed
+- **RPG Maker sound effects no longer squeak on a PSP Go (OFF's system sounds):** 8/24/32-bit WAVs are converted to
+  16-bit, and engine-14 (offered as an engine update) keeps stereo music's right channel while a mono sound effect
+  plays.
+
 ## [0.5.8] — 2026-12-05
 
 ### Fixed
