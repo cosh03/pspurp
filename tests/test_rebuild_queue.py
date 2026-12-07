@@ -95,6 +95,7 @@ def test_failed_plan_is_retried_when_the_library_changed_meanwhile(tmp_path, mon
     pc._fs = None
     pc.settings = Settings()
     pc.lib = None
+    pc.on_psp, pc.on_change = [], (lambda what: None)
     monkeypatch.setattr(pc, "_layout", lambda: "per-game", raising=False)
 
     def boom(*a, **k):

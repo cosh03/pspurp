@@ -1046,7 +1046,7 @@ class PendingChanges:
                 return
         if self._plan is None:
             self._set_progress(Progress(Phase.PLANNING, 0.0, "Getting the sync ready…"))
-            if not self.on_psp:
+            if not getattr(self, "on_psp", None):
                 self._compute_on_psp()        # the PSP's games show at once, not only after the (maybe long) plan
         t0 = time.monotonic()
         # card copies first (AGS: packing and audio conversion can take minutes after a format change), outside the
@@ -1055,9 +1055,8 @@ class PendingChanges:
         try:
             _sync.prepare_card_copies(self.lib, progress=lambda f, msg: self._set_progress(
                 Progress(Phase.PLANNING, f, f"Getting the sync ready: {msg}" if msg else "Getting the sync ready…")))
-        except (OSError, PSPURPError) as e:
-            print(f"pending: card copies: {e}", file=sys.stderr)
-        key = key[:-1] + (self._fingerprint(),)
+        except Exception as e:  # noqa: BLE001 - best effort: the plan makes them again and reports a real problem
+            print(f"pending: card copies: {e!r}", file=sys.stderr)
         free = total = None
         h = self._conn.hello
         if h is not None and h.free_bytes is not None:
