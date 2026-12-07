@@ -341,3 +341,49 @@ def test_card_copy_read_order_and_big_animation_frames(tmp_path):
         r, g, b = c >> 20 & 15, c >> 12 & 15, c >> 4 & 15
         assert rec(k) == (4, ags_repack.SPR_FMT_ARGB4444, 640, 400, struct.pack("<2H", *[0x8000 | r << 8 | g << 4 | b] * 2))
     assert rec(5) == (4, 0, 640, 400, struct.pack("<I", 0x80DDEEFF))
+
+
+def test_rgb565_exact_matches_player_conversion():
+    """Small 32-bit games: the card copy holds what the player's ConvertBitmap32To16 (keep_mask) makes: plain
+    truncation, the whole pixel 0x00FF00FF -> mask, other colours landing on the mask -> 0xF83F."""
+    import random
+    from pspurp.core.systems import ags_repack
+    rnd = random.Random(7)
+    px = [0x00FF00FF, 0xFFFF00FF, 0x00F803F8, 0x12FB02FF, 0xFFFFFFFF, 0, 0xFF070307, 0x00FF04FF]
+    px += [rnd.getrandbits(32) for _ in range(4096 - len(px))]
+
+    def ref(c):
+        if c == 0x00FF00FF:
+            return 0xF81F
+        o = ((c >> 16 & 0xFF) >> 3) << 11 | ((c >> 8 & 0xFF) >> 2) << 5 | (c & 0xFF) >> 3
+        return 0xF83F if o == 0xF81F else o
+    out = struct.unpack("<4096H", ags_repack.to_rgb565_exact(struct.pack("<4096I", *px), 64, 64))
+    assert list(out) == [ref(c) for c in px]
+
+
+def test_small_32bit_game_card_copy_is_exact(tmp_path):
+    """A 32-bit game with a small sprite file: hard-edged alpha sprites stay 32-bit and gradients are not
+    dithered (exactly the player's own load conversion)."""
+    import zlib
+    from pspurp.core.systems import ags_repack
+    grad = [0xFF000000 | (x * 4 + y) << 16 | x << 8 | y for y in range(32) for x in range(32)]
+    hard = [0xFF102030 if (x + y) & 1 else 0 for y in range(32) for x in range(32)]
+    src = tmp_path / "Game.ags"
+    src.write_bytes(clib_v30({"game28.dta": game_dta_with_flags(bytes([0, 0x10])),
+                              "acsprset.spr": sprite_file_v11([(32, 32, grad), (32, 32, hard)])}))
+    info = ags_repack.repack_library(src, tmp_path / "card.ags")
+    assert info["exact"]
+    dst = tmp_path / "card.ags"
+    packed = dst.read_bytes()
+    toc = {e[0]: e for e in ags.read_toc(dst)}
+    s = packed[toc["acsprset.spr"][2]:][:toc["acsprset.spr"][3]]
+    idx = packed[toc["sprindex.dat"][2]:][:toc["sprindex.dat"][3]]
+    offs = struct.unpack_from("<2q", idx, 24 + 4 * 2)
+
+    def rec(k):
+        bpp, fmt, palc, comp, w, h = struct.unpack_from("<BBBBhh", s, offs[k])
+        n = struct.unpack_from("<I", s, offs[k] + 8)[0]
+        px = zlib.decompress(s[offs[k] + 12:offs[k] + 12 + n]) if comp == 3 else s[offs[k] + 12:offs[k] + 12 + n]
+        return bpp, fmt, px
+    assert rec(0) == (2, 0, ags_repack.to_rgb565_exact(struct.pack("<1024I", *grad), 32, 32))
+    assert rec(1) == (4, 0, struct.pack("<1024I", *hard))

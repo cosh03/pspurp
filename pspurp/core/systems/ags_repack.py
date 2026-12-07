@@ -292,6 +292,26 @@ def _alpha_screen_door(a: Image.Image) -> Image.Image:
     return ImageChops.subtract(th.crop((0, 0, w, h)), a).point(lambda v: 255 if v > 0 else 0)
 
 
+_LUT_GE248 = [255 if v >= 248 else 0 for v in range(256)]
+_LUT_LT4 = [255 if v < 4 else 0 for v in range(256)]
+
+
+def to_rgb565_exact(raw: bytes, w: int, h: int) -> bytes:
+    """The player's ConvertBitmap32To16 with keep_mask: the whole pixel 0x00FF00FF -> mask colour, the rest
+    truncated to 5/6/5; a colour that lands on the mask colour becomes makecol16(255, 4, 255) (0xF83F)."""
+    im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
+    r, g, b, a = im.split()
+    near = ImageChops.multiply(ImageChops.multiply(r.point(_LUT_GE248), g.point(_LUT_LT4)), b.point(_LUT_GE248))
+    key = ImageChops.multiply(ImageChops.multiply(r.point(_LUT_IS255), g.point(_LUT_IS0)),
+                              ImageChops.multiply(b.point(_LUT_IS255), a.point(_LUT_IS0)))
+    fix = ImageChops.subtract(near, key)
+    if fix.getbbox() is not None:
+        g = Image.composite(Image.new("L", (w, h), 4), g, fix)
+    hi = ImageChops.add(r.point(_LUT_R), g.point(_LUT_GH))
+    lo = ImageChops.add(g.point(_LUT_GL), b.point(_LUT_B))
+    return Image.merge("LA", (lo, hi)).tobytes()
+
+
 def to_rgb565(raw: bytes, w: int, h: int, alpha: bool, screen_door: bool = False) -> bytes:
     """32-bit AGS pixels (little-endian ARGB) -> 16-bit RGB565 the way the PSP player shows them."""
     im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
@@ -406,9 +426,10 @@ def _record_head(src, ver: int, gcomp: int):
 
 def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
                    progress: Optional[Callable[[float], None]] = None, cancel=None, views=None,
-                   anim_4444: bool = True) -> tuple[int, list, list, list]:
+                   anim_4444: bool = True, exact: bool = False) -> tuple[int, list, list, list]:
     """Read a sprite file (v4-v12) from ``src`` (seekable binary file object at its start), write v12 to ``dst``.
-    ``views`` (:func:`read_views`) gives the record order and the big animation frames.
+    ``views`` (:func:`read_views`) gives the record order and the big animation frames. ``exact``: the sprites
+    as the player converts them at load (:func:`to_rgb565_exact`, alpha-channel sprites 32-bit), no dither.
     Returns (file id, widths, heights, offsets) for the index."""
     ver, fid, gcomp, top = _sprite_file_header(src)
     count = top + 1
@@ -443,7 +464,7 @@ def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
         data = src.read(n)
         if w <= 0 or h <= 0:
             raise RepackError(f"sprite {k}: bad size {w}x{h}")
-        rec = _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags, anim)
+        rec = _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags, anim, exact)
         offsets[k] = pos
         dst.write(rec)
         pos += len(rec)
@@ -452,12 +473,25 @@ def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
     return fid, widths, heights, offsets
 
 
-def _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags, anim) -> bytes:
+def _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags, anim, exact=False) -> bytes:
     if fmt == 0 and comp in (0, 3):
         pixels = data if comp == 0 else zlib.decompress(data)
         if len(pixels) != w * h * bpp:
             raise RepackError(f"sprite {k}: pixel data size mismatch")
-        if bpp == 4 and game_depth >= 2:
+        if bpp == 4 and game_depth >= 2 and exact:
+            # the player's load path (draw.cpp PrepareSpriteForUseImpl): alpha-channel sprites stay 32-bit,
+            # the rest -> 565 by gfx_util ConvertBitmap32To16 (keep_mask); big animation frames 4444 (the
+            # player's texture format for them: the same top nibbles)
+            if flags is None or k >= len(flags):
+                rec = _packed(4, w, h, pixels)
+            elif flags[k] & SPF_ALPHACHANNEL:
+                if k in anim and w * h <= SOFT_ALPHA_MAX_PIXELS and soft_alpha(pixels, w, h):
+                    rec = _packed(4, w, h, to_argb4444(pixels, w, h), fmt=SPR_FMT_ARGB4444)
+                else:
+                    rec = _packed(4, w, h, pixels)
+            else:
+                rec = _packed(2, w, h, to_rgb565_exact(pixels, w, h))
+        elif bpp == 4 and game_depth >= 2:
             alpha = bool(flags[k] & SPF_ALPHACHANNEL) if flags is not None and k < len(flags) else True
             if alpha and flags is not None and soft_alpha(pixels, w, h):
                 if w * h < ARGB4444_MAX_PIXELS or (k in anim and w * h <= SOFT_ALPHA_MAX_PIXELS):
@@ -503,6 +537,8 @@ def repack_library(src_path: Path, dst_path: Path, progress: Optional[Callable[[
     # games shown at half size or less (>= 960x544) get half-size textures averaged from the 32-bit pixels:
     # their animation frames keep 32-bit
     anim_4444 = not (hdr["width"] >= 960 and hdr["height"] >= 544)
+    # small sprite files (a card copy only because the game is 32-bit): exactly what the player makes at load
+    exact = spr[2] < MIN_SPRITE_FILE
     out_assets = list(assets)
     if INDEX_FILE not in names:
         out_assets.append((INDEX_FILE, 0, 0))
@@ -521,7 +557,8 @@ def repack_library(src_path: Path, dst_path: Path, progress: Optional[Callable[[
             if name.lower() == SPRITE_FILE:
                 fi.seek(off)
                 src = io.BufferedReader(_Section(fi, off, size), 256 << 10)
-                fid, ws, hs, offs = repack_sprites(src, fo, depth, flags, progress, cancel, views, anim_4444)
+                fid, ws, hs, offs = repack_sprites(src, fo, depth, flags, progress, cancel, views, anim_4444,
+                                                   exact)
                 spr_index = index_bytes(fid, ws, hs, offs)
             else:
                 fi.seek(off)
@@ -548,7 +585,7 @@ def repack_library(src_path: Path, dst_path: Path, progress: Optional[Callable[[
     os.replace(tmp, dst_path)
     return {"source_size": src_path.stat().st_size, "card_size": dst_path.stat().st_size,
             "sprites_before": spr[2], "sprites_after": sizes.get(spr[0], 0), "game_depth": depth * 8,
-            "sprite_flags": flags is not None}
+            "sprite_flags": flags is not None, "exact": exact}
 
 
 class _Section(io.RawIOBase):
