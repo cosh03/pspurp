@@ -23,7 +23,7 @@ from typing import BinaryIO, Iterable, Optional
 from ..errors import UnsupportedGameError
 from ..jobs import check
 from ..report import CompatReport, Issue, Severity, human_size
-from . import ags_repack
+from . import ags_audio, ags_repack
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256,
                    folder_game_size, humanise_name, tidy_title, walk_files)
 
@@ -514,6 +514,12 @@ class AgsSystem(GameSystem):
             notes.append(f"Sprites packed for the PSP (16-bit, compressed): the memory stick copy of {name} is "
                          f"{human_size(packed['card_size'])} instead of {human_size(packed['source_size'])}; "
                          "the library keeps the original.")
+        try:
+            if ags_audio.make_card_copies(gdir, None, lambda x, m: rep(0.98 + 0.02 * x, m), cancel):
+                notes.append("Sounds converted for the PSP (short ones as plain PCM, the rest as MP3 for the PSP's "
+                             "audio chip); the library keeps the original.")
+        except ags_audio.AudioError:
+            pass                                    # no ffmpeg: the original audio goes to the card
         missing = plugin_dlls(root)
         if missing:
             notes.append("The game comes with plugin(s) the PSP player doesn't have: " + ", ".join(missing)
@@ -545,10 +551,11 @@ class AgsSystem(GameSystem):
         return read_header(p) if p is not None else None
 
     def card_sources(self, gdir: Path) -> dict[str, tuple[Path, int, str]]:
-        return ags_repack.card_files(Path(gdir))
+        return {**ags_repack.card_files(Path(gdir)), **ags_audio.card_files(Path(gdir))}
 
     def prepare_card_copies(self, gdir: Path, progress=None, cancel=None) -> None:
         ags_repack.ensure_card_copies(Path(gdir), progress, cancel)
+        ags_audio.make_card_copies(Path(gdir), None, progress, cancel)   # after the sprites: their size counts
 
     def card_copy_problem(self, gdir: Path) -> Optional[str]:
         """A library that needs a card copy but has none: never sent as the full original instead (IOAWN4T's
