@@ -143,6 +143,8 @@ class InstallView:
     categories: list = field(default_factory=list)    # CAT_* folders in PSP/GAME
     note: str = ""                                    # the last move's result / what happens next
     waiting_usb: bool = False                         # a move waits for USB drive mode
+    go: bool = False                                  # a PSP Go: internal storage and Memory Stick
+    storage: str = ""                                 # "ef0" / "ms0": the PSP Go storage PSPURP runs from
 
     @property
     def category(self) -> str:
@@ -225,6 +227,7 @@ class PspModel(QObject):
     def rebuild(self, game_id: str) -> None: ...
     def cancel_rebuild(self, game_id: str) -> None: ...
     def move_install(self, category: str) -> None: ...
+    def move_storage(self, dev: str) -> None: ...
 
 
 class FakePspModel(PspModel):
@@ -282,6 +285,10 @@ class FakePspModel(PspModel):
     def set_install(self, **kw) -> None:
         self.install = replace(self.install, **kw)
         self.install_changed.emit()
+
+    def move_storage(self, dev: str) -> None:
+        self.calls.append(("move_storage", dev))
+        self.set_install(storage=dev)
 
     def move_install(self, category: str) -> None:
         self.calls.append(("move_install", category))

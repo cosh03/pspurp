@@ -31,6 +31,22 @@ only see card-relative strings (pending item keys, transfer labels, the shadow's
   slow, so the app asks the launcher for USB drive mode ("Connect as USB drive") and runs the same move once the
   stick is mounted (a request older than 5 minutes is dropped).
 
+## PSP Go: internal storage or Memory Stick (`move_install_storage`, PSP page)
+
+*Storage: [ Internal storage (ef0:) / Memory Stick (ms0:) ]* beside the install location, shown only for a PSP Go
+(`PendingChanges.install_storage()`: the launcher's `device.json` model; the device from its `storage` hint, else
+the USB LUN, as for the HOME-menu plugin).
+
+- The link and our USB drive mode only reach the device the launcher runs from, so this move needs the **PSP
+  Go's own USB connection** (XMB: Settings → USB Connection, Memory Stick in): both drives show on the PC. The app
+  finds the other drive (`_other_go_drive`: the one other mounted PSP drive on USB) or says what to do.
+- The PC copies the install folder (same place under PSP/GAME), `PSP/PSPURP` and `PSP/GAME/PSPURPLINK` to the
+  other drive (`.moving` names first, sizes checked, free space checked before), writes the prefs and `home.txt`
+  with the new device, sets `device.json`'s `storage` hint, then removes the install and the link from the old
+  drive (the Go's XMB lists both drives: no double icons). The old drive's `home.txt` names the new place. A failed
+  copy removes nothing from the old drive. The app then uses the new drive (`ctx.set_card`).
+- HOME-menu plugin files (`SEPLUGINS`) are left where they are; the next sync writes them for the new device.
+
 ## PSP side: `PSP/PSPURP/home.txt`
 
 One line, the launcher's folder: `ms0:/PSP/GAME/CAT_Ports/PSPURP` (ef0 on a PSP Go's internal storage).
