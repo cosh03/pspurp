@@ -338,8 +338,8 @@ def test_card_copy_read_order_and_big_animation_frames(tmp_path):
         return bpp, fmt, w, h, px[:4]
     assert rec(0)[:4] == (2, 0, 32, 32)
     for k, c in zip((1, 2, 3, 4), (0x112233, 0x445566, 0x778899, 0xAABBCC)):
-        r, g, b = c >> 20 & 15, c >> 12 & 15, c >> 4 & 15
-        assert rec(k) == (4, ags_repack.SPR_FMT_ARGB4444, 640, 400, struct.pack("<2H", *[0x8000 | r << 8 | g << 4 | b] * 2))
+        r, g, b = c >> 20 & 15, c >> 12 & 15, c >> 4 & 15     # the player's texture: ABGR4444, swizzled
+        assert rec(k) == (4, ags_repack.SPR_FMT_ABGR4444_SWZ, 640, 400, struct.pack("<2H", *[0x8000 | b << 8 | g << 4 | r] * 2))
     assert rec(5) == (4, 0, 640, 400, struct.pack("<I", 0x80DDEEFF))
 
 
@@ -387,3 +387,22 @@ def test_small_32bit_game_card_copy_is_exact(tmp_path):
         return bpp, fmt, px
     assert rec(0) == (2, 0, ags_repack.to_rgb565_exact(struct.pack("<1024I", *grad), 32, 32))
     assert rec(1) == (4, 0, struct.pack("<1024I", *hard))
+
+
+def test_abgr4444_swizzle_layout():
+    """Texture-layout frames: texel (x, y) of a w x h sprite sits where the player's swz_put puts it."""
+    import random
+    from pspurp.core.systems import ags_repack
+    rnd = random.Random(3)
+    w, h = 21, 13
+    px = [rnd.getrandbits(32) | 0x10000000 for _ in range(w * h)]
+    out = ags_repack.to_abgr4444_swz(struct.pack(f"<{w * h}I", *px), w, h)
+    sw, sh = 24, 16
+    assert len(out) == sw * sh * 2
+    rb = sw * 2
+    for y in range(h):
+        for x in range(w):
+            c = px[y * w + x]
+            a, r, g, b = c >> 28, c >> 20 & 15, c >> 12 & 15, c >> 4 & 15
+            o = (y & ~7) * rb + (x * 2 // 16) * 128 + (y & 7) * 16 + (x * 2) % 16
+            assert struct.unpack_from("<H", out, o)[0] == (a << 12 | b << 8 | g << 4 | r if a else 0)

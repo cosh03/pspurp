@@ -29,8 +29,10 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageChops
 
-REPACK_VERSION = 6                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door; 5: ARGB4444
+TEXTURE_LAYOUT_FRAMES = True          # needs the player with kSprFmt_PspAbgr4444Swz (ags-psp-git ags-sprtex)
+REPACK_VERSION = 7                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door; 5: ARGB4444
                                         # 6: every 32-bit game, records in read order, big-animation frames 4444
+                                        # 7: big-animation frames in the player's texture layout (fmt 0x41)
 MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files of 8/16-bit games are not worth a second copy
 SPRITE_FILE = "acsprset.spr"
 INDEX_FILE = "sprindex.dat"
@@ -263,6 +265,7 @@ SOFT_ALPHA_MAX_PIXELS = 1_200_000
 # fast (animated smoke layers on a title screen were reloaded from the card all the time); bigger ones keep 32-bit
 # (the player draws those as 8888 textures)
 ARGB4444_MAX_PIXELS = 200 * 1024
+SPR_FMT_ABGR4444_SWZ = 0x41               # v7: big-animation frames in the PSP GE texture layout (see to_abgr4444_swz)
 SPR_FMT_ARGB4444 = 0x40                   # read as a signed byte by AGS: must stay below 0x80
 
 
@@ -294,6 +297,32 @@ def _alpha_screen_door(a: Image.Image) -> Image.Image:
 
 _LUT_GE248 = [255 if v >= 248 else 0 for v in range(256)]
 _LUT_LT4 = [255 if v < 4 else 0 for v in range(256)]
+
+
+def to_abgr4444_swz(raw: bytes, w: int, h: int) -> bytes:
+    """32-bit AGS pixels -> exactly the PSP player's texture of a big-animation frame (ali3dpsp.cpp convert_row,
+    GU_PSM_4444: R in the low nibble, 0 where alpha >> 4 == 0), rows padded to a multiple of 8 texels and 8
+    rows, swizzled in 16-byte x 8-row blocks (swz_put): the player copies it into the texture as it is."""
+    im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
+    r, g, b, a = (c.point(lambda v: v >> 4) for c in im.split())
+    keep = a.point(lambda v: 255 if v else 0)
+    r, g, b = (ImageChops.multiply(c, keep) for c in (r, g, b))
+    lo = ImageChops.add(g.point(lambda v: v << 4), r)
+    hi = ImageChops.add(a.point(lambda v: v << 4), b)
+    sw, sh = (w + 7) & ~7, (h + 7) & ~7
+    lin = Image.new("LA", (sw, sh))
+    lin.paste(Image.merge("LA", (lo, hi)), (0, 0))
+    rb = sw * 2
+    src = lin.tobytes()
+    out = bytearray(len(src))
+    o = 0
+    for by in range(0, sh, 8):
+        band = src[by * rb:(by + 8) * rb]
+        for c in range(0, rb, 16):
+            for r_ in range(8):
+                out[o:o + 16] = band[r_ * rb + c:r_ * rb + c + 16]
+                o += 16
+    return bytes(out)
 
 
 def to_rgb565_exact(raw: bytes, w: int, h: int) -> bytes:
@@ -337,7 +366,7 @@ def _record(bpp: int, fmt: int, palc: int, comp: int, w: int, h: int, pal: bytes
 
 def _packed(bpp: int, w: int, h: int, pixels: bytes, fmt: int = 0) -> bytes:
     z = zlib.compress(pixels, DEFLATE_LEVEL)
-    if len(z) < len(pixels):
+    if len(z) < len(pixels) or fmt == SPR_FMT_ABGR4444_SWZ:      # the player reads that one deflated only
         return _record(bpp, fmt, 0, 3, w, h, b"", z)
     return _record(bpp, fmt, 0, 0, w, h, b"", pixels)
 
@@ -473,6 +502,12 @@ def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
     return fid, widths, heights, offsets
 
 
+def _anim_record(pixels: bytes, w: int, h: int) -> bytes:
+    if TEXTURE_LAYOUT_FRAMES and h >= 8:
+        return _packed(4, w, h, to_abgr4444_swz(pixels, w, h), fmt=SPR_FMT_ABGR4444_SWZ)
+    return _packed(4, w, h, to_argb4444(pixels, w, h), fmt=SPR_FMT_ARGB4444)
+
+
 def _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags, anim, exact=False) -> bytes:
     if fmt == 0 and comp in (0, 3):
         pixels = data if comp == 0 else zlib.decompress(data)
@@ -486,7 +521,7 @@ def _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags,
                 rec = _packed(4, w, h, pixels)
             elif flags[k] & SPF_ALPHACHANNEL:
                 if k in anim and w * h <= SOFT_ALPHA_MAX_PIXELS and soft_alpha(pixels, w, h):
-                    rec = _packed(4, w, h, to_argb4444(pixels, w, h), fmt=SPR_FMT_ARGB4444)
+                    rec = _anim_record(pixels, w, h)
                 else:
                     rec = _packed(4, w, h, pixels)
             else:
@@ -494,7 +529,9 @@ def _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags,
         elif bpp == 4 and game_depth >= 2:
             alpha = bool(flags[k] & SPF_ALPHACHANNEL) if flags is not None and k < len(flags) else True
             if alpha and flags is not None and soft_alpha(pixels, w, h):
-                if w * h < ARGB4444_MAX_PIXELS or (k in anim and w * h <= SOFT_ALPHA_MAX_PIXELS):
+                if k in anim and w * h <= SOFT_ALPHA_MAX_PIXELS:
+                    rec = _anim_record(pixels, w, h)
+                elif w * h < ARGB4444_MAX_PIXELS:
                     rec = _packed(4, w, h, to_argb4444(pixels, w, h), fmt=SPR_FMT_ARGB4444)
                 elif w * h <= SOFT_ALPHA_MAX_PIXELS:
                     rec = _packed(4, w, h, pixels)   # the player draws it blended (GE 8888)
