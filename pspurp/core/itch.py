@@ -1648,10 +1648,17 @@ class SearchResults:
 def search_runnable(client: ItchClient, query: str, http: Optional[Http] = None,
                     max_lookups: int = SEARCH_LOOKUPS, delay: float = SEARCH_LOOKUP_DELAY,
                     cancel: Optional[CancelToken] = None, sleep: Callable[[float], None] = time.sleep,
-                    progress: Optional[ProgressFn] = None) -> SearchResults:
+                    progress: Optional[ProgressFn] = None, known: Optional[dict] = None,
+                    verdicts: Optional[Callable] = None) -> SearchResults:
     """itch's search, split into games PSPURP can run and the rest. Each result's public data.json tags are
     looked up (cached on disk), one at a time with a pause; when the tags say nothing, the files itch scanned are
-    peeked at. At most ``max_lookups`` network lookups per search."""
+    peeked at. At most ``max_lookups`` network lookups per search.
+
+    Many games never name their engine on itch (no "Made with", no engine tag, and itch's file scan doesn't know
+    Ren'Py builds), so what PSPURP already knows beats a "no" from tags and files (see :func:`known_engines`):
+    ``known`` = ``{url key or "id:N": engine}`` (e.g. the library's itch-linked games) and the shared
+    compatibility verdicts (``verdicts``, e.g. :func:`compat_cache.lookup`; one batched request, failures ignored;
+    None = not asked)."""
     http = http or client.http
     games = client.search_games(query)
     cache = _load_tags_cache()
@@ -1699,6 +1706,52 @@ def search_runnable(client: ItchClient, query: str, http: Optional[Http] = None,
         (out.runnable if entry.get("system") else out.hidden).append(g)
     if changed:
         _save_tags_cache(cache)
+    if out.hidden:
+        engines = known_engines(out.hidden, known, verdicts)
+        moved = [g for g in out.hidden if _engine_system(engines.get(_known_key(g), ""))]
+        if moved:
+            ids = {id(g) for g in moved + out.runnable}
+            out.runnable = [g for g in games if id(g) in ids]
+            out.hidden = [g for g in out.hidden if id(g) not in ids]
+    return out
+
+
+def _known_key(g: ItchGame) -> str:
+    return g.url.rstrip("/").lower()
+
+
+def _engine_system(engine: str) -> str:
+    """An engine name ("Ren'Py", "renpy", "PICO-8", …) → the system PSPURP runs it on ("" = none / not enabled)."""
+    s = RUNNABLE_TAGS.get(_tag_key(engine or ""), "") or (engine if engine in RUNNABLE_TAGS.values() else "")
+    return "" if s == "Ren'Py" and not experimental_on() else s
+
+
+def known_engines(games: list, known: Optional[dict] = None, verdicts: Optional[Callable] = None) -> dict[str, str]:
+    """``{url key: engine}`` for the games whose engine PSPURP knows without itch saying it: ``known`` (url key or
+    "id:N" → engine, e.g. library records) first, then the shared compatibility verdicts (any verdict means a copy of
+    PSPURP checked the game's files, so its engine is known)."""
+    known = known or {}
+    out: dict[str, str] = {}
+    rest = []
+    for g in games:
+        k = _known_key(g)
+        e = known.get(k) or (known.get(f"id:{g.game_id}") if g.game_id else "")
+        if e:
+            out[k] = str(e)
+        else:
+            rest.append(g)
+    if rest and verdicts is not None:
+        from . import compat_cache
+        try:
+            found = verdicts([compat_cache.itch_path(g.url) for g in rest], [g.game_id for g in rest if g.game_id])
+        except Exception:   # noqa: BLE001 - verdicts are a bonus; the server being down must not break search
+            found = {}
+        by_id = {v.game_id: v.engine for vs in found.values() for v in vs if v.engine and v.game_id}
+        for g in rest:
+            vs = [v for v in found.get(compat_cache.itch_path(g.url), []) if v.engine]
+            e = vs[0].engine if vs else by_id.get(g.game_id or 0, "")
+            if e:
+                out[_known_key(g)] = e
     return out
 
 

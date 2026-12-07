@@ -935,3 +935,35 @@ def test_download_upload_server_filename_is_sanitised(tmp_path, raw, want):
     out = itch.download_upload(c, g, itch.Upload(2, raw, size=len(data)), tmp_path / "dl",
                                url="https://cdn.example/PocketQuest.zip")
     assert out.parent == tmp_path / "dl" and out.name == want and out.read_bytes() == data
+
+
+def test_search_runnable_engine_known_elsewhere(home, monkeypatch):
+    """A game whose itch page names no engine (Slay the Princess – The Pristine Cut: no "Made with", no engine tag,
+    itch's file scan doesn't know Ren'Py) is runnable when the library or a shared verdict knows its engine."""
+    from pspurp.core.compat_cache import Verdict
+    monkeypatch.setattr(itch, "experimental_on", lambda: True)
+    http = _search_http()
+    client = itch.ItchClient("TOK", http)
+    asked = []
+
+    def verdicts(paths, ids):
+        asked.append((list(paths), list(ids)))
+        return {"c/shooter": [Verdict("c/shooter", 3, "renpy", 1, 0, "a", "MOSTLY", [], 1, 0)]}
+    res = itch.search_runnable(client, "dank", max_lookups=6, sleep=lambda s: None, verdicts=verdicts)
+    assert [g.title for g in res.runnable] == ["Dank Tomb", "Cart Only", "Shooter"] and not res.hidden
+    assert asked == [(["c/shooter"], [3])]
+    # the library knows it (by page or id): no verdict request at all
+    asked.clear()
+    for known in ({"https://c.itch.io/shooter": "Ren'Py"}, {"id:3": "EasyRPG"}):
+        res = itch.search_runnable(client, "dank", sleep=lambda s: None, known=known, verdicts=verdicts)
+        assert "Shooter" in [g.title for g in res.runnable] and not asked
+    # Ren'Py only counts with the experimental sources on; an engine PSPURP can't run stays hidden; server down = hidden
+    monkeypatch.setattr(itch, "experimental_on", lambda: False)
+    assert [g.title for g in itch.search_runnable(client, "dank", sleep=lambda s: None, verdicts=verdicts).hidden] == ["Shooter"]
+    monkeypatch.setattr(itch, "experimental_on", lambda: True)
+    res = itch.search_runnable(client, "dank", sleep=lambda s: None, known={"id:3": "Unity"})
+    assert [g.title for g in res.hidden] == ["Shooter"]
+
+    def down(paths, ids):
+        raise OSError("down")
+    assert [g.title for g in itch.search_runnable(client, "dank", sleep=lambda s: None, verdicts=down).hidden] == ["Shooter"]

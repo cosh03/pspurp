@@ -1690,8 +1690,11 @@ class FlowLayout(QLayout):
         self.h_spacing, self.v_spacing = h_spacing, v_spacing
         self.setContentsMargins(0, 0, 0, 0)
 
+    # Qt's own layouts invalidate in addItem / takeAt; a Python one must too, or re-filling it at the same size never
+    # lays the new widgets out (they all stay stacked at 0,0: a shared list showed only its last game).
     def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
         self._items.append(item)
+        self.invalidate()
 
     def count(self) -> int:
         return len(self._items)
@@ -1700,7 +1703,11 @@ class FlowLayout(QLayout):
         return self._items[i] if 0 <= i < len(self._items) else None
 
     def takeAt(self, i: int):  # noqa: N802
-        return self._items.pop(i) if 0 <= i < len(self._items) else None
+        if not 0 <= i < len(self._items):
+            return None
+        it = self._items.pop(i)
+        self.invalidate()
+        return it
 
     def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
         return Qt.Orientation(0)
@@ -3169,7 +3176,14 @@ class DiscoverPage(QWidget):
         client = self.ctx.itch_client()
         if not q or not self._searching() or client is None or not self.isVisible() or q in self._api_results:
             return
-        job = Job(itch.search_runnable, client, q, http=self.http)
+        known = {}
+        for r in self.ctx.library.games():   # games already played here: their engine is known even if itch's isn't
+            if getattr(r, "itch_url", ""):
+                known[r.itch_url.rstrip("/").lower()] = r.kind
+            if getattr(r, "itch_game_id", 0):
+                known[f"id:{r.itch_game_id}"] = r.kind
+        from pspurp.core import compat_cache
+        job = Job(itch.search_runnable, client, q, http=self.http, known=known, verdicts=compat_cache.lookup)
         job.query = q
         job.finished_ok.connect(self._api_done)
         job.failed.connect(self._api_failed)
