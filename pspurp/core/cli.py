@@ -1,0 +1,469 @@
+"""Headless command line: ``python -m pspurp sync …`` / ``python -m pspurp card`` (no Qt).
+
+Same engine as the PSP page: the card is read into the shadow card (``sync_core``), the two-way plan is made there,
+the selection starts from the page's proposal and is narrowed by the flags, and the run replays onto the PSP through a
+CardFS: the pspurp-link USB tunnel (PSP in developer mode / PSPLink) or a mounted memory stick (USB storage).
+
+    pspurp sync [--dry-run] [--only ID,..] [--untick ID,..] [--remove ID,..] [--keep-pc-only ID,..] [--json]
+                [--card PATH | --link] [--force]
+    pspurp card [--json] [--card PATH | --link]
+
+IDs are library game ids (``pspurp card`` lists them), card keys (``card:<path>``) or a unique title prefix.
+``--remove`` takes a game off the PSP this time (saves are backed up first); ``--keep-pc-only`` also marks it
+"Keep on PC only" in the library so later syncs leave it off. Unticked games never get saves pushed to the PSP.
+Exit codes: 0 done / plan fits, 1 error, 2 doesn't fit (removals suggested), 3 some items failed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+from .errors import PSPURPError
+
+EXIT_OK, EXIT_ERR, EXIT_NOFIT, EXIT_FAILED = 0, 1, 2, 3
+
+
+class CliError(PSPURPError):
+    pass
+
+
+# ---------------------------------------------------------------- connection
+@dataclass
+class Conn:
+    fs: object                      # CardFS
+    kind: str                       # "link" | "usb-storage"
+    label: str
+    card_id: str
+    free: Optional[int] = None
+    total: Optional[int] = None
+    running: object = None          # link_state.Running (link only)
+    hello: object = None
+    close: Callable[[], None] = field(default=lambda: None)
+
+
+def _hello_path(host0: Optional[Path]) -> Optional[Path]:
+    return (Path(host0) / "pspurp-hello") if host0 else None
+
+
+def open_link(host0: Optional[Path] = None, connect=None) -> Conn:
+    """The PSP over pspurp-link: the hello (host0:/pspurp-hello) says which card and how full; transfers use the tunnel."""
+    from . import psp_link, psplink_transfer as pt
+    from .cardfs import link_cardfs
+    from .link_state import parse_hello
+    from .pending import card_id_of
+    host0 = host0 or psp_link.find_host0() or psp_link.start_host()
+    hp = _hello_path(host0)
+    if hp is None or not hp.is_file():
+        raise CliError("The PSP link is not up: start the PSPURP launcher on the PSP with the USB cable in "
+                       "(developer mode), or connect it as a USB drive.")
+    hello = parse_hello(hp.read_bytes(), now=time.time())
+    t = (connect or pt.PspTransfer.connect)()
+    fs = link_cardfs(t, free=lambda: hello.free_bytes)
+    cid = hello.card_id or card_id_of(fs)
+
+    def close() -> None:
+        try:
+            t.close()
+        except Exception:  # noqa: BLE001 - closing a dead session
+            pass
+    return Conn(fs, "link", "PSP (link)", cid, hello.free_bytes, hello.total_bytes, hello.running, hello, close)
+
+
+def open_mounted(root: Optional[Path] = None, write: bool = True) -> Conn:
+    """A memory stick mounted as a drive (``--card PATH`` or the only one found)."""
+    from . import card as cardmod
+    from .cardfs import MountedCardFS
+    from .pending import card_id_of
+    if root is not None:
+        c = cardmod.card_from_path(Path(root))
+    else:
+        cards = cardmod.find_cards()
+        if not cards:
+            raise CliError("No PSP memory stick found. Connect the PSP (USB drive or the PSPURP launcher's link), "
+                           "or pass --card PATH.")
+        if len(cards) > 1:
+            raise CliError("More than one memory stick is connected: pick one with --card " +
+                           " | ".join(str(x.root) for x in cards))
+        c = cards[0]
+    fs = MountedCardFS(Path(c.root), c.label)
+    cid = card_id_of(fs) if write else _read_card_id(fs, Path(c.root))
+    return Conn(fs, "usb-storage", c.label or str(c.root), cid, c.free_bytes, c.total_bytes)
+
+
+def _read_card_id(fs, root: Path) -> str:
+    """The id without making one (dry runs write nothing): a stick without an id gets a throwaway shadow."""
+    from .pending import CARD_ID_REL
+    try:
+        cid = fs.read_bytes(CARD_ID_REL).decode("utf-8", "replace").strip()
+        if cid:
+            return cid
+    except (OSError, PSPURPError):
+        pass
+    import hashlib
+    return "dry-" + hashlib.sha1(str(root.resolve()).encode()).hexdigest()[:12]
+
+
+def open_card(card: Optional[str] = None, link: bool = False, write: bool = True) -> Conn:
+    if card:
+        return open_mounted(Path(card), write)
+    from . import psp_link
+    if link or psp_link.usb_mode() == "link":
+        return open_link()
+    return open_mounted(None, write)
+
+
+def other_app_running(proc: Path = Path("/proc"), me: Optional[int] = None) -> Optional[int]:
+    """pid of a running PSPURP window (it syncs on its own: two writers on one card is unsafe), else None."""
+    me = me if me is not None else os.getpid()
+    try:
+        pids = [p for p in proc.iterdir() if p.name.isdigit() and int(p.name) != me]
+    except OSError:
+        return None
+    for p in pids:
+        try:
+            argv = (p / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        argv = [a.decode("utf-8", "replace") for a in argv if a]
+        if not argv:
+            continue
+        if Path(argv[0]).name.lower() in ("pspurp", "pspurp.exe") and len(argv) == 1:
+            return int(p.name)
+        for i, a in enumerate(argv[:-1]):
+            if a == "-m" and argv[i + 1] == "pspurp" and len(argv) == i + 2:
+                return int(p.name)
+    return None
+
+
+# ---------------------------------------------------------------- planning
+def _ids(s: str) -> list[str]:
+    return [x.strip() for x in (s or "").split(",") if x.strip()]
+
+
+def resolve(plan, wanted: list[str]) -> list:
+    """IDs / card keys / unique title prefixes -> plan items (CliError on unknown or ambiguous names)."""
+    out = []
+    for w in wanted:
+        exact = [it for it in plan.items if w in (it.key, it.game_id) or _short_key(it.key) == w.strip("/")]
+        if not exact:
+            low = w.lower()
+            exact = [it for it in plan.items if it.title.lower().startswith(low)]
+        if len(exact) != 1:
+            what = "matches nothing" if not exact else "is ambiguous: " + ", ".join(
+                f"{it.key} ({it.title})" for it in exact[:6])
+            raise CliError(f"'{w}' {what}. See 'pspurp card' or 'pspurp sync --dry-run' for ids.")
+        out.append(exact[0])
+    return out
+
+
+def _short_key(key: str) -> str:
+    """card:<shadow>/card/PSP/GAME/X -> PSP/GAME/X (what the user types for PSP-only games)."""
+    if key.startswith("card:"):
+        p = key[5:].replace("\\", "/")
+        i = p.find("/PSP/")
+        return p[i + 1:] if i >= 0 else p
+    return key
+
+
+def select(plan, only=(), untick=(), remove=()):
+    """The page's proposal, narrowed: --only keeps just those games ticked, --untick drops some, --remove ticks
+    removal. Unticked games never push saves to the PSP (they'd land without their game)."""
+    from . import twoway
+    sel = twoway.Selection.proposed(plan)
+    only_keys = {it.key for it in only}
+    off = {it.key for it in untick}
+    for it in plan.items:
+        if (only_keys and it.key not in only_keys) or it.key in off:
+            sel.games[it.key] = False
+            if sel.saves.get(it.key) == twoway.Direction.TO_PSP:
+                sel.saves[it.key] = None
+    for it in remove:
+        sel.games[it.key] = False
+        sel.remove[it.key] = True
+    return sel
+
+
+def need_free(plan, sel) -> tuple[int, int, int]:
+    """(bytes needed, bytes the removals free, free bytes)."""
+    from . import twoway, sync
+    need = twoway.selected_bytes(plan, sel)
+    freed = sum(it.remove_bytes for it in plan.items if sel.remove_on(it))
+    return need, freed, int(plan.free_bytes or 0)
+
+
+def fits(plan, sel) -> bool:
+    from . import sync
+    need, freed, free = need_free(plan, sel)
+    return need == 0 or need + sync.SPACE_MARGIN <= free + freed
+
+
+def removal_candidates(plan, sel, n: int = 5) -> list:
+    """Games on the PSP that aren't being updated, biggest first (what to --remove to make room)."""
+    out = []
+    for it in plan.items:
+        cg = it.card_game
+        if cg is None or sel.game_on(it) or sel.remove_on(it) or getattr(cg, "removed", False):
+            continue
+        out.append((_folder_bytes(it), it))
+    out.sort(key=lambda x: -x[0])
+    return out[:n]
+
+
+def _folder_bytes(it) -> int:
+    if it.remove_bytes:
+        return int(it.remove_bytes)
+    try:
+        return sum(f.stat().st_size for f in Path(it.card_game.path).rglob("*") if f.is_file())
+    except OSError:
+        return 0
+
+
+def _dir(d) -> Optional[str]:
+    from .twoway import Direction
+    return {Direction.TO_PSP: "to_psp", Direction.TO_PC: "to_pc"}.get(d) if d else None
+
+
+def describe(plan, sel) -> dict:
+    from . import twoway
+    items = []
+    for it in plan.items:
+        g, r, s = sel.game_on(it), sel.remove_on(it), sel.save_dir(it)
+        items.append({
+            "key": it.key, "game_id": it.game_id, "title": it.title,
+            "state": getattr(it.state, "value", str(it.state) if it.state else ""),
+            "game": _dir(it.game_action) if g else None,
+            "remove": r, "saves": _dir(s),
+            "detail": it.game_detail() if g else "", "space_needed": it.space_needed if g else 0,
+            "remove_bytes": it.remove_bytes if r else 0, "pc_only": it.pc_only,
+        })
+    need, freed, free = need_free(plan, sel)
+    return {"items": items, "need_bytes": need, "freed_bytes": freed, "free_bytes": free,
+            "total_bytes": int(plan.total_bytes or 0), "fits": fits(plan, sel),
+            "unticked_proposals": [it.key for it in plan.items
+                                   if twoway.Selection.proposed(plan).game_on(it) and not sel.game_on(it)]}
+
+
+def _mb(n: int) -> str:
+    from .report import human_size
+    return human_size(n)
+
+
+def print_plan(d: dict, out=None) -> None:
+    out = out or sys.stdout
+    acts = [i for i in d["items"] if i["game"] or i["remove"] or i["saves"]]
+    if not acts:
+        print("Everything is in sync.", file=out)
+    for i in acts:
+        bits = []
+        if i["game"] == "to_psp":
+            bits.append(i["detail"] or "copy to the PSP")
+        elif i["game"] == "to_pc":
+            bits.append(i["detail"] or "copy to this PC")
+        if i["remove"]:
+            bits.append(f"remove from the PSP (frees {_mb(i['remove_bytes'])}, saves backed up)")
+        if i["saves"]:
+            bits.append("saves → PSP" if i["saves"] == "to_psp" else "saves → PC")
+        print(f"  {i['title'][:44]:44}  {'; '.join(bits)}  [{i['game_id'] or _short_key(i['key'])}]", file=out)
+    if d["unticked_proposals"]:
+        print(f"  (not this time: {len(d['unticked_proposals'])} other game(s) the PSP page would offer)", file=out)
+    print(f"Needs {_mb(d['need_bytes'])}, frees {_mb(d['freed_bytes'])}, free {_mb(d['free_bytes'])}"
+          f" of {_mb(d['total_bytes'])}" + ("" if d["fits"] else "  — DOESN'T FIT"), file=out)
+
+
+# ---------------------------------------------------------------- commands
+def _open(opener, args, write: bool) -> Conn:
+    try:
+        return opener(args.card, args.link, write=write)
+    except TypeError:            # openers without the write flag (tests)
+        return opener(args.card, args.link)
+
+
+def _shadow(lib, conn, verify: bool, say):
+    from . import sync_core
+    if not conn.card_id:
+        raise CliError("Couldn't read or write the card's id file (PSP/PSPURP/card-id.txt).")
+    sh = sync_core.shadow_for(lib, conn.card_id)
+    if verify or not sh.verified:
+        say("Reading the memory stick…")
+        sh.verify(conn.fs)
+        from .pending import CHECKED_FIX
+        sh.meta[CHECKED_FIX] = True
+    if conn.free is not None:
+        sh.meta["free"], sh.meta["total"] = conn.free, conn.total
+    return sh
+
+
+def cmd_sync(args, opener=open_card) -> int:
+    from .settings import Settings
+    from .library import Library
+    from . import sync_core, sync, twoway
+    say = (lambda m: print(m, file=sys.stderr)) if not args.json else (lambda m: None)
+    if not args.dry_run and not args.force and (pid := other_app_running()):
+        raise CliError(f"The PSPURP window is open (pid {pid}) and syncs the same card. Close it, or pass --force.")
+    settings = Settings.load()
+    lib = Library(settings.library_path)
+    conn = _open(opener, args, write=not args.dry_run)
+    try:
+        sh = _shadow(lib, conn, not args.no_verify, say)
+        layout, _src = sync.resolve_card_layout(sh.card_root, settings.layout)
+        keep = _ids(args.keep_pc_only)
+        p = sync_core.plan(lib, sh, layout, free=conn.free, total=conn.total, home_menu=settings.home_menu)
+        # Keep-on-PC-only: mark first, then re-plan so the item becomes removable (the page's own path)
+        if keep:
+            for it in resolve(p, keep):
+                if not it.game_id:
+                    raise CliError(f"'{it.title}' isn't in the library: use --remove for PSP-only games.")
+                if not args.dry_run:
+                    lib.set_psp_sync(it.game_id, False)
+            if not args.dry_run:
+                p = sync_core.plan(lib, sh, layout, free=conn.free, total=conn.total, home_menu=settings.home_menu)
+        rm_items = resolve(p, _ids(args.remove) + keep)
+        lib_rm = [it for it in rm_items if it.game_id and not it.pc_only]
+        psp_only_rm = [it for it in rm_items if not it.game_id]
+        if psp_only_rm:   # PSP-only games leave via the plan's remove list
+            p = sync_core.plan(lib, sh, layout, free=conn.free, total=conn.total, home_menu=settings.home_menu,
+                               remove_ids=[it.card_game.game_id or it.key for it in psp_only_rm])
+            rm_items = [it for it in rm_items if it.game_id]
+        restore = [it.game_id for it in lib_rm]      # keep-pc-only games are pc_only by now, so not in lib_rm
+        if lib_rm and not args.dry_run:
+            # a library game can only leave the PSP as "Keep on PC only" (the sync never deletes what it offers back)
+            for it in lib_rm:
+                lib.set_psp_sync(it.game_id, False)
+            p = sync_core.plan(lib, sh, layout, free=conn.free, total=conn.total, home_menu=settings.home_menu)
+            rm_items = resolve(p, [it.key for it in rm_items])
+        sel = select(p, resolve(p, _ids(args.only)), resolve(p, _ids(args.untick)), rm_items)
+        if args.dry_run:      # show removals the run would do even though nothing was marked yet
+            for it in lib_rm:
+                sel.remove[it.key] = True
+        d = describe(p, sel)
+        if args.dry_run:
+            for it in lib_rm:          # remove_on needs pc_only, which the dry run doesn't write
+                for x in d["items"]:
+                    if x["key"] == it.key:
+                        x["remove"], x["remove_bytes"] = True, _folder_bytes(it)
+                d["freed_bytes"] += _folder_bytes(it)
+            d["fits"] = d["need_bytes"] == 0 or d["need_bytes"] + sync.SPACE_MARGIN <= d["free_bytes"] + d["freed_bytes"]
+        for x in p.remove:
+            d["items"].append({"key": str(x.path), "game_id": "", "title": x.title, "state": "Only on PSP",
+                               "game": None, "remove": True, "saves": None, "detail": "", "space_needed": 0,
+                               "remove_bytes": 0, "pc_only": False})
+        d["card"] = {"kind": conn.kind, "label": conn.label, "card_id": conn.card_id}
+        if not d["fits"]:
+            d["suggest_remove"] = [{"key": it.key, "game_id": it.game_id, "title": it.title, "bytes": b}
+                                   for b, it in removal_candidates(p, sel)]
+            d["suggest_untick"] = [it.key for it in twoway.suggest_unticks(p, sel)]
+        if args.json and (args.dry_run or not d["fits"]):
+            print(json.dumps(d, indent=1))
+        elif not args.json:
+            print_plan(d)
+        if not d["fits"]:
+            if not args.json:
+                print("Not enough space. Take games off the PSP with --remove ID (biggest first):")
+                for s in d["suggest_remove"]:
+                    print(f"  {_mb(s['bytes']):>9}  {s['title'][:44]}  [{s['game_id'] or _short_key(s['key'])}]")
+                if d["suggest_untick"]:
+                    print("or sync fewer games: --untick " + ",".join(d["suggest_untick"]))
+            return EXIT_NOFIT
+        if args.dry_run:
+            return EXIT_OK
+        last = [-1.0]
+
+        def progress(f, m=""):
+            if args.json:
+                return
+            if f < 0 or f - last[0] >= 0.05 or f >= 1.0:
+                last[0] = f
+                print(f"{max(f, 0) * 100:5.1f}% {m}", file=sys.stderr, flush=True)
+        r = sync_core.run(lib, sh, conn.fs, p, sel, running=conn.running, progress=progress,
+                          home_menu=settings.home_menu, layout=layout, label=conn.label)
+        res = {"failed": r.failed, "cancelled": r.cancelled, "plan": d}
+        if args.json:
+            print(json.dumps(res, indent=1, default=str))
+        else:
+            for t, m in r.failed.items():
+                print(f"FAILED {t}: {m}")
+            print("Sync finished." if not r.failed else f"Sync finished with {len(r.failed)} failure(s).")
+        return EXIT_FAILED if (r.failed or r.cancelled) else EXIT_OK
+    finally:
+        if not args.dry_run:
+            for gid in locals().get("restore") or ():
+                try:      # --remove = this sync only: later syncs offer the game again (unlike --keep-pc-only)
+                    lib.set_psp_sync(gid, True)
+                except (OSError, KeyError, PSPURPError):
+                    pass
+        try:
+            conn.fs.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        conn.close()
+
+
+def cmd_card(args, opener=open_card) -> int:
+    from .settings import Settings
+    from .library import Library
+    from . import sync_core, manage, sync
+    say = (lambda m: print(m, file=sys.stderr)) if not args.json else (lambda m: None)
+    settings = Settings.load()
+    lib = Library(settings.library_path)
+    conn = _open(opener, args, write=False)
+    try:
+        sh = _shadow(lib, conn, not args.no_verify, say)
+        layout, _src = sync.resolve_card_layout(sh.card_root, settings.layout)
+        with sh.lock:
+            sh.seed_caches()
+            entries = manage.list_card_games(lib, sh.card_root, layout)
+        rows = [{"game_id": e.game_id, "key": e.key, "title": e.title, "bytes": int(e.size_bytes or 0),
+                 "state": getattr(e.state, "value", str(e.state) if e.state else ""),
+                 "in_library": e.in_library, "hand_copied": e.hand_copied,
+                 "saves": int(e.saves or 0)} for e in entries]
+        info = {"card": {"kind": conn.kind, "label": conn.label, "card_id": conn.card_id,
+                         "free_bytes": conn.free, "total_bytes": conn.total}, "games": rows}
+        if args.json:
+            print(json.dumps(info, indent=1))
+        else:
+            for r in sorted(rows, key=lambda r: -r["bytes"]):
+                st = r["state"] if r["in_library"] else "only on the PSP"
+                print(f"{_mb(r['bytes']):>9}  {r['title'][:44]:44}  {st:15}  {r['game_id'] or _short_key(r['key'])}")
+            print(f"{len(rows)} games · free {_mb(conn.free or 0)} of {_mb(conn.total or 0)} · {conn.label}")
+        return EXIT_OK
+    finally:
+        conn.close()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="pspurp", description="PSPURP without the window.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p):
+        p.add_argument("--card", metavar="PATH", help="memory stick mounted at PATH (default: auto-detect)")
+        p.add_argument("--link", action="store_true", help="use the pspurp-link USB tunnel")
+        p.add_argument("--json", action="store_true", help="machine-readable output")
+        p.add_argument("--no-verify", action="store_true",
+                       help="trust the last reading of the card instead of reading it again")
+    s = sub.add_parser("sync", help="sync the library with the PSP")
+    common(s)
+    s.add_argument("--dry-run", "-n", action="store_true", help="only show what would happen")
+    s.add_argument("--only", default="", metavar="ID,..", help="sync only these games (others unticked)")
+    s.add_argument("--untick", default="", metavar="ID,..", help="leave these games out this time")
+    s.add_argument("--remove", default="", metavar="ID,..", help="take these games off the PSP (saves backed up)")
+    s.add_argument("--keep-pc-only", default="", metavar="ID,..",
+                   help="mark 'Keep on PC only' and take them off the PSP")
+    s.add_argument("--force", action="store_true", help="run even while the PSPURP window is open")
+    c = sub.add_parser("card", help="list the games on the PSP")
+    common(c)
+    return ap
+
+
+def main(argv=None, opener=open_card) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return (cmd_sync if args.cmd == "sync" else cmd_card)(args, opener=opener)
+    except PSPURPError as e:
+        print(f"pspurp: {e}", file=sys.stderr)
+        return EXIT_ERR
