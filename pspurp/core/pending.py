@@ -1009,21 +1009,7 @@ class PendingChanges:
             pass
 
     def _card_id(self, fs: CardFS) -> str:
-        """The card's id file (PSP/PSPURP/card-id.txt); made on first contact."""
-        try:
-            cid = fs.read_bytes(CARD_ID_REL).decode("utf-8", "replace").strip()
-            if cid:
-                return cid
-        except (OSError, PSPURPError):
-            pass
-        from .cardfs import PushItem
-        cid = uuid.uuid4().hex[:16]
-        try:
-            if fs.push_batch([PushItem(CARD_ID_REL, (cid + "\n").encode())]).ok:
-                return cid
-        except (OSError, PSPURPError):
-            pass
-        return ""
+        return card_id_of(fs)
 
     def _fingerprint(self) -> tuple:
         """Cheap stat-only fingerprint of everything a plan depends on (polled every few seconds)."""
@@ -1800,6 +1786,24 @@ def _only(p: twoway.TwoWayPlan, sel: Selection, keys: set) -> Selection:
         if f"drop:{it.key}" in keys:
             out.remove[it.key] = sel.remove.get(it.key, False)
     return out
+
+
+def card_id_of(fs: CardFS) -> str:
+    """The card's id file (PSP/PSPURP/card-id.txt); made on first contact."""
+    try:
+        cid = fs.read_bytes(CARD_ID_REL).decode("utf-8", "replace").strip()
+        if cid:
+            return cid
+    except (OSError, PSPURPError):
+        pass
+    from .cardfs import PushItem
+    cid = uuid.uuid4().hex[:16]
+    try:
+        if fs.push_batch([PushItem(CARD_ID_REL, (cid + "\n").encode())]).ok:
+            return cid
+    except (OSError, PSPURPError):
+        pass
+    return ""
 
 
 # ---- timed spans in the desktop log (core/perf.py) ----

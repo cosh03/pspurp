@@ -1,0 +1,160 @@
+"""Headless command line: pspurp sync / pspurp card (core/cli.py) on a mounted card and over the fake link."""
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from pspurp.core import cli
+from pspurp.core.library import Library
+from pspurp.core.settings import Settings
+
+from test_twoway import world  # noqa: F401 - fixture
+from test_sync_core import tree
+
+
+@pytest.fixture
+def settings(lib, app_home):
+    s = Settings()
+    s.library_dir = str(lib.root)
+    s.home_menu = False
+    s.save()
+    return s
+
+
+def run(capsys, *argv, opener=cli.open_card):
+    code = cli.main(list(argv), opener=opener)
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def jrun(capsys, *argv, opener=cli.open_card):
+    code, out, err = run(capsys, *argv, "--json", opener=opener)
+    return code, json.loads(out) if out.strip() else None, err
+
+
+def items(d):
+    return {i["title"]: i for i in d["items"]}
+
+
+def test_dry_run_shows_the_plan_and_writes_nothing(lib, card, world, settings, capsys):
+    before = tree(card)
+    code, out, _ = run(capsys, "sync", "--dry-run", "--card", str(card))
+    assert code == 0
+    assert "Beta Game" in out and "saves → PC" in out and "Needs" in out
+    code, d, _ = jrun(capsys, "sync", "-n", "--card", str(card))
+    it = items(d)
+    assert it["Beta Game"]["game"] == "to_psp" and it["Alpha Game"]["saves"] == "to_pc"
+    assert d["fits"] and d["card"]["kind"] == "usb-storage"
+    assert tree(card) == before
+
+
+def test_only_syncs_just_that_game(lib, card, world, settings, capsys):
+    b = world["b"]
+    code, out, err = run(capsys, "sync", "--card", str(card), "--only", b.id)
+    assert code == 0, (out, err)
+    assert (card / "PSP/GAME/BetaGame").is_dir() or any("Beta" in p.name for p in (card / "PSP/GAME").iterdir())
+    # unticked games push no saves; Alpha's PSP saves still go to the PC (backup), Gamma untouched
+    code, d, _ = jrun(capsys, "sync", "-n", "--card", str(card))
+    assert items(d)["Beta Game"]["game"] is None
+
+
+def test_untick_and_title_prefix(lib, card, world, settings, capsys):
+    code, d, _ = jrun(capsys, "sync", "-n", "--card", str(card), "--untick", "beta")
+    assert items(d)["Beta Game"]["game"] is None
+    assert "Beta Game" in [i["title"] for i in d["items"] if i["key"] in d["unticked_proposals"]]
+
+
+def test_unknown_or_ambiguous_ids_are_errors(lib, card, world, settings, capsys):
+    code, out, err = run(capsys, "sync", "-n", "--card", str(card), "--only", "nope")
+    assert code == 1 and "matches nothing" in err
+    code, out, err = run(capsys, "sync", "-n", "--card", str(card), "--only", "")
+    assert code == 0
+
+
+def test_remove_is_for_this_sync_only(lib, card, world, settings, capsys):
+    a = world["a"]
+    ad = world["ad"]
+    assert ad.is_dir()
+    code, d, _ = jrun(capsys, "sync", "-n", "--card", str(card), "--remove", a.id)
+    assert items(d)["Alpha Game"]["remove"] and ad.is_dir()
+    code, out, err = run(capsys, "sync", "--card", str(card), "--remove", a.id, "--only", a.id)
+    assert code == 0, (out, err)
+    assert not (ad / "EBOOT.PBP").exists() and not (ad / "RPG_RT.ldb").exists(), out + err   # saves stay
+    assert Library(lib.root).get(a.id).psp_sync         # offered again next time
+    assert any(lib.saves_dir(a.id).iterdir())           # saves were backed up first
+
+
+def test_keep_pc_only_marks_the_library(lib, card, world, settings, capsys):
+    a = world["a"]
+    code, out, err = run(capsys, "sync", "--card", str(card), "--keep-pc-only", "Alpha", "--only", "Alpha")
+    assert code == 0, (out, err)
+    assert not (world["ad"] / "EBOOT.PBP").exists() and not Library(lib.root).get(a.id).psp_sync
+    code, d, _ = jrun(capsys, "sync", "-n", "--card", str(card))
+    assert items(d)["Alpha Game"]["game"] is None       # not offered back
+
+
+def _hello(host0: Path, free_mb: int, cid="cardX"):
+    host0.mkdir(parents=True, exist_ok=True)
+    (host0 / "pspurp-hello").write_text(f"pspurp-hello=1\ncard_id={cid}\ncard_free_mb={free_mb}\n"
+                                        f"card_total_mb=4000\nrunning=launcher\n")
+
+
+def _link_opener(fake, host0):
+    from pspurp.core import psplink_transfer as pt
+    return lambda card, link: cli.open_link(host0, connect=lambda: pt.PspTransfer.connect(fake.connector))
+
+
+def test_over_the_link(lib, card, world, settings, capsys, tmp_path):
+    from pspurp.core.psplink_fake import FakePsp
+    fake = FakePsp(card)
+    host0 = tmp_path / "host0"
+    _hello(host0, 1024)
+    op = _link_opener(fake, host0)
+    code, d, _ = jrun(capsys, "card", opener=op)
+    titles = {g["title"] for g in d["games"]}
+    assert {"Alpha Game", "Gamma Game"} <= titles and d["card"]["kind"] == "link"
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, opener=op)
+    assert code == 0, (out, err)
+    assert any("Beta" in p.name for p in (card / "PSP/GAME").rglob("*") if p.is_dir())
+
+
+def test_does_not_fit_suggests_removals(lib, card, world, settings, capsys, tmp_path):
+    from pspurp.core.psplink_fake import FakePsp
+    host0 = tmp_path / "host0"
+    _hello(host0, 0)
+    op = _link_opener(FakePsp(card), host0)
+    before = tree(card)
+    code, d, _ = jrun(capsys, "sync", "--only", world["b"].id, opener=op)
+    assert code == cli.EXIT_NOFIT and not d["fits"]
+    assert d["suggest_remove"] and d["suggest_remove"][0]["bytes"] > 0
+    assert tree(card) == before
+    code, out, _ = run(capsys, "sync", "--only", world["b"].id, opener=op)
+    assert code == cli.EXIT_NOFIT and "--remove" in out
+
+
+def test_refuses_while_the_window_is_open(lib, card, world, settings, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "other_app_running", lambda: 4242)
+    code, out, err = run(capsys, "sync", "--card", str(card))
+    assert code == 1 and "4242" in err
+    code, out, err = run(capsys, "sync", "-n", "--card", str(card))   # a dry run is fine
+    assert code == 0
+
+
+def test_other_app_running_reads_proc(tmp_path):
+    proc = tmp_path / "proc"
+    for pid, argv in {"10": ["python", "-m", "pspurp"], "11": ["python", "-m", "pspurp", "sync"],
+                      "12": ["/opt/PSPURP/pspurp"], "13": ["bash"]}.items():
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    assert cli.other_app_running(proc, me=99) in (10, 12)
+    shutil.rmtree(proc / "10"), shutil.rmtree(proc / "12")
+    assert cli.other_app_running(proc, me=99) is None
+
+
+def test_card_lists_games_with_sizes(lib, card, world, settings, capsys):
+    code, out, _ = run(capsys, "card", "--card", str(card))
+    assert code == 0 and "Alpha Game" in out and "only on the PSP" in out
+    code, d, _ = jrun(capsys, "card", "--card", str(card))
+    g = {x["title"]: x for x in d["games"]}
+    assert g["Alpha Game"]["bytes"] > 0 and g["Alpha Game"]["in_library"]

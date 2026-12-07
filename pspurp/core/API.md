@@ -394,6 +394,17 @@ exactly what the engine's language picker loads). No review step; every model st
   different file is in the way; `.bak` backups with replace=True) and writes PSP/GAME/PSPURP/staged.json.
 - `library_match.match_game(itch_game, records) -> (record, "url"|"game_id"|"title")`, `link_to_itch(lib, rec, game)`.
 
+## Command line — `cli.py` (`python -m pspurp sync|card`, no Qt)
+- `pspurp sync [--dry-run] [--only ID,..] [--untick ID,..] [--remove ID,..] [--keep-pc-only ID,..] [--json] [--card PATH | --link] [--no-verify] [--force]`:
+  the PSP page's sync without the window: reads the card into the shadow (`sync_core`), plans, starts from
+  `Selection.proposed` and narrows it. IDs: library id, `PSP/GAME/X` for PSP-only games, or a unique title prefix.
+  `--remove` = off the PSP this sync only (saves backed up, `psp_sync` restored after); `--keep-pc-only` also keeps it
+  off later. Unticked games never push saves (PSP saves are still backed up to the PC). Refuses to run while the
+  window is open (`other_app_running`, `--force`). Exit 0 ok, 1 error, 2 doesn't fit (`suggest_remove`, biggest card
+  games not being synced, and `suggest_untick`), 3 items failed. Dry runs write nothing to the card (not even the id).
+- `pspurp card [--json]`: `manage.list_card_games` with sizes and state. Card: `--card PATH`, else the link when the
+  PSP is on USB as PSPLink (`psp_link.usb_mode() == "link"`, hello from host0), else the only mounted stick.
+
 ## Misc
 - `report.human_size(bytes)`, `version.APP_VERSION`, `paths.engine_eboot()`, `audio.find_ffmpeg()` (None → tell user).
 
