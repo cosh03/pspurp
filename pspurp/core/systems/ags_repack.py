@@ -29,8 +29,11 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageChops
 
-REPACK_VERSION = 5                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door; 5: ARGB4444
-MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files are not worth a second copy
+TEXTURE_LAYOUT_FRAMES = True          # needs the player with kSprFmt_PspAbgr4444Swz (ags-psp-git ags-sprtex)
+REPACK_VERSION = 7                     # 2: soft alpha 32-bit; 3/4: huge ones as 2x2/4x4 screen door; 5: ARGB4444
+                                        # 6: every 32-bit game, records in read order, big-animation frames 4444
+                                        # 7: big-animation frames in the player's texture layout (fmt 0x41)
+MIN_SPRITE_FILE = 16 * 1024 * 1024      # smaller sprite files of 8/16-bit games are not worth a second copy
 SPRITE_FILE = "acsprset.spr"
 INDEX_FILE = "sprindex.dat"
 MAIN_DATA = ("game28.dta", "ac2game.dta")
@@ -88,8 +91,8 @@ def _toc_bytes(parts: list[str], assets: list[tuple[str, int, int]]) -> bytes:
 
 
 # --------------------------------------------------------------------------------------------- game data
-def read_sprite_flags(data: bytes) -> tuple[int, Optional[bytes]]:
-    """(colour depth in bytes, sprite flags or None) from the main game data (game28.dta)."""
+def _game_header(data: bytes) -> dict:
+    """The fields of the main game data (game28.dta) header the card copy needs, and where the sprite flags end."""
     sig = b"Adventure Creator Game File v2"
     if not data.startswith(sig):
         raise RepackError("main game data not recognised")
@@ -103,9 +106,21 @@ def read_sprite_flags(data: bytes) -> tuple[int, Optional[bytes]]:
         for _ in range(cnt):
             i += 4 + struct.unpack_from("<i", data, i)[0]
     base = i
+    numviews, numchars = struct.unpack_from("<ii", data, base + 1732)
+    numinv = struct.unpack_from("<h", data, base + 1748)[0]
     numfonts, depth = struct.unpack_from("<ii", data, base + 1760)
+    numcursors = struct.unpack_from("<i", data, base + 1788)[0]
     rtype = struct.unpack_from("<i", data, base + 1792)[0]
+    if rtype == 8 and ver >= 43:
+        width, height = struct.unpack_from("<ii", data, base + 1796)
+    else:                                   # legacy resolution types (320x200 ... 1280x720)
+        width, height = {1: (320, 200), 2: (320, 240), 3: (640, 400), 4: (640, 480), 5: (800, 600),
+                         6: (1024, 768), 7: (1280, 720)}.get(rtype, (0, 0))
     i = base + 1796 + (8 if rtype == 8 and ver >= 43 else 0) + 2092
+    has_dict = struct.unpack_from("<i", data, i - 16)[0] != 0
+    has_script = struct.unpack_from("<i", data, i - 4)[0] != 0
+    hdr = dict(ver=ver, depth=depth, width=width, height=height, numviews=numviews, numchars=numchars, numinv=numinv, numcursors=numcursors,
+               has_dict=has_dict, has_script=has_script, flags=None, flags_end=None)
     if ver > 32:
         i += 110
     try:
@@ -118,9 +133,77 @@ def read_sprite_flags(data: bytes) -> tuple[int, Optional[bytes]]:
         count = struct.unpack_from("<i", data, i)[0]
         if not 0 < count <= 90001 or i + 4 + count > len(data):
             raise ValueError
-        return depth, data[i + 4:i + 4 + count]
+        hdr.update(flags=data[i + 4:i + 4 + count], flags_end=i + 4 + count)
     except (ValueError, struct.error):
-        return depth, None
+        pass
+    return hdr
+
+
+def read_sprite_flags(data: bytes) -> tuple[int, Optional[bytes]]:
+    """(colour depth in bytes, sprite flags or None) from the main game data (game28.dta)."""
+    hdr = _game_header(data)
+    return hdr["depth"], hdr["flags"]
+
+
+def _skip_script(data: bytes, i: int) -> int:
+    """Offset after a compiled script (ccScript ``SCOM`` block) starting at ``i``."""
+    if data[i:i + 4] != b"SCOM":
+        raise ValueError("script block expected")
+    fver, gsize, csize, ssize = struct.unpack_from("<iIII", data, i + 4)
+    i += 20 + gsize + csize * 4 + ssize
+    nfix = struct.unpack_from("<I", data, i)[0]; i += 4 + nfix * 5
+    n = struct.unpack_from("<I", data, i)[0]; i += 4
+    for _ in range(n):
+        i = data.index(b"\0", i) + 1
+    nexp = struct.unpack_from("<I", data, i)[0]; i += 4
+    for _ in range(nexp):
+        i = data.index(b"\0", i) + 5
+    if fver >= 83:
+        nsec = struct.unpack_from("<I", data, i)[0]; i += 4
+        for _ in range(nsec):
+            i = data.index(b"\0", i) + 5
+    if struct.unpack_from("<I", data, i)[0] != 0xBEEFCAFE:
+        raise ValueError("script end signature missing")
+    return i + 4
+
+
+def read_views(data: bytes) -> Optional[list[list[list[int]]]]:
+    """Views of an AGS 3.x game (main game data): for each view its loops, for each loop the frames' sprite
+    numbers. None when the data is older (2.x views) or can't be followed."""
+    try:
+        hdr = _game_header(data)
+        i = hdr["flags_end"]
+        if hdr["ver"] <= 32 or i is None:
+            return None
+        i += hdr["numinv"] * 68 + hdr["numcursors"] * 24
+        for _ in range(hdr["numchars"] + max(hdr["numinv"] - 1, 0)):      # interaction event names (C strings)
+            n = struct.unpack_from("<i", data, i)[0]; i += 4
+            for _ in range(n):
+                i = data.index(b"\0", i) + 1
+        if hdr["has_dict"]:
+            n = struct.unpack_from("<i", data, i)[0]; i += 4
+            for _ in range(n):
+                i += 4 + struct.unpack_from("<i", data, i)[0] + 2
+        if not hdr["has_script"]:
+            return None
+        i = _skip_script(data, i)                                           # global script
+        if hdr["ver"] > 37:
+            i = _skip_script(data, i)                                       # dialog script
+        n = struct.unpack_from("<i", data, i)[0]; i += 4
+        for _ in range(n):
+            i = _skip_script(data, i)                                       # script modules
+        views = []
+        for _ in range(hdr["numviews"]):
+            nloops = struct.unpack_from("<H", data, i)[0]; i += 2
+            loops = []
+            for _ in range(nloops):
+                nfr = struct.unpack_from("<H", data, i)[0]; i += 6
+                loops.append([struct.unpack_from("<i", data, i + k * 28)[0] for k in range(nfr)])
+                i += nfr * 28
+            views.append(loops)
+        return views
+    except (ValueError, struct.error, IndexError, RepackError):
+        return None
 
 
 # --------------------------------------------------------------------------------------------- pixels
@@ -182,6 +265,7 @@ SOFT_ALPHA_MAX_PIXELS = 1_200_000
 # fast (animated smoke layers on a title screen were reloaded from the card all the time); bigger ones keep 32-bit
 # (the player draws those as 8888 textures)
 ARGB4444_MAX_PIXELS = 200 * 1024
+SPR_FMT_ABGR4444_SWZ = 0x41               # v7: big-animation frames in the PSP GE texture layout (see to_abgr4444_swz)
 SPR_FMT_ARGB4444 = 0x40                   # read as a signed byte by AGS: must stay below 0x80
 
 
@@ -211,6 +295,52 @@ def _alpha_screen_door(a: Image.Image) -> Image.Image:
     return ImageChops.subtract(th.crop((0, 0, w, h)), a).point(lambda v: 255 if v > 0 else 0)
 
 
+_LUT_GE248 = [255 if v >= 248 else 0 for v in range(256)]
+_LUT_LT4 = [255 if v < 4 else 0 for v in range(256)]
+
+
+def to_abgr4444_swz(raw: bytes, w: int, h: int) -> bytes:
+    """32-bit AGS pixels -> exactly the PSP player's texture of a big-animation frame (ali3dpsp.cpp convert_row,
+    GU_PSM_4444: R in the low nibble, 0 where alpha >> 4 == 0), rows padded to a multiple of 8 texels and 8
+    rows, swizzled in 16-byte x 8-row blocks (swz_put): the player copies it into the texture as it is."""
+    im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
+    r, g, b, a = (c.point(lambda v: v >> 4) for c in im.split())
+    keep = a.point(lambda v: 255 if v else 0)
+    r, g, b = (ImageChops.multiply(c, keep) for c in (r, g, b))
+    lo = ImageChops.add(g.point(lambda v: v << 4), r)
+    hi = ImageChops.add(a.point(lambda v: v << 4), b)
+    sw, sh = (w + 7) & ~7, (h + 7) & ~7
+    lin = Image.new("LA", (sw, sh))
+    lin.paste(Image.merge("LA", (lo, hi)), (0, 0))
+    rb = sw * 2
+    src = lin.tobytes()
+    out = bytearray(len(src))
+    o = 0
+    for by in range(0, sh, 8):
+        band = src[by * rb:(by + 8) * rb]
+        for c in range(0, rb, 16):
+            for r_ in range(8):
+                out[o:o + 16] = band[r_ * rb + c:r_ * rb + c + 16]
+                o += 16
+    return bytes(out)
+
+
+def to_rgb565_exact(raw: bytes, w: int, h: int) -> bytes:
+    """The player's ConvertBitmap32To16 with keep_mask: the whole pixel 0x00FF00FF -> mask colour, the rest
+    truncated to 5/6/5; a colour that lands on the mask colour becomes makecol16(255, 4, 255) (0xF83F)."""
+    im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
+    r, g, b, a = im.split()
+    near = ImageChops.multiply(ImageChops.multiply(r.point(_LUT_GE248), g.point(_LUT_LT4)), b.point(_LUT_GE248))
+    key = ImageChops.multiply(ImageChops.multiply(r.point(_LUT_IS255), g.point(_LUT_IS0)),
+                              ImageChops.multiply(b.point(_LUT_IS255), a.point(_LUT_IS0)))
+    fix = ImageChops.subtract(near, key)
+    if fix.getbbox() is not None:
+        g = Image.composite(Image.new("L", (w, h), 4), g, fix)
+    hi = ImageChops.add(r.point(_LUT_R), g.point(_LUT_GH))
+    lo = ImageChops.add(g.point(_LUT_GL), b.point(_LUT_B))
+    return Image.merge("LA", (lo, hi)).tobytes()
+
+
 def to_rgb565(raw: bytes, w: int, h: int, alpha: bool, screen_door: bool = False) -> bytes:
     """32-bit AGS pixels (little-endian ARGB) -> 16-bit RGB565 the way the PSP player shows them."""
     im = Image.frombuffer("RGBA", (w, h), raw, "raw", "BGRA", 0, 1)
@@ -236,15 +366,51 @@ def _record(bpp: int, fmt: int, palc: int, comp: int, w: int, h: int, pal: bytes
 
 def _packed(bpp: int, w: int, h: int, pixels: bytes, fmt: int = 0) -> bytes:
     z = zlib.compress(pixels, DEFLATE_LEVEL)
-    if len(z) < len(pixels):
+    if len(z) < len(pixels) or fmt == SPR_FMT_ABGR4444_SWZ:      # the player reads that one deflated only
         return _record(bpp, fmt, 0, 3, w, h, b"", z)
     return _record(bpp, fmt, 0, 0, w, h, b"", pixels)
 
 
-def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
-                   progress: Optional[Callable[[float], None]] = None, cancel=None) -> tuple[int, list, list, list]:
-    """Read a sprite file (v4-v12) from ``src`` (binary file object at its start), write v12 to ``dst``.
-    Returns (file id, widths, heights, offsets) for the index."""
+# big animation loops, as the PSP player detects them (psp_targets.cpp loop_is_big): more than 2 frames, one of
+# them >= BIG_FRAME_TEXELS and all adding up to more than BIG_LOOP_KB as 32-bit images. The player draws their
+# frames as ARGB4444 textures (no 8888 even above 200K texels), so soft-alpha frames are stored as 4444 too:
+# what the player shows is the same, the card read is half
+BIG_LOOP_KB = 3072
+BIG_FRAME_TEXELS = 32 * 1024
+
+
+def big_anim_sprites(views, widths: list, heights: list) -> set:
+    """Sprite numbers of the frames of the big animation loops (see BIG_LOOP_KB)."""
+    out: set = set()
+    n = len(widths)
+    for loops in views or ():
+        for frames in loops:
+            if len(frames) <= 2:
+                continue
+            pics = [f for f in frames if 0 < f < n]
+            kb = sum(widths[f] * heights[f] * 4 // 1024 for f in pics)
+            if kb > BIG_LOOP_KB and max((widths[f] * heights[f] for f in pics), default=0) >= BIG_FRAME_TEXELS:
+                out.update(pics)
+    return out
+
+
+def read_order(views, count: int) -> list[int]:
+    """Sprites in the order the card copy stores them: the frames of each view loop together (the player reads a
+    loop's next frames ahead, so those reads become sequential), then all others by number."""
+    seen = bytearray(count)
+    order = []
+    for loops in views or ():
+        for frames in loops:
+            for f in frames:
+                if 0 <= f < count and not seen[f]:
+                    seen[f] = 1
+                    order.append(f)
+    order.extend(k for k in range(count) if not seen[k])
+    return order
+
+
+def _sprite_file_header(src) -> tuple[int, int, int, int]:
+    """(version, file id, compression of old files, topmost sprite); leaves ``src`` at the first record."""
     head = src.read(15)
     ver = struct.unpack_from("<h", head, 0)[0]
     if head[2:15] != b" Sprite File " or not 4 <= ver <= 12:
@@ -262,61 +428,122 @@ def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
         top = 200
     if ver >= 12:
         src.read(4)
+    return ver, fid, gcomp, top
+
+
+def _record_head(src, ver: int, gcomp: int):
+    """Header of the sprite record at ``src``: None at the end of the file, (0, ...) for an empty slot, else
+    (bpp, fmt, palette count, compression, w, h, palette, data size); ``src`` is left at the pixel data."""
+    hd = src.read(2)
+    if len(hd) < 2:
+        return None
+    bpp, fmt = hd[0], hd[1]
+    if bpp == 0:
+        return 0, 0, 0, 0, 0, 0, b"", 0
+    if ver >= 12:
+        palc, comp = src.read(1)[0] + 1, src.read(1)[0]
+        w, h = struct.unpack("<hh", src.read(4))
+        palb = {32: 3, 33: 4, 34: 2}.get(fmt, 0)
+        pal = src.read(palc * palb) if palb else b""
+        n = struct.unpack("<I", src.read(4))[0]
+    else:
+        fmt, palc, pal, comp = 0, 0, b"", gcomp
+        w, h = struct.unpack("<hh", src.read(4))
+        n = struct.unpack("<I", src.read(4))[0] if comp else w * h * bpp
+    return bpp, fmt, palc, comp, w, h, pal, n
+
+
+def repack_sprites(src, dst, game_depth: int, flags: Optional[bytes],
+                   progress: Optional[Callable[[float], None]] = None, cancel=None, views=None,
+                   anim_4444: bool = True, exact: bool = False) -> tuple[int, list, list, list]:
+    """Read a sprite file (v4-v12) from ``src`` (seekable binary file object at its start), write v12 to ``dst``.
+    ``views`` (:func:`read_views`) gives the record order and the big animation frames. ``exact``: the sprites
+    as the player converts them at load (:func:`to_rgb565_exact`, alpha-channel sprites 32-bit), no dither.
+    Returns (file id, widths, heights, offsets) for the index."""
+    ver, fid, gcomp, top = _sprite_file_header(src)
     count = top + 1
+    # pass 1: where each record is (headers only)
+    where = [-1] * count
+    widths, heights, offsets = [0] * count, [0] * count, [0] * count
+    for k in range(count):
+        p = src.tell()
+        rh = _record_head(src, ver, gcomp)
+        if rh is None:
+            break
+        where[k] = p
+        if rh[0]:
+            widths[k], heights[k] = rh[4], rh[5]
+            src.seek(rh[7], 1)
+    anim = big_anim_sprites(views, widths, heights) if anim_4444 else set()
     header = struct.pack("<h", 12) + b" Sprite File " + bytes([0]) + struct.pack("<ii", fid, top) + bytes(4)
     dst.write(header)
-    widths, heights, offsets = [0] * count, [0] * count, [0] * count
     pos = len(header)                     # index offsets are relative to the start of the sprite file
-    for k in range(count):
+    for j, k in enumerate(read_order(views, count)):
+        if where[k] < 0:
+            continue
         if cancel is not None:
             from ..jobs import check
             check(cancel)
-        hd = src.read(2)
-        if len(hd) < 2:
-            break
-        bpp, fmt = hd[0], hd[1]
+        src.seek(where[k])
+        bpp, fmt, palc, comp, w, h, pal, n = _record_head(src, ver, gcomp)
         if bpp == 0:
             dst.write(b"\0\0")
             pos += 2
             continue
-        if ver >= 12:
-            palc, comp = src.read(1)[0] + 1, src.read(1)[0]
-            w, h = struct.unpack("<hh", src.read(4))
-            palb = {32: 3, 33: 4, 34: 2}.get(fmt, 0)
-            pal = src.read(palc * palb) if palb else b""
-            data = src.read(struct.unpack("<I", src.read(4))[0])
-        else:
-            fmt, palc, pal, comp = 0, 0, b"", gcomp
-            w, h = struct.unpack("<hh", src.read(4))
-            n = struct.unpack("<I", src.read(4))[0] if comp else w * h * bpp
-            data = src.read(n)
+        data = src.read(n)
         if w <= 0 or h <= 0:
             raise RepackError(f"sprite {k}: bad size {w}x{h}")
-        if fmt == 0 and comp in (0, 3):
-            pixels = data if comp == 0 else zlib.decompress(data)
-            if len(pixels) != w * h * bpp:
-                raise RepackError(f"sprite {k}: pixel data size mismatch")
-            if bpp == 4 and game_depth >= 2:
-                alpha = bool(flags[k] & SPF_ALPHACHANNEL) if flags is not None and k < len(flags) else True
-                if alpha and flags is not None and soft_alpha(pixels, w, h):
-                    if w * h < ARGB4444_MAX_PIXELS:
-                        rec = _packed(4, w, h, to_argb4444(pixels, w, h), fmt=SPR_FMT_ARGB4444)
-                    elif w * h <= SOFT_ALPHA_MAX_PIXELS:
-                        rec = _packed(4, w, h, pixels)   # the player draws it blended (GE 8888)
-                    else:
-                        rec = _packed(2, w, h, to_rgb565(pixels, w, h, True, screen_door=True))
-                else:
-                    rec = _packed(2, w, h, to_rgb565(pixels, w, h, alpha))
-            else:
-                rec = _packed(bpp, w, h, pixels)
-        else:
-            rec = _record(bpp, fmt, palc, comp, w, h, pal, data)
-        offsets[k], widths[k], heights[k] = pos, w, h
+        rec = _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags, anim, exact)
+        offsets[k] = pos
         dst.write(rec)
         pos += len(rec)
-        if progress is not None and k % 64 == 0:
-            progress(k / count)
+        if progress is not None and j % 64 == 0:
+            progress(j / count)
     return fid, widths, heights, offsets
+
+
+def _anim_record(pixels: bytes, w: int, h: int) -> bytes:
+    if TEXTURE_LAYOUT_FRAMES and h >= 8:
+        return _packed(4, w, h, to_abgr4444_swz(pixels, w, h), fmt=SPR_FMT_ABGR4444_SWZ)
+    return _packed(4, w, h, to_argb4444(pixels, w, h), fmt=SPR_FMT_ARGB4444)
+
+
+def _convert_record(k, bpp, fmt, palc, comp, w, h, pal, data, game_depth, flags, anim, exact=False) -> bytes:
+    if fmt == 0 and comp in (0, 3):
+        pixels = data if comp == 0 else zlib.decompress(data)
+        if len(pixels) != w * h * bpp:
+            raise RepackError(f"sprite {k}: pixel data size mismatch")
+        if bpp == 4 and game_depth >= 2 and exact:
+            # the player's load path (draw.cpp PrepareSpriteForUseImpl): alpha-channel sprites stay 32-bit,
+            # the rest -> 565 by gfx_util ConvertBitmap32To16 (keep_mask); big animation frames 4444 (the
+            # player's texture format for them: the same top nibbles)
+            if flags is None or k >= len(flags):
+                rec = _packed(4, w, h, pixels)
+            elif flags[k] & SPF_ALPHACHANNEL:
+                if k in anim and w * h <= SOFT_ALPHA_MAX_PIXELS and soft_alpha(pixels, w, h):
+                    rec = _anim_record(pixels, w, h)
+                else:
+                    rec = _packed(4, w, h, pixels)
+            else:
+                rec = _packed(2, w, h, to_rgb565_exact(pixels, w, h))
+        elif bpp == 4 and game_depth >= 2:
+            alpha = bool(flags[k] & SPF_ALPHACHANNEL) if flags is not None and k < len(flags) else True
+            if alpha and flags is not None and soft_alpha(pixels, w, h):
+                if k in anim and w * h <= SOFT_ALPHA_MAX_PIXELS:
+                    rec = _anim_record(pixels, w, h)
+                elif w * h < ARGB4444_MAX_PIXELS:
+                    rec = _packed(4, w, h, to_argb4444(pixels, w, h), fmt=SPR_FMT_ARGB4444)
+                elif w * h <= SOFT_ALPHA_MAX_PIXELS:
+                    rec = _packed(4, w, h, pixels)   # the player draws it blended (GE 8888)
+                else:
+                    rec = _packed(2, w, h, to_rgb565(pixels, w, h, True, screen_door=True))
+            else:
+                rec = _packed(2, w, h, to_rgb565(pixels, w, h, alpha))
+        else:
+            rec = _packed(bpp, w, h, pixels)
+    else:
+        rec = _record(bpp, fmt, palc, comp, w, h, pal, data)
+    return rec
 
 
 def index_bytes(fid: int, widths: list, heights: list, offsets: list) -> bytes:
@@ -339,7 +566,16 @@ def repack_library(src_path: Path, dst_path: Path, progress: Optional[Callable[[
         raise RepackError("no main game data in the library")
     with open(src_path, "rb") as f:
         f.seek(main[1])
-        depth, flags = read_sprite_flags(f.read(main[2]))
+        gdata = f.read(main[2])
+    hdr = _game_header(gdata)
+    depth, flags = hdr["depth"], hdr["flags"]
+    views = read_views(gdata)
+    del gdata
+    # games shown at half size or less (>= 960x544) get half-size textures averaged from the 32-bit pixels:
+    # their animation frames keep 32-bit
+    anim_4444 = not (hdr["width"] >= 960 and hdr["height"] >= 544)
+    # small sprite files (a card copy only because the game is 32-bit): exactly what the player makes at load
+    exact = spr[2] < MIN_SPRITE_FILE
     out_assets = list(assets)
     if INDEX_FILE not in names:
         out_assets.append((INDEX_FILE, 0, 0))
@@ -357,8 +593,9 @@ def repack_library(src_path: Path, dst_path: Path, progress: Optional[Callable[[
             start = fo.tell()
             if name.lower() == SPRITE_FILE:
                 fi.seek(off)
-                src = io.BufferedReader(_Section(fi, off, size), 1 << 20)
-                fid, ws, hs, offs = repack_sprites(src, fo, depth, flags, progress, cancel)
+                src = io.BufferedReader(_Section(fi, off, size), 256 << 10)
+                fid, ws, hs, offs = repack_sprites(src, fo, depth, flags, progress, cancel, views, anim_4444,
+                                                   exact)
                 spr_index = index_bytes(fid, ws, hs, offs)
             else:
                 fi.seek(off)
@@ -385,17 +622,28 @@ def repack_library(src_path: Path, dst_path: Path, progress: Optional[Callable[[
     os.replace(tmp, dst_path)
     return {"source_size": src_path.stat().st_size, "card_size": dst_path.stat().st_size,
             "sprites_before": spr[2], "sprites_after": sizes.get(spr[0], 0), "game_depth": depth * 8,
-            "sprite_flags": flags is not None}
+            "sprite_flags": flags is not None, "exact": exact}
 
 
 class _Section(io.RawIOBase):
     """Read-only window [off, off + size) of an open file, for BufferedReader."""
 
     def __init__(self, f, off: int, size: int):
-        self.f, self.pos, self.end = f, off, off + size
+        self.f, self.pos, self.start, self.end = f, off, off, off + size
 
     def readable(self) -> bool:
         return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, pos: int, whence: int = 0) -> int:
+        base = (self.start, self.pos, self.end)[whence]
+        self.pos = min(max(base + pos, self.start), self.end)
+        return self.pos - self.start
+
+    def tell(self) -> int:
+        return self.pos - self.start
 
     def readinto(self, b) -> int:
         n = min(len(b), self.end - self.pos)
@@ -420,13 +668,26 @@ def _stamp(p: Path) -> list:
 
 
 def _wants_card_copy(src: Path) -> bool:
-    """A library whose sprite file is big enough to be worth a card copy (reads only the table of contents)."""
+    """A library worth a card copy: a 32-bit game (the player would convert its sprites at every load), or one
+    whose sprite file is big (reads only the table of contents and the main game data header)."""
     try:
         _parts, assets = read_library(src)
     except (RepackError, OSError, ValueError, struct.error, IndexError):
         return False
     spr = next((a for a in assets if a[0].lower() == SPRITE_FILE), None)
-    return spr is not None and spr[2] >= MIN_SPRITE_FILE
+    if spr is None:
+        return False
+    if spr[2] >= MIN_SPRITE_FILE:
+        return True
+    main = next((a for n in MAIN_DATA for a in assets if a[0].lower() == n), None)
+    if main is None:
+        return False
+    try:
+        with open(src, "rb") as f:
+            f.seek(main[1])
+            return _game_header(f.read(min(main[2], 64 << 10)))["depth"] == 4
+    except (RepackError, OSError, ValueError, struct.error, IndexError):
+        return False
 
 
 def _write_meta(cd: Path, rel: str, info: dict) -> None:

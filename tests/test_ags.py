@@ -158,14 +158,31 @@ def test_itch_source_and_picks():
 
 
 # ---- PSP card copy: sprites repacked to 16-bit + deflate --------------------------------------------------
-def game_dta_with_flags(flags: bytes, depth: int = 4) -> bytes:
+SCOM = b"SCOM" + struct.pack("<i", 83) + bytes(4 * 7) + struct.pack("<I", 0xBEEFCAFE)   # empty compiled script
+
+
+def game_dta_with_flags(flags: bytes, depth: int = 4, views: list = None) -> bytes:
+    """Game data up to the sprite flags; with ``views`` ([[[pic, ...] per loop] per view]) also the (empty)
+    inventory, cursors, interactions and scripts, then the views."""
     compiled = b"3.6.0.50"
     out = ags.GAME_SIG + struct.pack("<i", 50) + struct.pack("<i", len(compiled)) + compiled + struct.pack("<i", 0)
     base = bytearray(1796 + 2092)
     base[:6] = b"Sprite"
     struct.pack_into("<ii", base, 1760, 1, depth)                # numfonts, colour depth (bytes)
     struct.pack_into("<i", base, 1792, 1)                        # resolution type 320x200
-    return out + bytes(base) + bytes(110) + bytes(20) + struct.pack("<i", len(flags)) + flags
+    out += bytes(base) + bytes(110) + bytes(20) + struct.pack("<i", len(flags)) + flags
+    if views is None:
+        return out
+    struct.pack_into("<i", base, 1732, len(views))               # numviews
+    struct.pack_into("<i", base, 1796 + 2092 - 4, 1)             # has compiled scripts
+    out = out[:-(len(base) + 110 + 20 + 4 + len(flags))] + bytes(base) + bytes(110) + bytes(20)
+    out += struct.pack("<i", len(flags)) + flags + SCOM + SCOM + struct.pack("<i", 0)
+    for loops in views:
+        out += struct.pack("<H", len(loops))
+        for frames in loops:
+            out += struct.pack("<Hi", len(frames), 0)
+            out += b"".join(struct.pack("<i", f) + bytes(24) for f in frames)
+    return out + b"characters..."
 
 
 def sprite_file_v11(sprites: list) -> bytes:
@@ -283,3 +300,109 @@ def test_failed_card_copy_leaves_the_game_out_with_a_warning(tmp_path, lib, card
     assert len(plan.warnings) == 1 and "Game.ags" in plan.warnings[0] and "not supported" in plan.warnings[0]
     # decided for this file and version: not tried again on every plan
     assert ags_repack.stale_card_copies(gdir) == []
+
+
+def test_card_copy_read_order_and_big_animation_frames(tmp_path):
+    """Every 32-bit game gets a card copy; records follow the view loops (ids kept by the index); frames of big
+    animation loops (as the player detects them) are stored as ARGB4444 even above 200K pixels, other big
+    soft-alpha sprites keep 32-bit."""
+    import zlib
+    from pspurp.core.systems import ags_repack
+    big = lambda c: (640, 400, [0x80000000 | c] * (640 * 400))            # soft alpha: all half transparent
+    sprites = [(32, 32, [0xFF102030] * 1024), big(0x112233), big(0x445566), big(0x778899), big(0xAABBCC),
+               big(0xDDEEFF), None]
+    views = [[[3, 1, 4, 2], [0, 0]]]
+    dta = game_dta_with_flags(bytes([0, 0x10, 0x10, 0x10, 0x10, 0x10, 0]), views=views)
+    assert ags_repack.read_views(dta) == views
+    src = tmp_path / "Game.ags"
+    src.write_bytes(clib_v30({"game28.dta": dta, "acsprset.spr": sprite_file_v11(sprites)}))
+    assert ags_repack._wants_card_copy(src)                              # small, but 32-bit
+    small16 = tmp_path / "G16.ags"
+    small16.write_bytes(clib_v30({"game28.dta": game_dta_with_flags(bytes(1), depth=2),
+                                  "acsprset.spr": sprite_file_v11([(32, 32, [0xFF102030] * 1024)])}))
+    assert not ags_repack._wants_card_copy(small16)
+    dst = tmp_path / "card.ags"
+    ags_repack.repack_library(src, dst)
+    packed = dst.read_bytes()
+    toc = {e[0]: e for e in ags.read_toc(dst)}
+    s = packed[toc["acsprset.spr"][2]:][:toc["acsprset.spr"][3]]
+    idx = packed[toc["sprindex.dat"][2]:][:toc["sprindex.dat"][3]]
+    n = 7
+    offs = struct.unpack_from(f"<{n}q", idx, 24 + 4 * n)
+    assert offs[3] < offs[1] < offs[4] < offs[2] < offs[0] < offs[5] and offs[6] == 0
+
+    def rec(k):
+        bpp, fmt, palc, comp, w, h = struct.unpack_from("<BBBBhh", s, offs[k])
+        n = struct.unpack_from("<I", s, offs[k] + 8)[0]
+        px = zlib.decompress(s[offs[k] + 12:offs[k] + 12 + n]) if comp == 3 else s[offs[k] + 12:offs[k] + 12 + n]
+        return bpp, fmt, w, h, px[:4]
+    assert rec(0)[:4] == (2, 0, 32, 32)
+    for k, c in zip((1, 2, 3, 4), (0x112233, 0x445566, 0x778899, 0xAABBCC)):
+        r, g, b = c >> 20 & 15, c >> 12 & 15, c >> 4 & 15     # the player's texture: ABGR4444, swizzled
+        assert rec(k) == (4, ags_repack.SPR_FMT_ABGR4444_SWZ, 640, 400, struct.pack("<2H", *[0x8000 | b << 8 | g << 4 | r] * 2))
+    assert rec(5) == (4, 0, 640, 400, struct.pack("<I", 0x80DDEEFF))
+
+
+def test_rgb565_exact_matches_player_conversion():
+    """Small 32-bit games: the card copy holds what the player's ConvertBitmap32To16 (keep_mask) makes: plain
+    truncation, the whole pixel 0x00FF00FF -> mask, other colours landing on the mask -> 0xF83F."""
+    import random
+    from pspurp.core.systems import ags_repack
+    rnd = random.Random(7)
+    px = [0x00FF00FF, 0xFFFF00FF, 0x00F803F8, 0x12FB02FF, 0xFFFFFFFF, 0, 0xFF070307, 0x00FF04FF]
+    px += [rnd.getrandbits(32) for _ in range(4096 - len(px))]
+
+    def ref(c):
+        if c == 0x00FF00FF:
+            return 0xF81F
+        o = ((c >> 16 & 0xFF) >> 3) << 11 | ((c >> 8 & 0xFF) >> 2) << 5 | (c & 0xFF) >> 3
+        return 0xF83F if o == 0xF81F else o
+    out = struct.unpack("<4096H", ags_repack.to_rgb565_exact(struct.pack("<4096I", *px), 64, 64))
+    assert list(out) == [ref(c) for c in px]
+
+
+def test_small_32bit_game_card_copy_is_exact(tmp_path):
+    """A 32-bit game with a small sprite file: hard-edged alpha sprites stay 32-bit and gradients are not
+    dithered (exactly the player's own load conversion)."""
+    import zlib
+    from pspurp.core.systems import ags_repack
+    grad = [0xFF000000 | (x * 4 + y) << 16 | x << 8 | y for y in range(32) for x in range(32)]
+    hard = [0xFF102030 if (x + y) & 1 else 0 for y in range(32) for x in range(32)]
+    src = tmp_path / "Game.ags"
+    src.write_bytes(clib_v30({"game28.dta": game_dta_with_flags(bytes([0, 0x10])),
+                              "acsprset.spr": sprite_file_v11([(32, 32, grad), (32, 32, hard)])}))
+    info = ags_repack.repack_library(src, tmp_path / "card.ags")
+    assert info["exact"]
+    dst = tmp_path / "card.ags"
+    packed = dst.read_bytes()
+    toc = {e[0]: e for e in ags.read_toc(dst)}
+    s = packed[toc["acsprset.spr"][2]:][:toc["acsprset.spr"][3]]
+    idx = packed[toc["sprindex.dat"][2]:][:toc["sprindex.dat"][3]]
+    offs = struct.unpack_from("<2q", idx, 24 + 4 * 2)
+
+    def rec(k):
+        bpp, fmt, palc, comp, w, h = struct.unpack_from("<BBBBhh", s, offs[k])
+        n = struct.unpack_from("<I", s, offs[k] + 8)[0]
+        px = zlib.decompress(s[offs[k] + 12:offs[k] + 12 + n]) if comp == 3 else s[offs[k] + 12:offs[k] + 12 + n]
+        return bpp, fmt, px
+    assert rec(0) == (2, 0, ags_repack.to_rgb565_exact(struct.pack("<1024I", *grad), 32, 32))
+    assert rec(1) == (4, 0, struct.pack("<1024I", *hard))
+
+
+def test_abgr4444_swizzle_layout():
+    """Texture-layout frames: texel (x, y) of a w x h sprite sits where the player's swz_put puts it."""
+    import random
+    from pspurp.core.systems import ags_repack
+    rnd = random.Random(3)
+    w, h = 21, 13
+    px = [rnd.getrandbits(32) | 0x10000000 for _ in range(w * h)]
+    out = ags_repack.to_abgr4444_swz(struct.pack(f"<{w * h}I", *px), w, h)
+    sw, sh = 24, 16
+    assert len(out) == sw * sh * 2
+    rb = sw * 2
+    for y in range(h):
+        for x in range(w):
+            c = px[y * w + x]
+            a, r, g, b = c >> 28, c >> 20 & 15, c >> 12 & 15, c >> 4 & 15
+            o = (y & ~7) * rb + (x * 2 // 16) * 128 + (y & 7) * 16 + (x * 2) % 16
+            assert struct.unpack_from("<H", out, o)[0] == (a << 12 | b << 8 | g << 4 | r if a else 0)
