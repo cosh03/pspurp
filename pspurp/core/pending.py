@@ -290,6 +290,7 @@ class PendingChanges:
         self._want_verify_again = False
         self.last_outcome: Optional[SyncOutcome] = None
         self.plan_seconds = 0.0           # how long the last re-plan took (connect → plan should stay under 1 s)
+        self.plan_error = ""              # why the last plan failed ("" = it didn't): the page must not say "in sync"
         self._open_last_shadow()
         self._worker = threading.Thread(target=self._run_worker, name="pspurp-pending", daemon=True)
         if start:
@@ -354,6 +355,22 @@ class PendingChanges:
         return "Up to date" if n == 0 else (f"{n} to sync" if n != 1 else "1 to sync")
 
     # ================================================================== selection
+    def selection_for(self, plan: twoway.TwoWayPlan) -> Optional[Selection]:
+        """The page's current ticks (what Sync would run now) carried over to another plan of the same card,
+        e.g. the one the Sync dialog builds: items the page doesn't list start unticked. None before a plan."""
+        with self._lock:
+            p = self._plan
+            if p is None:
+                return None
+            cur = self._runnable(p, self._selection(p))
+        out = Selection({}, {}, {})
+        for it in plan.items:
+            out.games[it.key] = bool(cur.games.get(it.key))
+            if not it.saves_with_game:
+                out.saves[it.key] = cur.saves.get(it.key) if it.save_action is not None else None
+            out.remove[it.key] = bool(cur.remove.get(it.key))
+        return out
+
     def set_selected(self, key: str, on: bool) -> None:
         with self._lock:
             if key.startswith("remove:"):
@@ -1029,7 +1046,18 @@ class PendingChanges:
                 return
         if self._plan is None:
             self._set_progress(Progress(Phase.PLANNING, 0.0, "Getting the sync ready…"))
+            if not self.on_psp:
+                self._compute_on_psp()        # the PSP's games show at once, not only after the (maybe long) plan
         t0 = time.monotonic()
+        # card copies first (AGS: packing and audio conversion can take minutes after a format change), outside the
+        # shadow lock and with progress; the plan then finds them made
+        from . import sync as _sync
+        try:
+            _sync.prepare_card_copies(self.lib, progress=lambda f, msg: self._set_progress(
+                Progress(Phase.PLANNING, f, f"Getting the sync ready: {msg}" if msg else "Getting the sync ready…")))
+        except (OSError, PSPURPError) as e:
+            print(f"pending: card copies: {e}", file=sys.stderr)
+        key = key[:-1] + (self._fingerprint(),)
         free = total = None
         h = self._conn.hello
         if h is not None and h.free_bytes is not None:
@@ -1045,6 +1073,9 @@ class PendingChanges:
             changed = self._fingerprint() != key[-1]
             print(f"pending: plan failed: {e}" + (" (the library changed meanwhile: planning again)" if changed else ""),
                   file=sys.stderr)
+            with self._lock:
+                self.plan_error = "" if changed else str(e)
+            self.on_change("items")
             self._set_progress(Progress(Phase.IDLE, 0.0, ""))
             if changed:           # a game came or went while planning: the next pass sees the library as it is now
                 with self._lock:
@@ -1060,6 +1091,7 @@ class PendingChanges:
         with self._lock:
             self._plan, self._plan_key = p, key
             self._last_fp = key[-1]
+            self.plan_error = ""
         self._compute_on_psp()
         self._set_progress(Progress(Phase.IDLE, 0.0, ""))
         self.on_change("items")

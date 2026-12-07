@@ -890,11 +890,21 @@ class PspPage(QWidget):
         if plan.is_empty:
             show_info(self, "Nothing to do", "Your library and the memory stick already match, saves included.")
             return
-        dlg = SyncDialog(self.ctx, plan, self)
+        dlg = SyncDialog(self.ctx, plan, self, selection=self._page_selection(plan))
         dlg.exec()
         self.ctx.refresh_card()
         if dlg.wants_manage:
             self.manage()
+
+    def _page_selection(self, plan):
+        """The PSP page's ticks (the hub's Changes list), so the dialog starts from what the page shows."""
+        pending = getattr(self.ctx, "_pending", None)
+        if pending is None:
+            return None
+        try:
+            return pending.selection_for(plan)
+        except Exception:  # noqa: BLE001 — never block the dialog on this; it falls back to its own proposal
+            return None
 
     def manage(self) -> None:
         if self.ctx.card is None:

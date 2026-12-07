@@ -1099,3 +1099,42 @@ def test_discover_adds_renpy_once_after_the_upgrade(ctx, qtbot):
     again = DiscoverPage(ctx)
     qtbot.addWidget(again)
     assert again.engine_keys == ("pico8",) and "renpy" in {s.key for s in itch.SOURCES}
+
+
+def test_sync_dialog_starts_from_the_psp_page_ticks(ctx, qtbot, tmp_path, monkeypatch):
+    """The card panel's Sync opens the dialog with the PSP page's ticks, so its totals match the page."""
+    from pspurp.core import import_game
+    from pspurp.core.twoway import Selection, selected_bytes
+    from pspurp.ui import psp_page
+    from test_twoway import game_src
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(card_root))
+    plan = plan_two_way(ctx.library, card_root, Layout.PER_GAME)
+    page_sel = Selection.proposed(plan)
+    page_sel.games[b.id] = False                       # unticked on the page
+
+    class Pending:
+        def selection_for(self, p):
+            return page_sel
+    ctx._pending = Pending()
+    seen = {}
+
+    class Dlg:
+        def __init__(self, c, p, parent, **kw):
+            seen.update(kw)
+            self.wants_manage = False
+
+        def exec(self):
+            return 0
+    monkeypatch.setattr(psp_page, "SyncDialog", Dlg)
+    page = psp_page.PspPage(ctx)
+    qtbot.addWidget(page)
+    page._plan_ready(plan)
+    assert seen.get("selection") is page_sel
+    dlg = SyncDialog(ctx, plan, None, selection=page_sel)
+    qtbot.addWidget(dlg)
+    assert dlg.game_checks[a.id].isChecked() and not dlg.game_checks[b.id].isChecked()
+    assert selected_bytes(dlg.plan, dlg.sel) == selected_bytes(plan, page_sel)

@@ -358,3 +358,19 @@ def test_device_panel_sits_below_connection_and_keeps_the_wizard(page_for, tmp_p
     (d / "device.json").write_text(LAUNCHER_JSON.replace('"permanent": false', '"permanent": true'))
     panel.show_info(tmp_path, psp_info(tmp_path), Connection())
     assert not visible(panel.mod_btn) and visible(panel.guide_btn)
+
+
+def test_no_plan_yet_is_not_in_sync(page_for):
+    """Connected while the first plan runs (AGS card copies) or after it failed: never "Everything is in sync"
+    nor "No games on the PSP yet" — the page says it's still working it out."""
+    m = FakePspModel(linked(), [])
+    m.planning = "Getting the sync ready: converting audio"
+    p = page_for(m)
+    m.set_changes([])
+    assert not visible(p.in_sync) and visible(p.planning_note)
+    assert "converting audio" in p.planning_note.label.text()
+    m.set_on_psp([])
+    assert "No games" not in p.psp_note.text()
+    m.planning = ""
+    m.set_changes([])
+    assert visible(p.in_sync) and not visible(p.planning_note)

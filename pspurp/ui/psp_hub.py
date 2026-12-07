@@ -625,6 +625,8 @@ class PspHubPage(QWidget):
         self.changes_card.body.addWidget(self.blocked_note)
         self.in_sync = edge_note("ok", "Everything is in sync. Your games, saves and players match the PSP.")
         self.changes_card.body.addWidget(self.in_sync)
+        self.planning_note = edge_note("info", "")       # no plan yet (or it failed): never "in sync" meanwhile
+        self.changes_card.body.addWidget(self.planning_note)
         self.groups_host = QWidget()
         self.groups_lay = QVBoxLayout(self.groups_host)
         self.groups_lay.setContentsMargins(0, theme.sp(1), 0, 0)
@@ -900,7 +902,10 @@ class PspHubPage(QWidget):
             if changes:
                 self.scroll.widget().layout().activate()
                 bar.setValue(pos)
-        self.in_sync.setVisible(not changes and connected and not m.error)
+        planning = getattr(m, "planning", "")
+        self.in_sync.setVisible(not changes and connected and not m.error and not planning)
+        self.planning_note.label.setText(planning)
+        self.planning_note.setVisible(bool(planning) and connected and not changes and not m.error)
         # the running game holds its own folder
         blocked = [c for c in changes if c.blocked]
         if blocked and s.running:
@@ -1009,7 +1014,8 @@ class PspHubPage(QWidget):
             note = f"As of {when}, when the PSP was last connected. Connect it to remove or move games." if when \
                 else "When the PSP was last connected. Connect it to remove or move games."
         elif not rows:
-            note = "No games on the PSP yet." if connected else "Connect the PSP to see its games."
+            note = ("Reading the PSP's games…" if getattr(self.model, "planning", "") else "No games on the PSP yet.") \
+                if connected else "Connect the PSP to see its games."
         else:
             note = ("Remove games to make room: they go at the next Sync (saves are backed up or kept, as each "
                     "game's menu says).")

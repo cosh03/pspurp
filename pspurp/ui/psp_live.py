@@ -154,6 +154,20 @@ class LivePspModel(PspModel):
             out = [replace(c, state=IDLE, progress=0.0, message="") for c in out]
         self.changes = out
         self._index = {c.key: i for i, c in enumerate(out)}
+        self._pull_planning()
+
+    def _pull_planning(self) -> bool:
+        """``planning``: connected but no plan yet (the first one may wait for AGS card copies) or it failed."""
+        core = self.core
+        text = ""
+        state = core.connection().state
+        if getattr(state, "value", state) != "disconnected" and getattr(core, "plan", None) is None:
+            err = getattr(core, "plan_error", "")
+            msg = getattr(core.progress(), "message", "") or ""
+            text = f"Couldn't work out what to sync: {err}" if err else (msg or "Getting the sync ready…")
+        changed = text != self.planning
+        self.planning = text
+        return changed
 
     def change(self, key: str):
         i = self._index.get(key)
@@ -194,6 +208,8 @@ class LivePspModel(PspModel):
             # the overall fraction only: row states move with itemProgress. No per-row work here — this fires for
             # every chunk the sync writes (re-rendering every row per event froze the window with ~200 changes)
             self._progress = (max(0.0, min(1.0, p.fraction)), p.message)
+        if phase in ("planning", "idle") and self._pull_planning():
+            self.changes_changed.emit()
         if phase == "verifying" or (phase == "idle" and self.status.busy):
             self._pull_status()
             self.status_changed.emit()

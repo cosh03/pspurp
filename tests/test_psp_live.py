@@ -446,3 +446,21 @@ def test_core_progress_is_throttled_at_the_source():
     assert 2 <= n_prog <= limit and 2 <= n_item <= limit + 1, (n_prog, n_item, elapsed)
     assert pc._progress.fraction == 4999 / 5000 and sent[-1] in ("progress", "item:game:a")
     assert pc.item_progress["game:a"] == 1.0 and "item:game:a" in sent[-2:]
+
+
+def test_no_plan_yet_or_failed_plan_is_reported(setup, qapp):
+    core, s, m, _ = setup
+    core._conn = Conn("link", "PSP", 5.0, None)
+    core.on_change("connection")
+    core.plan = None
+    core.on_change("items")
+    flush(qapp)
+    assert m.planning                                    # connected, no plan: not "in sync"
+    core.plan_error = "card listing failed"
+    core.on_change("items")
+    flush(qapp)
+    assert "card listing failed" in m.planning
+    core.plan, core.plan_error = object(), ""
+    core.on_change("items")
+    flush(qapp)
+    assert m.planning == ""

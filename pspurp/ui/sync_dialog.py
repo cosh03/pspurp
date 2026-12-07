@@ -83,11 +83,13 @@ class SyncDialog(QDialog):
     """``only_keys``: start with just these items ticked (e.g. “Update” one game from the Manage view)."""
 
     def __init__(self, ctx: AppContext, plan: TwoWayPlan, parent: QWidget | None = None,
-                 only_keys: Optional[set] = None) -> None:
+                 only_keys: Optional[set] = None, selection: Optional[Selection] = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.plan = plan
-        self.sel = Selection.proposed(plan)
+        # ``selection``: start from the PSP page's ticks (its Changes list) instead of the plan's own proposal
+        self.sel = Selection.proposed(plan) if selection is None else \
+            Selection(dict(selection.games), dict(selection.saves), dict(selection.remove))
         if only_keys is not None:
             self.sel.games = {k: v and k in only_keys for k, v in self.sel.games.items()}
             self.sel.saves = {k: (v if k in only_keys else None) for k, v in self.sel.saves.items()}

@@ -661,3 +661,48 @@ def test_moved_library_is_used_after_set_library(lib, card, world, model, tmp_pa
     model.library_changed(c.id, "import")
     assert model.wait_idle()
     assert f"game:{c.id}" in keys(model, Group.NEW)
+
+
+def test_selection_for_carries_the_page_ticks_to_a_fresh_plan(lib, card, world, model):
+    """The Sync dialog plans the card again; it must start from the page's ticks, not its own proposal."""
+    from pspurp.core import twoway
+    b = world["b"]
+    connect(model, card)
+    model.set_selected(f"game:{b.id}", False)          # the owner leaves the new game for later
+    fresh = twoway.plan_two_way(lib, card, PG)
+    assert twoway.Selection.proposed(fresh).games[b.id]   # the dialog's own proposal would copy it
+    sel = model.selection_for(fresh)
+    assert not sel.game_on(fresh.get(b.id))
+    assert twoway.selected_bytes(fresh, sel) == model.totals().bytes_needed
+    for it in fresh.items:                               # saves too: the page's choice, or nothing
+        if not it.saves_with_game and it.save_action is not None:
+            page_on = any(i.key == f"save:{it.key}" and i.selected for i in model.items())
+            assert (sel.save_dir(it) is not None) == page_on, it.key
+
+
+def test_failed_plan_is_reported_and_the_psp_games_still_listed(lib, card, world, model, monkeypatch):
+    """A plan that fails (or is still busy making card copies) must not look like an empty, in-sync PSP."""
+    from pspurp.core import sync_core
+    from pspurp.core.errors import PSPURPError
+
+    def boom(*a, **k):
+        raise PSPURPError("could not read the library")
+    monkeypatch.setattr(sync_core, "plan", boom)
+    connect(model, card)
+    assert model.plan is None and "could not read" in model.plan_error
+    assert not model.totals().up_to_date
+    assert any(g.title for g in model.on_psp)            # the PSP's games show without a plan
+
+
+def test_card_copies_are_made_before_planning_with_progress(lib, card, world, model, monkeypatch):
+    from pspurp.core import sync
+    seen = []
+
+    def prep(lib_, game_ids=None, progress=None, cancel=None):
+        if progress is not None:
+            progress(0.5, "converting audio")
+        seen.append(model.progress.message)
+    monkeypatch.setattr(sync, "prepare_card_copies", prep)
+    connect(model, card)
+    assert model.plan is not None
+    assert any("converting audio" in m for m in seen)

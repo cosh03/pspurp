@@ -173,6 +173,9 @@ class PspModel(QObject):
         self.syncing = False
         self.auto_sync = False
         self.error = ""               # a problem the page shows with a Retry button
+        # what to sync isn't known yet (connected, first plan still running): "" = known. The page then says
+        # this instead of "Everything is in sync" / "No games on the PSP yet"
+        self.planning = ""
         self.clock = ClockView()
         self.install = InstallView()
 
