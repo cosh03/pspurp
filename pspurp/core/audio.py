@@ -77,6 +77,8 @@ def needs_conversion(path: Path, music: bool) -> bool:
         return True
     if info.rate != TARGET_RATE:
         return True
+    if info.format_tag == WAVE_PCM and info.bits != 16:
+        return True  # 8/24/32-bit PCM: the engine gets 16-bit only (OFF's 8-bit system sounds squeaked on a PSP Go)
     if music and info.format_tag != WAVE_IMA_ADPCM and path.stat().st_size > MUSIC_ADPCM_MIN_SIZE:
         return True
     return False
