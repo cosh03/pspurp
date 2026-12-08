@@ -25,6 +25,9 @@ end
 --   sound_prefetch  with sound_cache: when a short sound loads, the other short MP3s of its folder are decoded into
 --                the cache by a background thread, so a game that loads each jump/hit sound on first use does not
 --                freeze there (default on)
+--   sound_lazy   with both above: a static newSource only notes its file; the sound thread decodes it at its first
+--                play (silent until then, ~100-250 ms on hardware) and idle sounds are dropped again past 6 MB of
+--                decoded PCM (default on)
 --   boot_trace   native_log.txt gets a step line before and after every require / newImage / newSource / newFont
 --                until the third frame (finds a load that crashes the PSP; slow: ~35 ms a line on a card)
 --   profile      frame split and the cause of every frame over 50 ms in native_log.txt (default off)
@@ -34,8 +37,8 @@ end
 --                more runs love.update twice (dt split between them) before the one draw, so games that count
 --                frames or use a fixed dt (Disk Mayhem: dt = 1/60 per update) are not in slow motion; only while
 --                two updates take under 40% of the frame. Each update gets at most 0.1 s of dt.
-PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true, sound_prefetch = true, catchup = true }
-local FLAG_NAMES = { "image_cache", "sound_cache", "sound_prefetch", "push_all", "gc_texture", "files_count", "profile", "catchup", "sample", "stats_5s", "boot_trace" }
+PSP_FLAGS = { push_all = true, image_cache = true, sound_cache = true, sound_prefetch = true, sound_lazy = true, catchup = true }
+local FLAG_NAMES = { "image_cache", "sound_cache", "sound_prefetch", "sound_lazy", "push_all", "gc_texture", "files_count", "profile", "catchup", "sample", "stats_5s", "boot_trace" }
 for _, dir in ipairs({ P, "" }) do
     local f = io.open(dir .. "engine_flags.txt", "r")
     if f then
@@ -67,7 +70,8 @@ do local all, seen = {}, {}   -- every flag with its state, e.g. "image_cache=1 
    for k, v in pairs(PSP_FLAGS) do if not seen[k] then all[#all + 1] = k .. "=" .. (v and "1" or "0") end end
    if native.lastrun then native.lastrun("flags", table.concat(all, " ")) end
    if native.gc_texture then native.gc_texture(PSP_FLAGS.gc_texture and true or false) end
-   if native.audio_cache then native.audio_cache(PSP_FLAGS.sound_cache and true or false, PSP_FLAGS.sound_prefetch and true or false) end end
+   if native.audio_cache then native.audio_cache(PSP_FLAGS.sound_cache and true or false, PSP_FLAGS.sound_prefetch and true or false,
+       PSP_FLAGS.sound_lazy and true or false) end end
 local function run_file(name)
     name = P .. name
     STEP("open " .. name)
@@ -308,7 +312,7 @@ end
 local function default_run()
     STEP("love.load")
     if love.load then love.load(arg, arg) end
-    STEP("love.load done")
+    STEP(string.format("love.load done img_dedup=%d", love.graphics._image_dedup and love.graphics._image_dedup() or -1))
     if native.milestone then native.milestone("game_loaded") end
     if love.timer then love.timer.step() end
     local dt = 0

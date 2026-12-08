@@ -6,3 +6,5 @@ This EBOOT and the physics one: built from pspurp-love commit 8fd1a16 (= develop
 wrapper/: pspurp-love commit cf91361 (love_psp.lua + extras.lua: the LÖVE gaps above; core/spritebatch.lua, math/geometry.lua: SpriteBatch methods, BezierCurve; earlier 9e8a076: saves through native.card_write, PSP_LOG through the log writer; earlier a43effe: keyboard table sends keypressed for detected keys, controls-used.txt; mouse off = screen centre; earlier af0c1bb: controls-seen.txt, live controls reload).
 default.ttf: Bitstream Vera Sans (Bitstream Vera licence, free to redistribute), LÖVE's default font.
 fixes/utf8.lua: small stand-in for LÖVE's utf8 module (ours, MIT). fixes/<game>/: per-game shims (ours, MIT).
+
+Update 2026-12-08: EBOOT.PBP (PHYSICS=0), runtimes/love-physics EBOOT (PHYSICS=1) and wrapper/ (boot.lua, extras.lua, love_psp.lua) rebuilt from pspurp-love commit 3c6b673 (main; psp_assets.pak archive for a game's small files, first-frame and load-time work). Build: lua tools/lovepsp.lua build [--physics] with pspdev.

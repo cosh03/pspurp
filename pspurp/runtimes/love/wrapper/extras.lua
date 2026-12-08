@@ -244,13 +244,48 @@ end
 -- ── love.filesystem.newFile and File ─────────────────────────────
 local fs = love.filesystem
 local File = {}; File.__index = File; PSP_LEAF_CLASS(File)
+-- a packed game file (psp_assets.pak) read through the io file methods File uses: read, seek, lines, close
+local MemFile = {}; MemFile.__index = MemFile
+function MemFile:read(fmt)
+    local d, pos = self.d, self.pos
+    if fmt == nil or fmt == "*l" or fmt == "l" then
+        if pos > #d then return nil end
+        local e = d:find("\n", pos, true)
+        local line = d:sub(pos, (e or #d + 1) - 1)
+        self.pos = e and e + 1 or #d + 1
+        return line
+    elseif fmt == "*a" or fmt == "a" then
+        self.pos = #d + 1
+        return d:sub(pos)
+    elseif type(fmt) == "number" then
+        if pos > #d then return nil end
+        self.pos = pos + fmt
+        return d:sub(pos, pos + fmt - 1)
+    end
+    error("bad read format " .. tostring(fmt), 2)
+end
+function MemFile:seek(whence, off)
+    whence, off = whence or "cur", off or 0
+    local base = whence == "set" and 0 or whence == "end" and #self.d or self.pos - 1
+    local p = base + off
+    if p < 0 then return nil, "Invalid argument" end
+    self.pos = p + 1
+    return p
+end
+function MemFile:lines() return function() return self:read("*l") end end
+function MemFile:write() return nil, "Bad file descriptor" end
+function MemFile:flush() return true end
+function MemFile:close() return true end
 local function open_path(path, mode)
     if mode == "r" then
-        for _, prefix in ipairs({ fs.getSaveDirectory(), "game/" }) do
-            local f = io.open(prefix .. path, "rb")
-            if f then return f end
+        local f = io.open(fs.getSaveDirectory() .. path, "rb")
+        if f then return f end
+        local gp = "game/" .. path:gsub("^/", "")
+        if fs._pak and fs._pak(gp) then
+            local d = native.pak_read(gp)
+            if d then return setmetatable({ d = d, pos = 1 }, MemFile) end
         end
-        return nil
+        return io.open(gp, "rb")
     end
     local dir = path:match("^(.*)/[^/]+$")
     if dir then fs.createDirectory(dir) end
@@ -1087,32 +1122,56 @@ if PSP_FLAGS and PSP_FLAGS.push_all then
     local g = love.graphics
     local npush, npop = g.push, g.pop
     local saved, depth = {}, 0
-    local STATE = {   -- getter, setter (looked up at call time: later layers wrap them)
-        { "getColor", "setColor" }, { "getBackgroundColor", "setBackgroundColor" }, { "getBlendMode", "setBlendMode" },
-        { "getFont", "setFont" }, { "getShader", "setShader" }, { "getCanvas", "setCanvas" },
-        { "getScissor", "setScissor" }, { "getLineWidth", "setLineWidth" }, { "getLineStyle", "setLineStyle" },
-        { "getStencilTest", "setStencilTest" },
-        { "getLineJoin", "setLineJoin" }, { "getPointSize", "setPointSize" }, { "getColorMask", "setColorMask" },
+    local STATE = {   -- getter, setter (looked up at call time: later layers wrap them), values (at most 4)
+        { "getColor", "setColor", 4 }, { "getBackgroundColor", "setBackgroundColor", 4 }, { "getBlendMode", "setBlendMode", 2 },
+        { "getFont", "setFont", 1 }, { "getShader", "setShader", 1 }, { "getCanvas", "setCanvas", 1 },
+        { "getScissor", "setScissor", 4 }, { "getLineWidth", "setLineWidth", 1 }, { "getLineStyle", "setLineStyle", 1 },
+        { "getStencilTest", "setStencilTest", 2 },
+        { "getLineJoin", "setLineJoin", 1 }, { "getPointSize", "setPointSize", 1 }, { "getColorMask", "setColorMask", 4 },
     }
-    local function same(a, b)
-        if a.n ~= b.n then return false end
-        for i = 1, a.n do if a[i] ~= b[i] then return false end end
-        return true
+    -- Saved states are flat arrays reused per depth (pool[d]): entry i takes slots 4i-3 .. 4i (its getter's values,
+    -- nil-padded; every getter here returns at most 4) and on[i] tells whether it was saved (getter and setter
+    -- exist). push("all") / pop ran ~50 times a frame in Whale Lord and allocated a table per getter result, per
+    -- push and per pop (~27 a pair): now none, and no varargs / select.
+    local NS = #STATE
+    local pool = {}
+    local function save_into(d)
+        local s = pool[d]
+        if not s then s = { on = {} }; pool[d] = s end
+        local on = s.on
+        for i = 1, NS do
+            local k = STATE[i]
+            local get = g[k[1]]
+            if get and g[k[2]] then
+                local b = i * 4
+                s[b - 3], s[b - 2], s[b - 1], s[b] = get()
+                on[i] = true
+            else
+                on[i] = false
+            end
+        end
+        return s
     end
-    local function pack(...) return { n = select("#", ...), ... } end
+    local function restore_from(s)
+        local on = s.on
+        for i = 1, NS do
+            if on[i] then
+                local k = STATE[i]
+                local b = i * 4
+                local x1, x2, x3, x4 = s[b - 3], s[b - 2], s[b - 1], s[b]
+                local y1, y2, y3, y4 = g[k[1]]()
+                if x1 ~= y1 or x2 ~= y2 or x3 ~= y3 or x4 ~= y4 then
+                    local ar, set = k[3], g[k[2]]
+                    if ar == 1 then set(x1) elseif ar == 2 then set(x1, x2) else set(x1, x2, x3, x4) end
+                end
+                s[b - 3], s[b - 2], s[b - 1], s[b] = nil, nil, nil, nil   -- drop the references (fonts, canvases)
+            end
+        end
+    end
     function g.push(kind)
         if depth >= 64 then return npush() end   -- the native stack is full too (it ignores further pushes)
         depth = depth + 1
-        if kind == "all" then
-            local s = {}
-            for i, k in ipairs(STATE) do
-                local get = g[k[1]]
-                if get and g[k[2]] then s[i] = pack(get()) end
-            end
-            saved[depth] = s
-        else
-            saved[depth] = false
-        end
+        saved[depth] = kind == "all" and save_into(depth) or false
         return npush()
     end
     function g.pop()
@@ -1121,15 +1180,7 @@ if PSP_FLAGS and PSP_FLAGS.push_all then
         saved[depth] = nil
         depth = depth - 1
         npop()
-        if s then
-            for i, k in ipairs(STATE) do
-                local was = s[i]
-                if was then
-                    local now = pack(g[k[1]]())
-                    if not same(was, now) then g[k[2]](unpack(was, 1, was.n)) end
-                end
-            end
-        end
+        if s then restore_from(s) end
     end
     -- a frame starts with an empty stack (love.graphics.origin in the main loop does not pop in LÖVE either, but a
     -- game that errors between push and pop must not keep growing the stack): resync with the native depth
@@ -1142,25 +1193,11 @@ if PSP_FLAGS and PSP_FLAGS.push_all then
     -- reset() leaves the stack alone (LÖVE), so the saved push("all") states stay with it
     -- push / pop in C: a plain one is one call, push("all") levels call back here (native.pushk_make)
     if N.pushk_make then
-        local function save_all(d)
-            local st = {}
-            for i, k in ipairs(STATE) do
-                local get = g[k[1]]
-                if get and g[k[2]] then st[i] = pack(get()) end
-            end
-            saved[d] = st
-        end
+        local function save_all(d) saved[d] = save_into(d) end
         local function restore_all(d)
-            local st = saved[d]
+            local s = saved[d]
             saved[d] = nil
-            if not st then return end
-            for i, k in ipairs(STATE) do
-                local was = st[i]
-                if was then
-                    local now = pack(g[k[1]]())
-                    if not same(was, now) then g[k[2]](unpack(was, 1, was.n)) end
-                end
-            end
+            if s then restore_from(s) end
         end
         g.push, g.pop = N.pushk_make(save_all, restore_all)
     end

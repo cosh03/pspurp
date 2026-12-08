@@ -97,11 +97,11 @@
   }
  },
  "love": {
-  "version": "4ba24613ce56",
+  "version": "1c7339928d8f",
   "files": {
    "EBOOT.PBP": [
-    942498,
-    "e322c0580a962ce7914f9b95d28190b1c2a555ec812bc75ba7afa10de2b9b205"
+    951842,
+    "99d3182f806b83384c16f14ce000b31fbc38ca8f737c1feb24445075b0fe1fa6"
    ],
    "default.ttf": [
     65932,
@@ -180,16 +180,16 @@
     "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
    ],
    "wrapper/boot.lua": [
-    29312,
-    "27123aef8c3077877fa9bde3c1bcc2d44cb9ee5bae788edeeba22500f5756153"
+    29761,
+    "3f5853df689e7bca478c1900fb96a6cc3e1ddadcf1f1f092d07e242400ab8bcc"
    ],
    "wrapper/extras.lua": [
-    58105,
-    "94bd865a643dd49bb38a512d8396c70dd0db38e2bacc9cc2bf2f0d353986fbfd"
+    60032,
+    "d3cfe491b8e641e5a04349d31eacd0b402cc676c3e46290f55ce11ac371c6267"
    ],
    "wrapper/love_psp.lua": [
-    147664,
-    "f64b4859ae44412d0d91c84e5cfc1abb458c51a73155a3603655d11f58f538db"
+    151494,
+    "1b3b7e754e55c7efccca18efd605559df8c4c31b5139bb21781be9807397b096"
    ],
    "wrapper/psp_ffi.lua": [
     13010,
@@ -248,11 +248,11 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1501250,
-    "1b86f62c4ad6ff561dac4eaa6755974bfc6092be8988e322cd4452421de63064"
+    1510850,
+    "2b638954fe801f0e9175b4bf4ae3bd0e29d6660d09ac1b8b231de20d71a1a992"
    ]
   },
-  "version": "199fae38f21b"
+  "version": "c01899504079"
  },
  "renpy": {
   "files": {

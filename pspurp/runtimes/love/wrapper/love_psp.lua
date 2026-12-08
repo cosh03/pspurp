@@ -114,6 +114,48 @@ local function cached_exists(cache, p) return cached_stat(cache, p) ~= nil end
 -- names, so they keep the stat). The save folder: one listing per folder, until the game writes there.
 local manifest
 do local f = loadfile("manifest.lua"); if f then manifest = f() end end
+-- psp_assets.pak (the importer packs the game's small files into it, every one also stays loose): one card open for
+-- hundreds of pictures, scripts and short sounds (a FAT open is ~20 ms; 584 PNGs: 25 s loose, 0.23 s packed).
+-- PAK(path) -> size when the file is packed ("game/..." paths, any case), else nil. The C loaders (images, fonts,
+-- sounds) read packed files by themselves; the Lua side (read, load, require, getInfo, File) goes through PAK.
+local PAK
+if N.pak_mount and N.pak_mount("psp_assets.pak") then PAK = N.pak_size end
+fs._pak = PAK
+if PAK then
+    local raw, rd = loadfile, N.pak_read
+    local function pak_chunk(p)
+        local d = rd(p)
+        if not d then return nil, "cannot read " .. p end
+        if d:sub(1, 3) == "\239\187\191" then d = d:sub(4) end   -- UTF-8 BOM, as luaL_loadfile skips it
+        if d:sub(1, 1) == "#" then d = "--" .. d end              -- a #! first line, likewise
+        return (loadstring or load)(d, "@" .. p)
+    end
+    fs._pakChunk = pak_chunk
+    -- every loadfile of a game file (main.lua's require, conf.lua, love.filesystem.load, the game's own loadfile)
+    function loadfile(p, ...)
+        if type(p) == "string" and PAK(p) then return pak_chunk(p) end
+        return raw(p, ...)
+    end
+    function dofile(p)
+        local f = assert(loadfile(p))
+        return f()
+    end
+    -- require: package.path templates ("game/?.lua", ...) answered by the pak first, before the stock file
+    -- searcher opens (and misses) each template on the card
+    local loaders = package.loaders or package.searchers
+    table.insert(loaders, 2, function(name)
+        local n = name:gsub("%.", "/")
+        for t in package.path:gmatch("[^;]+") do
+            local p = t:gsub("%?", n)
+            if PAK(p) then
+                local f, err = pak_chunk(p)
+                if not f then error("error loading module '" .. name .. "' from file '" .. p .. "':\n\t" .. tostring(err), 2) end
+                return f, p
+            end
+        end
+        return nil
+    end)
+end
 local manifest_low = {}   -- folder -> { lower-case name -> true }
 local AUDIO_EXT = { ogg = true, wav = true, mp3 = true, flac = true, oga = true, pcm = true, mod = true, xm = true, it = true, s3m = true }
 local function manifest_has(rel)   -- true / false from the manifest, nil when it cannot tell
@@ -150,6 +192,7 @@ end
 local function resolve(path)
     path = path:gsub("^%./", ""):gsub("/%./", "/"):gsub("//+", "/"):gsub("^/", "")
     if save_has(path) ~= false and cached_exists(save_seen, SAVE .. path) then return SAVE .. path end
+    if PAK and PAK(GAME .. path) then return GAME .. path end
     local m = manifest_has(path)
     if m then return GAME .. path end
     if m == nil and cached_exists(game_seen, GAME .. path) then return GAME .. path end
@@ -189,6 +232,10 @@ function fs.read(path, size)
     end
     local p = resolve(path)
     if not p then return nil, "Could not open file " .. tostring(path) end
+    if PAK and PAK(p) then
+        local data = N.pak_read(p, size)
+        if data then return data, #data end
+    end
     local f, err = io.open(p, "rb")
     if not f then return nil, "Could not open file " .. p .. " (" .. tostring(err) .. ", " .. (N.files and N.files() or -1) .. " files open)" end
     local data = size and f:read(size) or f:read("*a")
@@ -222,6 +269,11 @@ end
 function fs.getInfo(path, filter)
     local p = resolve(path)
     if not p then return nil end
+    local ps = PAK and PAK(p)
+    if ps then   -- packed: no stat (a game's files do not change on the PSP; modtime 0)
+        if filter and filter ~= "file" then return nil end
+        return { type = "file", size = ps, modtime = 0 }
+    end
     local kind, size, mtime = cached_stat(p:sub(1, #SAVE) == SAVE and save_seen or game_seen, p)
     if not kind then kind = manifest and manifest[p:sub(#GAME + 1)] and "directory" or "file" end
     if filter and filter ~= kind then return nil end
@@ -589,6 +641,7 @@ local ImageData = {}; ImageData.__index = ImageData; PSP_LEAF_CLASS(ImageData)
 -- changed after creation here (ImageData edits make a new texture), so sharing is invisible to the game; the one
 -- per-Image state, the filter, is applied at draw time for shared textures (_sf).
 local image_cache = setmetatable({}, { __mode = "v" })
+local image_dedup = 0   -- loads served by the image cache (no file read, no decode); in the game_loaded milestone log
 local present_n, draws_n   -- frames presented (set below, with the frame log)
 local atlas_for, new_atlas_image, AtlasImage   -- sprite atlases cut into frame pages (defined below)
 local quad_seq, quad_by_seq   -- quads in the order made (g.newQuad, below)
@@ -662,7 +715,7 @@ function g.newImage(path)
             if not tex then error("Could not create the texture (out of memory)", 2) end
         end
         N.tex_filter(tex, default_linear)
-        return setmetatable({ _tex = tex, w = d.w, h = d.h, linear = default_linear }, Image)
+        return setmetatable({ _tex = tex, w = d.w, h = d.h, linear = default_linear, _sf = d._sf and d._tex == tex or nil }, Image)
     end
     if type(path) ~= "string" then error("Could not open file " .. tostring(path), 2) end
     local p = resolve(path)
@@ -681,7 +734,7 @@ function g.newImage(path)
     local hit = PSP_FLAGS and PSP_FLAGS.image_cache and image_cache[p]
     if hit and hit._tex then   -- Images are immutable: a path loaded again shares the texture (no decode)
         hit._sf = true
-        image_keep(p, hit)
+        image_keep(p, hit); image_dedup = image_dedup + 1
         return setmetatable({ _tex = hit._tex, w = hit.w, h = hit.h, linear = default_linear, _sf = true }, Image)
     end
     local o = orig_size(p)
@@ -853,6 +906,7 @@ function ImageData:release() return true end            -- an unmodified file Im
 function ImageData:type() return "ImageData" end
 function ImageData:typeOf(t) return t == "ImageData" or t == "Data" or t == "Object" end
 g._ImageData = ImageData
+g._image_dedup = function() return image_dedup end
 function Image:getWidth() return self.w end
 function Image:getHeight() return self.h end
 function Image:getDimensions() return self.w, self.h end
@@ -2732,8 +2786,23 @@ do
             if not p then error("Could not open file " .. tostring(a), 2) end
             local o = orig_size(p)
             local ae = atlas_for(p)   -- an atlas cut into pages: its whole picture
+            -- one decode per file: an ImageData and an Image of the same path share the texture (immutable here:
+            -- ImageData edits make Lua pixel arrays, see materialize). The image cache holds a plain Image for it,
+            -- so newImage(path) / newImageData(path) after this one find it (pad-style art: newImageData then newImage)
+            local cache_on = not ae and PSP_FLAGS and PSP_FLAGS.image_cache
+            local hit = cache_on and image_cache[p]
+            if hit and hit._tex and getmetatable(hit) == Image then
+                hit._sf = true; image_keep(p, hit); image_dedup = image_dedup + 1
+                return setmetatable({ _tex = hit._tex, w = hit.w, h = hit.h, _sf = true }, love.graphics._ImageData)
+            end
             local tex, w, ht = N.image_load(ae and ae.full or p, o and o[1], o and o[2])
             if not tex then error("Could not decode image " .. p .. ": " .. tostring(w), 2) end
+            if cache_on then
+                N.tex_filter(tex, default_linear)
+                local img = setmetatable({ _tex = tex, w = w, h = ht, linear = default_linear, _sf = true }, Image)
+                image_cache[p] = img; image_keep(p, img)
+                return setmetatable({ _tex = tex, w = w, h = ht, _sf = true }, love.graphics._ImageData)
+            end
             return setmetatable({ _tex = tex, w = w, h = ht }, love.graphics._ImageData)
         end
         return setmetatable({ w = a, h = h }, love.graphics._ImageData)      -- blank: size only
