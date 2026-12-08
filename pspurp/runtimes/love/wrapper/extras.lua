@@ -1135,39 +1135,29 @@ if PSP_FLAGS and PSP_FLAGS.push_all then
     -- push and per pop (~27 a pair): now none, and no varargs / select.
     local NS = #STATE
     local pool = {}
-    local function save_into(d)
-        local s = pool[d]
-        if not s then s = { on = {} }; pool[d] = s end
-        local on = s.on
-        for i = 1, NS do
-            local k = STATE[i]
-            local get = g[k[1]]
-            if get and g[k[2]] then
-                local b = i * 4
-                s[b - 3], s[b - 2], s[b - 1], s[b] = get()
-                on[i] = true
-            else
-                on[i] = false
-            end
+    -- save_into / restore_from are generated as straight-line code (one block per STATE entry, getters and setters
+    -- still looked up in g at call time): same calls and comparisons as a loop over STATE, without the per-entry
+    -- table walks (STATE[i], k[1], 4i-3 ..) and unused slots.
+    local sv, rs = { "local g, pool = ...\nreturn function(d)\nlocal s = pool[d]\nif not s then s = { on = {} }; pool[d] = s end\nlocal on, get = s.on\n" },
+        { "local g = ...\nreturn function(s)\nlocal on = s.on\nlocal x1, x2, x3, x4, y1, y2, y3, y4\n" }
+    for i = 1, NS do
+        local k, b = STATE[i], i * 4
+        local G, S, ar = string.format("%q", k[1]), string.format("%q", k[2]), k[3]
+        -- the first `ar` values only: every getter in STATE returns exactly as many as its setter takes
+        local slots, xs, ys, nils, ne = {}, {}, {}, {}, {}
+        for j = 1, ar do
+            slots[j], xs[j], ys[j], nils[j] = "s[" .. (b - 4 + j) .. "]", "x" .. j, "y" .. j, "nil"
+            ne[j] = "x" .. j .. " ~= y" .. j
         end
-        return s
+        local SL, X, Y = table.concat(slots, ", "), table.concat(xs, ", "), table.concat(ys, ", ")
+        sv[#sv + 1] = string.format("get = g[%s]\nif get and g[%s] then %s = get(); on[%d] = true else on[%d] = false end\n", G, S, SL, i, i)
+        rs[#rs + 1] = string.format("if on[%d] then\n%s = %s\n%s = g[%s]()\nif %s then g[%s](%s) end\n%s = %s\nend\n",
+            i, X, SL, Y, G, table.concat(ne, " or "), S, X, SL, table.concat(nils, ", "))
     end
-    local function restore_from(s)
-        local on = s.on
-        for i = 1, NS do
-            if on[i] then
-                local k = STATE[i]
-                local b = i * 4
-                local x1, x2, x3, x4 = s[b - 3], s[b - 2], s[b - 1], s[b]
-                local y1, y2, y3, y4 = g[k[1]]()
-                if x1 ~= y1 or x2 ~= y2 or x3 ~= y3 or x4 ~= y4 then
-                    local ar, set = k[3], g[k[2]]
-                    if ar == 1 then set(x1) elseif ar == 2 then set(x1, x2) else set(x1, x2, x3, x4) end
-                end
-                s[b - 3], s[b - 2], s[b - 1], s[b] = nil, nil, nil, nil   -- drop the references (fonts, canvases)
-            end
-        end
-    end
+    sv[#sv + 1] = "return s\nend\n"; rs[#rs + 1] = "end\n"
+    local compile = loadstring or load
+    local save_into = assert(compile(table.concat(sv), "=push_all_save"))(g, pool)
+    local restore_from = assert(compile(table.concat(rs), "=push_all_restore"))(g)
     function g.push(kind)
         if depth >= 64 then return npush() end   -- the native stack is full too (it ignores further pushes)
         depth = depth + 1

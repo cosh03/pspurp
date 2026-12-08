@@ -11,7 +11,7 @@ bundled; their own histories live in their repositories. Engine-only updates are
   the Memory Stick (ms0:), and move installed games between them.
 
 ### Changed
-- LÖVE player updated (pspurp-love 3c6b673; both the plain and the physics build): a game's small files are packed into one archive (psp_assets.pak) so loading is much faster, plus first-frame and load-time fixes.
+- LÖVE player updated (pspurp-love c78c673; both the plain and the physics build): a game's small files are packed into one archive (psp_assets.pak) so loading is much faster, plus first-frame and load-time fixes. LÖVE games also run faster (about 40% more frames per second in a heavy scene: optimised build, faster Lua core).
 - Syncing over the PC link is faster: all new games of a sync go over in one stream, the plan checks the card in one
   pipelined pass, and the PSP page no longer waits on the link or the USB stick's free space.
 - A sync or transfer in progress keeps its link open; the link watcher no longer drops it.

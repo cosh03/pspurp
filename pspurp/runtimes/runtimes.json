@@ -97,11 +97,11 @@
   }
  },
  "love": {
-  "version": "1c7339928d8f",
+  "version": "8b7e19feda4d",
   "files": {
    "EBOOT.PBP": [
-    951842,
-    "99d3182f806b83384c16f14ce000b31fbc38ca8f737c1feb24445075b0fe1fa6"
+    1059642,
+    "5f8542dd650b46f8a2b3ba2e3538ff52595e3529aeae303e078d52e27bb313bf"
    ],
    "default.ttf": [
     65932,
@@ -184,8 +184,8 @@
     "3f5853df689e7bca478c1900fb96a6cc3e1ddadcf1f1f092d07e242400ab8bcc"
    ],
    "wrapper/extras.lua": [
-    60032,
-    "d3cfe491b8e641e5a04349d31eacd0b402cc676c3e46290f55ce11ac371c6267"
+    60621,
+    "a78ee494f3b4b18bf2d821dfed20bd0f14a8f5d24e0dac3192d9f228469e2000"
    ],
    "wrapper/love_psp.lua": [
     151494,
@@ -248,11 +248,11 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1510850,
-    "2b638954fe801f0e9175b4bf4ae3bd0e29d6660d09ac1b8b231de20d71a1a992"
+    1589034,
+    "b3b670e7383270446f6edf87d2d7c3fd8b7f4b6981140f281eefdeebd1a2f2da"
    ]
   },
-  "version": "c01899504079"
+  "version": "e5ca24ee1151"
  },
  "renpy": {
   "files": {
