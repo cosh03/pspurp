@@ -22,6 +22,7 @@ import hashlib
 import json
 import re
 import shutil
+import struct
 import subprocess
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -904,6 +905,106 @@ def card_files(gdir: Path) -> dict[str, tuple[Path, int, str]]:
     return out
 
 
+# ---- psp_assets.pak: the game's small files in one archive --------------------------------------------------------
+# On a PSP card every file open is a FAT path walk (~20 ms; ~43 ms per small file with its read): Whale Lord's 584
+# pictures took 25 s loose, 0.23 s from one archive. The engine (pspurp-love native/src/pak.c) mounts
+# psp_assets.pak from the game's card folder and reads every file it holds from there (pictures, fonts, short
+# sounds in C; love.filesystem, require, loadfile in Lua); files it does not hold are opened as before. Every file
+# also stays loose in game/, so the pak is only a fast path. Format (little-endian): b"LPAK", u32 1, u32 count,
+# u32 index bytes, then (u32 offset, u32 length, u16 name length, name) per file, then the data; names are the
+# paths the engine opens ("game/<path>").
+PAK = "psp_assets.pak"
+PAK_META = "psp_assets.json"
+PAK_VERSION = 1
+PAK_FILE_MAX = 256 * 1024             # bigger files (streamed music, large pictures) stay loose only
+PAK_TOTAL_MAX = 24 * 1024 * 1024      # card space the archive may take on top of the loose files
+_PAK_SKIP_AUDIO = (".ogg", ".wav", ".flac", ".oga")   # the engine plays their .mp3 sibling when there is one
+
+
+def pak_members(gdir: Path) -> list[tuple[str, Path]]:
+    """(card path, file) of what goes into the pak: the card copy of a file when there is one (pictures stored
+    smaller, short sounds as .pcm), else the library's; small files only, in path order, up to PAK_TOTAL_MAX."""
+    gdir = Path(gdir)
+    cd = card_dir(gdir)
+    files: dict[str, Path] = {}
+    game = gdir / "game"
+    if game.is_dir():
+        for p in game.rglob("*"):
+            if p.is_file():
+                files[p.relative_to(gdir).as_posix()] = p
+    for rel, (p, _size, _sha) in card_files(gdir).items():
+        if rel.startswith("game/"):
+            files[rel] = p
+    low = {r.lower() for r in files}
+    out: list[tuple[str, Path]] = []
+    total = 0
+    for rel in sorted(files):
+        p = files[rel]
+        if rel.lower().endswith(_PAK_SKIP_AUDIO) and rel.rsplit(".", 1)[0].lower() + ".mp3" in low:
+            continue
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        if size > PAK_FILE_MAX or len(rel.encode("utf-8")) >= 500 or total + size > PAK_TOTAL_MAX:
+            continue
+        out.append((rel, p))
+        total += size
+    return out
+
+
+def _pak_stamp(members: list[tuple[str, Path]]) -> str:
+    h = hashlib.sha256(f"pak{PAK_VERSION}\n".encode())
+    for rel, p in members:
+        st = p.stat()
+        h.update(f"{rel}\t{p}\t{st.st_size}\t{st.st_mtime_ns}\n".encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
+def write_pak(out: Path, members: list[tuple[str, Path]]) -> int:
+    """Write the archive (format above); returns its size."""
+    names = [rel.encode("utf-8") for rel, _p in members]
+    ib = sum(10 + len(n) for n in names)
+    datas = [p.read_bytes() for _rel, p in members]
+    index, off = [], 16 + ib
+    for n, d in zip(names, datas):
+        index.append(struct.pack("<IIH", off, len(d), len(n)) + n)
+        off += len(d)
+    tmp = out.with_name(out.name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(struct.pack("<4sIII", b"LPAK", PAK_VERSION, len(names), ib))
+        f.writelines(index)
+        f.writelines(datas)
+    tmp.replace(out)
+    return off
+
+
+def ensure_pak(gdir: Path) -> Optional[tuple[Path, int, str]]:
+    """The game's psp_assets.pak in its card folder, (re)written when a member changed: (path, size, sha256), or
+    None when the game has no small files or it cannot be written."""
+    gdir = Path(gdir)
+    cd = card_dir(gdir)
+    try:
+        members = pak_members(gdir)
+        if not members:
+            return None
+        stamp = _pak_stamp(members)
+        out, mf = cd / PAK, cd / PAK_META
+        try:
+            meta = json.loads(mf.read_text(encoding="utf-8"))
+            if meta.get("stamp") == stamp and out.stat().st_size == meta["card_size"]:
+                return out, meta["card_size"], meta["sha"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        cd.mkdir(parents=True, exist_ok=True)
+        size = write_pak(out, members)
+        meta = {"version": PAK_VERSION, "stamp": stamp, "files": len(members), "card_size": size, "sha": file_sha256(out)}
+        mf.write_text(json.dumps(meta), encoding="utf-8")
+        return out, size, meta["sha"]
+    except OSError:
+        return None
+
+
 def card_copy_current(gdir: Path) -> bool:
     """The card copy exists and every picture in it still matches its library file."""
     cd = card_dir(Path(gdir))
@@ -1231,8 +1332,13 @@ class LoveSystem(GameSystem):
     saves_hint = "The game's saves are in the save folder of the game on the memory stick."
 
     def card_sources(self, gdir: Path) -> dict[str, tuple[Path, int, str]]:
-        """Big pictures stored smaller for the PSP and psp_imgsizes.lua, from the card copy (see make_card_copy)."""
-        return card_files(Path(gdir))
+        """Big pictures stored smaller for the PSP and psp_imgsizes.lua, from the card copy (see make_card_copy),
+        and psp_assets.pak (the small files in one archive, see ensure_pak; rewritten here when a file changed)."""
+        out = card_files(Path(gdir))
+        pak = ensure_pak(Path(gdir))
+        if pak is not None:
+            out[PAK] = pak
+        return out
     settings_hint = ("Select+L on the PSP cycles the screen mode (Nearest fill, Sharp fill, Pixel-perfect, Full-res text); "
                      "the choice is kept per game in psp_view.txt next to the game on the memory stick.")
 
