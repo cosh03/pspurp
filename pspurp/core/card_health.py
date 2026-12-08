@@ -44,6 +44,8 @@ class HealthReport:
     missing: list[Path] = field(default_factory=list)          # game files our manifest lists that aren't there
     fs_checked: bool = True                                    # False: file-level check only (over the link)
     lost_bytes: Optional[int] = None                           # used space no file accounts for (None: not measured)
+    fsck_issues: list[str] = field(default_factory=list)       # fsck.fat -n findings (read-only check), if it ran
+    space_drop: int = 0            # free space gone since the last sync that no file explains (link connect)
 
     @property
     def lost(self) -> bool:
@@ -63,7 +65,8 @@ class HealthReport:
     def real_errors(self) -> bool:
         """Actual damage: read-only switch, FAT/I-O errors, unreadable or emptied files."""
         other = [l for l in self.kernel_errors if "not properly unmounted" not in l]
-        return bool(self.read_only or other or self.unreadable or self.zero_files or self.zero_manifests or self.lost)
+        return bool(self.read_only or other or self.unreadable or self.zero_files or self.zero_manifests or self.lost
+                    or self.fsck_issues)
 
     @property
     def file_problems(self) -> list[Path]:
@@ -74,7 +77,7 @@ class HealthReport:
     def fs_problems(self) -> bool:
         """File-system damage only the deep check can see / fsck can fix (USB drive mode)."""
         other = [l for l in self.kernel_errors if "not properly unmounted" not in l]
-        return bool(self.read_only or other or self.dirty or self.unclean_only or self.lost)
+        return bool(self.read_only or other or self.dirty or self.unclean_only or self.lost or self.fsck_issues)
 
     @property
     def has_errors(self) -> bool:
@@ -89,6 +92,9 @@ class HealthReport:
             out.append(f"The computer reported {len(errs)} file system error(s) on it.")
         if self.lost:
             out.append(f"About {self.lost_mb} MB of the memory stick is lost (not used by any file).")
+        if self.fsck_issues:
+            out.append(f"The read-only FAT check found {len(self.fsck_issues)} problem(s): "
+                       + "; ".join(self.fsck_issues[:3]) + ("…" if len(self.fsck_issues) > 3 else "") + ".")
         if self.dirty or self.unclean_only:
             out.append("It wasn't removed cleanly the last time it was used.")
         if self.unreadable:
@@ -176,6 +182,60 @@ def parse_fsck(returncode: int, output: str) -> RepairSummary:
     if stats:
         text += f"\n{stats}"
     return RepairSummary(True, returncode == 1, text, output.strip())
+
+
+# fsck.fat -n lines that are not damage: the PSP's FAT driver never updates the FAT32 FSINFO free count, so
+# "Free cluster summary wrong" shows after every PSP write; the rest are banners / fsck's own narration.
+_FSCK_BENIGN = re.compile(r"^(fsck\.(v)?fat|dosfsck|Checking|Starting check|Leaving file ?system unchanged|"
+                          r"Free cluster summary (wrong|uninitialized)|Auto-correcting|\s*Auto-setting|"
+                          r"Reclaimed \d+ unused|\*+|(.*: )?\d+ files, \d+/\d+ clusters)", re.I)
+_RECLAIM = re.compile(r"Reclaimed (\d+) unused clusters? \((\d+) bytes\)", re.I)
+
+
+@dataclass
+class FsckCheck:
+    ok: bool                                   # the check ran to the end
+    lost_bytes: int = 0                        # orphaned cluster chains ("Reclaimed N unused clusters (B bytes)")
+    issues: list[str] = field(default_factory=list)   # real findings (FSINFO free count noise left out)
+    output: str = ""
+
+
+def parse_fsck_check(returncode: int, output: str) -> FsckCheck:
+    """``fsck.fat -n`` (read-only): 0 = clean, 1 = would fix something, else it couldn't check (no access...).
+    A wrong FSINFO free count alone counts as clean (see _FSCK_BENIGN)."""
+    if returncode not in (0, 1):
+        return FsckCheck(False, output=output.strip())
+    lost = sum(int(m.group(2)) for m in _RECLAIM.finditer(output))
+    issues: list[str] = []
+    for ln in output.splitlines():
+        s = ln.strip()
+        if not s or _FSCK_BENIGN.match(s) or s.startswith(("1)", "2)", "3)", "4)", "[")):
+            continue
+        if s.lower().startswith(("there are differences between boot sector and its backup",
+                                 "not automatically fixing", "this is mostly harmless")):
+            continue            # PSP-formatted sticks: backup boot sector differs, harmless
+        if s not in issues:
+            issues.append(s.rstrip("."))
+    return FsckCheck(True, lost, issues, output.strip())
+
+
+def fsck_readonly(device: str, run: Callable = None, timeout: int = 180) -> Optional[FsckCheck]:
+    """Read-only FAT check without root: only when this user can read the block device (disk group, udev ACL).
+    None = not possible here (no fsck.fat, no read access, not Linux); the statvfs lost-space count still runs."""
+    fsck = _fsck()
+    if sys.platform != "linux" or not device or not fsck or not os.access(device, os.R_OK):
+        return None
+    import subprocess
+    try:
+        if run is None:
+            r = subprocess.run([fsck, "-n", device], capture_output=True, text=True, timeout=timeout,
+                               env={**os.environ, "LC_ALL": "C"})
+        else:
+            r = run([fsck, "-n", device], timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    chk = parse_fsck_check(r.returncode, (r.stdout or "") + (r.stderr or ""))
+    return chk if chk.ok else None
 
 
 def parse_chkdsk(returncode: int, output: str) -> RepairSummary:
@@ -379,6 +439,12 @@ def check_health(lib, root: Path) -> HealthReport:
             rep.kernel_errors = kernel_fat_errors(_kernel_log(), rep.device, _repaired_at.get(rep.device, 0.0))
     _game_file_damage(lib, root, rep)
     rep.lost_bytes = measure_lost(root)
+    if rep.device:
+        chk = fsck_readonly(rep.device)
+        if chk is not None:
+            rep.fsck_issues = chk.issues
+            if chk.lost_bytes:
+                rep.lost_bytes = max(rep.lost_bytes or 0, chk.lost_bytes)
     return rep
 
 
@@ -464,17 +530,47 @@ def leftover_recovery_files(root: Path) -> list[Path]:
         return []
 
 
+def referenced_paths(root: Path) -> set[Path]:
+    """Every file a card manifest (pspurp.json) lists, resolved: what a sync or the launcher still points at."""
+    out: set[Path] = set()
+    try:
+        for cg in sync.scan_card(Path(root)):
+            for rel in (cg.manifest.get("files") or {}):
+                try:
+                    out.add((cg.path / rel).resolve())
+                except (OSError, RuntimeError):
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def unreferenced_rec_files(root: Path) -> list[Path]:
+    """FSCK*.REC files in the card root no card manifest points at (deleting them is safe)."""
+    refs = referenced_paths(root)
+    out = []
+    for p in leftover_recovery_files(root):
+        if not (p.is_file() and re.fullmatch(r"FSCK\d*\.REC", p.name, re.I)):
+            continue
+        try:
+            if p.resolve() in refs:
+                continue
+        except (OSError, RuntimeError):
+            continue
+        out.append(p)
+    return out
+
+
 def delete_fsck_rec_files(root: Path) -> int:
     """fsck.vfat's FSCK0000.REC files hold orphaned clusters nothing points to any more: junk, deleted without
-    asking so the space really comes back. Returns how many went."""
+    asking so the space really comes back (only those no card manifest references). Returns how many went."""
     n = 0
-    for p in leftover_recovery_files(root):
-        if p.is_file() and re.fullmatch(r"FSCK\d*\.REC", p.name, re.I):
-            try:
-                p.unlink()
-                n += 1
-            except OSError:
-                pass
+    for p in unreferenced_rec_files(root):
+        try:
+            p.unlink()
+            n += 1
+        except OSError:
+            pass
     return n
 
 
@@ -490,7 +586,10 @@ def cleanup_after_repair(lib, root: Path, delete_recovery: bool) -> CleanupResul
     recovered-fragment files. Saves and anything else are left alone."""
     res = CleanupResult()
     if delete_recovery:
+        refs = referenced_paths(root)
         for p in leftover_recovery_files(root):
+            if p.is_file() and p.resolve() in refs:
+                continue                    # a card manifest lists it: not fsck's junk
             try:
                 shutil.rmtree(p) if p.is_dir() else p.unlink()
                 res.removed_recovery += 1

@@ -706,3 +706,49 @@ def test_card_copies_are_made_before_planning_with_progress(lib, card, world, mo
     connect(model, card)
     assert model.plan is not None
     assert any("converting audio" in m for m in seen)
+
+
+def _space_link(card, free_mb):
+    link = FakeLink(card)
+    link.statfs = lambda: (free_mb << 20, 8192 << 20, 32768)
+    return link
+
+
+@pytest.mark.parametrize("lost, expect", [(1000 << 20, "lost"), (0, "quiet"), (None, "drop")])
+def test_free_space_drop_since_the_last_sync_is_checked_at_connect(lib, card, world, model, monkeypatch,
+                                                                   lost, expect):
+    """2026-12-08: the card's free space vanished (orphaned FAT chain) after a push with nothing written."""
+    from pspurp.core import card_health as ch
+    from pspurp.core.link_state import parse_journal
+    measured = {"lost": 0}
+    monkeypatch.setattr(ch, "measure_lost_link", lambda fs: measured["lost"])
+    model.link_connected(cardfs.LinkCardFS(_space_link(card, 4096)), hello(), journal=None)
+    assert model.wait_idle()
+    assert model._shadow.meta["space_mark"]["free"] == 4096 << 20    # the full read noted the free space
+    assert model.health.kind != "warn"
+    model.link_disconnected()
+    measured["lost"] = lost
+    model.link_connected(cardfs.LinkCardFS(_space_link(card, 3000)), hello(card_free_mb=3000),
+                         journal=parse_journal(journal_text()))
+    assert model.wait_idle()
+    h = model.health
+    if expect == "lost":
+        assert h.kind == "warn" and "dropped by 1096 MB" in h.text and "About 1000 MB" in h.text
+    elif expect == "quiet":
+        assert h.kind != "warn" and "dropped" not in (h.text or "")
+    else:
+        assert h.kind == "warn" and "dropped by 1096 MB" in h.text and "nothing was written" in h.text
+
+
+def test_psp_writes_explain_a_drop(lib, card, world, model, monkeypatch):
+    from pspurp.core import card_health as ch
+    from pspurp.core.link_state import parse_journal
+    monkeypatch.setattr(ch, "measure_lost_link", lambda fs: None)
+    model.link_connected(cardfs.LinkCardFS(_space_link(card, 4096)), hello(), journal=None)
+    assert model.wait_idle()
+    model.link_disconnected()
+    j = parse_journal(journal_text(jline(1, "save", path="ms0:/PSP/SAVEDATA/A/BIG.BIN", size=100 << 20)))
+    model.link_connected(cardfs.LinkCardFS(_space_link(card, 4000)), hello(card_free_mb=4000, journal_head=1),
+                         journal=j)
+    assert model.wait_idle()
+    assert "dropped" not in (model.health.text or "")

@@ -22,7 +22,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import plancache, sync_core, twoway
+from . import plancache, space_watch, sync_core, twoway
 from .cardfs import CardFS, MountedCardFS, card_rel
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken
@@ -304,6 +304,7 @@ class PendingChanges:
         self.health_report = None             # card_health.HealthReport of the last check
         self._health_manual = False           # the owner asked: show the result even when all is well
         self._health_after_usb = False        # switched to USB drive mode for the deep check: run it there
+        self._space_unexplained = False       # the last check's free-space drop had no PSP writes behind it
         self._move_request: Optional[tuple[str, float]] = None   # (category, asked at): move PSPURP on USB drive
         self._usb_sync: Optional[tuple] = None   # (keys, asked at): a big sync waits for USB drive mode
         self._usb_sync_eject = False            # this sync was moved to USB drive mode: eject after it
@@ -567,6 +568,7 @@ class PendingChanges:
             try:
                 sh.verify(fs)
                 self._usb_clean = True
+                self._mark_space(sh, fs)        # what was copied in USB drive mode is not a "drop" later
             except (OSError, PSPURPError):
                 pass
 
@@ -789,7 +791,9 @@ class PendingChanges:
         self.on_change("install")
         return True
 
-    def _run_health(self, sh, fs) -> None:
+    def _run_health(self, sh, fs, space_drop: int = 0, unexplained: bool = False) -> None:
+        """``space_drop``: free space gone since the last sync's mark (link connect); ``unexplained``: and nothing
+        the PSP wrote accounts for it (reported even when the listing can't measure lost space)."""
         from . import card_health
         try:
             if fs is not None and fs.kind == "usb-storage":
@@ -803,6 +807,8 @@ class PendingChanges:
             self.health = replace(self.health, checking=False)
             self.on_change("health")
             return
+        rep.space_drop = int(space_drop or 0)
+        self._space_unexplained = bool(unexplained)
         self.health_report = rep
         self.health = self._health_line(rep, sh, fs)
         self._health_manual = False
@@ -842,7 +848,15 @@ class PendingChanges:
                       for r in rep.reasons() if "game file" not in r]
             parts.append("File system: " + " ".join(fs_why) + " " + card_health.CAUSES)
         elif not usb and rep.lost:
+            if rep.space_drop:
+                parts.append(f"The free space dropped by {space_watch.mb(rep.space_drop)} MB since the last sync.")
             parts.append(lost + " Getting it back needs the deep repair in USB drive mode.")
+        drop_only = (not usb and not rep.lost and rep.space_drop and rep.lost_bytes is None
+                     and getattr(self, "_space_unexplained", False))
+        if drop_only:
+            parts.append(f"The free space dropped by {space_watch.mb(rep.space_drop)} MB since the last sync, "
+                         "though nothing was written to the memory stick. Lost space (orphaned FAT clusters) can "
+                         "cause this: check and repair it in USB drive mode.")
         if not parts:
             if not self._health_manual:
                 return Health(at=time.time())          # quiet: nothing found
@@ -855,8 +869,43 @@ class PendingChanges:
             parts.append("Memory stick check: no damaged or missing game files" + tail)
         if not usb and not rep.lost:
             parts.append("The deep file-system check and repair need USB drive mode.")
-        kind = "danger" if (usb and rep.real_errors) else ("warn" if n or rep.lost or (usb and rep.fs_problems) else "ok")
+        kind = "danger" if (usb and rep.real_errors) else \
+            ("warn" if n or rep.lost or drop_only or (usb and rep.fs_problems) else "ok")
         return Health(kind, " ".join(parts), needs_usb=not usb, can_repair=bool(can), at=time.time())
+
+    def _space_drop(self, sh, fs, hello, journal) -> tuple[int, bool]:
+        """Link connect: free space gone since the last sync's mark that the PSP's own writes don't explain.
+        (bytes, unexplained = nothing at all was written). 0 when fine / unknown."""
+        if fs is None or fs.kind != "link" or hello is None or hello.free_bytes is None:
+            return 0, False
+        try:
+            mark = space_watch.get_mark(sh.meta)
+            writes, wbytes = space_watch.journal_writes([_as_journal(j) for j in (journal or [])],
+                                                        mark.seq if mark else 0)
+            d = space_watch.suspicious(mark, hello.free_bytes, hello.total_bytes, writes, wbytes)
+        except Exception as e:  # noqa: BLE001 - a check never stops the connect
+            print(f"pending: free-space watch: {e!r}", file=sys.stderr)
+            return 0, False
+        if d:
+            print(f"pending: free space dropped {space_watch.mb(d)} MB since the last sync "
+                  f"({writes} PSP write(s))", file=sys.stderr)
+        return d, d > 0 and writes == 0
+
+    def _mark_space(self, sh, fs) -> None:
+        """After a sync / full card read: remember the card's free space for the next connect's comparison."""
+        try:
+            if fs.kind == "link" and hasattr(fs, "statfs"):
+                free, total, _cl = fs.statfs()
+            elif fs.kind == "usb-storage":
+                import shutil
+                u = shutil.disk_usage(fs.root)
+                free, total = u.free, u.total
+            else:
+                return
+            space_watch.set_mark(sh.meta, free, total, int(sh.meta.get("journal_seq") or 0))
+            sh.save()
+        except Exception as e:  # noqa: BLE001 - only a hint for the next connect
+            print(f"pending: free-space mark: {e!r}", file=sys.stderr)
 
     def verify_now(self) -> None:
         """Read the whole card again (Settings / the PSP page's "Check the memory stick"; after a classic
@@ -1080,6 +1129,7 @@ class PendingChanges:
                 self._working = False
 
     def _work(self, fs, connecting: bool, usb_attach: bool, journal: list, verify: bool, full: bool) -> None:
+        space_drop, unexplained = 0, False
         if usb_attach and fs is not None:
             cid = self._card_id(fs)
             with self._lock:
@@ -1121,6 +1171,7 @@ class PendingChanges:
             except (OSError, PSPURPError) as e:
                 print(f"pending: re-read after the launcher's update: {e}", file=sys.stderr)
         if fs is not None and connecting:
+            space_drop, unexplained = self._space_drop(sh, fs, hello, journal)
             # instant plan on connect: journal applied above, plan now; the full check follows in the background
             if hello is not None and hello.free_bytes is not None:
                 sh.meta["free"], sh.meta["total"] = hello.free_bytes, hello.total_bytes
@@ -1142,9 +1193,13 @@ class PendingChanges:
                 if full:
                     sh.meta[CHECKED_FIX] = True
                     sh.save()
-                    self._run_health(sh, fs)   # the game-file check rides on every full card read (quiet if fine)
+                    # the game-file check rides on every full card read (quiet if fine)
+                    self._run_health(sh, fs, space_drop, unexplained)
+                    space_drop = 0
                 if hello is not None and (hello.journal_seq or hello.journal_id):
                     sh.set_journal_seq(hello.journal_seq, hello.card_id, hello.journal_id)
+                if full:
+                    self._mark_space(sh, fs)
                 if fs.kind == "usb-storage":
                     free = fs.free_bytes()
                     if free is not None:
@@ -1158,6 +1213,8 @@ class PendingChanges:
                 self._want_verify = False
                 self._dirty = True
             self._set_progress(Progress(Phase.IDLE, 0.0, ""))
+        if fs is not None and space_drop:
+            self._run_health(sh, fs, space_drop, unexplained)   # lost space? (one listing; warns only if so)
         with self._lock:
             dirty = self._dirty
         if dirty:
@@ -1495,7 +1552,7 @@ class PendingChanges:
     # ---- running -------------------------------------------------------------------------------------------
     def _run_sync(self, keys: Optional[set], cancel: CancelToken) -> None:
         out = SyncOutcome()
-        fs, running = None, None
+        fs, running, sh = None, None, None
         try:
             with self._lock:
                 fs, sh = self._fs, self._shadow
@@ -1558,6 +1615,8 @@ class PendingChanges:
             out.failed["Sync"] = f"The sync stopped on an error ({e!r}). Sync again; if it keeps failing, tell us."
         out.finished_at = time.time()
         self.last_outcome = out
+        if fs is not None and sh is not None:
+            self._mark_space(sh, fs)            # the next connect compares its free space with this
         hook = self.on_after_sync
         if hook is not None and fs is not None and fs.kind == "link":
             try:
