@@ -473,11 +473,11 @@ def test_launch_entry_and_need_key_for_variant_players():
 
 
 def test_bundled_love_players_are_the_small_and_the_physics_build():
-    """runtimes/love is built without Box2D (~892 KB: every LÖVE game keeps ~0.55 MB more heap);
+    """runtimes/love is built without Box2D (~1.03 MB with -O3 -flto: every LÖVE game keeps ~0.55 MB more heap);
     runtimes/love-physics is the PHYSICS=1 build; both are listed in runtimes.json."""
     small = pspurp.bundled_runtime("love", "EBOOT.PBP").read_bytes()
     big = pspurp.bundled_runtime("love-physics", "EBOOT.PBP").read_bytes()
-    assert len(small) < 1000 * 1024 < len(big)
+    assert len(small) < 1100 * 1024 < len(big)
     assert b"b2World" not in small and b"physics player" in pspurp.bundled_runtime(
         "love", "wrapper", "love_psp.lua").read_bytes()
     meta = json.loads((ROOT / "pspurp" / "runtimes" / "runtimes.json").read_text())
