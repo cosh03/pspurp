@@ -3,8 +3,11 @@ pspurp_menu.prx: the PSPURP menu, a CFW game plugin (kernel PRX) that replaces t
 Source: https://github.com/cosh03/pspurp-menu Installed at sync to SEPLUGINS/pspurp_menu.prx and registered in
 SEPLUGINS/game.txt (PRO / ME) or SEPLUGINS/PLUGINS.TXT (ARK-4 / ARK-5) by pspurp/core/menu_plugin.py.
 After dropping in a new build, run: python packaging/refresh_runtimes.py pspurp-menu
-Built from commit 6ed0ea4 (branch release-0.5.1; clean `git archive` + make on moonfall pspdev, 2026-12-05):
-= 9d5641b + card-write safety after the lost-free-space freeze of 2026-12-05: one PSPURP card lock exported
+Built from commit 77d863d (branch release-0.5.1; clean `git archive` + make on the server pspdev, 2026-12-09):
+game exits go back to the launcher (sceKernelExitGame / ExitGameWithStatus patched in games started from PSPURP,
+568c6d1; Back to PSPURP's quit wait ends when that exit is already under way, 77d863d); Mouse cursor item for the
+Ren'Py player (renpy-mouse.txt, 317cb5d); shared presets.cfg on the game's own device (6580792).
+Earlier, 6ed0ea4 = 9d5641b + card-write safety after the lost-free-space freeze of 2026-12-05: one PSPURP card lock exported
 (library PspurpCard: Lock / Unlock / State), held while the menu is open and through Sleep / standby and taken
 before a game's threads are suspended (over a game: 2 s, else the system HOME menu); the launcher pauses itself
 instead of having its threads suspended; every menu card write guarded (no write below 1 MB user / 64 KB kernel

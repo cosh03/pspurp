@@ -32,10 +32,15 @@ bundled; their own histories live in their repositories. Engine-only updates are
   their button, and games start at their own text speed ("Game default" in the PSP settings). Ren'Py games built by
   older versions show as outdated; rebuild them to get these.
 
+- EasyRPG (RPG Maker) engine-14 is bundled (was engine-8): per-game button remapping with live reload, safe card
+  writes (saves are never half-written, no writes while asleep or nearly out of memory), stereo music under sound
+  effects.
+- HOME menu: the Mouse cursor item works in Ren'Py games too, and button presets are shared from the game's own
+  storage (PSP Go internal storage).
+
 ### Fixed
 - **RPG Maker sound effects no longer squeak on a PSP Go (OFF's system sounds):** 8/24/32-bit WAVs are converted to
-  16-bit, and engine-14 (offered as an engine update) keeps stereo music's right channel while a mono sound effect
-  plays.
+  16-bit, and engine-14 (now bundled) keeps stereo music's right channel while a mono sound effect plays.
 - Ren'Py: a single script line or screen the converter can't handle is now skipped and listed, instead of failing the
   whole conversion. Showing or hiding a hint panel no longer moves the menu focus.
 - Files whose names differ only in upper/lower case no longer make a sync fail or the check report them forever.
@@ -48,6 +53,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
   first check is still running.
 - Safety: itch.io file names and card manifest paths can no longer point a download or a sync outside their folder.
 - The crash log also records errors from background work.
+- **A game that quits or hits an error screen goes back to the PSPURP launcher** instead of the PSP's home screen
+  (HOME menu plugin; the system HOME dialog's "Quit game" still goes to the home screen).
 
 ## [0.5.8] — 2026-12-05
 
