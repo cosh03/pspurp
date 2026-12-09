@@ -39,6 +39,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
   storage (PSP Go internal storage).
 
 ### Fixed
+- Developer mode: screenshots taken over the USB link no longer mix two frames of a busy game (pspurp-link b21e79c:
+  the shown frame is copied in one go right after a vertical blank).
 - **RPG Maker sound effects no longer squeak on a PSP Go (OFF's system sounds):** 8/24/32-bit WAVs are converted to
   16-bit, and engine-14 (now bundled) keeps stereo music's right channel while a mono sound effect plays.
 - Ren'Py: a single script line or screen the converter can't handle is now skipped and listed, instead of failing the
