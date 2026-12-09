@@ -19,13 +19,20 @@ bundled; their own histories live in their repositories. Engine-only updates are
 - **LÖVE games run about 43% faster** (Whale Lord 5.9 → 8.5 fps on a PSP: optimised build, faster Lua core) and
   **load much faster**: a game's small files go to the PSP packed in one archive (psp_assets.pak, made at the next
   sync; Whale Lord's 584 pictures load in 0.2 s instead of 25 s). LÖVE player pspurp-love c78c673, plain and physics.
-- AGS games: the card copy is now made for every 32-bit game, big animations are stored ready for the PSP's
-  graphics chip, short sounds as PCM and music as MP3 played by the PSP's Media Engine. Existing card copies are
-  rebuilt at the next sync. The AGS player (d6da747c4) restarts music decoding after sleep and notes where a game
-  hung in lastrun.log.
-- AGS player 4e2e0dcb9: sleep and wake during a game no longer break card reads (reads, prefetching and music pause
-  while asleep, files are reopened after the wake), and **Select+Cross opens the PSP on-screen keyboard** to type into
-  a game's text boxes (e.g. code and name prompts).
+- **AGS player 4e2e0dcb9** (27 player commits since v0.5.8; Winter's Night as the test game):
+  - **Music on the Media Engine:** music is stored as MP3 on the card copy and decoded by the PSP's second processor
+    (gapless); audio takes 6-13% of the CPU instead of 35-55%. Short sounds are stored as PCM.
+  - **Big animations** (room-sized transitions, full-screen cutscenes) are stored in the graphics chip's texture layout
+    (card copy v7, 16-bit, current + next frame only) and read up to 6 frames ahead from the card; 32-bit sprites
+    convert to 16-bit much faster.
+  - **Fewer out-of-memory crashes:** textures retry after freeing caches, caches size themselves to the whole memory,
+    small allocations and read-ahead buffers move to the big memory region when the small heap runs low.
+  - An unreadable card no longer drops you to the XMB: the error screen waits until the launcher can be read.
+  - **Sleep and wake** during a game no longer break card reads (reads, read-ahead and music pause while asleep, files
+    are reopened after the wake) and music decoding restarts after the wake.
+  - **Select+Cross opens the PSP on-screen keyboard** to type into a game's text boxes and input prompts.
+  - A hang watchdog writes where a game stopped (threads, script position) to lastrun.log after 6 s without a frame.
+  - The card copy is now made for every 32-bit game; existing card copies are rebuilt at the next sync.
 - RAR and 7z archives are unpacked only with the 7-Zip bundled with PSPURP; without it you get a clear message.
 - Syncing over the PC link is faster: all new games of a sync go over in one stream, the plan checks the card in one
   pipelined pass, and the PSP page no longer waits on the link or the USB stick's free space.
