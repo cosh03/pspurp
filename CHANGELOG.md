@@ -23,6 +23,9 @@ bundled; their own histories live in their repositories. Engine-only updates are
   graphics chip, short sounds as PCM and music as MP3 played by the PSP's Media Engine. Existing card copies are
   rebuilt at the next sync. The AGS player (d6da747c4) restarts music decoding after sleep and notes where a game
   hung in lastrun.log.
+- AGS player 4e2e0dcb9: sleep and wake during a game no longer break card reads (reads, prefetching and music pause
+  while asleep, files are reopened after the wake), and **Select+Cross opens the PSP on-screen keyboard** to type into
+  a game's text boxes (e.g. code and name prompts).
 - RAR and 7z archives are unpacked only with the 7-Zip bundled with PSPURP; without it you get a clear message.
 - Syncing over the PC link is faster: all new games of a sync go over in one stream, the plan checks the card in one
   pipelined pass, and the PSP page no longer waits on the link or the USB stick's free space.
