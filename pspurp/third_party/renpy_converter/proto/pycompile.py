@@ -125,6 +125,30 @@ def emit_jump_fix():
     cv.emit(cv.OP['JUMP']); at = len(cv.G.code); cv.emit(-1); return at
 
 ACT_CTX = [False]
+def call_in_new_context(c, ctx, src_line):
+    """renpy.call_in_new_context("label", args...): the label's parameters are set (store variables, like `call
+    label(args)`), then the label runs as a nested call and its `return` comes back here; the interaction (and the
+    action running it) goes on. Labels that interact inside are not nested contexts on the player (they run inline)."""
+    lbl = c.args[0].value
+    pa = getattr(cv.G, 'label_params', {}).get(lbl)
+    args = c.args[1:]; kw = {k.arg: k.value for k in c.keywords if k.arg}
+    if pa is None and (args or kw):
+        cv.unsup('call_in_new_context with arguments to a label without parameters', _src(c)[:100]); return False
+    ok = True
+    if pa is not None:
+        names = [a.arg for a in pa.args]; dflt = [None] * (len(names) - len(pa.defaults)) + list(pa.defaults)
+        tmps = []
+        for i, nm in enumerate(names):              # all values first (an argument may read another parameter)
+            v = args[i] if i < len(args) else kw.get(nm, dflt[i])
+            if v is None: continue
+            tv = tmp_var('t'); tmps.append((nm, tv))
+            ok = leaf(ast.Assign([ast.Name(tv, ast.Store())], v), ctx, src_line) and ok
+        for nm, tv in tmps:
+            ok = leaf(ast.Assign([ast.Attribute(ast.Name('store', ast.Load()), nm, ast.Store())], ast.Name(tv, ast.Load())), ctx, src_line) and ok
+    if not ok: return False
+    cv.emit(cv.OP['CALL']); cv.target(lbl)
+    return True
+
 def leaf(st, ctx, src_line):
     """one simple statement through convert.compile_python (after rewrites); False when not compiled"""
     ACT_CTX[0] = bool(ctx.action)
@@ -173,6 +197,8 @@ def leaf(st, ctx, src_line):
             cv.unsup('python interaction inside a function (%s)' % fn, _src(st)[:100]); return False
         if fn == 'renpy.run' and len(c.args) == 1:
             return run_actions(c.args[0], ctx)
+        if fn == 'renpy.call_in_new_context' and c.args and isinstance(c.args[0], ast.Constant) and isinstance(c.args[0].value, str):
+            return call_in_new_context(c, ctx, src_line)
         if fn in ('renpy.jump', 'renpy.call') and c.args:
             if ctx.action: cv.emit(cv.OP['LEAVE'])
             if CUR[0] is not None: cv.emit(cv.OP['FRCLR'])        # Ren'Py leaves the Python frames
@@ -183,9 +209,9 @@ def leaf(st, ctx, src_line):
         if fn in ('renpy.return_statement', 'renpy.end_interaction', 'renpy.restart_interaction', 'renpy.retain_after_load'):
             return True               # screens are laid out again every frame; nothing to restart / retain
         if fn == 'renpy.say' and len(c.args) >= 2 and (CUR[0] is not None or not isinstance(c.args[1], ast.Constant)):
-            return say_expr(c.args[0], c.args[1])
+            return say_expr(c.args[0], c.args[1], no_interact(c))
         if isinstance(c.func, ast.Name) and is_char_name(c.func.id) and c.args and not is_local(c.func.id):
-            return say_expr(c.func, c.args[0])
+            return say_expr(c.func, c.args[0], no_interact(c))
         if fn in ('renpy.show_screen', 'renpy.hide_screen', 'renpy.call_screen'):
             t = '$ ' + _src(c); n0 = len(cv.G.code)
             r = cv.SCR.stmt('$', cv.lex(t), t)
@@ -406,6 +432,7 @@ def python_line(src):
     if tree is not None:
         with Attempt() as at:
             if compile_stmts(Py2Names().visit(tree).body, Ctx()): return True
+            if os.environ.get('PYDBG'): print('PYDBG line %s | %s' % (src[:100], [(k, cv.EXAMPLES.get(k, '')[:120]) for k, v in cv.LOG.items() if at.log.get(k) != v][:6]))
             at.undo()
     return cv.compile_python(src)
 
@@ -431,6 +458,55 @@ def class_action(name, call):
             elif isinstance(st, (ast.Expr, ast.Pass)) or (isinstance(st, ast.Expr) and isinstance(st.value, ast.Call)):
                 continue
     return bind, meth['__call__']
+
+def _body_expr(stmts, fail):
+    """a method body made of `if c: ... return x` / `return x` -> one conditional expression (fail: not that shape)"""
+    for i, st in enumerate(stmts):
+        if isinstance(st, ast.Return): return st.value if st.value is not None else ast.Constant(None)
+        if isinstance(st, ast.Pass) or (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant)): continue
+        if isinstance(st, ast.If):
+            rest = stmts[i + 1:]
+            return ast.IfExp(st.test, _body_expr(st.body + rest, fail), _body_expr(st.orelse + rest, fail))
+        fail.append(st); return ast.Constant(None)
+    return ast.Constant(None)
+
+def action_state_src(src, meth):
+    """Ren'Py Action.get_selected / get_sensitive of a screen action made of game Action subclasses -> expression
+    source in the screen's scope (self.attr replaced by the bound constructor arguments), None when the game class
+    doesn't define it or the method isn't a plain if/return body. Lists: selected = any, sensitive = all."""
+    try: tree = ast.parse(src.strip(), mode='eval').body
+    except SyntaxError: return None
+    items = tree.elts if isinstance(tree, (ast.List, ast.Tuple)) else [tree]
+    parts = []
+    for n in items:
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)): continue
+        name, fd = n.func.id, None
+        seen = set()
+        while name in cv.G.pyclasses and name not in seen and fd is None:     # the method, also from a game base class
+            seen.add(name); cd = cv.G.pyclasses[name]
+            fd = next((f for f in cd.body if isinstance(f, ast.FunctionDef) and f.name == meth), None)
+            if fd is None: name = next((b.id for b in cd.bases if isinstance(b, ast.Name)), '')
+        if fd is None: continue
+        native = class_idx(n.func.id) is not None     # (a VM class: its method can also be called on a new object)
+        r = class_action(n.func.id, n)               # self.x = constructor arguments
+        bind = r[0] if r else {}
+        fail = []
+        e = _body_expr(copy.deepcopy(fd.body), fail)
+        if fail:
+            if native: parts.append('(%s).%s()' % (ast.unparse(n), meth)); continue
+            return None
+        class S(ast.NodeTransformer):
+            def visit_Attribute(s, a):
+                k = ast.unparse(a)
+                if k in bind: return copy.deepcopy(bind[k])
+                return s.generic_visit(a)
+        e = S().visit(e)
+        if any(isinstance(x, ast.Name) and x.id == 'self' for x in ast.walk(e)):
+            if native: parts.append('(%s).%s()' % (ast.unparse(n), meth)); continue
+            return None
+        parts.append('(%s)' % ast.unparse(e))
+    if not parts: return None
+    return (' or ' if meth == 'get_selected' else ' and ').join(parts)
 
 def action_sub(n):
     """screen action calling game code (Action subclass, Function(game_fn, ...), Function(obj.method, ...)) -> code
@@ -485,6 +561,12 @@ LAST_SUB = [0]
 # player (pyobj.c); docs/PYTHON.md "Classes and objects".
 DATA_BASES = {'object', 'NoRollback', 'renpy.store.object', 'store.object', 'python_object', 'RevertableObject',
               'renpy.python.RevertableObject', 'renpy.revertable.RevertableObject', 'renpy.store.NoRollback'}
+ACTION_BASES = {'Action', 'renpy.ui.Action', 'ui.Action', 'store.Action', 'renpy.store.Action'}
+def self_calls(cd):
+    """a class body calling self.<its own method>(...) (needs a real instance, not the inlined __call__)"""
+    meths = {f.name for f in cd.body if isinstance(f, ast.FunctionDef)}
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+               and n.func.value.id == 'self' and n.func.attr in meths for n in ast.walk(cd))
 CHAR_BASES = {'Character', 'ADVCharacter', 'NVLCharacter', 'renpy.character.ADVCharacter', 'store.ADVCharacter'}
 BUILTIN_METHODS = ['', 'append', 'pop', 'remove', 'index', 'count', 'insert', 'extend', 'get', 'keys', 'values', 'items',
                    'copy', 'clear', 'update', 'setdefault', 'add', 'discard', 'reverse', 'sort', 'startswith', 'endswith']
@@ -528,6 +610,7 @@ def class_idx(name, depth=0):
             if CLASSES[bn]['char']: char = True
         elif bn in CHAR_BASES: char = True
         elif bn in DATA_BASES: pass
+        elif bn in ACTION_BASES and self_calls(cd): pass    # an Action whose code calls its own methods: a real object
         else: return None
     if cd.keywords: return None
     methods = {}; attrs = []
@@ -584,9 +667,13 @@ def func_ok(name):
         CUR[0] = {'locals': loc, 'cls': None, 'inter': fd_interactive(fd, ('f', name))}; G.inline_depth = 0
         ctx = Ctx(fname=name); ctx.sub = True
         for st in Py2Names().visit(ast.Module(copy.deepcopy(fd.body), [])).body:
-            if not compile_stmt(st, ctx): ok = False; break
-    except Exception:
+            if not compile_stmt(st, ctx):
+                ok = False
+                if os.environ.get('PYDBG'): print('PYDBG func %s: fails at %s | %s' % (name, _src(st)[:150].replace('\n', ' / '), [(k, cv.EXAMPLES.get(k, '')[:120]) for k, v in cv.LOG.items() if snap[3].get(k) != v]))
+                break
+    except Exception as e:
         ok = False
+        if os.environ.get('PYDBG'): print('PYDBG func %s: %r' % (name, e))
     finally:
         G.code = snap[0]; del G.exprs[snap[1]:]
         for k in list(G.vars)[len(snap[2]):]: del G.vars[k]
@@ -999,6 +1086,41 @@ def init_expr(order, name, src, pers=False):
         return False
     INIT.append((order, name, tree, pers)); return True
 
+def init_effects(blocks):
+    """init python statements that are not assignments/defs but change game state (`Section("x")` whose __init__ appends
+    self to a global list, `lst.append(...)`, for loops of those): one init piece per block, run in definition order by the
+    init subroutine. The block's list/dict literal assignments are re-done first so the piece is idempotent (the init
+    subroutine also runs after a load)."""
+    G = cv.G
+    for k, (order, ln) in enumerate(blocks):
+        tree = parse(block_source(ln.kids))
+        if tree is None: continue
+        tree = Py2Names().visit(tree)
+        plain = {t.id for st in tree.body if isinstance(st, ast.Assign) for t in st.targets if isinstance(t, ast.Name)}
+        def root(f):
+            while isinstance(f, ast.Attribute): f = f.value
+            return f.id if isinstance(f, ast.Name) else None
+        def plain_class(c, depth=0):   # a game data class (bases: object / other such classes), not a Displayable/engine one
+            cd = G.pyclasses.get(c)
+            if cd is None or depth > 8: return False
+            return all((isinstance(b, ast.Name) and (b.id == 'object' or plain_class(b.id, depth + 1))) for b in cd.bases)
+        def effect(st):
+            if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
+                f = st.value.func; r = root(f)
+                if r is None or r in ENGINE: return False
+                if isinstance(f, ast.Name): return plain_class(r)
+                return isinstance(f, ast.Attribute) and f.attr in ('append', 'extend', 'insert', 'update') and r in plain
+            if isinstance(st, ast.For): return bool(st.body) and all(effect(s) for s in st.body) and not st.orelse
+            return False
+        eff = [st for st in tree.body if effect(st)]
+        if not eff: continue
+        resets = [st for st in tree.body if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name)
+                  and isinstance(st.value, (ast.List, ast.Dict, ast.Set))]
+        body = ([ast.Global([st.targets[0].id for st in resets])] if resets else []) + resets + eff
+        fd = ast.FunctionDef('__init_block_%d' % k, ast.arguments([], [], None, [], [], None, []), body, [])
+        ast.fix_missing_locations(fd)
+        INIT_SUBS.append((order, sub_idx(('initblock', k), fd)))
+
 def compile_pending():
     """compile every registered but uncompiled subroutine and init piece (they may register more)"""
     again = True
@@ -1258,7 +1380,7 @@ def run_actions(arg, ctx):
 # ---- calls that interact: a function / method whose body (or a game function it calls) says, pauses, calls a
 # screen or jumps runs as a VM-level call (OP_SCALL) from a statement; inside an expression it stays unsupported
 INTER_CALLS = {'renpy.pause', 'renpy.transition', 'renpy.say', 'renpy.input', 'renpy.call_screen', 'renpy.jump', 'renpy.call',
-               'renpy.with_statement', 'renpy.movie_cutscene', 'renpy.display_menu', 'narrator', 'renpy.call_in_new_context'}
+               'renpy.with_statement', 'renpy.movie_cutscene', 'renpy.display_menu', 'narrator'}
 _INTER = {}
 def is_char_name(nm):
     src = cv.G.defines.get(nm)
@@ -1667,7 +1789,9 @@ def add_prelude(srcs):
     if re.search(r'\b(datetime|timedelta)\b', text) and re.search(r'\bimport\b[^\n]*\b(datetime|timedelta)\b', text):
         for st in ast.parse(PRELUDE_DT).body:
             if isinstance(st, ast.ClassDef) and st.name not in cv.G.pyclasses: cv.G.pyclasses[st.name] = st
-    if re.search(r'^\s*screen\s+choice\s*\(\s*items\s*,', text, re.M):     # a choice screen with more than items
+    if re.search(r'^\s*screen\s+choice\s*\(\s*items\s*,', text, re.M) or \
+            (re.search(r'^\s*screen\s+nvl\s*\(\s*dialogue\s*,\s*items\b', text, re.M) and re.search(r'\bmenu\s*\([^)]*\bnvl\s*=\s*True', text)):
+        # a choice screen with more than items / NVL menus through the game's nvl screen
         for st in ast.parse(PRELUDE_MENU).body:
             if isinstance(st, ast.ClassDef) and st.name not in cv.G.pyclasses: cv.G.pyclasses[st.name] = st
     if re.search(r'\bui\.adjustment\(', text):
@@ -1677,7 +1801,11 @@ def add_prelude(srcs):
     for st in ast.parse(PRELUDE).body:
         if isinstance(st, ast.ClassDef) and st.name not in cv.G.pyclasses: cv.G.pyclasses[st.name] = st
 
-def say_expr(who, what):
+def no_interact(c):
+    """who(what, interact=False): Ren'Py shows the say screen and goes on; the next interaction keeps it"""
+    return any(k.arg == 'interact' and isinstance(k.value, ast.Constant) and k.value.value is False for k in c.keywords)
+
+def say_expr(who, what, nw=False):
     """renpy.say(who, what) / char(what) with run-time text: the text is one interpolation of the expression"""
     wn = ast.unparse(who)
     if wn != 'None' and not (isinstance(who, ast.Name) and (is_char_name(wn) or wn in cv.G.defines)): return False
@@ -1687,7 +1815,8 @@ def say_expr(who, what):
         return False
     i = len(cv.G.exprs); cv.G.exprs.extend(out)
     cid = cv.char_id(wn) if wn != 'None' else -1
-    cv.emit(cv.OP['SAY'], cid, cv.G.s('\x01e%d\x02' % i), 0)
+    if nw: cv.emit(cv.OP['SAYNW'], cid, cv.G.s('\x01e%d\x02' % i))
+    else: cv.emit(cv.OP['SAY'], cid, cv.G.s('\x01e%d\x02' % i), 0)
     return True
 
 

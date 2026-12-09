@@ -15,11 +15,17 @@ bundled; their own histories live in their repositories. Engine-only updates are
 - Syncing over the PC link is faster: all new games of a sync go over in one stream, the plan checks the card in one
   pipelined pass, and the PSP page no longer waits on the link or the USB stick's free space.
 - A sync or transfer in progress keeps its link open; the link watcher no longer drops it.
+- Ren'Py converter + player updated (de99aec): mouse mode (stick moves a cursor, on by default; Select+R toggles),
+  colour emoji and `{image=}` pictures in text, NVL menus drawn in the game's own NVL screen, popups placed next to
+  their button, and games start at their own text speed ("Game default" in the PSP settings). Ren'Py games built by
+  older versions show as outdated; rebuild them to get these.
 
 ### Fixed
 - **RPG Maker sound effects no longer squeak on a PSP Go (OFF's system sounds):** 8/24/32-bit WAVs are converted to
   16-bit, and engine-14 (offered as an engine update) keeps stereo music's right channel while a mono sound effect
   plays.
+- Ren'Py: a single script line or screen the converter can't handle is now skipped and listed, instead of failing the
+  whole conversion. Showing or hiding a hint panel no longer moves the menu focus.
 
 ## [0.5.8] — 2026-12-05
 

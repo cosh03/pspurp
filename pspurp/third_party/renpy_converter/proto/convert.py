@@ -161,6 +161,92 @@ def blocks(text, fname):
         stack[-1].kids.append(ln); stack.append(ln)
     return root.kids
 
+# ----------------------------------------------------------------------------------------------- creator-defined statements
+def cds_registry(srcs):
+    """renpy.register_statement(name, ..., block=...) calls -> {name words tuple: block kind}. Their parse/execute
+    functions are Python, so a statement's own effect never runs; only a block="script"/"script-possible" body (Ren'Py
+    parses it as normal script and next= usually enters it) is kept and compiled in place."""
+    reg = {}
+    for t in srcs.values():
+        for m in re.finditer(r'\bregister_statement\s*\(', t):
+            i = m.end(); d = 1; q = None
+            while i < len(t) and d:
+                c = t[i]
+                if q:
+                    if c == '\\': i += 1
+                    elif c == q: q = None
+                elif c in '"\'': q = c
+                elif c == '(': d += 1
+                elif c == ')': d -= 1
+                i += 1
+            try: call = ast.parse('f(' + t[m.end():i - 1] + ')', mode='eval').body
+            except SyntaxError: continue
+            if not call.args or not isinstance(call.args[0], ast.Constant) or not isinstance(call.args[0].value, str): continue
+            name = tuple(call.args[0].value.split())
+            if not name: continue
+            kind = False
+            for k in call.keywords:
+                if k.arg == 'block' and isinstance(k.value, ast.Constant): kind = k.value.value
+            reg[name] = kind
+    return reg
+
+def cds_unwrap(trees, srcs):
+    """replace every creator-defined statement line by its script block's lines (or nothing): see cds_registry"""
+    reg = cds_registry(srcs)
+    G.cds_counts = collections.Counter()
+    if not reg: return
+    names = sorted(reg, key=len, reverse=True)
+    def match(text):
+        w = re.findall(r'[A-Za-z_]\w*|:|\S', text)
+        for n in names:
+            if tuple(w[:len(n)]) == n: return n
+        return None
+    import cds as CDS
+    vset = set(VFSI.names()) if VFSI is not None else set()
+    def rf(rel):
+        if rel in srcs: return srcs[rel].encode('utf-8')
+        return VFSI.read(rel) if rel in vset else None
+    try: res, G.cds_memo, G.cds_sb = CDS.run(trees, srcs, rf, lambda: sorted(vset), names, unsup)
+    except Exception as e: res = {}; G.cds_memo = {}; unsup('CDS sandbox failed', repr(e)[:200])
+    def walk_(lines):
+        out = []
+        for ln in lines:
+            n = match(ln.text) if not re.match(r'(init\b|python\b|screen\b|transform\b|image\b|define\b|default\b|style\b|\$)', ln.text) else None
+            if n is None:
+                if not re.match(r'(init\s+)?(python|screen)\b', ln.text): ln.kids = walk_(ln.kids)
+                out.append(ln); continue
+            kind = reg[n]; u = res.get(id(ln))
+            if u is not None and u.code:
+                out.append(Line(ln.ind, u.code, ln.no, ln.file)); how = 'execute(data) compiled'
+            else: how = 'parse/execute in Python: ' + (u.why if u is not None and u.why else 'skipped')
+            if kind in ('script', 'script-possible'): how += ', script block inlined'
+            G.cds_counts[(' '.join(n), how)] += 1
+            if kind in ('script', 'script-possible'): out += walk_(ln.kids)
+        return out
+    for k in trees: trees[k] = walk_(trees[k])
+
+def cds_memo_apply():
+    """game functions a CDS-shown screen calls that the player cannot run -> memo functions (cds.memo_cases)"""
+    import cds as CDS
+    sb = G.__dict__.get('cds_sb')
+    if sb is not None:      # init-python values computed from a module the player lacks (os.environ, re, ...): the sandbox's
+        for n, src in list(G.defines.items()):
+            v = sb.env.get(n, sb)
+            if v is sb or not (v is None or isinstance(v, (bool, int, float, str))) or not isinstance(src, str): continue
+            try: names = {x.id for x in ast.walk(ast.parse(src.strip(), mode='eval')) if isinstance(x, ast.Name)}
+            except SyntaxError: continue
+            if names & {'persistent', 'preferences', '_preferences', 'renpy', 'config'}: continue
+            if any(type(sb.env.get(x)) is CDS.NS for x in names):
+                G.defines[n] = CDS.literal(v); G.cds_counts[('init value from the convert-time sandbox', n)] += 1
+    for fn, cases in sorted(G.__dict__.get('cds_memo', {}).items()):
+        if fn not in G.pyfuncs: continue
+        ok = PY.func_ok(fn)
+        print('CDS memo candidate %s: %d cases, compiles natively: %s' % (fn, len(cases), ok))
+        if ok: continue
+        G.pyfuncs[fn] = CDS.memo_def(G.pyfuncs[fn], cases); PY.FUNC_OK.pop(fn, None)
+        G.funcs.pop(fn, None)        # (the one-line inliner's copy is the original source text)
+        G.cds_counts[('memo function ' + fn, '%d argument sets precomputed' % len(cases))] += 1
+
 # ----------------------------------------------------------------------------------------------- game model
 class Game:
     def __init__(self):
@@ -252,9 +338,11 @@ def collect(lines, in_init=False):
                 if k in in_defs: continue           # inside a def / class: runs later, not a start value
                 if re.match(r'(def|class)\s', k.text): in_defs.update(walk(k.kids))
                 m = re.match(r'\$?\s*([A-Za-z_][\w.]*)\s*=\s*(.+)$', k.text)
-                if m and not m.group(1).startswith(('config.', 'gui.', 'style.', 'build.')):
+                if m and (not m.group(1).startswith(('config.', 'gui.', 'style.', 'build.')) or m.group(1) == 'config.default_text_cps'):
                     G.defines.setdefault(m.group(1), m.group(2))
                     if (in_init or not t.startswith('python')) and k in ln.kids: G.decls.add(m.group(1))   # init python: set at init time
+            if in_init or ln.text.startswith('init'):   # its effect statements (Cls(...) / lst.append(...)): pycompile.init_effects
+                G.__dict__.setdefault('init_blocks', []).append((len(G.defines) - 0.5, ln))
         elif in_init and t.startswith('$'):
             m = re.match(r'\$\s*([A-Za-z_][\w.]*)\s*=\s*(.+)$', t)
             if m: G.defines.setdefault(m.group(1), m.group(2)); G.decls.add(m.group(1))
@@ -396,7 +484,8 @@ def atl_place(kids, base):
 # PSP pixels (positions, offsets) or a plain number (zoom, alpha, degrees).
 A_END, A_SET, A_INTERP, A_PAUSE, A_REPEAT, A_BLOCK, A_PARALLEL = 0, 1, 2, 3, 4, 5, 6
 APROP = dict(xpos=1, ypos=2, xanchor=3, yanchor=4, xoffset=5, yoffset=6, zoom=7, xzoom=8, yzoom=9, alpha=10, rotate=11,
-             cropx=12, cropy=13, cropw=14, croph=15)
+             cropx=12, cropy=13, cropw=14, croph=15, aroundx=16, aroundy=17, angle=18, radius=19,
+             xsize=20, ysize=21, xtile=22, ytile=23)
 WARPERS = dict(linear=0, ease=1, easein=2, easeout=3)
 ATL_WARPS = re.compile(r'(linear|ease|easein|easeout|ease_\w+|easein_\w+|easeout_\w+|warp)$')
 ATL_DYN_PROPS = ('xpos', 'ypos', 'xanchor', 'yanchor', 'xoffset', 'yoffset', 'zoom', 'xzoom', 'yzoom', 'alpha', 'rotate')
@@ -434,7 +523,8 @@ def atl_animated(kids):
     for k in walk(kids):
         if atl_dynamic(k.text): return True
         w = k.text.split()[0].rstrip(':') if k.text.split() else ''
-        if ATL_WARPS.match(w) or w in ('pause', 'repeat', 'parallel', 'block', 'rotate', 'yzoom') or re.fullmatch(r'\d*\.?\d+', w): return True
+        if ATL_WARPS.match(w) or w in ('pause', 'repeat', 'parallel', 'block') or re.fullmatch(r'\d*\.?\d+', w): return True
+        if re.search(r'(?<![\w.])(rotate|yzoom|around|angle|radius|crop|size|xsize|ysize|xysize|xtile|ytile)\s', k.text + ' '): return True
         m = re.search(r'\bxzoom\s+(-?[\d.]+)', k.text)
         if m and abs(float(m.group(1))) != 1: return True
     return False
@@ -455,8 +545,8 @@ def atl_props(toks):
         return (num(toks[j]) if j < len(toks) else None), j + 1
     def pos(name, v):
         if not isinstance(v, (int, float)) or isinstance(v, bool): return
-        rel = isinstance(v, float) and name in ('xpos', 'ypos', 'xanchor', 'yanchor')
-        out.append((APROP[name] | (256 if rel else 0), float(v) if rel else (v * sc if name in ('xpos', 'ypos', 'xoffset', 'yoffset', 'xanchor', 'yanchor') else float(v))))
+        rel = isinstance(v, float) and name in ('xpos', 'ypos', 'xanchor', 'yanchor', 'aroundx', 'aroundy', 'xsize', 'ysize')
+        out.append((APROP[name] | (256 if rel else 0), float(v) if rel else (v * sc if name in ('xpos', 'ypos', 'xoffset', 'yoffset', 'xanchor', 'yanchor', 'aroundx', 'aroundy', 'radius', 'xsize', 'ysize') else float(v))))
     while i < len(toks):
         k = toks[i]; v, j = val(i + 1)
         if k in ('xalign', 'yalign'): pos(k[0] + 'pos', float(v) if isinstance(v, (int, float)) else v); pos(k[0] + 'anchor', float(v) if isinstance(v, (int, float)) else v)
@@ -465,12 +555,22 @@ def atl_props(toks):
         elif k in ('xcenter', 'ycenter') and isinstance(v, (int, float)): pos(k[0] + 'pos', v); pos(k[0] + 'anchor', 0.5)
         elif k in ('pos', 'anchor', 'offset') and isinstance(v, list) and len(v) == 2:
             for a, x in zip('xy', v): pos(a + (k if k != 'offset' else 'offset'), x)
+        elif k == 'rotate' and v is None and j - 1 < len(toks) and toks[j - 1] == 'None': pos('rotate', 0.0)   # no rotation
         elif k in ('xpos', 'ypos', 'xanchor', 'yanchor', 'xoffset', 'yoffset', 'zoom', 'xzoom', 'yzoom', 'alpha', 'rotate'): pos(k, v)
+        elif k == 'around' and isinstance(v, list) and len(v) == 2:      # polar coordinates: centre (player: pos from angle/radius)
+            pos('aroundx', v[0]); pos('aroundy', v[1])
+        elif k in ('angle', 'radius', 'xtile', 'ytile'): pos(k, v)
+        elif k in ('size', 'xysize') and isinstance(v, list) and len(v) == 2:     # scale the (cropped) child to w x h
+            pos('xsize', v[0]); pos('ysize', v[1])
+        elif k in ('xsize', 'ysize'): pos(k, v if v is not None else 0)
+        elif k in ('size', 'xysize', 'crop') and v is None and j - 1 < len(toks) and toks[j - 1] == 'None':   # reset
+            if k == 'crop': out += [(APROP['cropw'], 0.0), (APROP['croph'], 0.0)]
+            else: out += [(APROP['xsize'], 0.0), (APROP['ysize'], 0.0)]
         elif k == 'crop' and isinstance(v, list) and len(v) == 4 and all(isinstance(x, (int, float)) for x in v):
             for nm, x in zip(('cropx', 'cropy', 'cropw', 'croph'), v):     # floats <= 1: fractions of the child's size
                 rel = isinstance(x, float) and abs(x) <= 1.0
                 out.append((APROP[nm] | (256 if rel else 0), float(x) if rel else x * sc))
-        elif k in ('around', 'circles', 'knot', 'clockwise', 'counterclockwise', 'crop', 'size', 'xsize', 'ysize', 'blur', 'matrixcolor', 'subpixel', 'transform_anchor', 'rotate_pad', 'additive', 'nearest', 'fit', 'xysize', 'mesh', 'shader', 'events', 'zpos', 'perspective'):
+        elif k in ('circles', 'knot', 'clockwise', 'counterclockwise', 'crop', 'size', 'xsize', 'ysize', 'blur', 'matrixcolor', 'subpixel', 'transform_anchor', 'rotate_pad', 'additive', 'nearest', 'fit', 'xysize', 'mesh', 'shader', 'events', 'zpos', 'perspective'):
             unsup('ATL property ' + k + ' (ignored)', ' '.join(toks))
         i = j if j > i + 1 else i + 1
     return out
@@ -824,6 +924,34 @@ def bake_ops(im, ops):
             pad = Image.new('RGBA', (d, d), (0, 0, 0, 0)); pad.paste(im, ((d - im.width) // 2, (d - im.height) // 2)); im = pad
     return im
 
+def who_color():
+    """style say_label's colour (name of a Character without a color; gui.text_properties("name", accent=True)
+    gives gui.accent_color), as Character colours (hexcolor), or None"""
+    c = style_color('say_label')
+    return hexcolor(c) if c else None
+
+def style_color(name):
+    """a text style's colour '#...' (its own `color`, or what gui.text_properties(kind[, accent=True]) gives), or None"""
+    if not SCR.STYLES: return None
+    c = None
+    for sn in SCR.style_chain(name):              # base first: the most derived setting wins
+        for k, v in SCR.STYLES.get(sn, {}).get('props', []):
+            if k == 'color': c = SCR.try_sval(v)
+            m = re.match(r'gui\.text_properties\s*\(\s*[\'"](\w+)[\'"]', v) if k == 'properties' else None
+            if m:          # (the lexer spaces the call out: screens.style_props' own pattern doesn't see it)
+                acc = re.search(r'accent\s*=\s*True', v)
+                for cand in ('gui.%s_text_color' % m.group(1), 'gui.accent_color' if acc else 'gui.text_color'):
+                    if cand in G.defines: c = SCR.try_sval(cand); break
+    return c if isinstance(c, str) and c.startswith('#') else None
+
+def link_color():
+    """style hyperlink_text's colour (0xRRGGBBAA) or None"""
+    if not SCR.STYLES: return None
+    if 'link_color' not in G.__dict__:
+        c = style_color('hyperlink_text')
+        G.link_color = hexcolor_rgba(c) if c else None
+    return G.link_color
+
 def hexcolor_rgba(s):
     """'#rgb[a]' / '#rrggbb[aa]' -> 0xRRGGBBAA (markup order)"""
     v = hexcolor(s.strip())
@@ -895,8 +1023,39 @@ def compile_expr(src, extra=None):
         unsup('expression', src); out = [E_INT, 0, E_END]
     i = len(G.exprs); G.exprs.extend(out); return i
 
+RENPY_VERSION = {}
+def renpy_version(gdir):
+    """the game's Ren'Py version, read as text from renpy/vc_version.py + renpy/__init__.py next to the game folder
+    (distributed games; the SDK one level up): renpy.version_string / version_only / version_name / version_tuple"""
+    v = name = None; tup = None
+    for d in (gdir.parent / 'renpy', gdir.parent.parent / 'renpy'):
+        if not d.is_dir(): continue
+        for f in ('vc_version.py', '__init__.py'):
+            p = d / f
+            if not p.is_file(): continue
+            t = p.read_text('utf-8', 'replace')
+            m = re.search(r'''^version\s*=\s*['"](\d[\d.]*)['"]''', t, re.M)
+            if m and not v: v = m.group(1)
+            m = re.search(r'''^version_name\s*=\s*['"]([^'"]*)['"]''', t, re.M)
+            if m and not name: name = m.group(1)
+            m = re.search(r'^vc_version\s*=\s*(\d+)', t, re.M)
+            if m: tup = (tup or ()) + (('vc', m.group(1)),)
+            m = re.search(r'^version_tuple\s*=\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)', t, re.M)
+            if m and not v: v = '.'.join(m.groups()) + ('.' + dict(tup)['vc'] if tup and 'vc' in dict(tup) else '')
+        if v: break
+    RENPY_VERSION['renpy.license'] = ''       # Ren'Py's own license text: empty unless the game sets it
+    if not v: return
+    RENPY_VERSION.update({'renpy.version_only': v, 'renpy.version_string': "Ren'Py " + v, 'renpy.version_name': name or ''})
+
 def emit_e(n, out):
     if isinstance(n, ast.Name) and n.id == '_last_say_what': out.append(E_NONE); return     # (Ren'Py's last said text: the say screen's `what` stands for it)
+    # (Py2Names turns renpy.version_string into a dotted Name)
+    if RENPY_VERSION and isinstance(n, (ast.Attribute, ast.Name)) and ast.unparse(n).startswith('config.') and \
+            (G.defines.get(ast.unparse(n)) or '').strip() in RENPY_VERSION:          # define config.version = renpy.version_string
+        out += [E_STR, G.s(RENPY_VERSION[G.defines[ast.unparse(n)].strip()])]; return
+    if RENPY_VERSION and isinstance(n, (ast.Attribute, ast.Name)) and ast.unparse(n) in RENPY_VERSION: out += [E_STR, G.s(RENPY_VERSION[ast.unparse(n)])]; return
+    if RENPY_VERSION and isinstance(n, ast.Call) and ast.unparse(n.func) == 'renpy.version' and not n.args and not n.keywords:
+        out += [E_STR, G.s(RENPY_VERSION['renpy.version_string'])]; return
     if PY.emit_more(n, out): return
     if isinstance(n, (ast.Name, ast.Attribute, ast.Call, ast.IfExp)) or (isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Slice)):
         if PY.emit_obj(n, out): return
@@ -946,7 +1105,7 @@ def emit_e(n, out):
         out += [E_INT, int(n.id == 'True')]
     elif isinstance(n, (ast.Name, ast.Attribute)):
         name = ast.unparse(n)
-        if name == '_preferences.afm_enable': name = 'preferences.afm_enable'
+        if name in ('_preferences.afm_enable', '_preferences.text_cps'): name = name[1:]
         elif name in ('_in_replay', '_restart', '_game_menu_screen', 'config.developer', 'renpy.config.developer') \
                 or name.startswith('_preferences.'):
             out += [E_INT, 0]; return            # no replay gallery / restarts on the PSP
@@ -1115,7 +1274,7 @@ def char_id(name):
                 if base in G.defines and base != name: c = dict(G.chars[char_id(base)], **{k: v for k, v in c.items() if v not in (-1, 0xffffffff, 0)})
                 if base in ('nvl', 'NVL') or 'nvl' in base: c['nvl'] = 1
             for k, v in kw.items():
-                if k in ('color', 'who_color') and isinstance(v, ast.Constant): c['color'] = hexcolor(v.value)
+                if k in ('color', 'who_color') and isinstance(v, ast.Constant): c['color'] = hexcolor(v.value); c['ccol'] = 1
                 elif k == 'image' and isinstance(v, ast.Constant):
                     c['image'] = tag_id(v.value); c['image_name'] = v.value
                     if any(n[:2] == ('side', v.value) for n in G.images): c['side'] = tag_id('side')
@@ -1128,6 +1287,16 @@ def char_id(name):
                 elif k in ('what_outlines', 'who_outlines'):
                     ol = parse_outlines(ast.unparse(v))
                     if ol is not None: c[k] = ol
+            # who_/what_ bold, italic, underline, strikethrough: the text wrapped in the matching tags
+            tags = [t for p_, t in (('bold', 'b'), ('italic', 'i'), ('underline', 'u'), ('strikethrough', 's'))
+                    for side in ('what',) if isinstance(kw.get(side + '_' + p_), ast.Constant) and kw[side + '_' + p_].value is True]
+            if tags:
+                c['what_prefix'] = ''.join('{%s}' % t for t in tags) + c.get('what_prefix', '')
+                c['what_suffix'] = c.get('what_suffix', '') + ''.join('{/%s}' % t for t in reversed(tags))
+            wt = [t for p_, t in (('bold', 'b'), ('italic', 'i'), ('underline', 'u'), ('strikethrough', 's'))
+                  if isinstance(kw.get('who_' + p_), ast.Constant) and kw['who_' + p_].value is True]
+            if wt and c.get('name', -1) >= 0:
+                c['name'] = G.s(''.join(ESC + t for t in wt) + G.strings[c['name']] + ''.join(ESC + t.upper() for t in reversed(wt)))
         except Exception as e:
             unsup('Character parse', src)
     elif name not in ('narrator', 'centered', 'extend', 'nvl_narrator', 'vcentered'):
@@ -1266,8 +1435,13 @@ def text_clean(s):
                     if isinstance(c, str) and c.startswith('#'): o += ESC + 'c%08x;' % hexcolor_rgba(c); closers.append('C')
             except Exception: pass
             style_stack.append(closers); return o
+        if t == 'a':          # hyperlink: drawn in the hyperlink_text style's colour (PSP opens no links)
+            c = link_color()
+            if c is None: return ESC + ('U' if close else 'u')
+            return ESC + 'C' if close else ESC + 'c%08x;' % c
         if t == 'space': return ' '
         if t == 'vspace': return '\n'
+        if t == 'image' and arg.strip(): return inline_cp(arg)
         if t in ('a', 'plain', 'k', 'font', 'image', 'art', 'alt', 'noalt', 'done', 'clear', 'rt', 'rb', 'shader', 'axis', 'instance', 'feature'):
             if t in ('image', 'font', 'shader', 'rt', 'rb', 'art'): unsup('text tag {%s} (dropped)' % t, s)
             return ''
@@ -1277,8 +1451,16 @@ def text_clean(s):
     s = TAG.sub(rep, s).replace('\ue000', '{')
     # [var] interpolation -> \x01<var index>\x02, expanded by the player at display time; [[ = literal [
     def interp(body):
-        name = re.sub(r'![a-z]+$', '', body.strip()); name = re.sub(r':[^\]\[]*$', '', name)
-        if re.fullmatch(r'[A-Za-z_][\w.]*', name) and ('.' not in name or name.split('.')[0] in PY.NAMESPACES): return '\x01%d\x02' % var_id(name)
+        fl = re.search(r'(![a-z]+)+$', body.strip()); fl = fl.group(0) if fl else ''
+        name = body.strip()[:len(body.strip()) - len(fl)]; name = re.sub(r':[^\]\[]*$', '', name)
+        if name in RENPY_VERSION: return RENPY_VERSION[name]
+        if name.startswith('config.') and isinstance(G.defines.get(name), str):    # define config.version = renpy.version_string / "1.0"
+            dv = G.defines[name].strip()
+            if dv in RENPY_VERSION: return RENPY_VERSION[dv]
+            m = re.fullmatch(r'_?\(?\s*([\'"][^\'"\[\]{}]*[\'"])\s*\)?', dv)
+            if m: return pystr(m.group(1))
+        if re.fullmatch(r'[A-Za-z_][\w.]*', name) and ('.' not in name or name.split('.')[0] in PY.NAMESPACES):
+            return ('\x01q%d\x02' if 'q' in fl else '\x01%d\x02') % var_id(name)      # !q: text tags shown raw
         before = LOG.get('expression', 0); e = compile_expr(name)        # [list[0]], [a + b]: an expression
         if LOG.get('expression', 0) != before: return '[' + body + ']'
         return '\x01e%d\x02' % e
@@ -1298,7 +1480,7 @@ def text_clean(s):
 # ----------------------------------------------------------------------------------------------- statement compiler
 OP = dict(SAY=1, SHOW=2, SCENE=3, HIDE=4, WITH=5, PLAY=6, STOP=7, PAUSE=8, MENU=9, JUMP=10, CALL=11, RETURN=12, JMPF=13, SET=14, QUEUE=15, NOP=16,
           MOVIE=17, NVLCLEAR=18, CAMERA=19, INPUT=20,
-          JUMPV=21, LEAVE=22, ARET=23, AUTOSAVE=24, EVAL=25, SETL=26, PRET=27, LOG=28, SCALL=29, FRCLR=30)   # AUTOSAVE: renpy.save() -> the last save slot   # pycompile: jump/call to a label named by an expression, leave screen actions       # opcode 64 is reserved for SCREEN (m3-screens)
+          JUMPV=21, LEAVE=22, ARET=23, AUTOSAVE=24, EVAL=25, SETL=26, PRET=27, LOG=28, SCALL=29, FRCLR=30, SAYNW=31)   # AUTOSAVE: renpy.save() -> the last save slot   # pycompile: jump/call to a label named by an expression, leave screen actions       # opcode 64 is reserved for SCREEN (m3-screens)
 
 def emit(*a): G.code.extend(a)
 
@@ -1457,138 +1639,153 @@ def compile_block(lines, ctx):
     i = 0
     while i < len(lines):
         ln = lines[i]; i += 1
-        t = ln.text; toks = lex(t)
-        if not toks: continue
-        kw = toks[0][1]
-        if DUMP_CODE: G.__dict__.setdefault('srcmap', []).append((len(G.code), ln.file, ln.no, t[:80]))
-        G.stmt_pos.append((len(G.code), ln))
-        G.stmt_total += 1; ok = True
-        r = SCR.stmt(kw, toks, t)          # call/show/hide screen (screens.py)
-        if r is not None: G.stmt_ok += int(r); continue
-        if kw == 'label':
-            name = re.match(r'label\s+([\w.]+)', t).group(1)
-            if name.startswith('.'): name = ctx['global'] + name
-            else: ctx['global'] = name
-            G.label_pc[name] = len(G.code)
-            compile_block(ln.kids, ctx)
-        elif kw in ('show', 'scene'):
-            if len(toks) > 1 and toks[1][1] in ('screen', 'layer'):
-                unsup(kw + ' ' + toks[1][1], t); ok = False
-            else:
+        c0, f0, s0 = len(G.code), len(G.fixups), len(G.stmt_pos)
+        try:
+            t = ln.text; toks = lex(t)
+            if not toks: continue
+            kw = toks[0][1]
+            if DUMP_CODE: G.__dict__.setdefault('srcmap', []).append((len(G.code), ln.file, ln.no, t[:80]))
+            G.stmt_pos.append((len(G.code), ln))
+            G.stmt_total += 1; ok = True
+            r = SCR.stmt(kw, toks, t)          # call/show/hide screen (screens.py)
+            if r is not None: G.stmt_ok += int(r); continue
+            if kw == 'label':
+                name = re.match(r'label\s+([\w.]+)', t).group(1)
+                if name.startswith('.'): name = ctx['global'] + name
+                else: ctx['global'] = name
+                G.label_pc[name] = len(G.code)
+                compile_block(ln.kids, ctx)
+            elif kw in ('show', 'scene'):
+                if len(toks) > 1 and toks[1][1] in ('screen', 'layer'):
+                    unsup(kw + ' ' + toks[1][1], t); ok = False
+                else:
+                    words, at, wexpr, special, lz = parse_show(toks[1:])
+                    if ln.kids and t.rstrip().endswith(':'):
+                        if atl_animated(ln.kids): G.last_anim.append(ln.kids)
+                        else: at = atl_place(ln.kids, at or {})
+                    if kw == 'scene': emit(OP['SCENE'], lz)
+                    if special and len(toks) > 2 and toks[1][1] == 'text':
+                        m = re.match(r'(?:show|scene)\s+text\s+(_\s*\(\s*)?((?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'))', t)
+                        if m:
+                            special = False; words = ['text', text_variant(pystr(m.group(2)))]
+                    if special: unsup(kw + ' expression/string image', t); ok = False
+                    elif words:
+                        if G.show_as: words = [G.show_as] + words      # show a as b: tag b, variant "a ..." (alias images)
+                        tid = tag_id(words[0])
+                        part = bool(at) and any(k not in at for k in ('xpos', 'ypos', 'xanchor', 'yanchor'))
+                        if at is None and not G.last_anim:     # Movie(pos=, anchor=, align=): the displayable's own placement (Ren'Py)
+                            src = G.images.get(tuple(words))
+                            if isinstance(src, str) and re.match(r'\s*Movie\(', src): at = call_place(src) or None
+                        # a transform that leaves pos/anchor unset (ATL block, `at` a user transform): Ren'Py takes the
+                        # old image's state (same tag shown) else 0, never the default transform -> a SET program (player
+                        # atl_inherit); the built-in positions set all four and stay static places
+                        pl = -2 - atl_program(at, G.last_anim) if G.last_anim or part else place_id(at)     # < -1: ATL program
+                        emit(OP['SHOW'], tid, pl, layer_word(lz), len(words) - 1, *[G.s(w) for w in words[1:]])
+                    if wexpr: emit_with(wexpr)
+            elif kw == 'hide':
                 words, at, wexpr, special, lz = parse_show(toks[1:])
-                if ln.kids and t.rstrip().endswith(':'):
-                    if atl_animated(ln.kids): G.last_anim.append(ln.kids)
-                    else: at = atl_place(ln.kids, at or {})
-                if kw == 'scene': emit(OP['SCENE'], lz)
-                if special and len(toks) > 2 and toks[1][1] == 'text':
-                    m = re.match(r'(?:show|scene)\s+text\s+(_\s*\(\s*)?((?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'))', t)
-                    if m:
-                        special = False; words = ['text', text_variant(pystr(m.group(2)))]
-                if special: unsup(kw + ' expression/string image', t); ok = False
-                elif words:
-                    if G.show_as: words = [G.show_as] + words      # show a as b: tag b, variant "a ..." (alias images)
-                    tid = tag_id(words[0])
-                    pl = -2 - atl_program(at, G.last_anim) if G.last_anim else place_id(at)     # < -1: ATL program
-                    emit(OP['SHOW'], tid, pl, layer_word(lz), len(words) - 1, *[G.s(w) for w in words[1:]])
+                if words and words[0] != 'screen': emit(OP['HIDE'], tag_id(words[0]), lz)
+                else: unsup('hide screen', t); ok = False
                 if wexpr: emit_with(wexpr)
-        elif kw == 'hide':
-            words, at, wexpr, special, lz = parse_show(toks[1:])
-            if words and words[0] != 'screen': emit(OP['HIDE'], tag_id(words[0]), lz)
-            else: unsup('hide screen', t); ok = False
-            if wexpr: emit_with(wexpr)
-        elif kw == 'with':
-            emit_with(t[4:].strip())
-        elif kw in ('play', 'queue'):
-            ch = CHANNELS.get(toks[1][1], 4)
-            if ch is None: ok = False
+            elif kw == 'with':
+                emit_with(t[4:].strip())
+            elif kw in ('play', 'queue'):
+                ch = CHANNELS.get(toks[1][1], 4)
+                if ch is None: ok = False
+                else:
+                    m = re.match(r'(?:play|queue)\s+\w+\s+(\[.*?\]|"[^"]*"|\'[^\']*\'|[\w.]+)(.*)$', t)
+                    fids = audio_files(m.group(1), ch) if m else []
+                    rest = m.group(2) if m else ''
+                    fi = re.search(r'fadein\s+([\d.]+)', rest); fo = re.search(r'fadeout\s+([\d.]+)', rest)
+                    loop = 0 if 'noloop' in rest else (1 if ch == 0 or ' loop' in rest else 0)
+                    if 'volume' in rest: unsup('play volume', t)
+                    if kw == 'queue' and ch == 0 and ' loop' not in rest and 'noloop' not in rest: loop = 1
+                    emit(OP['PLAY' if kw == 'play' else 'QUEUE'], ch, int(float(fi.group(1)) * 1000) if fi else 0,
+                         int(float(fo.group(1)) * 1000) if fo else 0, loop, len(fids), *fids)
+                    ok = bool(fids)
+            elif kw == 'voice':
+                if len(toks) > 1 and toks[1][1] == 'sustain': emit(OP['NOP'])
+                else:
+                    fids = audio_files(t.split(None, 1)[1], 2)
+                    emit(OP['PLAY'], 2, 0, 0, 0, len(fids), *fids)
+            elif kw == 'stop':
+                ch = CHANNELS.get(toks[1][1], 4); fo = re.search(r'fadeout\s+([\d.]+)', t)
+                emit(OP['STOP'], ch, int(float(fo.group(1)) * 1000) if fo else 0)
+            elif kw == 'pause':
+                v = num(toks[1][1]) if len(toks) > 1 else None
+                emit(OP['PAUSE'], int(v * 1000) if isinstance(v, (int, float)) else -1)
+            elif kw == 'jump':
+                if toks[1][1] == 'expression':
+                    if not label_switch('jump', t): unsup('jump expression', t); ok = False
+                else:
+                    n = toks[1][1]; emit(OP['JUMP']); target(ctx['global'] + n if n.startswith('.') else n)
+            elif kw == 'call':
+                if toks[1][1] == 'expression' and label_switch('call', t): pass
+                elif toks[1][1] in ('expression', 'screen'): unsup('call ' + toks[1][1], t); ok = False
+                else:
+                    n = toks[1][1]; full = ctx['global'] + n if n.startswith('.') else n
+                    if len(toks) > 2 and toks[2][1] == '(' and not call_args(full, t): ok = False
+                    emit(OP['CALL']); target(full)
+            elif kw == 'return':
+                emit(OP['RETURN'])
+            elif kw == 'if':
+                ends = []
+                cond = t[2:].rstrip(':').strip(); kids = ln.kids
+                while True:
+                    emit(OP['JMPF'], compile_expr(cond)); fix = len(G.code); emit(-1)
+                    compile_block(kids, ctx)
+                    emit(OP['JUMP']); ends.append(len(G.code)); emit(-1)
+                    G.code[fix] = len(G.code)
+                    if i < len(lines) and lines[i].text.startswith('elif'):
+                        cond = lines[i].text[4:].rstrip(':').strip(); kids = lines[i].kids; i += 1; G.stmt_total += 1; G.stmt_ok += 1
+                    elif i < len(lines) and lines[i].text.startswith('else'):
+                        compile_block(lines[i].kids, ctx); i += 1; G.stmt_total += 1; G.stmt_ok += 1; break
+                    else: break
+                for e in ends: G.code[e] = len(G.code)
+            elif kw == 'while':
+                top = len(G.code); emit(OP['JMPF'], compile_expr(t[5:].rstrip(':'))); fix = len(G.code); emit(-1)
+                compile_block(ln.kids, ctx); emit(OP['JUMP'], top); G.code[fix] = len(G.code)
+            elif kw == 'menu':
+                m = re.match(r'menu\s+([\w.]+)\s*(?:\(|:)', t)        # a named menu is also a label
+                if m:
+                    nm = m.group(1); nm = ctx['global'] + nm if nm.startswith('.') else nm
+                    G.label_pc.setdefault(nm, len(G.code))
+                compile_menu(ln, ctx)
+            elif kw == '$':
+                ok = menu_set_line(t[1:].strip()) or PY.python_line(t[1:].strip())
+            elif kw == 'python':
+                ok = PY.python_block(ln, ctx)
+            elif kw == 'camera':
+                rest = toks[1:]
+                if rest and rest[0][0] == 'w' and rest[0][1] not in ('at', ':'):
+                    if rest[0][1] != 'master': unsup('camera on a layer other than master (ignored)', t); ok = False; rest = None
+                    else: rest = rest[1:]
+                if rest is not None:
+                    words, at, wexpr, special, lz = parse_show([('w', '_camera')] + [x for x in rest if x[1] != ':'])
+                    if ln.kids and t.rstrip().endswith(':'):
+                        if atl_animated(ln.kids): G.last_anim.append(ln.kids)
+                        else: at = atl_place(ln.kids, at or {})
+                    if G.last_anim or at:
+                        base = {'xpos': 0, 'ypos': 0, 'xanchor': 0, 'yanchor': 0}; base.update(at or {})
+                        emit(OP['CAMERA'], -2 - atl_program(base, G.last_anim))
+                    else: emit(OP['CAMERA'], -1)          # plain `camera`: reset
+                    if wexpr: emit_with(wexpr)
+            elif kw in ('window', 'nvl', 'pass'):
+                if kw == 'nvl' and len(toks) > 1 and toks[1][1] in ('show', 'hide') and len(toks) > 2: emit_with(' '.join(x[1] for x in toks[2:]))
+                if kw == 'nvl' and len(toks) > 1 and toks[1][1] == 'clear': emit(OP['NVLCLEAR'])
+            elif kw in ('define', 'default', 'image', 'transform', 'init', 'layeredimage', 'screen', 'style', 'translate'):
+                G.stmt_total -= 1; ok = False
+            elif toks[0][0] == 's' or (toks[0][0] == 'w' and any(x[0] == 's' for x in toks)):
+                ok = compile_say(toks, t)
             else:
-                m = re.match(r'(?:play|queue)\s+\w+\s+(\[.*?\]|"[^"]*"|\'[^\']*\'|[\w.]+)(.*)$', t)
-                fids = audio_files(m.group(1), ch) if m else []
-                rest = m.group(2) if m else ''
-                fi = re.search(r'fadein\s+([\d.]+)', rest); fo = re.search(r'fadeout\s+([\d.]+)', rest)
-                loop = 0 if 'noloop' in rest else (1 if ch == 0 or ' loop' in rest else 0)
-                if 'volume' in rest: unsup('play volume', t)
-                if kw == 'queue' and ch == 0 and ' loop' not in rest and 'noloop' not in rest: loop = 1
-                emit(OP['PLAY' if kw == 'play' else 'QUEUE'], ch, int(float(fi.group(1)) * 1000) if fi else 0,
-                     int(float(fo.group(1)) * 1000) if fo else 0, loop, len(fids), *fids)
-                ok = bool(fids)
-        elif kw == 'voice':
-            if len(toks) > 1 and toks[1][1] == 'sustain': emit(OP['NOP'])
-            else:
-                fids = audio_files(t.split(None, 1)[1], 2)
-                emit(OP['PLAY'], 2, 0, 0, 0, len(fids), *fids)
-        elif kw == 'stop':
-            ch = CHANNELS.get(toks[1][1], 4); fo = re.search(r'fadeout\s+([\d.]+)', t)
-            emit(OP['STOP'], ch, int(float(fo.group(1)) * 1000) if fo else 0)
-        elif kw == 'pause':
-            v = num(toks[1][1]) if len(toks) > 1 else None
-            emit(OP['PAUSE'], int(v * 1000) if isinstance(v, (int, float)) else -1)
-        elif kw == 'jump':
-            if toks[1][1] == 'expression':
-                if not label_switch('jump', t): unsup('jump expression', t); ok = False
-            else:
-                n = toks[1][1]; emit(OP['JUMP']); target(ctx['global'] + n if n.startswith('.') else n)
-        elif kw == 'call':
-            if toks[1][1] == 'expression' and label_switch('call', t): pass
-            elif toks[1][1] in ('expression', 'screen'): unsup('call ' + toks[1][1], t); ok = False
-            else:
-                n = toks[1][1]; full = ctx['global'] + n if n.startswith('.') else n
-                if len(toks) > 2 and toks[2][1] == '(' and not call_args(full, t): ok = False
-                emit(OP['CALL']); target(full)
-        elif kw == 'return':
-            emit(OP['RETURN'])
-        elif kw == 'if':
-            ends = []
-            cond = t[2:].rstrip(':').strip(); kids = ln.kids
-            while True:
-                emit(OP['JMPF'], compile_expr(cond)); fix = len(G.code); emit(-1)
-                compile_block(kids, ctx)
-                emit(OP['JUMP']); ends.append(len(G.code)); emit(-1)
-                G.code[fix] = len(G.code)
-                if i < len(lines) and lines[i].text.startswith('elif'):
-                    cond = lines[i].text[4:].rstrip(':').strip(); kids = lines[i].kids; i += 1; G.stmt_total += 1; G.stmt_ok += 1
-                elif i < len(lines) and lines[i].text.startswith('else'):
-                    compile_block(lines[i].kids, ctx); i += 1; G.stmt_total += 1; G.stmt_ok += 1; break
-                else: break
-            for e in ends: G.code[e] = len(G.code)
-        elif kw == 'while':
-            top = len(G.code); emit(OP['JMPF'], compile_expr(t[5:].rstrip(':'))); fix = len(G.code); emit(-1)
-            compile_block(ln.kids, ctx); emit(OP['JUMP'], top); G.code[fix] = len(G.code)
-        elif kw == 'menu':
-            m = re.match(r'menu\s+([\w.]+)\s*(?:\(|:)', t)        # a named menu is also a label
-            if m:
-                nm = m.group(1); nm = ctx['global'] + nm if nm.startswith('.') else nm
-                G.label_pc.setdefault(nm, len(G.code))
-            compile_menu(ln, ctx)
-        elif kw == '$':
-            ok = menu_set_line(t[1:].strip()) or PY.python_line(t[1:].strip())
-        elif kw == 'python':
-            ok = PY.python_block(ln, ctx)
-        elif kw == 'camera':
-            rest = toks[1:]
-            if rest and rest[0][0] == 'w' and rest[0][1] not in ('at', ':'):
-                if rest[0][1] != 'master': unsup('camera on a layer other than master (ignored)', t); ok = False; rest = None
-                else: rest = rest[1:]
-            if rest is not None:
-                words, at, wexpr, special, lz = parse_show([('w', '_camera')] + [x for x in rest if x[1] != ':'])
-                if ln.kids and t.rstrip().endswith(':'):
-                    if atl_animated(ln.kids): G.last_anim.append(ln.kids)
-                    else: at = atl_place(ln.kids, at or {})
-                if G.last_anim or at:
-                    base = {'xpos': 0, 'ypos': 0, 'xanchor': 0, 'yanchor': 0}; base.update(at or {})
-                    emit(OP['CAMERA'], -2 - atl_program(base, G.last_anim))
-                else: emit(OP['CAMERA'], -1)          # plain `camera`: reset
-                if wexpr: emit_with(wexpr)
-        elif kw in ('window', 'nvl', 'pass'):
-            if kw == 'nvl' and len(toks) > 1 and toks[1][1] in ('show', 'hide') and len(toks) > 2: emit_with(' '.join(x[1] for x in toks[2:]))
-            if kw == 'nvl' and len(toks) > 1 and toks[1][1] == 'clear': emit(OP['NVLCLEAR'])
-        elif kw in ('define', 'default', 'image', 'transform', 'init', 'layeredimage', 'screen', 'style', 'translate'):
-            G.stmt_total -= 1; ok = False
-        elif toks[0][0] == 's' or (toks[0][0] == 'w' and any(x[0] == 's' for x in toks)):
-            ok = compile_say(toks, t)
-        else:
-            unsup('statement ' + kw, t); ok = False
-        if ok: G.stmt_ok += 1
+                unsup('statement ' + kw, t); ok = False
+            if ok: G.stmt_ok += 1
+        except Exception as e:          # one statement the converter trips on is skipped, not the whole game
+            if os.environ.get('CONVERT_STRICT'): raise
+            del G.code[c0:]; del G.fixups[f0:]; del G.stmt_pos[s0 + 1:]
+            if ln.text.lstrip().startswith('if ') or ln.text.lstrip().startswith('if('):
+                while i < len(lines) and re.match(r'(elif\b|else\s*:)', lines[i].text.lstrip()): i += 1
+            unsup('converter error', '%s: %s | %s' % (type(e).__name__, e, ln.text))
 
 def label_switch(kw, t):
     """`jump expression E` / `call expression E`: Ren'Py finds the label by name at run time. E is compared with every
@@ -1716,7 +1913,9 @@ def compile_say(toks, t):
     if who and who[0] == 'char' and who[1] == 'extend':
         if not LAST_SAY: unsup('extend without say', t); return False
         cid, prev = LAST_SAY['c'], LAST_SAY['w']
-        what = prev + ESC + 'f' + text_clean(what)      # extend: what was shown stays, the rest types on
+        suf = text_clean(G.chars[cid].get('what_suffix', '')) if 0 <= cid < len(G.chars) else ''
+        if suf and prev.endswith(suf): prev = prev[:-len(suf)]           # (what_suffix / what_italic close: at the very end)
+        what = prev + ESC + 'f' + text_clean(what) + suf     # extend: what was shown stays, the rest types on
     else:
         if who is None:      # the narrator: the game's own `define narrator = Character(...)` (its say screen, colours)
             cid = char_id('narrator') if re.match(r'\s*(Character|ADVCharacter)\(', G.defines.get('narrator') or '') else -1
@@ -1756,15 +1955,23 @@ def game_choice_menu(ln, ctx):
     protocol: `menu(auto_send=False):` arguments go to it, item arguments become `i.kwargs`): the items are built at
     run time (caption substituted, action = Return(index), the condition leaves an item out), the screen is called
     and the result picks the block. False when the game has no such screen or the menu needs the built-in one."""
-    if 'choice' not in SCR.SCREENS: return False
-    ps = [p for p, _ in SCR.params_of('choice')]
-    if not ps or ps[0] != 'items' or len(ps) < 2 or '_PspurpMenuEntry' not in G.pyclasses: return False
     m = re.match(r'menu(?:\s+[\w.]+)?\s*(\(.*\))?\s*:\s*$', ln.text.strip(), re.S)
     if not m: return False
     margs = (m.group(1) or '()')[1:-1].strip()
-    try: mk = {k.arg for k in ast.parse('f(%s)' % margs, mode='eval').body.keywords}
+    try: mkw = {k.arg: k.value for k in ast.parse('f(%s)' % margs, mode='eval').body.keywords}
     except SyntaxError: return False
-    if 'nvl' in mk or 'screen' in mk: return False
+    mk = set(mkw)
+    if '_PspurpMenuEntry' not in G.pyclasses or 'screen' in mk: return False
+    nvl = 'nvl' in mk and isinstance(mkw['nvl'], ast.Constant) and mkw['nvl'].value is True
+    if nvl:       # menu(nvl=True): the game's nvl screen with its items (the NVL lines so far as its dialogue)
+        ps = [p for p, _ in SCR.params_of('nvl')] if 'nvl' in SCR.SCREENS else []
+        if ps[:2] != ['dialogue', 'items']: return False
+        margs = ', '.join(ast.unparse(k) for k in ast.parse('f(%s)' % margs, mode='eval').body.keywords if k.arg != 'nvl')
+        if margs: return False
+    else:
+        if 'nvl' in mk or 'choice' not in SCR.SCREENS: return False
+        ps = [p for p, _ in SCR.params_of('choice')]
+        if not ps or ps[0] != 'items' or len(ps) < 2: return False
     items = []
     for k in ln.kids:
         t = k.text.strip()
@@ -1782,12 +1989,13 @@ def game_choice_menu(ln, ctx):
         src.append(('if %s:\n    %s' % (cond, ap)) if cond else ap)
     tree = PY.parse('\n'.join(src))
     if tree is None: return False
-    sid = SCR.screen_id('choice')           # (compiled outside the attempt: its action code stays)
+    sid = SCR.screen_id('nvl' if nvl else 'choice')           # (compiled outside the attempt: its action code stays)
     d_ = SCR.DEFS.get(sid, {})
     if not d_.get('root') or not (d_.get('flags', 0) & SCR.F_EXIT): return False
     with PY.Attempt() as at:
         if not PY.compile_stmts(PY.Py2Names().visit(tree).body, PY.Ctx()): at.undo(); return False
-        t = 'call screen choice(pyc__menu_items%s)' % ((', ' + margs) if margs else '')
+        if nvl: t = 'call screen nvl(%s, items=pyc__menu_items)' % SCR.mangle('nvl', 'dialogue')
+        else: t = 'call screen choice(pyc__menu_items%s)' % ((', ' + margs) if margs else '')
         n0 = len(G.code)
         if SCR.stmt('call', lex(t), t) is None or len(G.code) == n0 or G.code[n0] != SCR.OP_SCREEN: at.undo(); return False
     ends = []
@@ -1984,8 +2192,9 @@ def compile_python(src, quiet=False):
             v0 = st.value if isinstance(st, ast.Assign) else None
             if isinstance(v0, ast.Call) and ast.unparse(v0.func) == 'renpy.input' and not tgt.startswith(('config.', 'renpy.')):
                 emit_input(tgt, v0); continue
-            if tgt in ('preferences.afm_enable', '_preferences.afm_enable'):    # the game turns auto-forward on/off: a
-                tgt = 'preferences.afm_enable'                                  # session override (the PSP setting stays)
+            if tgt in ('preferences.afm_enable', '_preferences.afm_enable', 'preferences.text_cps', '_preferences.text_cps'):
+                tgt = tgt.lstrip('_')      # auto-forward on/off: a session override (the PSP setting stays); text speed: the
+                                           # game's own (persistent) speed, used while the PSP setting is "Game default"
                 if isinstance(st, ast.Assign): st = ast.Assign([ast.parse(tgt, mode='eval').body], st.value)
             elif tgt.startswith(('preferences.', '_preferences.')): continue      # player settings: the PSP keeps its own
             if tgt.startswith(('config.', 'renpy.', '_', 'gui.', 'style.')):
@@ -2172,6 +2381,16 @@ def text_variant(s):
         f = disp_file(G.images[('text', attr)])
         if f: G.tags[G.tagidx['text']]['ent'].append((G.s(attr), 0, file_id(*f), 0))
     return attr
+
+def text_cps_default():
+    """the game's default text speed as Ren'Py starts it: default / init-time preferences.text_cps, else
+    config.default_text_cps, else 0 (instant); a value that is no plain number counts as 0"""
+    for n in ('preferences.text_cps', '_preferences.text_cps', 'config.default_text_cps'):
+        v = G.vars.get(n) if n in G.vars and isinstance(G.vars.get(n), str) else G.defines.get(n)
+        if isinstance(v, str):
+            try: return str(max(0, int(float(v.strip()))))
+            except ValueError: pass
+    return '0'
 
 def num_define(name, d):
     try: return float(G.defines[name])
@@ -2643,13 +2862,85 @@ def convert_assets(out):
     phase('audio')
     return stats
 
-def font_glyphs(chars, ttf, size):
+INLINE_CP0 = 0xF0000
+INLINE_ADV = {}                        # inline picture cp -> advance per text px (build_font)
+def inline_cp(name):
+    """{image=NAME} in text -> a private-use character; build_font gives it a blank glyph + NAME's picture (drawn like
+    a colour emoji). Strings the player builds at run time keep the tag: font.bin IMG1 maps the name for the player"""
+    name = ' '.join(name.split())
+    d = G.__dict__.setdefault('inline_imgs', {})
+    if name not in d: d[name] = INLINE_CP0 + len(d)
+    return chr(d[name])
+
+def inline_pic(name):
+    """(RGBA picture, width, height in game px) of an {image=NAME} text tag (an image name or a file), or None"""
+    expr = G.images.get(tuple(name.split()))
+    m = re.match(r'(?:Transform|At)\(\s*([\'"][^\'"]+[\'"])', expr or '')   # (the size is read below: not "dropped")
+    src = disp_file(m.group(1) if m else expr) if expr else None
+    if not src:
+        n = VFSI.find(name, ('', 'images/'))
+        src = ('file', n) if n else None
+    if not src or src[0] != 'file': unsup('text tag {image}: not a plain picture (dropped)', name); return None
+    try: im = Image.open(io.BytesIO(VFSI.read(src[1]))).convert('RGBA')
+    except Exception: unsup('text tag {image}: unreadable picture (dropped)', name); return None
+    w, h = im.size; e = expr or ''
+    def kw(k):
+        m = re.search(r'\b%s\s*=\s*([\d.]+)' % k, e)
+        return float(m.group(1)) if m else None
+    xs, ys, zm = kw('xsize'), kw('ysize'), kw('zoom')
+    if zm: w, h = w * zm, h * zm
+    if xs and ys and re.search(r'fit\s*=\s*[\'"](contain|scale-down)', e): f = min(xs / w, ys / h); w, h = w * f, h * f
+    elif xs and ys: w, h = xs, ys
+    elif ys: w, h = (w * ys / h, ys)
+    elif xs: w, h = (xs, h * xs / w)
+    return im, w, h
+
+EMOJI_ZW = {0x200D, 0xFE0E, 0xFE0F, 0x20E3} | set(range(0x1F3FB, 0x1F400))   # joiners, selectors, keycap, skin tones: zero width
+def emoji_chars(chars, ttf):
+    """{char: 'e' (a colour picture) or 'z' (zero width), None: (emoji font, render px, ascent)} for the code points
+    Ren'Py draws with its emoji font (TwemojiCOLRv0, the game's or its runtime's) - those the text font lacks"""
+    cand = [c for c in chars if ord(c) >= 0x2100 and (ord(c) >= 0x1F000 or 0x2300 <= ord(c) < 0x2C00 or ord(c) in EMOJI_ZW)]
+    if not cand: return {}
+    n = VFSI.find('TwemojiCOLRv0.ttf', ('', 'fonts/'))
+    try:
+        if n: raw = VFSI.read(n)
+        else:
+            p = next((q for q in (VFSI.gdir.parent / 'renpy' / 'common' / 'TwemojiCOLRv0.ttf', HERE / 'TwemojiCOLRv0.ttf') if q.exists()), None)
+            if p is None: return {}
+            raw = p.read_bytes()
+        epx = 64 if NATIVE else 32
+        ef = ImageFont.truetype(io.BytesIO(raw), epx)
+    except Exception: return {}
+    def draw(font, ch):
+        im = Image.new('RGBA', (font.size * 2, font.size * 2))
+        ImageDraw.Draw(im).text((0, 0), ch, font=font, embedded_color=True); return im.tobytes() if im.getbbox() else None
+    nd = {}
+    def has(font, ch):
+        try:
+            if id(font) not in nd: nd[id(font)] = draw(font, '\U0010FFFD')
+            d = draw(font, ch); return d is not None and d != nd[id(font)]
+        except Exception: return False
+    r = {}
+    for c in cand:
+        if ord(c) in EMOJI_ZW: r[c] = 'z'
+        elif has(ef, c): r[c] = 'e'          # (Ren'Py: emoji-font characters come from the emoji font)
+    if r: r[None] = (ef, epx, ef.getmetrics()[0])
+    return r
+
+def font_glyphs(chars, ttf, size, emo=None):
     fb = next((p for p in (HERE / 'DejaVuSans.ttf', pathlib.Path('/usr/share/fonts/TTF/DejaVuSans.ttf')) if p.exists()), None)
     try: font = ImageFont.truetype(io.BytesIO(ttf), size) if ttf else ImageFont.truetype(str(fb), size)
     except Exception: font = ImageFont.truetype(str(fb), size)
     asc, desc = font.getmetrics()
     gl = []
+    ef = emo[None][0].font_variant(size=size) if emo and emo.get(None) else None
     for ch in chars:
+        if ord(ch) in INLINE_ADV:      # {image=} picture: a blank glyph as wide as the picture at this text size
+            gl.append((ord(ch), Image.new('L', (1, 1), 0), 0, 0, min(255, max(1, int(round(INLINE_ADV[ord(ch)] * size))))))
+            continue
+        if emo and ch in emo:          # emoji: a blank glyph with the emoji font's advance (the player draws the picture)
+            gl.append((ord(ch), Image.new('L', (1, 1), 0), 0, 0, 0 if emo[ch] == 'z' or ef is None else min(255, int(round(ef.getlength(ch))))))
+            continue
         bb = font.getbbox(ch)
         w, h = max(0, bb[2] - bb[0]), max(0, bb[3] - bb[1])
         im = Image.new('L', (w + 2, h + 2), 0)
@@ -2660,7 +2951,18 @@ def font_glyphs(chars, ttf, size):
 def build_font(out, fonts):
     """fonts: [(ttf, px)] -> font.bin (RFN1, one atlas; identical (ttf, px) pairs share one entry). Returns (glyphs, index map)"""
     chars = sorted({c for s in G.strings for c in s if ord(c) >= 32} | {chr(c) for c in range(32, 127)} | set('…’‘“”—–'))
-    chars = chars[:1500]
+    for s in G.strings:                # {image=} tags in strings the player expands at run time (python values)
+        if '{image=' in s:
+            for m in re.finditer(r'\{image=([^}]+)\}', s): inline_cp(m.group(1))
+    base_size = num(str(G.defines.get('gui.text_size', '22'))) or 22
+    inl = {}                           # cp -> (picture, w, h) in game px; sized relative to the default text size
+    for name, cp in getattr(G, 'inline_imgs', {}).items():
+        r = inline_pic(name)
+        if r: inl[cp] = r
+    INLINE_ADV.clear(); INLINE_ADV.update({cp: r[1] / base_size for cp, r in inl.items()})
+    chars = [c for c in chars if not INLINE_CP0 <= ord(c) < INLINE_CP0 + 0x10000]
+    emo = emoji_chars(chars, fonts[0][0] if fonts else None)       # colour emoji: blank glyphs + pictures (EMJ1)
+    chars = sorted([c for c in chars if c not in emo][:1500] + [c for c in emo if c is not None] + [chr(cp) for cp in inl])
     uniq = []; fmap = []
     for f in fonts:
         key = (hash(f[0]) if f[0] else None, f[1])
@@ -2699,8 +3001,8 @@ def build_font(out, fonts):
       # screen-only fonts (not dialogue / names / menus / choices / say styles) get Latin-1 only, so a game with many
       # screen fonts still fits the PSP's 512 px atlas
       keep_all = base | {fmap[i] for i in getattr(G, 'font_keep', []) if 0 <= i < len(fmap)}
-      small = [c for c in chars if ord(c) < 0x100 or c in '…’‘“”—–']
-      sets = [font_glyphs(chars if (k in keep_all or NATIVE) else small, f[0], f[1]) for k, (_, f) in enumerate(uniq)]
+      small = [c for c in chars if ord(c) < 0x100 or c in '…’‘“”—–' or c in emo or ord(c) in INLINE_ADV]
+      sets = [font_glyphs(chars if (k in keep_all or NATIVE) else small, f[0], f[1], emo) for k, (_, f) in enumerate(uniq)]
       W = 4096 if NATIVE else 512; x = y = rowh = 0; placed = []
       PAGE = 1 << 30 if NATIVE else 512     # PSP: 512 px pages (a texture is at most 512 tall); a font stays on one page
       for gl, asc, desc in sets:
@@ -2730,7 +3032,28 @@ def build_font(out, fonts):
         data += struct.pack("<HHHH", f[1], asc + desc + (0 if NATIVE or k not in keep_all else 2), asc, len(pl))
         for cp, x, y, w, h, xo, yo, adv, im in pl: data += struct.pack('<IHHBBbbB', cp, x, y, w, h, xo, yo, adv)
     z = zlib.compress(atlas.tobytes(), 9)
-    (out / 'font.bin').write_bytes(data + struct.pack('<I', len(z)) + z)
+    data += struct.pack('<I', len(z)) + z
+    if emo.get(None) or inl:
+        ef, epx, easc = emo[None] if emo.get(None) else (None, 64 if NATIVE else 32, 0)
+        tf = font_glyphs([], fonts[0][0] if fonts else None, epx)      # text ascent at epx: an inline picture's top
+        if not easc: easc = tf[1]                                      # sits at the line top (Ren'Py: ascent 0)
+        pics = {}
+        for cp, (im, w, h) in inl.items():
+            pw, ph = max(1, int(round(w / base_size * epx))), max(1, int(round(h / base_size * epx)))
+            top = max(0, easc - tf[1])
+            c = Image.new('RGBA', (pw, top + ph), (0, 0, 0, 0)); c.paste(im.resize((pw, ph), Image.LANCZOS), (0, top))
+            pics[cp] = new_tex_entry(c, out)
+        for ch in sorted(c for c in emo if c is not None and emo[c] == 'e'):
+            w = max(1, int(round(ef.getlength(ch)))); a, d = ef.getmetrics()
+            im = Image.new('RGBA', (w, a + d), (0, 0, 0, 0))
+            ImageDraw.Draw(im).text((0, 0), ch, font=ef, embedded_color=True)
+            if im.getbbox(): pics[ord(ch)] = new_tex_entry(im, out)
+        flush_tex(int(os.environ.get('JOBS', '4')))
+        data += b'EMJ1' + struct.pack('<HHI', epx, easc, len(pics)) + b''.join(struct.pack('<Ii', cp, fid) for cp, fid in sorted(pics.items()))
+        G.emoji_count = len(pics)
+        names = [(cp, n.encode()) for n, cp in getattr(G, 'inline_imgs', {}).items() if cp in inl]
+        data += b'IMG1' + struct.pack('<I', len(names)) + b''.join(struct.pack('<IB', cp, len(b[:255])) + b[:255] for cp, b in names)
+    (out / 'font.bin').write_bytes(data)
     atlas.save(out / 'font_atlas.png')
     G.font_map = fmap
     return len(chars)
@@ -3120,6 +3443,7 @@ def main():
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
     VFSI = vfs = VFS(gdir)
+    renpy_version(gdir)
     phase('start')
     srcs = decompile_all(vfs, out / 'work')
     G.all_src = '\n'.join(srcs.values())
@@ -3130,6 +3454,8 @@ def main():
         for m in re.finditer(r'''(?:Play|renpy\.music\.play)\(\s*["'](\w+)["']\s*,\s*["']([^"']+\.(?:webm|ogv|mp4|mkv|avi|mpe?g|m2v))["']''', t):
             G.channel_movies.setdefault(m.group(1), m.group(2))
     trees = {n: blocks(t, n) for n, t in sorted(srcs.items())}
+    cds_unwrap(trees, srcs)
+    G.trees = trees
     PY.cv = sys.modules[__name__]
     for n, tr in trees.items(): collect(tr)
     collect_menu_sets(trees)
@@ -3144,6 +3470,7 @@ def main():
     n_img = IMG.run(G, G.__dict__.get('init_py', []))
     if n_img: print('init python: %d image names declared' % n_img)
     SCR.cv = sys.modules[__name__]; SCR.collect(trees)
+    cds_memo_apply()
     for k, v in BUILTIN_IMAGES.items(): G.images.setdefault(k, v)
     image_file_index(vfs)
     nm = G.defines.get('config.name', '')
@@ -3176,9 +3503,11 @@ def main():
     phase('screens')
     for n, v in G.overrides.items():
         if not n.startswith('config.'): G.vars[n] = v
+    G.vars['preferences.text_cps'] = text_cps_default()   # the game's text speed (the PSP "Game default" setting)
     # variable start values; object-valued ones (Cls(...), [obj, ...]) are set by the init subroutine (pycompile), which
     # may use more variables and subroutines: repeat until nothing new appears
     order = {k: i for i, k in enumerate(G.defines)}
+    PY.init_effects(G.__dict__.get('init_blocks', []))
     while True:
         PY.compile_pending()
         todo = list(G.vars.items())[len(G.var_init):]
@@ -3258,7 +3587,8 @@ def main():
                     b''.join(struct.pack('<iiiB', *e) for e in t['ent']))
     b += struct.pack('<I', len(rows)) + b''.join(rows)
     b += sect('<hhhhhh', G.places)
-    b += sect('<iIiBB', [(c['name'], c['color'], c['image'], c.get('nvl', 0), c.get('centered', 0)) for c in G.chars])
+    wc = who_color()
+    b += sect('<iIiBB', [(c['name'], c['color'] if c.get('ccol') or wc is None else wc, c['image'], c.get('nvl', 0), c.get('centered', 0)) for c in G.chars])
     b += sect('<iBi', [(G.s(n), {'s': 1, 'L': 2, 'D': 3, 'f': 4, 'n': 8}.get(iv[0], 0), iv[1]) for n, iv in zip(G.vars, G.var_init)])
     b += sect('<ii', [(G.s(n), pc) for n, pc in G.label_pc.items()])
     b += sect('<i', [(x,) for x in G.exprs])
@@ -3319,7 +3649,7 @@ def main():
     conv = (out / 'data.pak').stat().st_size
     r = [f'game: {G.name}  ({gdir})', f'screen {G.screen_w}x{G.screen_h} -> scale {geom()[0]:.3f}, area {geom()[1]}x{geom()[2]} at +{geom()[3]}+{geom()[4]}',
          f'labels {len(G.label_pc)}  code words {len(G.code)}  strings {len(G.strings)}  vars {len(G.vars)}  chars {len(G.chars)}',
-         f'image tags {len(G.tags)}  files {len(G.files)}  placements {len(G.places)}  glyphs {nglyph} (fonts px: dialogue {gf[0][1]}, names {gf[1][1]}, menus {gf[2][1]}, choices {gf[3][1]}; atlas entries {max(G.font_map) + 1})', f'font sizes (screen scale -> PSP px): {G.font_report}',
+         f'image tags {len(G.tags)}  files {len(G.files)}  placements {len(G.places)}  glyphs {nglyph} emoji {getattr(G, 'emoji_count', 0)} (fonts px: dialogue {gf[0][1]}, names {gf[1][1]}, menus {gf[2][1]}, choices {gf[3][1]}; atlas entries {max(G.font_map) + 1})', f'font sizes (screen scale -> PSP px): {G.font_report}',
          f'statements in labels: {G.stmt_total}, compiled fully: {G.stmt_ok} ({100.0 * G.stmt_ok / max(1, G.stmt_total):.1f}%)',
          f'game folder size {orig / 1e6:.1f} MB -> converted {conv / 1e6:.1f} MB  (images {asset_stats["img_in"] / 1e6:.1f} -> {asset_stats["img_out"] / 1e6:.1f} MB, audio {asset_stats["aud_in"] / 1e6:.1f} -> {asset_stats["aud_out"] / 1e6:.1f} MB)',
          f'movies {asset_stats["movies"]} (video {asset_stats["movies_video"]}: {asset_stats["video_bytes"] / 1e6:.1f} MB, frame loops {asset_stats["movies_anim"]}: {asset_stats["anim_kb"]} KB of textures), tiled images {asset_stats["tiled"]}, long sounds cut to {LONG_SOUND_S} s loops {asset_stats["sounds_cut"]}',
@@ -3327,6 +3657,7 @@ def main():
          'phases: ' + ', '.join(f'{k} {v:.1f} s' for k, v in PHASE.items()) + f'; read {READ["bytes"] / 1e6:.0f} MB in {READ["reads"]} reads; '
          + 'sound thread time: ' + ', '.join(f'{k} {AUD_T[k]:.0f} s ({AUD_T[k + "_n"]:.0f} files, {AUD_T[k + "_mb"]:.0f} MB)' for k in ('voice', 'mp3', 'pcm') if AUD_T[k + '_n'])
          + f'; cached: {asset_stats["img_cached"]} pictures, {asset_stats["aud_cached"]} sounds',
+         'creator-defined statements: ' + (', '.join(f'{n} ({how}) x{v}' for (n, how), v in sorted(G.__dict__.get('cds_counts', {}).items())) or 'none'),
          '', 'unsupported / approximated (count, first example):']
     for k, v in LOG.most_common(): r.append(f'  {v:5d}  {k}: {EXAMPLES[k]}')
     r.append(''); r += scr_report
