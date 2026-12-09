@@ -241,3 +241,17 @@ def test_editor_binds_and_saves(lib, rm, qtbot, tmp_path, monkeypatch):
     ro = ControlsEditorDialog(ctx, preset_id="love-gamepad")
     qtbot.addWidget(ro)
     assert ro.read_only and not ro.save_btn.isEnabled()
+
+
+def test_damaged_card_presets_never_win(lib, card, rm):
+    """HW 2026-12-09: the HOME menu wrote 2.8 MB of pixels as presets.cfg; the import must not drop user presets."""
+    C.duplicate_preset(lib, "easyrpg-default", "Keep")
+    _sync(lib, card, [rm.id])
+    pp = C.card_presets_path(card)
+    pp.write_bytes(b"\x1a\x1a\x2b\x00" * 4096)
+    later = time.time() + 60
+    os.utime(pp, (later, later))
+    assert C.import_from_card(lib, card).imported == []
+    assert C.find_preset("user-keep", lib) is not None
+    C.write_to_card(lib, card)
+    assert b"\0" not in pp.read_bytes() and "[user-keep]" in pp.read_text()

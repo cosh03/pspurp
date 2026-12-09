@@ -33,6 +33,7 @@ USER_PREFIX = "user-"
 CONTROLS_FILE = "controls.cfg"
 PRESETS_FILE = "presets.cfg"
 CARD_PRESETS_REL = ("PSP", "PSPURP", "controls", PRESETS_FILE)
+CARD_PRESETS_MAX_BYTES = 1 << 20   # far above any real presets.cfg (the HOME menu edits at most 20 KB)
 # the preset a player uses without a controls.cfg (pspurp_controls_default_preset in the launcher)
 DEFAULT_PRESET = {"love": "love-gamepad", "pico8": "pico8-symbols", "tic80": "tic80-default", "ags": "ags-default",
                   "easyrpg": "easyrpg-default", "bitsy": "bitsy-default", "retro": "retro-default"}
@@ -993,6 +994,8 @@ def import_card_presets(lib, card_root: Path) -> list[str]:
         card_mtime = pp.stat().st_mtime
     except OSError:
         return []
+    if b"\0" in data or len(data) > CARD_PRESETS_MAX_BYTES:
+        return []   # damaged on the card (not text): never let it win; the sync rewrites it from the library
     st = _card_state(lib)
     changed_on_psp = bool(st) and _sha(data) != st.get("sha")
     try:
