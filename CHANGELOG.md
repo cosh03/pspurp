@@ -39,6 +39,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
   storage (PSP Go internal storage).
 
 ### Fixed
+- **HOME menu no longer damages the controls files:** opening and closing it over the launcher (or a game without
+  controls) could write garbage over the shared presets.cfg and the last game's controls.cfg.
 - Developer mode: screenshots taken over the USB link no longer mix two frames of a busy game (pspurp-link b21e79c:
   the shown frame is copied in one go right after a vertical blank).
 - **RPG Maker sound effects no longer squeak on a PSP Go (OFF's system sounds):** 8/24/32-bit WAVs are converted to

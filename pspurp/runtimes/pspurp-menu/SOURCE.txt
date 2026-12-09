@@ -3,7 +3,9 @@ pspurp_menu.prx: the PSPURP menu, a CFW game plugin (kernel PRX) that replaces t
 Source: https://github.com/cosh03/pspurp-menu Installed at sync to SEPLUGINS/pspurp_menu.prx and registered in
 SEPLUGINS/game.txt (PRO / ME) or SEPLUGINS/PLUGINS.TXT (ARK-4 / ARK-5) by pspurp/core/menu_plugin.py.
 After dropping in a new build, run: python packaging/refresh_runtimes.py pspurp-menu
-Built from commit 77d863d (branch release-0.5.1; clean `git archive` + make on the server pspdev, 2026-12-09):
+Built from commit 61f991f (branch release-0.5.1; clean `git archive` + make on the server pspdev, 2026-12-10):
+= 77d863d + the controls editor state zeroed when the overlay is allocated (a HOME menu over a game without controls,
+e.g. the launcher, wrote old memory out as presets.cfg / the last game's controls.cfg at close). 77d863d:
 game exits go back to the launcher (sceKernelExitGame / ExitGameWithStatus patched in games started from PSPURP,
 568c6d1; Back to PSPURP's quit wait ends when that exit is already under way, 77d863d); Mouse cursor item for the
 Ren'Py player (renpy-mouse.txt, 317cb5d); shared presets.cfg on the game's own device (6580792).
