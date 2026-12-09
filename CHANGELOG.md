@@ -33,8 +33,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
   older versions show as outdated; rebuild them to get these.
 
 - EasyRPG (RPG Maker) engine-14 is bundled (was engine-8): per-game button remapping with live reload, safe card
-  writes (saves are never half-written, no writes while asleep or nearly out of memory), stereo music under sound
-  effects.
+  writes (saves are never half-written, no writes while asleep or nearly out of memory; a save cut off by a power
+  loss while it replaced the old one is finished at the next start), stereo music under sound effects.
 - HOME menu: the Mouse cursor item works in Ren'Py games too, and button presets are shared from the game's own
   storage (PSP Go internal storage).
 
