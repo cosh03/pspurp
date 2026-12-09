@@ -9,9 +9,21 @@ bundled; their own histories live in their repositories. Engine-only updates are
 ### Added
 - **PSP Go: choose where games go.** Beside the install location you can pick the Go's internal storage (ef0:) or
   the Memory Stick (ms0:), and move installed games between them.
+- **Check memory stick goes deeper:** in USB drive mode it also runs a read-only FAT check, and at every link
+  connect PSPURP warns when the card lost free space that nothing written explains (the start of the lost-space
+  damage seen after a link push). Repair leftovers (FSCK*.REC) are only deleted when no game uses them.
+- **Command line:** `pspurp sync` (`--dry-run`, `--only`, `--untick`, `--remove`, `--keep-pc-only`, `--json`) and
+  `pspurp card` sync or list the PSP without opening the window, over the PC link or a mounted Memory Stick.
 
 ### Changed
-- LÖVE player updated (pspurp-love c78c673; both the plain and the physics build): a game's small files are packed into one archive (psp_assets.pak) so loading is much faster, plus first-frame and load-time fixes. LÖVE games also run faster (about 40% more frames per second in a heavy scene: optimised build, faster Lua core).
+- **LÖVE games run about 43% faster** (Whale Lord 5.9 → 8.5 fps on a PSP: optimised build, faster Lua core) and
+  **load much faster**: a game's small files go to the PSP packed in one archive (psp_assets.pak, made at the next
+  sync; Whale Lord's 584 pictures load in 0.2 s instead of 25 s). LÖVE player pspurp-love c78c673, plain and physics.
+- AGS games: the card copy is now made for every 32-bit game, big animations are stored ready for the PSP's
+  graphics chip, short sounds as PCM and music as MP3 played by the PSP's Media Engine. Existing card copies are
+  rebuilt at the next sync. The AGS player (d6da747c4) restarts music decoding after sleep and notes where a game
+  hung in lastrun.log.
+- RAR and 7z archives are unpacked only with the 7-Zip bundled with PSPURP; without it you get a clear message.
 - Syncing over the PC link is faster: all new games of a sync go over in one stream, the plan checks the card in one
   pipelined pass, and the PSP page no longer waits on the link or the USB stick's free space.
 - A sync or transfer in progress keeps its link open; the link watcher no longer drops it.
@@ -26,6 +38,16 @@ bundled; their own histories live in their repositories. Engine-only updates are
   plays.
 - Ren'Py: a single script line or screen the converter can't handle is now skipped and listed, instead of failing the
   whole conversion. Showing or hiding a hint panel no longer moves the menu focus.
+- Files whose names differ only in upper/lower case no longer make a sync fail or the check report them forever.
+- Moving the library to another folder: the PSP sync kept using the old folder; Move now also waits for downloads,
+  rebuilds and syncs to finish.
+- Settings and the PSP snapshot could be torn when saved from two places at once.
+- A downloaded engine update no longer hides a newer engine bundled with a later PSPURP.
+- Shared game lists showed only their last game.
+- The Sync dialog starts with the games ticked on the PSP page, and the page no longer says "in sync" while its
+  first check is still running.
+- Safety: itch.io file names and card manifest paths can no longer point a download or a sync outside their folder.
+- The crash log also records errors from background work.
 
 ## [0.5.8] — 2026-12-05
 

@@ -9,6 +9,7 @@ A repair only ever starts from the user's click.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -217,6 +218,7 @@ def parse_fsck_check(returncode: int, output: str) -> FsckCheck:
         if s not in issues:
             issues.append(s.rstrip("."))
     return FsckCheck(True, lost, issues, output.strip())
+
 
 
 def fsck_readonly(device: str, run: Callable = None, timeout: int = 180) -> Optional[FsckCheck]:
@@ -440,6 +442,10 @@ def check_health(lib, root: Path) -> HealthReport:
     _game_file_damage(lib, root, rep)
     rep.lost_bytes = measure_lost(root)
     if rep.device:
+        # fsck reads the raw device: write this card's pending data out first, or clusters of files still in the
+        # page cache look orphaned / free-count mismatched (a false "lost space" and Repair banner)
+        with contextlib.suppress(OSError, AttributeError):
+            cardmod._sync_card(root, "fat check")
         chk = fsck_readonly(rep.device)
         if chk is not None:
             rep.fsck_issues = chk.issues

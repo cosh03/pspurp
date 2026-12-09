@@ -108,3 +108,18 @@ def test_journal_writes_skip_the_link_and_old_entries():
     assert sw.journal_writes([j, j], since_seq=5) == (1, 200)
     assert sw.journal_writes([j]) == (2, 300)
     assert sw.journal_writes(None) == (0, 0)
+
+
+def test_check_health_flushes_the_card_before_the_raw_fsck(tmp_path, monkeypatch):
+    """fsck reads the block device: the card's pending writes must be out first, else fresh files look orphaned."""
+    calls = []
+    monkeypatch.setattr(ch.sys, "platform", "linux")
+    monkeypatch.setattr(ch, "_mount_read_only", lambda root: False)
+    monkeypatch.setattr(ch.cardmod, "_device_of", lambda root: "/dev/sdz1")
+    monkeypatch.setattr(ch, "_kernel_log", lambda: "")
+    monkeypatch.setattr(ch, "_game_file_damage", lambda lib, root, rep: None)
+    monkeypatch.setattr(ch, "measure_lost", lambda root: 0)
+    monkeypatch.setattr(ch.cardmod, "_sync_card", lambda root, why="": calls.append("flush"))
+    monkeypatch.setattr(ch, "fsck_readonly", lambda dev: calls.append("fsck") or ch.FsckCheck(True))
+    ch.check_health(None, tmp_path)
+    assert calls == ["flush", "fsck"]
