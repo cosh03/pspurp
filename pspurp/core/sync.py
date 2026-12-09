@@ -105,6 +105,13 @@ def prepare_card_copies(lib: Library, game_ids: Optional[Iterable[str]] = None, 
             continue
 
 
+def drop_unstorable(files: dict) -> tuple[dict, list]:
+    """Files whose names the PSP can't hold (names.psp_storable): no PSP program could open them either, so they are
+    left out instead of failing (and showing as missing or damaged) at every sync. Returns (kept, dropped)."""
+    bad = sorted(rel for rel in files if not names.psp_storable(rel))
+    return ({r: v for r, v in files.items() if r not in set(bad)} if bad else files), bad
+
+
 def staged_files(lib: Library, game_id: str, layout: Layout, engine: Optional[Path] = None) -> dict[str, StagedFile]:
     """Exactly what goes into the game's folder on the card for this layout."""
     rec = lib.get(game_id)
@@ -120,6 +127,10 @@ def staged_files(lib: Library, game_id: str, layout: Layout, engine: Optional[Pa
         out["EBOOT.PBP"] = StagedFile(eb, eb.stat().st_size, _cached_sha(eb))
     elif gl == Layout.PSPURP:
         out = pspurp.game_files(rec.system, out)     # the shared player has the rest (LÖVE wrapper)
+    out, bad = drop_unstorable(out)
+    if bad:
+        log.warning("%s: %d file name(s) the PSP can't store (characters its memory stick can't hold), left out: %s",
+                    rec.title, len(bad), ", ".join(bad[:5]))
     out, dropped = fold_case(out)
     if dropped:
         log.info("%s: %d file(s) differ from another only in upper/lower case; the memory stick holds one of "

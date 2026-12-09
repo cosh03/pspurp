@@ -79,3 +79,14 @@ def safe_file_part(part: str) -> str:
             part = raw.decode("utf-8", "replace")
     part = _FAT_BAD.sub("_", part).rstrip(" .")
     return part or "_"
+
+
+def psp_storable(rel: str) -> bool:
+    """The PSP's FAT driver reads file names as Shift-JIS bytes while every PSP program (the link, the engines) passes
+    UTF-8: a name exists on the PSP only when its UTF-8 bytes also form valid Shift-JIS. Accents and kana pass; most
+    kanji and half-width katakana don't (HW 2026-12-10: "f\u6392", "\u65e5\u672c\u8a9e", "\uff90" -> 80010002/80010016)."""
+    try:
+        rel.encode("utf-8").decode("cp932")
+        return True
+    except UnicodeDecodeError:
+        return False

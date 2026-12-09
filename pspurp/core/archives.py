@@ -100,16 +100,41 @@ def _safe_target(dest: Path, name: str) -> Optional[Path]:
     return t
 
 
-def _zip_name(info: zipfile.ZipInfo) -> str:
-    if info.flag_bits & 0x800:
-        return info.filename
-    raw = info.filename.encode("cp437", errors="replace")
+def _looks_japanese(names: list[str]) -> bool:
+    """cp932 decoding of legacy names that really are Japanese: kana, or two kanji in a row. Western cp437 names read
+    as cp932 give lone kanji / half-width katakana between Latin letters ("f排r" for "för")."""
+    for n in names:
+        if any("\u3040" <= ch <= "\u30ff" for ch in n):
+            return True
+        if any("\u4e00" <= a <= "\u9fff" and "\u4e00" <= b <= "\u9fff" for a, b in zip(n, n[1:])):
+            return True
+    return False
+
+
+def _zip_name_codec(infos: list[zipfile.ZipInfo]) -> str:
+    """One encoding for all the names of an archive without the UTF-8 flag: UTF-8 when they all are, Shift-JIS
+    (old Japanese zips) when they all decode and look Japanese, else cp437 (the zip default, Western tools)."""
+    raws = [i.filename.encode("cp437", errors="replace") for i in infos if not i.flag_bits & 0x800]
+    raws = [r for r in raws if any(b >= 0x80 for b in r)]
+    if not raws:
+        return "cp437"
     for enc in ("utf-8", "cp932"):
         try:
-            return raw.decode(enc)
+            names = [r.decode(enc) for r in raws]
         except UnicodeDecodeError:
-            pass
-    return info.filename
+            continue
+        if enc == "utf-8" or _looks_japanese(names):
+            return enc
+    return "cp437"
+
+
+def _zip_name(info: zipfile.ZipInfo, codec: str = "cp437") -> str:
+    if info.flag_bits & 0x800 or codec == "cp437":
+        return info.filename
+    try:
+        return info.filename.encode("cp437", errors="strict").decode(codec)
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return info.filename
 
 
 def _extract_zip(src, dest: Path, rep: Reporter, cancel: Optional[CancelToken]) -> None:
@@ -119,10 +144,11 @@ def _extract_zip(src, dest: Path, rep: Reporter, cancel: Optional[CancelToken]) 
         raise ArchiveError("This zip file is damaged or not a zip file.") from e
     with zf:
         infos = zf.infolist()
+        codec = _zip_name_codec(infos)
         for i, info in enumerate(infos):
             check(cancel)
             rep(i / max(len(infos), 1), "Unpacking files…")
-            target = _safe_target(dest, _zip_name(info))
+            target = _safe_target(dest, _zip_name(info, codec))
             if target is None:
                 continue
             # a Windows-made zip may write folders as "src\\assets\\" (backslashes), which is_dir() misses

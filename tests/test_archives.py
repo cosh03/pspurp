@@ -213,3 +213,23 @@ def test_tar_path_traversal_is_contained(tmp_path):
     assert (out / "ok" / "fine.txt").read_bytes() == b"x"
     assert not (out / "ok" / "escape").exists() and not (tmp_path / "evil.txt").exists()
     assert not any(p.is_symlink() for p in out.rglob("*"))
+
+
+def test_zip_cp437_western_names_not_read_as_cp932(tmp_path):
+    # a Western zip tool: cp437 names, no UTF-8 flag. "för" is valid cp932 bytes too ("f排r"): must stay "för"
+    z = tmp_path / "se.zip"
+    name = "libs/README (Konfliktkopia för Simon).md"
+    raw = name.encode("cp437")
+    assert raw.decode("cp932")  # the trap: these bytes are valid Shift-JIS too
+    placeholder = b"x" * len(raw)
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr(placeholder.decode(), b"x")
+        zf.writestr("libs/init.lua", b"y")
+    z.write_bytes(z.read_bytes().replace(placeholder, raw))
+    out = archives.extract(z, tmp_path / "out")
+    assert (out / "libs" / "README (Konfliktkopia för Simon).md").exists()
+
+
+def test_looks_japanese():
+    assert archives._looks_japanese(["ゲーム/Music/戦闘.wav"]) and archives._looks_japanese(["戦闘.wav"])
+    assert not archives._looks_japanese(["f排r.md", "Minuit ﾐ.wav"])

@@ -49,6 +49,12 @@ bundled; their own histories live in their repositories. Engine-only updates are
   storage (PSP Go internal storage).
 
 ### Fixed
+- **Western zip archives keep their file names:** names with accents (Swedish "för", French "à") from zip tools that
+  don't mark UTF-8 were read as Japanese and came out garbled ("f排"); Japanese archives are still recognised. Re-import a
+  game to get the right names.
+- **Sync no longer fails every time on file names a PSP can't hold:** the PSP's memory stick reads names as Japanese
+  Shift-JIS, so some characters (most kanji, some accented capitals) can't exist there and no PSP program could open
+  them. Such files are now left out (and logged) instead of "4 files couldn't be written" and "damaged" at every sync.
 - **HOME menu no longer damages the controls files:** opening and closing it over the launcher (or a game without
   controls) could write garbage over the shared presets.cfg and the last game's controls.cfg. The app now ignores a
   damaged presets.cfg on the card and rewrites it, instead of taking it as the PSP's edits (which removed your own
