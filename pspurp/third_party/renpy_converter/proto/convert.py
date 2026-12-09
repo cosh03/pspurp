@@ -723,6 +723,13 @@ def disp_file(disp, depth=0):
         if fname == 'Text' and call.args and not isinstance(call.args[0], ast.Constant):
             dt = dyn_text(call)
             if dt: return ('dyntext', dt)
+        if fname == 'Text' and call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str) \
+                and not re.search(r'\[[A-Za-z_]', call.args[0].value) \
+                and (d in G.__dict__.get('text_imgs', {}) or not getattr(G, 'assets_phase', False)):
+            ti = G.__dict__.setdefault('text_imgs', {})    # a literal Text picture: rendered at convert time (image ATL path)
+            if d not in ti:
+                G.atlimg.append([Line(0, d, 0, 'Text image')]); ti[d] = len(G.atlimg) - 1
+            return ('atlimg', ti[d])
         r = IMG.disp_extra(call, depth)      # recoloured pictures, Composite / Fixed groups, zoomed pictures
         if r: return r
         if fname in ('At', 'Transform') and call.args:     # transforms (shaders, distortion) dropped: plain child
@@ -2342,32 +2349,146 @@ def _resize(im, k):
     w, h = max(1, round(im.width * k)), max(1, round(im.height * k))
     return im.resize((w, h), Image.NEAREST if k >= 2 and abs(k - round(k)) < 1e-3 else Image.LANCZOS)
 
+def _ti_font(name, size, cache={}):
+    """a game font file (or Ren'Py's DejaVuSans) at a pixel size, None when it can't be loaded"""
+    key = (name, size)
+    if key not in cache:
+        try:
+            n = VFSI.find(name, ('', 'fonts/')) if name else None
+            cache[key] = ImageFont.truetype(io.BytesIO(VFSI.read(n)), size) if n else \
+                ImageFont.truetype(str(HERE / 'DejaVuSans.ttf'), size)
+        except Exception: cache[key] = None
+    return cache[key]
+
 def text_image(call):
-    """Text("literal", color=, size=) -> PIL RGBA at source scale, drawn with the game's dialogue font"""
+    """Text("literal", font=, size=, color=, text_align=, bold=, outlines=) -> PIL RGBA at source scale, laid out
+    like Ren'Py: text tags {font} {size=N|+N|-N|*k} {color} {alpha} {b} {u} {s} {space} change runs ({i} and the
+    timing tags are ignored), \\n starts a line, lines wrap at the screen width, text_align places them"""
     if not call.args or not isinstance(call.args[0], ast.Constant) or not isinstance(call.args[0].value, str): return None
-    kw = {k.arg: k.value for k in call.keywords}
-    def num(n, d): return n.value if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) else d
-    size = int(num(kw.get('size'), num_define('gui.text_size', 22)))
-    col = kw.get('color'); rgba = hexcolor(col.value) if isinstance(col, ast.Constant) and isinstance(col.value, str) else 0xffffffff
-    ttf = None
-    fn = pystr(G.defines['gui.text_font']) if G.defines.get('gui.text_font', '').startswith(('"', "'")) else None
-    n = VFSI.find(fn, ('', 'fonts/')) if fn else None
-    try: font = ImageFont.truetype(io.BytesIO(VFSI.read(n)), size) if n else ImageFont.truetype(str(HERE / 'DejaVuSans.ttf'), size)
-    except Exception: return None
-    raw = call.args[0].value
-    m = re.search(r'\{size=(\d+)\}', raw)
-    if m and 'size' not in kw:
-        try: font = font.font_variant(size=int(m.group(1)))
+    kw = {k.arg: k.value for k in call.keywords if k.arg}
+    def lit(n, d=None):
+        try: return ast.literal_eval(n) if n is not None else d
+        except Exception:
+            v = G.defines.get(ast.unparse(n).strip()) if n is not None else None     # a define naming a literal
+            try: return ast.literal_eval(v) if v is not None else d
+            except Exception: return d
+    def dstr(name):
+        v = G.defines.get(name, '')
+        return pystr(v) if v.startswith(('"', "'")) else None
+    def sprops(name):                 # a named style's text properties (style=, {=style}) as literal values
+        out = {}
+        try:
+            for k, v in SCR.style_props(name):
+                if k in ('font', 'size', 'color', 'bold', 'text_align', 'outlines'):
+                    sv = SCR.try_sval(v)
+                    if sv is not None: out[k] = sv
         except Exception: pass
-    m = re.search(r'\{color=(#[0-9a-fA-F]{3,8})\}', raw)
-    if m and col is None: rgba = hexcolor(m.group(1))
-    if (rgba >> 24) == 0: return Image.new('RGBA', (1, 1))         # invisible text (accessibility captions)
-    t = text_clean(raw).replace('\\n', '\n')
-    d0 = ImageDraw.Draw(Image.new('RGBA', (1, 1)))
-    l, tp, r, b = (int(round(v)) for v in d0.multiline_textbbox((0, 0), t, font=font, align='center'))
-    im = Image.new('RGBA', (max(1, r - min(0, l) + 2), max(1, b - min(0, tp) + 2)))
-    ImageDraw.Draw(im).multiline_text((-min(0, l), -min(0, tp)), t, font=font, align='center',
-                                      fill=(rgba & 255, rgba >> 8 & 255, rgba >> 16 & 255, rgba >> 24 & 255))
+        return out
+    sty = lit(kw.get('style'), None)
+    sty = sprops(sty) if isinstance(sty, str) else {}
+    def opt(k, d=None):
+        v = lit(kw.get(k), None) if k in kw else None
+        return v if v is not None else sty.get(k, d)
+    base = opt('size')
+    base = int(base if isinstance(base, (int, float)) else num_define('gui.text_size', 22))
+    col = opt('color')
+    if not isinstance(col, str): col = lit(ast.parse(G.defines['gui.text_color'], mode='eval').body) if G.defines.get('gui.text_color') else None
+    font = opt('font')
+    if not isinstance(font, str): font = dstr('gui.text_font')
+    st = dict(font=font, size=base, color=hexcolor(col) if isinstance(col, str) and col.startswith('#') else 0xffffffff,
+              alpha=1.0, b=bool(opt('bold', False)), u=False, s=False)
+    align = opt('text_align', 0.0)
+    align = float(align) if isinstance(align, (int, float)) else 0.0
+    outl = opt('outlines', [])
+    outl = [o for o in outl if isinstance(o, (tuple, list)) and len(o) == 4] if isinstance(outl, (list, tuple)) else []
+    raw = call.args[0].value.replace('\\n', '\n').replace('{{', '\x00')
+    if re.search(r'\[[A-Za-z_]', raw): return None          # [var] interpolation: changes at run time
+    # runs: (state, text) per line
+    lines = [[]]; opened = []
+    for tok in re.split(r'(\{[^{}]*\})', raw):
+        if not tok: continue
+        if tok.startswith('{') and tok.endswith('}'):
+            body = tok[1:-1].strip(); close = body.startswith('/'); body = body.lstrip('/')
+            t, _, arg = body.partition('=')
+            if close:
+                for i in range(len(opened) - 1, -1, -1):        # the last open tag of that name (tolerates mis-nesting)
+                    if opened[i][0] == t: st = dict(st, **opened.pop(i)[1]); break
+                continue
+            attrs = {'font': ('font', arg.strip()), 'b': ('b', True), 'u': ('u', True), 's': ('s', True)}.get(t)
+            if t == '' and arg.strip():                      # {=style}: its font / size / colour / bold
+                sp = sprops(arg.strip()); ch = {}
+                if isinstance(sp.get('font'), str): ch['font'] = sp['font']
+                if isinstance(sp.get('size'), (int, float)): ch['size'] = int(sp['size'])
+                if isinstance(sp.get('color'), str) and sp['color'].startswith('#'): ch['color'] = hexcolor(sp['color'])
+                if 'bold' in sp: ch['b'] = bool(sp['bold'])
+                opened.append((t, {k: st[k] for k in ch})); st = dict(st, **ch); continue
+            if t == 'size':
+                v = _tag_num(arg, st['size']); attrs = ('size', v) if v else None
+            elif t == 'color' and arg.strip().startswith('#'): attrs = ('color', hexcolor(arg.strip()))
+            elif t == 'alpha':
+                a = arg.strip()
+                try: attrs = ('alpha', st['alpha'] * float(a[1:]) if a.startswith('*') else float(a))
+                except ValueError: attrs = None
+            elif t == 'p':                                       # (no pauses in a picture: a line break)
+                lines.append([]); continue
+            elif t == 'space':
+                try: lines[-1].append((dict(st), None, float(arg)))
+                except ValueError: pass
+                continue
+            if attrs:
+                opened.append((t, {attrs[0]: st[attrs[0]]})); st = dict(st); st[attrs[0]] = attrs[1]
+            continue
+        for k, part in enumerate(tok.replace('\x00', '{').split('\n')):
+            if k: lines.append([])
+            if part: lines[-1].append((dict(st), part, 0))
+    def fnt(s): return _ti_font(s['font'], max(1, int(s['size'])))
+    if any(fnt(s) is None for ln in lines for s, t, _ in ln if t): return None
+    def wlen(s, t): return fnt(s).getlength(t) if t else 0
+    # wrap at the screen width (a Text image is laid out in the whole screen)
+    maxw = G.screen_w
+    out = []
+    for ln in lines:
+        cur, w = [], 0.0
+        for s, t, sp in ln:
+            if t is None: cur.append((s, None, sp)); w += sp; continue
+            for word in re.split(r'(\s+)', t):
+                if not word: continue
+                ww = wlen(s, word)
+                if w + ww > maxw and cur and not word.isspace(): out.append(cur); cur, w = [], 0.0
+                if not cur and word.isspace(): continue
+                cur.append((s, word, 0)); w += ww
+        out.append(cur)
+    # measure lines: width, ascent, descent
+    meas = []
+    for ln in out:
+        w = sum(wlen(s, t) if t is not None else sp for s, t, sp in ln)
+        asc = max([fnt(s).getmetrics()[0] for s, t, _ in ln if t is not None] or [fnt(st).getmetrics()[0]])
+        dsc = max([fnt(s).getmetrics()[1] for s, t, _ in ln if t is not None] or [fnt(st).getmetrics()[1]])
+        meas.append((w, asc, dsc))
+    pad = int(max([abs(o[0]) + max(abs(o[2]), abs(o[3])) for o in outl] or [0])) + 2
+    W = int(max(m[0] for m in meas)) + 2 * pad + 2; H = int(sum(m[1] + m[2] for m in meas)) + 2 * pad
+    if W <= 2 * pad + 2 or H <= 2 * pad: return Image.new('RGBA', (1, 1))
+    im = Image.new('RGBA', (W, H)); dr = ImageDraw.Draw(im)
+    def rgba(c, a): return (c & 255, c >> 8 & 255, c >> 16 & 255, int((c >> 24 & 255) * max(0.0, min(1.0, a))))
+    y = pad
+    for ln, (lw, asc, dsc) in zip(out, meas):
+        for layer in list(outl) + [None]:          # outlines first (back to front), then the text
+            x = pad + (W - 2 * pad - 2 - lw) * align
+            for s, t, sp in ln:
+                if t is None: x += sp; continue
+                f = fnt(s); by = y + asc - f.getmetrics()[0]
+                if layer is None:
+                    c = rgba(s['color'], s['alpha']); sw = max(1, round(s['size'] / 40)) if s['b'] else 0
+                    dr.text((x, by), t, font=f, fill=c, stroke_width=sw, stroke_fill=c)
+                    if s['u']: dr.line((x, y + asc + 2, x + wlen(s, t), y + asc + 2), fill=c, width=max(1, s['size'] // 15))
+                    if s['s']: dr.line((x, y + asc * 0.6, x + wlen(s, t), y + asc * 0.6), fill=c, width=max(1, s['size'] // 15))
+                else:
+                    ow, oc, dx, dy = layer
+                    oc = hexcolor(oc) if isinstance(oc, str) and oc.startswith('#') else 0xff000000
+                    c = rgba(oc, s['alpha'])
+                    dr.text((x + dx, by + dy), t, font=f, fill=c, stroke_width=int(ow) + (max(1, round(s['size'] / 40)) if s['b'] else 0), stroke_fill=c)
+                x += wlen(s, t)
+        y += asc + dsc
     return im
 
 def text_variant(s):

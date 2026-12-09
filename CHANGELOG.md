@@ -49,6 +49,9 @@ bundled; their own histories live in their repositories. Engine-only updates are
   storage (PSP Go internal storage).
 
 ### Fixed
+- **Ren'Py: text pictures show up.** Games that build a picture from text (`image x = Text("...")`, e.g. PIG's
+  opening lines) showed nothing; the screen stayed black after Start. They are now drawn when the game is converted,
+  with the game's font, colours and text styles. Converted games pick this up at their next rebuild.
 - **Western zip archives keep their file names:** names with accents (Swedish "för", French "à") from zip tools that
   don't mark UTF-8 were read as Japanese and came out garbled ("f排"); Japanese archives are still recognised. Re-import a
   game to get the right names.
