@@ -1,0 +1,155 @@
+"""ui/device_live.LiveDeviceModel against a fake pending core: info from device.json + hello, transport, WiFi
+allowed, the space breakdown from the shadow entries + ISO/, #81 removal, remote actions gated by the hello."""
+import json
+import os
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QObject, Signal  # noqa: E402
+
+from pspurp.core.cardfs import BatchResult, FileInfo  # noqa: E402
+from pspurp.core.link_state import Hello  # noqa: E402
+from pspurp.core.pending import Connection, ConnState  # noqa: E402
+from pspurp.ui.device_live import LiveDeviceModel, hello_transport  # noqa: E402
+from pspurp.ui.device_model import T_NONE, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK, U_GAMES, U_OTHER  # noqa: E402
+from pspurp.ui.psp_model import LINK, NOT_CONNECTED, USB, FakePspModel, PspStatus  # noqa: E402
+
+MB = 1024 * 1024
+CID = "6b0be8a237854ffc"
+
+
+class FakeFS:
+    def __init__(self):
+        self.deleted, self.rmdirs_ = [], []
+
+    def manifest(self, prefix="PSP"):
+        return {"ISO/Persona.iso": FileInfo(1200 * MB, 1.6e9)} if prefix == "ISO" else {}
+
+    def delete_batch(self, rels):
+        rels = list(rels)
+        self.deleted += rels
+        return BatchResult(done=rels)
+
+    def rmdirs(self, rels):
+        self.rmdirs_ += list(rels)
+
+
+class FakeCore:
+    def __init__(self, root):
+        self.fs, self.root = FakeFS(), root
+        self.entries = {"PSP/GAME/PSPURP/games/yume/data.pak": [40 * MB, 1.7e9, "", True],
+                        "PSP/GAME/PSPURP/games/yume/saves/a.lsd": [MB, 1.7e9, "", True],
+                        "PSP/GAME/CWCHEAT/EBOOT.PBP": [3 * MB, 1.7e9, "", True],
+                        "SEPLUGINS/PLUGINS.TXT": [50, 1.7e9, "", True]}
+        self.connected = True
+
+    def live_card(self):
+        return (self.fs if self.connected else None), CID, self.root
+
+    def card_entries(self):
+        return dict(self.entries)
+
+
+class FakePending(QObject):
+    connectionChanged = Signal()
+    syncFinished = Signal(object)
+
+    def __init__(self, root, hello):
+        super().__init__()
+        self.core = FakeCore(root)
+        self.conn = Connection(ConnState.LINK, "PSPURP", 1.0, hello)
+        self.verified = 0
+
+    def connection(self):
+        return self.conn
+
+    def verify_now(self):
+        self.verified += 1
+
+
+class Psp(FakePspModel):
+    def __init__(self, conn=LINK):
+        super().__init__(PspStatus(connection=conn, ever_connected=True, free_bytes=800 * MB,
+                                   total_bytes=3800 * MB), [], auto_timer=False)
+        self.actions = {"connect_usb": lambda: None, "disconnect": lambda: None, "disconnect_link": lambda: None}
+
+
+@pytest.fixture
+def live(qapp, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    root = tmp_path / "card"
+    d = root / "PSP" / "GAME" / "PSPURP"
+    d.mkdir(parents=True)
+    (d / "device.json").write_text(json.dumps({"version": 1, "model": {"code": 4, "name": "PSP-2000"},
+                                               "firmware": {"version": "6.61"},
+                                               "cfw": {"name": "ARK-4", "permanent": True, "how": "cIPL"}}))
+
+    def make(hello=None, conn=LINK):
+        hello = hello if hello is not None else Hello(card_id=CID, launcher_version="b9f55aa", link_version="fbc5")
+        pend = FakePending(root, hello)
+        psp = Psp(conn)
+        return LiveDeviceModel(psp, pend), pend, psp
+    return make
+
+
+def test_info_transport_and_usage(live, qtbot):
+    dev, pend, psp = live()
+    assert dev.info.model.startswith("PSP-2000") and dev.info.firmware == "6.61" and dev.info.cfw == "ARK-4"
+    assert dev.info.cfw_permanent is True and dev.info.card_id == CID and dev.info.launcher_version == "b9f55aa"
+    assert dev.link.transport == T_USB_LINK and dev.link.since > 0
+    dev.refresh_usage()
+    by = {u.kind: u.bytes for u in dev.usage}
+    assert by[U_GAMES] == 40 * MB and by[U_OTHER] == 3 * MB + 50
+    qtbot.waitUntil(lambda: any(o.path == "ISO/Persona.iso" for o in dev.other), timeout=3000)   # ISO/ via the link
+    assert {o.path for o in dev.other if o.protected} == {"SEPLUGINS"}
+
+
+def test_wifi_transport_from_hello_and_remote_actions_gated(live):
+    h = Hello(card_id=CID, raw={"transport": "wifi", "remote": "screenshot,launch", "ip": "192.168.12.40"})
+    assert hello_transport(h) == T_WIFI_LINK and hello_transport(Hello()) == T_USB_LINK
+    dev, pend, psp = live(h)
+    assert dev.link.transport == T_WIFI_LINK and dev.link.address == "192.168.12.40"
+    assert dev.can("screenshot") and dev.can("launch") and not dev.can("restart") and not dev.can("quit")
+    assert dev.can("disconnect") and not dev.can("usb_drive")      # USB drive needs the cable
+    dev2, _p, _s = live()
+    assert not any(dev2.can(a) for a in ("launch", "quit", "screenshot", "restart"))   # launcher doesn't offer them
+    assert dev2.can("usb_drive") and not dev2.can("mod")
+
+
+def test_usb_drive_and_disconnected(live):
+    dev, pend, psp = live(conn=USB)
+    assert dev.link.transport == T_USB_DRIVE and dev.can("eject") and not dev.can("disconnect")
+    psp.set_status(connection=NOT_CONNECTED)
+    assert dev.link.transport == T_NONE and dev.log[-1].text == "Disconnected"
+
+
+def test_remove_other_deletes_files_then_folders_and_reverifies(live, qtbot):
+    dev, pend, psp = live()
+    dev.refresh_usage()
+    assert dev.can("remove_other")
+    dev.remove_other(["PSP/GAME/CWCHEAT", "SEPLUGINS"])
+    qtbot.waitUntil(lambda: pend.verified == 1, timeout=3000)
+    assert pend.core.fs.deleted == ["PSP/GAME/CWCHEAT/EBOOT.PBP"]          # protected plugins untouched
+    assert pend.core.fs.rmdirs_ == ["PSP/GAME/CWCHEAT"]
+    assert "Removed 2 item" in dev.log[-1].text or "Removed" in dev.log[-1].text
+
+
+def test_wifi_switch_without_connection_waits_for_next_sync(live):
+    dev, pend, psp = live()
+    pend.core.connected = False
+    dev.set_wifi(True)
+    assert "next sync" in dev.log[-1].text and dev.link.wifi_pending
+
+
+def test_copy_other_pulls_the_item_files(live, qtbot, tmp_path):
+    dev, pend, psp = live()
+    got = []
+    pend.core.fs.pull = lambda rels, dest: (got.append((list(rels), dest)), BatchResult(done=list(rels)))[1]
+    dev.refresh_usage()
+    dev.copy_other(["PSP/GAME/CWCHEAT"], str(tmp_path / "keep"))
+    qtbot.waitUntil(lambda: bool(got) and "Copied 1 of 1" in dev.log[-1].text, timeout=3000)
+    assert got[0][0] == ["PSP/GAME/CWCHEAT/EBOOT.PBP"] and got[0][1] == tmp_path / "keep"

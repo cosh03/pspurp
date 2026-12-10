@@ -308,9 +308,10 @@ class OtherContentDialog(QDialog):
         lay.addWidget(self.total)
         bb = QDialogButtonBox()
         self.copy_btn = button("Copy to PC first…", "download")
+        self.copy_btn.clicked.connect(self._copy)
         bb.addButton(self.copy_btn, QDialogButtonBox.ButtonRole.ActionRole)
         self.rm_btn = button("Remove", "trash", kind="Danger")
-        self.rm_btn.clicked.connect(self._remove)
+        self.rm_btn.clicked.connect(self._confirm_remove)
         bb.addButton(self.rm_btn, QDialogButtonBox.ButtonRole.AcceptRole)
         bb.addButton(QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.reject)
@@ -331,6 +332,22 @@ class OtherContentDialog(QDialog):
         self.total.setText(f"{len(p)} ticked · frees {human_size(n)}" if p else "Tick what you want to remove.")
         self.rm_btn.setEnabled(bool(p))
         self.copy_btn.setEnabled(bool(p))
+
+    def _copy(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "Copy the ticked items to…")
+        if d:
+            self.dev.copy_other(self.picked(), d)
+
+    def _confirm_remove(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+        p = set(self.picked())
+        n = sum(o.size_bytes for o in self.dev.other if o.path in p)
+        names = ", ".join(o.label for o in self.dev.other if o.path in p)
+        if QMessageBox.question(self, "Remove from the memory stick?",
+                                f"Remove {names} ({human_size(n)}) from the memory stick? This can't be undone; "
+                                "use “Copy to PC first…” to keep a copy.") == QMessageBox.StandardButton.Yes:
+            self._remove()
 
     def _remove(self) -> None:
         self.dev.remove_other(self.picked())

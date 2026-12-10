@@ -135,7 +135,7 @@ def classify(*listings: Mapping[str, object]) -> CardUsage:
     for listing in listings:
         for rel, v in listing.items():
             rel = str(rel).replace("\\", "/").strip("/")
-            if not rel or rel in seen:
+            if not rel or rel in seen or getattr(v, "is_dir", False):
                 continue
             seen.add(rel)
             n = _size(v)

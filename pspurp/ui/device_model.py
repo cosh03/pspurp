@@ -115,6 +115,7 @@ class DeviceModel(QObject):
 
     def set_wifi(self, on: bool) -> None: ...
     def remove_other(self, paths: list) -> None: ...
+    def copy_other(self, paths: list, dest: str) -> None: ...
 
 
 # ------------------------------------------------------------------------------------------------ fake / demo
@@ -321,6 +322,11 @@ class FakeDeviceModel(DeviceModel):
                                  + (" (applies at the next sync)" if self.link.wifi_pending else ""),
                                  f"link.ini wifi={int(on)}"))
         self.link_changed.emit()
+        self.log_changed.emit()
+
+    def copy_other(self, paths: list, dest: str) -> None:
+        self.log.append(LogEntry(time.time(), "ok", f"Copied {len(paths)} item(s) to {dest}",
+                                 "pull " + " ".join(paths)))
         self.log_changed.emit()
 
     def remove_other(self, paths: list) -> None:
