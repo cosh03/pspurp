@@ -126,3 +126,31 @@ def test_detail_notes_after_remove_dont_raise(ctx, qtbot, rec, monkeypatch):
     monkeypatch.setattr("pspurp.ui.game_detail.confirm", lambda *a, **k: True)
     dlg._remove()
     assert rec.id not in ctx.library and dlg.removed
+
+
+def test_detail_picture_buttons_need_a_picture(ctx, qtbot, rec, monkeypatch):
+    errors = []
+    monkeypatch.setattr("pspurp.ui.game_detail.show_error", lambda *a, **k: errors.append(a))
+    dlg = GameDetailDialog(ctx, rec.id)
+    qtbot.addWidget(dlg)
+    assert dlg.current_image is not None and dlg.use_icon.isEnabled() and dlg.use_bg.isEnabled()
+    # the game's files went (freed / deleted): nothing to cut an icon from, the buttons say so
+    import shutil
+    shutil.rmtree(ctx.library.game_dir(rec.id))
+    dlg._fill_sources()
+    assert dlg.source_combo.count() == 0 and dlg.current_image is None
+    assert not dlg.use_icon.isEnabled() and not dlg.use_bg.isEnabled() and not dlg.reset_box_btn.isEnabled()
+    assert "Pick a picture first" in dlg.use_icon.toolTip()
+    assert errors == []
+
+
+def test_detail_opens_quietly_when_the_icon_picture_is_gone(ctx, qtbot, rec, tmp_path, monkeypatch):
+    errors = []
+    monkeypatch.setattr("pspurp.ui.game_detail.show_error", lambda *a, **k: errors.append(a))
+    rec.icon_source = str(tmp_path / "moved-away.png")      # an absolute picture that isn't there any more
+    dlg = GameDetailDialog(ctx, rec.id)
+    qtbot.addWidget(dlg)
+    assert errors == []                                     # no error box before the dialog is even shown
+    assert dlg.current_image is None and not dlg.use_icon.isEnabled()
+    dlg.source_combo.setCurrentIndex(dlg.source_combo.count() - 1)   # picking a real one works again
+    assert dlg.current_image is not None and dlg.use_icon.isEnabled()
