@@ -9,15 +9,24 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QStack
                                QWidget)
 
 from pspurp.core import GameRecord, GameStatus, import_game
-from pspurp.core.systems import EXPERIMENTAL_NOTE
+from pspurp.core.systems import EXPERIMENTAL_NOTE, SUPPORTED_GAMES
 
 from .context import AppContext
 from .jobs import Job
 from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, muted_label, primary_button, subtitle_label,
                       title_label)
 
-ARCHIVE_FILTER = ("Games and archives (*.zip *.7z *.rar *.lzh *.lha *.tar *.gz *.tgz *.bz2 *.xz *.exe *.gba *.gb *.gbc *.nes *.p8 *.png *.html "
-                  "*.htm *.bitsy *.love);;All files (*)")
+def _archive_filter() -> str:
+    """File-dialog filter: every archive / installer PSPURP unpacks and every game file one of its systems takes."""
+    from pspurp.core import archives, systems
+    exts = list(archives.ARCHIVE_EXTS) + [".gz", ".bz2", ".xz"]
+    for s in systems.SYSTEMS.values():
+        exts += list(s.extensions)
+    pats = " ".join(dict.fromkeys(f"*{e}" for e in exts))
+    return f"Games and archives ({pats});;All files (*)"
+
+
+ARCHIVE_FILTER = _archive_filter()
 
 
 def describe_result(rec: GameRecord) -> tuple[str, str, str]:
@@ -69,10 +78,8 @@ class AddGameDialog(QDialog):
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(12)
         pl.addWidget(title_label("Add a game"))
-        pl.addWidget(subtitle_label("PSPURP takes an RPG Maker 2000/2003 game, a Game Boy, Game Boy Color, Game Boy "
-                                    "Advance or NES ROM, a PICO-8 cart, a Bitsy or AGS game, or (experimentally) a LÖVE game or a "
-                                    "Ren'Py visual novel, "
-                                    "prepares it for the PSP and adds it to your library. The original is never changed."))
+        pl.addWidget(subtitle_label(f"PSPURP takes {SUPPORTED_GAMES}, prepares them for the PSP and adds them to your "
+                                    "library. The original is never changed."))
         self.zone = DropZone()
         self.zone.dropped.connect(self.start)
         bf = button("Browse file…", "file")

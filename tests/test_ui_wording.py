@@ -19,3 +19,23 @@ def test_no_old_app_name_in_user_text():
     hits = [f"{p.relative_to(PKG)}:{ln}" for p in sorted((PKG / "ui").rglob("*.py")) + sorted((PKG / "core").rglob("*.py"))
             for ln, s in _strings(p) if "RPG Pocket" in s]
     assert not hits, hits
+
+
+def test_supported_games_sentence_matches_the_systems():
+    """Library's empty state and Add game say what PSPURP takes from one sentence: every system is named, and only
+    the experimental ones come after "(experimentally)"."""
+    from pspurp.core import systems
+    text = systems.SUPPORTED_GAMES
+    head, _, tail = text.partition("(experimentally)")
+    assert tail
+    for s in systems.SYSTEMS.values():
+        name = s.long_label or s.label
+        assert name in (tail if s.experimental else head), (s.id, name)
+
+
+def test_add_game_file_filter_takes_every_system_and_archive():
+    from pspurp.core import archives, systems
+    from pspurp.ui.add_game import ARCHIVE_FILTER
+    pats = ARCHIVE_FILTER.split("(", 1)[1].split(")", 1)[0].split()
+    for e in list(archives.ARCHIVE_EXTS) + [x for s in systems.SYSTEMS.values() for x in s.extensions]:
+        assert f"*{e}" in pats, e
