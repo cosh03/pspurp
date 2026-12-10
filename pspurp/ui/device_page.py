@@ -15,7 +15,7 @@ import time
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter
 from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QMenu, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QTreeWidget,
+                               QLabel, QMenu, QPushButton, QSizePolicy, QStackedWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size
@@ -24,8 +24,8 @@ from . import icons, theme, theme_tokens
 from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK,
                            TRANSPORT_LABEL, U_GAMES, U_OTHER, U_SAVES, U_SYSTEM, USAGE_LABEL, DeviceModel,
                            FakeDeviceModel)
-from .psp_hub import PspHubPage, StatusDot, ago, duration
-from .psp_model import DONE, FAILED, NOT_CONNECTED, RUNNING, WAITING
+from .psp_hub import PspHubPage, StatusDot, ago
+from .psp_model import NOT_CONNECTED
 from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, chip_colors, edge_note, muted_label,
                       primary_button, section_label)
 
@@ -165,6 +165,18 @@ class StorageCard(Card):
         self.legend.setHorizontalSpacing(theme.sp(4))
         self.legend.setVerticalSpacing(theme.sp(1))
         self.body.addLayout(self.legend)
+        self.review = QWidget()                 # #81 at any fill level: what else is on the stick
+        rr = QHBoxLayout(self.review)
+        rr.setContentsMargins(0, theme.sp(1), 0, 0)
+        rr.setSpacing(theme.sp(3))
+        self.review_btn = button("Review…", "search")
+        self.review_btn.setToolTip("What else is on the stick (ISOs, other homebrew, music…): see it, remove what "
+                                   "you don't need")
+        self.review_btn.clicked.connect(self.open_other)
+        rr.addWidget(self.review_btn)
+        self.review_note = muted_label("")
+        rr.addWidget(self.review_note, 1)
+        self.body.addWidget(self.review)
         self.low = QWidget()
         lr = QHBoxLayout(self.low)
         lr.setContentsMargins(0, 0, 0, 0)
@@ -198,12 +210,6 @@ class StorageCard(Card):
         elif kind.startswith("pending"):
             lb.setToolTip("What the ticked changes add (hatched in the bar)")
         hl.addWidget(lb, 0, Qt.AlignmentFlag.AlignVCenter)
-        if kind == U_OTHER and self.dev.other:
-            self.review_btn = button("Review…")
-            self.review_btn.setToolTip("What else is on the stick (ISOs, other homebrew, music…): see it, remove "
-                                       "what you don't need")
-            self.review_btn.clicked.connect(self.open_other)
-            hl.addWidget(self.review_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         hl.addStretch(1)
         self.legend.addWidget(hold, row, col)
 
@@ -214,7 +220,6 @@ class StorageCard(Card):
             if w:
                 w.hide()
                 w.deleteLater()
-        self.review_btn = None
         known = bool(s.total_bytes)
         self.setVisible(known)
         if not known:
@@ -235,7 +240,7 @@ class StorageCard(Card):
         self.bar.set_data(s.total_bytes, slices, added, full)
         items = slices + [("free", s.free_bytes)] + ([("pending-full" if full else "pending", added)] if added else [])
         for i, (k, n) in enumerate(items):
-            self._legend_item(k, n, i // 2, i % 2)
+            self._legend_item(k, n, i // 3, i % 3)
         offline = s.connection == NOT_CONNECTED
         t = theme.tokens()
         low_now = s.free_bytes < LOW_SPACE * s.total_bytes
@@ -252,6 +257,8 @@ class StorageCard(Card):
             self.after_head.setStyleSheet(f"color: {t.text_muted};")
         other = sum(o.size_bytes for o in self.dev.other if not o.protected)
         low = full or s.free_bytes < LOW_SPACE * s.total_bytes
+        self.review_note.setText(f"{human_size(other)} on the stick isn't from PSPURP" if other else "")
+        self.review.setVisible(bool(self.dev.other) and not (low and other and not offline))
         self.low.setVisible(low and bool(other) and not offline)
         if full:
             self.low_note.label.setText(f"The ticked changes need {human_size(added - s.free_bytes)} more than is "
@@ -422,6 +429,9 @@ class ConnectionCard(Card):
         self.back_btn.clicked.connect(lambda: self.dev.act("back_to_link"))
         self.drive.action_host.addWidget(self.drive_btn)
         self.drive.action_host.addWidget(self.back_btn)
+        w = max(b.sizeHint().width() for b in (self.usb_btn, self.wifi_box, self.drive_btn, self.back_btn))
+        for b in (self.usb_btn, self.wifi_box, self.drive_btn, self.back_btn):
+            b.setMinimumWidth(w)          # one right-hand column of equal buttons
         foot = QHBoxLayout()
         foot.setContentsMargins(0, theme.sp(2), 0, 0)
         foot.setSpacing(theme.sp(4))
@@ -615,6 +625,8 @@ class DeviceHero(Card):
         self.primary.clicked.connect(self._primary)
         top.addWidget(self.primary, 0, Qt.AlignmentFlag.AlignTop)
         self.more = button("More", "psp")           # a QPushButton menu: its arrow is laid out, never clipped
+        self.more.setStyleSheet("QPushButton { padding-right: 26px; } "
+                                "QPushButton::menu-indicator { subcontrol-position: right center; right: 8px; }")
         self.more.setToolTip("Start or quit a game, screenshot, restart PSPURP, USB drive, card check, clock")
         self.menu = QMenu(self.more)
         self.menu.aboutToShow.connect(self._fill_menu)
@@ -787,65 +799,6 @@ class DeviceHero(Card):
             a.triggered.connect(lambda _c=False, k=key: d.act(k))
 
 
-# ------------------------------------------------------------------------------------------------ transfer
-class TransferPanel(Card):
-    """While a sync runs: one overall bar, files and MB, speed, time left, the current file, Stop. Stand-in with
-    the API of agent 136f86dd's ui/sync_progress.SyncProgressPanel (set_stats / set_message / show_outcome /
-    cancel_requested); swapped for it once that lands."""
-    cancel_requested = Signal()
-
-    def __init__(self, dev: DeviceModel, parent: QWidget | None = None) -> None:
-        super().__init__(parent, margin=theme.sp(4), spacing=theme.sp(2))
-        self.dev = dev
-        head = QHBoxLayout()
-        head.addWidget(section_label("Syncing"), 0, Qt.AlignmentFlag.AlignVCenter)
-        self.count = QLabel()
-        self.count.setFont(theme.pixel_font())
-        head.addWidget(self.count, 1, Qt.AlignmentFlag.AlignVCenter)
-        self.stop = button("Stop")
-        self.stop.setToolTip("Stop after the file being copied; what's done stays done")
-        self.stop.clicked.connect(dev.psp.cancel)
-        head.addWidget(self.stop)
-        self.body.addLayout(head)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(12)
-        self.body.addWidget(self.bar)
-        self.line = QLabel()
-        self.body.addWidget(self.line)
-        self.cur = muted_label("")
-        self.body.addWidget(self.cur)
-        self.keep = muted_label("Keep the PSP connected. You can keep using PSPURP meanwhile.")
-        self.body.addWidget(self.keep)
-        p = dev.psp
-        p.sync_changed.connect(self.render)
-        p.item_changed.connect(lambda _k: self.render())
-        self.render()
-
-    def render(self) -> None:
-        p = self.dev.psp
-        self.setVisible(p.syncing)
-        if not p.syncing:
-            return
-        active = [c for c in p.changes if c.state in (WAITING, RUNNING, DONE, FAILED)]
-        total = sum(c.size_bytes for c in active) or 1
-        done_b = sum(c.size_bytes * (1.0 if c.state in (DONE, FAILED) else c.progress if c.state == RUNNING else 0)
-                     for c in active)
-        done_n = sum(1 for c in active if c.state in (DONE, FAILED))
-        rate = self.dev.link.rate_bps or 1.5e6
-        self.bar.setValue(int(1000 * done_b / total))
-        running = any(c.state == RUNNING for c in active)
-        self.count.setText(f"{min(done_n + running, len(active))} of {len(active)}")
-        self.line.setText(f"{human_size(int(done_b))} of {human_size(total)}  ·  {rate_text(rate)}  ·  "
-                          f"{duration((total - done_b) / rate)} left")
-        cur = next((c for c in active if c.state == RUNNING), None)
-        self.cur.setText(f"Now: {cur.title} — {cur.message or 'Copying…'}" if cur else "Starting…")
-        failed = [c.title for c in active if c.state == FAILED]
-        if failed:
-            self.cur.setText(self.cur.text() + f"   ·   failed so far: {', '.join(failed)}")
-
-
 # ------------------------------------------------------------------------------------------------ activity
 class ActivityView(QWidget):
     """Recent syncs (the hub's card) + the link log: plain sentences, newest first; technical lines on demand."""
@@ -951,7 +904,7 @@ class TabButton(QFrame):
         lay.setSpacing(theme.sp(2))
         self.label = bold_label(text)
         lay.addWidget(self.label, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.badge = Chip("", "neutral")
+        self.badge = FactChip("", "neutral")
         self.badge.hide()
         lay.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.checked = False
@@ -1034,7 +987,8 @@ class TabStrip(QWidget):
 
 
 class DevicePage(QWidget):
-    """The PSP page: hero, sync progress, connection + memory stick, then Changes / On the PSP / Activity."""
+    """The PSP page: hero, connection + memory stick, then Changes (with the sync's progress) / On the PSP /
+    Activity."""
 
     def __init__(self, dev: DeviceModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1053,8 +1007,7 @@ class DevicePage(QWidget):
         self.hub._render_changes()
         self.hero = DeviceHero(dev, self.hub)
         lay.addWidget(self.hero)
-        self.transfer = TransferPanel(dev)
-        lay.addWidget(self.transfer)
+
         self.conn = ConnectionCard(dev)
         self.conn.set_auto(self.hub.auto)
         self.storage = StorageCard(dev)
@@ -1074,17 +1027,20 @@ class DevicePage(QWidget):
         self.stack.addWidget(self.activity)
         self.tabs.currentChanged.connect(self.stack.setCurrentIndex)
         self.tabs.currentChanged.connect(lambda _i: self._render_tabs())
-        # the transfer card owns progress + Stop while a sync runs: the Changes card's own lead line / Stop step
-        # aside (M4 removes them from the card itself); the Sync button's "· size · time" goes on a second line
+        # the sync's progress panel (bar, file, MB, rate, time left, Stop) and its summary live in the Changes
+        # card (ui/sync_progress): a sync starting brings that tab to the front. The Sync button's "· size ·
+        # time" goes on a second line.
         hub_lead = self.hub._render_lead
 
         def lead() -> None:
             hub_lead()
-            if dev.psp.syncing:
-                self.hub.stop_btn.hide()
-                self.hub.lead.hide()
-            self.hub.sync_btn.setText(two_line(self.hub.sync_btn.text()))
+            b = self.hub.sync_btn
+            b.setText(two_line(b.text()))
+            b.setMinimumHeight(b.fontMetrics().lineSpacing() * (b.text().count("\n") + 1) + 2 * theme.sp(3))
         self.hub._render_lead = lead
+        self.hub.sync_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(0))
+        self._was_syncing = dev.psp.syncing
+        dev.psp.sync_changed.connect(self._sync_changed)
         lead()
         lay.addWidget(self.stack)
         lay.addStretch(1)
@@ -1092,6 +1048,13 @@ class DevicePage(QWidget):
         for sig in (p.changes_changed, p.on_psp_changed, p.status_changed, dev.log_changed, p.sync_changed):
             sig.connect(self._render_tabs)
         self._render_tabs()
+
+    def _sync_changed(self) -> None:
+        """A sync started (here, by auto-sync or from another page): show its progress."""
+        on = self.dev.psp.syncing
+        if on and not self._was_syncing:
+            self.tabs.setCurrentIndex(0)
+        self._was_syncing = on
 
     def _pickable(self) -> list:
         return [c for c in self.dev.psp.changes if not c.blocked]
@@ -1106,7 +1069,7 @@ class DevicePage(QWidget):
         p = self.dev.psp
         n_sel = len(p.selected())
         n_all = len(p.changes)
-        self.tabs.set_badge(0, f"{n_sel} of {n_all}" if n_all else "", "accent" if n_sel else "neutral")
+        self.tabs.set_badge(0, f"{n_sel} of {n_all}" if n_all else "")
         self.tabs.set_badge(1, str(len(p.on_psp)) if p.on_psp else "")
         bad = sum(1 for e in self.dev.log if e.level == "error" and time.time() - e.when < 86400)
         self.tabs.set_badge(2, f"{bad} problem{'s' if bad != 1 else ''}" if bad else "", "danger")

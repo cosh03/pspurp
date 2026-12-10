@@ -40,7 +40,7 @@ def test_every_state_renders(page, state):
     assert visible(p.hero.howto) == never
     assert visible(p.tabs) != never
     assert visible(p.storage) != never
-    assert visible(p.transfer) == (state == "syncing")
+    assert visible(p.hub.progress) == (state == "syncing")
 
 
 def test_connection_rows_follow_the_transport(page):
@@ -97,13 +97,17 @@ def test_low_space_offers_other_content_and_removal_frees_it(page, qtbot):
 
 def test_sync_progress_and_stop(page):
     dev, p = page("usb-link")
-    dev.psp.sync()
-    assert visible(p.transfer)
+    p.tabs.setCurrentIndex(2)
+    dev.psp.sync()                                     # auto-sync / another page: the Changes tab comes forward
+    assert p.tabs.currentIndex() == 0 and visible(p.hub.progress)
     dev.psp.step()
-    assert "of" in p.transfer.count.text() and "left" in p.transfer.line.text()
-    assert p.transfer.cur.text().startswith("Now: ")
-    p.transfer.stop.click()
-    assert not dev.psp.syncing and not visible(p.transfer)
+    assert dev.psp.progress_stats is not None
+    p.hub.stop_btn.click()
+    for _ in range(20):
+        if not dev.psp.syncing:
+            break
+        dev.psp.step()
+    assert not dev.psp.syncing and not visible(p.hub.progress)
 
 
 def test_details_and_activity(page):
@@ -199,7 +203,7 @@ def test_storage_headline_after_sync_and_pending_legend(page, qapp):
         return [w.text() for w in s.findChildren(QLabel_()) if visible(w)]
     assert "after sync" in s.after_head.text()
     assert any(t.startswith("To sync  +") for t in legend())
-    assert s.review_btn is not None and visible(s.review_btn)
+    assert visible(s.review_btn) and "isn't from PSPURP" in s.review_note.text()
     for c in list(dev.psp.changes):
         dev.psp.set_selected(c.key, False)
     assert "after sync" not in s.after_head.text()
