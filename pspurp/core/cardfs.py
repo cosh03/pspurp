@@ -185,6 +185,13 @@ class CardFS(Protocol):
 
 
 # ----------------------------------------------------------------------------------------------- mounted stick
+def _flush_paced(path: Path) -> None:
+    """At most every card.FLUSH_EVERY_S: the stick's FAT / directory writes (renames, mtimes, deletes) out of the
+    page cache, so the PSP leaving USB storage mid-sync loses at most that much (card.flush_paced)."""
+    from . import card as cardmod
+    cardmod.flush_paced(path)
+
+
 class MountedCardFS:
     """USB storage: plain file operations on the mounted stick (copy to a temporary name, fsync, rename, verify)."""
     kind = "usb-storage"
@@ -326,6 +333,7 @@ class MountedCardFS:
         if dst.stat().st_size != it.size:
             raise CardFSError(f"“{dst.name}” didn't copy correctly to the memory stick. "
                               "The memory stick may be full or damaged.")
+        _flush_paced(dst.parent)
 
     def install_folder(self, dest: str, items: list[PushItem], replace: bool = False,
                        on_bytes: Optional[ProgressBytes] = None, cancelled: Optional[CancelCheck] = None) -> BatchResult:
@@ -353,6 +361,7 @@ class MountedCardFS:
             shutil.rmtree(self._path(stage), ignore_errors=True)
             res.failed = {it.rel: f"couldn't be moved into place ({e})" for it in items}
             return res
+        _flush_paced(self.root)
         res.done = [it.rel for it in items]
         return res
 
@@ -363,6 +372,7 @@ class MountedCardFS:
             try:
                 if p.is_file():
                     p.unlink()
+                    _flush_paced(p.parent)
                 res.done.append(rel)
             except OSError as e:
                 res.failed[rel] = str(e)
@@ -372,6 +382,7 @@ class MountedCardFS:
         for rel in sorted(rels, key=lambda r: r.count("/")):
             p = self._path(rel, create_parents=True)
             p.mkdir(exist_ok=True)
+            _flush_paced(p)
 
     def rmdirs(self, rels: Iterable[str]) -> None:
         for rel in sorted(rels, key=lambda r: r.count("/"), reverse=True):
@@ -379,6 +390,7 @@ class MountedCardFS:
                 self._path(rel).rmdir()
             except OSError:
                 pass      # not empty (the PSP wrote something since): it stays
+            _flush_paced(self.root)
 
     def rename(self, old: str, new: str) -> None:
         src, dst = self._path(old), self._path(new, create_parents=True)
@@ -386,10 +398,12 @@ class MountedCardFS:
             os.rename(src, dst)
         except OSError as e:
             raise CardFSError(f"“{Path(old).name}” couldn't be moved on the memory stick.") from e
+        _flush_paced(dst.parent)
 
     def copy(self, src: str, dst: str) -> None:
         d = self._path(dst, create_parents=True)
         shutil.copyfile(self._path(src), d)
+        _flush_paced(d.parent)
 
     def free_bytes(self) -> Optional[int]:
         try:

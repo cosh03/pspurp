@@ -189,7 +189,9 @@ def clear_command(root: Optional[Path], line: str) -> None:
 
 NOT_CONNECTED, CONNECTED, OPENING, STORAGE, EJECTING = "not_connected", "connected", "opening", "storage", "ejecting"
 
-OPEN_TIMEOUT = 25.0      # command sent -> storage on the bus and mounted
+OPEN_TIMEOUT = 25.0      # command sent -> storage on the bus and mounted (the launcher drops it after 20 s)
+LEFT_MID_SESSION = ("The PSP left USB storage mode before PSPURP ejected the memory stick. Changes written in the "
+                    "last moments may not have reached it: connect again and use Check memory stick, then sync again.")
 EJECT_TIMEOUT = 45.0     # eject finished (unmounted, powered off) -> PSPLink back
 
 
@@ -211,6 +213,7 @@ class LinkMachine:
     _t0: float = 0.0
     _mount_at: float = 0.0          # last "mount" asked (again every 3 s: the drive can show up late)
     _eject_running: bool = False
+    _open_mounted: bool = False     # last poll: the PSP was on the bus as storage with the stick mounted here
 
     # -- user actions --
     def can_open(self) -> tuple[bool, str]:
@@ -248,6 +251,11 @@ class LinkMachine:
         if snap.status is not None and snap.usb == USB_LINK:
             self.status = dict(snap.status)
         acts: list[str] = []
+        was_open, self._open_mounted = self._open_mounted, snap.usb == USB_STORAGE and snap.card_mounted
+        if was_open and snap.usb != USB_STORAGE and self.state == STORAGE:
+            # gone without our eject (the PSP left USB mode: Circle, a bus reset, the cable): what Linux had not
+            # written to the stick yet is lost
+            self.message = LEFT_MID_SESSION
         if self.state == OPENING:
             if snap.usb == USB_STORAGE:
                 if snap.card_mounted:
@@ -258,6 +266,7 @@ class LinkMachine:
                     acts.append("mount")
                 if self.state == OPENING and now - self._t0 > OPEN_TIMEOUT + 20:
                     self.state = STORAGE   # on the bus but not opened: the page offers "Open memory stick"
+                    acts.append("clear_cmd")   # acted on: a launcher started later must never see it again
                 return acts
             if now - self._t0 > OPEN_TIMEOUT:
                 self.message = ("The PSP didn't switch to USB storage. Make sure the PSPURP home screen is showing "

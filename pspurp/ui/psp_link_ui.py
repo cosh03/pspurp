@@ -30,6 +30,7 @@ class PspLinkController(QObject):
         self.m = pl.LinkMachine()
         self.root: Optional[Path] = None
         self.cmd_line = ""
+        self.cmd_root: Optional[Path] = None   # host0: the command went to (self.root is None while in storage)
         self._started_host = -1e9
         self._found_at = -1e9
         self._poll_root: Optional[Path] = None
@@ -91,6 +92,14 @@ class PspLinkController(QObject):
     def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+        self._clear_cmd()   # quitting mid-open: no launcher started later may act on it
+
+    def _clear_cmd(self) -> None:
+        """Take our "storage open" back from the host0: it was written to (the poll only knows host0: while the
+        PSP is on its link, so self.root is None once it switched to storage)."""
+        if self.cmd_line:
+            pl.clear_command(self.cmd_root or self.root, self.cmd_line)
+        self.cmd_line, self.cmd_root = "", None
 
     USB_DENIED_TICKS = 3
 
@@ -142,8 +151,7 @@ class PspLinkController(QObject):
 
     def _do(self, act: str) -> None:
         if act == "clear_cmd":
-            pl.clear_command(self.root, self.cmd_line)
-            self.cmd_line = ""
+            self._clear_cmd()
         elif act == "mount":
             self.page.mount_psp(pl.is_psp_block)
         elif act == "send_open":
@@ -153,7 +161,7 @@ class PspLinkController(QObject):
                                                               "running). Start psplink-host/devhost.sh and try again.")
                 return
             try:
-                self.cmd_line = pl.send_storage_open(root)
+                self.cmd_line, self.cmd_root = pl.send_storage_open(root), root
             except OSError as e:
                 self.m.state, self.m.message = pl.CONNECTED, f"Couldn't send the request to the PSP: {e}"
 

@@ -322,6 +322,53 @@ def _sync_card(root: Path, why: str = "") -> None:
               file=sys.stderr, flush=True)
 
 
+# ---- paced flush while writing (USB storage) ----
+# File data is fsynced per file, but the FAT, directory entries (renames, mtimes, deletes) stay in the page
+# cache until the next flush: when the PSP left USB storage mid-sync (Street 2026-12-10 23:54, a PC bus reset)
+# ~7 MB of those were lost ("lost async page write"). Writers call flush_paced() after each file / delete, so
+# at most FLUSH_EVERY_S of metadata is ever unwritten. Only FAT filesystems (the stick); never the PC's disks.
+FLUSH_EVERY_S = 1.0
+_flush_last: dict[int, float] = {}
+_fat_dev: dict[int, bool] = {}
+
+
+def _is_fat_dev(dev: int, mountinfo: str = "/proc/self/mountinfo") -> bool:
+    if dev in _fat_dev:
+        return _fat_dev[dev]
+    fat = False
+    want = f"{os.major(dev)}:{os.minor(dev)}"
+    try:
+        with open(mountinfo, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) > 2 and parts[2] == want and " - " in line:
+                    fat = line.split(" - ", 1)[1].split()[0].lower() in CARD_FILESYSTEMS
+                    break
+    except OSError:
+        pass
+    _fat_dev[dev] = fat
+    return fat
+
+
+def flush_paced(path: Path, every: float = FLUSH_EVERY_S, now: Optional[float] = None) -> bool:
+    """syncfs the FAT filesystem ``path`` is on when the last flush there is ``every`` s old (or never ran).
+    Returns whether it flushed. Not FAT / gone / not Linux: nothing."""
+    import time
+    try:
+        dev = os.stat(path).st_dev
+    except OSError:
+        return False
+    if not _is_fat_dev(dev):
+        return False
+    t = time.monotonic() if now is None else now
+    last = _flush_last.get(dev)
+    if last is not None and t - last < every:
+        return False
+    _flush_last[dev] = t
+    _syncfs(Path(path))
+    return True
+
+
 def _syncfs(root: Path) -> None:
     try:
         import ctypes

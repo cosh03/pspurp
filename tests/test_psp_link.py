@@ -175,3 +175,43 @@ def test_compile_input_rejects_unknown():
     from pspurp.core.psp_link import compile_input
     with pytest.raises(ValueError):
         compile_input("crass")
+
+
+def test_open_acted_on_but_never_mounted_clears_the_command() -> None:
+    """The PSP switched (so it read the line) but the stick was never opened here: the line goes anyway, a
+    launcher started later must not act on it again."""
+    c = Clock()
+    m = pl.LinkMachine(clock=c)
+    m.update(snap(pl.USB_LINK, LAUNCHER))
+    m.request_open()
+    c.t += 1
+    m.update(snap(pl.USB_STORAGE))
+    c.t += pl.OPEN_TIMEOUT + 21
+    assert "clear_cmd" in m.update(snap(pl.USB_STORAGE))
+    assert m.state == pl.STORAGE
+
+
+def test_psp_leaving_storage_without_our_eject_is_reported() -> None:
+    c = Clock()
+    m = pl.LinkMachine(clock=c)
+    m.update(snap(pl.USB_STORAGE, mounted=True))
+    assert m.state == pl.STORAGE and not m.message
+    m.update(snap(pl.USB_LINK, LAUNCHER, mounted=True))   # Circle / a bus reset: back on its link, still "mounted"
+    assert m.message == pl.LEFT_MID_SESSION
+    # our own eject: no warning
+    m2 = pl.LinkMachine(clock=c)
+    m2.update(snap(pl.USB_STORAGE, mounted=True))
+    m2.eject_started()
+    m2.update(snap(pl.USB_STORAGE))
+    m2.update(snap(pl.USB_LINK, LAUNCHER))
+    assert not m2.message
+    # a card reader (not the PSP's storage) unplugged: not ours to report
+    m3 = pl.LinkMachine(clock=c)
+    m3.update(snap(pl.USB_NONE, mounted=True))
+    m3.update(snap(pl.USB_NONE))
+    assert not m3.message
+    # storage on the bus but never opened here: nothing was written
+    m4 = pl.LinkMachine(clock=c)
+    m4.update(snap(pl.USB_STORAGE))
+    m4.update(snap(pl.USB_LINK, LAUNCHER))
+    assert not m4.message

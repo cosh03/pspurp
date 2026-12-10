@@ -1042,6 +1042,7 @@ def _copy_verified(sf: StagedFile, dst: Path, cancel: Optional[CancelToken], on_
     if dst.stat().st_size != sf.size or file_sha256(dst) != sf.sha:
         raise SyncError(f"“{dst.name}” didn't copy correctly to the memory stick. "
                         "The memory stick may be full or damaged.")
+    cardmod.flush_paced(dst.parent)   # the rename's directory / FAT writes too (the data is fsynced above)
 
 
 def _rel_inside(rel: str) -> bool:
@@ -1061,6 +1062,7 @@ def _delete_managed(folder: Path, rels, keep_manifest: bool = False, system: str
         try:
             if p.is_file():
                 p.unlink()
+                cardmod.flush_paced(folder)
             deleted.append(rel)
         except OSError:
             pass
