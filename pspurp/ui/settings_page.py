@@ -421,6 +421,15 @@ class SettingsPage(QWidget):
         self.share_compat_cb.blockSignals(True)
         self.share_compat_cb.setChecked(getattr(s, "share_compat", True))
         self.share_compat_cb.blockSignals(False)
+        # the welcome guide (and other windows) change settings too: show what is saved, not what was on screen
+        for w, on in ((self.per_game, s.layout == Layout.PER_GAME), (self.pspurp, s.layout != Layout.PER_GAME),
+                      (self.updates_cb, s.check_updates), (self.game_updates_cb, s.game_updates)):
+            w.blockSignals(True)
+            w.setChecked(on)
+            w.blockSignals(False)
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(s.extra.get("theme", "dark"))))
+        self.theme_combo.blockSignals(False)
         downloading = self.ctx.rtp_job is not None
         for key, row in self.pack_rows.items():
             row.refresh(rtp_install.installed_pack(key), downloading)
@@ -740,6 +749,29 @@ class TranslationSettings(QWidget):
         self.status = muted_label("")
         lay.addWidget(self.status)
         self.radios.get(self.cfg.kind, self.radios["claude-code"]).setChecked(True)
+        self._refresh()
+        ctx.settings_changed.connect(self._settings_changed)
+
+    def _settings_changed(self) -> None:
+        """Another copy of these settings (the welcome guide, the translate window) saved a different choice: show
+        it, so a later change here doesn't write the old one back."""
+        cfg = ProviderConfig.from_settings(self.ctx.settings)
+        if cfg.__dict__ == self.cfg.__dict__:
+            return
+        self.cfg = cfg
+        rb = self.radios.get(cfg.kind, self.radios["claude-code"])
+        rb.blockSignals(True)
+        rb.setChecked(True)
+        rb.blockSignals(False)
+        for k, panel in self.panels.items():
+            panel.setVisible(k == cfg.kind)
+        edits = {"openai-compatible": self.custom_model, "anthropic": self.model_edit_anthropic,
+                 "claude-code": self.model_edit_claude_code}
+        for kind, edit in edits.items():
+            if kind == cfg.kind and not edit.hasFocus():
+                edit.setText(cfg.model)
+        if not self.custom_url.hasFocus():
+            self.custom_url.setText(cfg.base_url)
         self._refresh()
 
     # --- panels ---------------------------------------------------------------

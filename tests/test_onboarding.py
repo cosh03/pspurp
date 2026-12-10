@@ -92,6 +92,30 @@ def test_main_window_opens_guide_from_settings(ctx, qtbot, monkeypatch):
     assert win.stack.currentIndex() == 1
 
 
+def test_settings_page_follows_choices_made_in_the_guide(ctx, qtbot):
+    """The guide (opened again from Settings) saves its own choices: Settings must show them afterwards, and a later
+    change on Settings must not write the old translation provider back."""
+    from pspurp.core.translate.providers import ProviderConfig
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    page = win.settings
+    assert page.pspurp.isChecked() and page.translation.radios["claude-code"].isChecked()
+    dlg = OnboardingDialog(ctx, win, resume=False)
+    qtbot.addWidget(dlg)
+    dlg.choice_per_game.radio.setChecked(True)
+    dlg.translation.radios["anthropic"].setChecked(True)
+    assert ctx.settings.layout == Layout.PER_GAME
+    assert page.per_game.isChecked() and not page.pspurp.isChecked()
+    assert page.translation.radios["anthropic"].isChecked()
+    assert page.translation.panels["anthropic"].isVisibleTo(page.translation)
+    assert not page.translation.panels["claude-code"].isVisibleTo(page.translation)
+    page.translation._save_custom()          # any later save on Settings keeps the guide's provider
+    assert ProviderConfig.from_settings(Settings.load()).kind == "anthropic"
+    ctx.settings.check_updates, ctx.settings.game_updates = True, False
+    ctx.save_settings()
+    assert page.updates_cb.isChecked() and not page.game_updates_cb.isChecked()
+
+
 def test_settings_rtp_section_shows_packs(ctx, qtbot, tmp_path):
     win = MainWindow(ctx)
     qtbot.addWidget(win)
