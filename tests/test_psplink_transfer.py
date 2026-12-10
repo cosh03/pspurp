@@ -932,3 +932,19 @@ def test_install_leftovers_are_tidied(tmp_path: Path) -> None:
     assert r.ok
     assert sorted(d.name for d in games.iterdir()) == ["b", "c", "new"]
     assert (games / "b" / "RPG_RT.ldb").read_bytes() == b"old"
+
+
+def test_cancel_returns_at_once_on_a_stalled_card(tmp_path: Path) -> None:
+    """Cancel while the sender sits in a send on a full pipe (slow card): the session ends now, not when the PSP has
+    taken the next MB."""
+    fake = FakePsp(tmp_path / "card")
+    fake.slow = 1.0                       # 1 s per 64 KB: the pipe fills and stays full
+    big = tmp_path / "big.bin"
+    big.write_bytes(os.urandom(24 << 20))
+    ev = threading.Event()
+    t = pt.PspTransfer.connect(fake.connector)
+    threading.Timer(0.5, ev.set).start()
+    t0 = time.monotonic()
+    with pytest.raises(Cancelled):
+        t.push_batch([pt.PushItem(big, f"{G}/big/b.bin")], cancel=ev)
+    assert time.monotonic() - t0 < 2.0

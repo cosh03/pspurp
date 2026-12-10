@@ -421,6 +421,24 @@ class PspTransfer:
         raise last
 
     # -- helpers --
+    def _abort_socks(self) -> None:
+        """Cancel: the session ends NOW. A reset (linger 0) instead of an orderly end, so the relay drops what is
+        still in the pipe (MBs: on a slow card many seconds of writing after the click, the next request queued
+        behind it) and the PSP ends at the file it is in (cut off: deleted, or its .part kept with PF_KEEP).
+        shutdown() wakes the sender blocked in a send on a full pipe."""
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        except (OSError, ValueError):
+            pass                       # not TCP (tests: a socket pair)
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._close_socks()
+
     def _close_socks(self) -> None:
         for so in (self._w.wsock, self._sock):
             try:
@@ -966,10 +984,7 @@ class PspTransfer:
                 err.append(e)
             finally:
                 if cancel is not None and cancel.is_set():
-                    try:
-                        self._sock.shutdown(socket.SHUT_WR)   # PSP: end of stream -> .part kept
-                    except OSError:
-                        pass
+                    self._abort_socks()
                 sent_all.set()
 
         sent_all = threading.Event()
@@ -982,7 +997,8 @@ class PspTransfer:
         sent0 = done_bytes[0]
         try:
             while pending:
-                if cancel is not None and cancel.is_set() and sent_all.is_set():
+                if cancel is not None and cancel.is_set():
+                    self._abort_socks()       # not after the sender: it may sit in a send on a full pipe
                     break
                 try:
                     typ, _, seq, pl = self._w.recv(0.5)
@@ -1025,15 +1041,11 @@ class PspTransfer:
             raise
         finally:
             th.join(timeout=30)
+        if cancel is not None and cancel.is_set():
+            self._abort_socks()
+            raise Cancelled("The transfer was cancelled; finished files are kept.")
         if err:
             raise err[0]
-        if cancel is not None and cancel.is_set():
-            self.closed = True
-            try:
-                self._close_socks()
-            except OSError:
-                pass
-            raise Cancelled("The transfer was cancelled; finished files are kept.")
 
     # -- pull --
     def pull(self, pairs: Sequence[tuple], progress: Optional[Progress] = None,
