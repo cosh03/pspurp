@@ -48,3 +48,33 @@ def test_detail_meta_shows_markup_in_the_source_name_as_text(ctx, qtbot, rec):
     assert "Open on itch.io" in plain
     import re   # the link keeps the whole URL (a quote in it no longer ends the attribute)
     assert re.search(r'href="([^"]*)"', dlg.meta.text()).group(1) == 'https://a.itch.io/q?x=&quot;1&quot;&amp;y=2'
+
+
+def test_grid_corner_chips_never_overlap_on_the_narrowest_card(ctx):
+    from pspurp.core import storage
+    from pspurp.ui.library_page import PC_ONLY_CHIP, UPDATE_CHIP, GameDelegate
+    room = GameDelegate.card_min() - 2 * GameDelegate.PAD     # the picture's width
+    for left, right in [(PC_ONLY_CHIP, c) for c in ("Crashed", "Error", "Out of memory")] + \
+                       [(f, UPDATE_CHIP) for f in storage.STATE_CHIP.values()]:
+        a, b = GameDelegate.corner_pair(left, right, room)
+        assert a and b
+        assert theme.badge_width(a) + theme.badge_width(b) + 12 <= room, (left, right, a, b)
+    # wide cards keep the full words; a lone chip is never shortened
+    assert GameDelegate.corner_pair(PC_ONLY_CHIP, "Out of memory", 400) == (PC_ONLY_CHIP, "Out of memory")
+    assert GameDelegate.corner_pair("PSP version only", "", room) == ("PSP version only", "")
+
+
+def test_list_row_chips_leave_the_title_its_room(ctx):
+    from pspurp.ui.library_page import LIST_TITLE_MIN, GameDelegate
+    chips = [("Ready, with notes", "warn"), ("LÖVE (experimental)", "warn"), ("Not on PSP", "neutral"),
+             ("PSP version only", "neutral"), ("Update available", "accent"), ("PC only", "neutral"),
+             ("Out of memory", "danger"), ("2 languages", "accent")]
+    tx = 150
+    placed, cx = GameDelegate.list_chips(chips, 700, tx + LIST_TITLE_MIN)
+    assert [c[0] for c in placed[:2]] == ["Ready, with notes", "LÖVE (experimental)"]
+    assert len(placed) < len(chips)                       # the rest didn't fit and were left out
+    assert min(x for _t, _k, x in placed) >= tx + LIST_TITLE_MIN and cx >= tx + LIST_TITLE_MIN - 8
+    xs = sorted((x, x + theme.badge_width(t)) for t, _k, x in placed)
+    assert all(a[1] <= b[0] for a, b in zip(xs, xs[1:]))  # chips don't overlap each other
+    placed, _ = GameDelegate.list_chips(chips, 2000, tx + LIST_TITLE_MIN)
+    assert len(placed) == len(chips)                      # a wide row shows them all
