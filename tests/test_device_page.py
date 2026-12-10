@@ -8,7 +8,6 @@ pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pspurp.ui import theme  # noqa: E402
 from pspurp.ui.device_model import (DEMO_STATES, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK, U_OTHER,  # noqa: E402
                                     FakeDeviceModel)
 from pspurp.ui.device_page import DevicePage, OtherContentDialog  # noqa: E402
@@ -20,7 +19,7 @@ def visible(w):
 
 @pytest.fixture
 def page(qapp, qtbot):
-    theme.apply(qapp, dark=True)
+    # one theme only: a live theme switch re-themes every widget alive (seconds per test); renders cover both
 
     def make(state):
         dev = FakeDeviceModel(state)
@@ -32,7 +31,6 @@ def page(qapp, qtbot):
         p.show()
         return dev, p
     yield make
-    theme.apply(qapp, dark=False)
 
 
 @pytest.mark.parametrize("state", DEMO_STATES)
