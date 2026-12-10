@@ -191,7 +191,7 @@ class OnboardingDialog(QDialog):
 
         ctx.rtp_changed.connect(self._refresh_rtp)
         ctx.rtp_progress.connect(self._rtp_progress)
-        ctx.card_changed.connect(lambda *_: self._refresh_card())
+        ctx.card_changed.connect(self._refresh_card)   # a bound slot: let go when the dialog is deleted
         start = onboarding_state(ctx.settings).get("step", 0) if resume else 0
         if onboarding_state(ctx.settings).get("done"):
             start = 0
@@ -435,7 +435,7 @@ class OnboardingDialog(QDialog):
         if message:
             self.rtp_status.setText(message)
 
-    def _refresh_card(self) -> None:
+    def _refresh_card(self, *_: object) -> None:
         if not hasattr(self, "card_status"):
             return
         card = self.ctx.card
@@ -461,8 +461,11 @@ class OnboardingDialog(QDialog):
 
         self.check_job = Job(scan)
         self.check_job.finished_ok.connect(self._checked)
-        self.check_job.failed.connect(lambda *_: self._checked(([], [])))
+        self.check_job.failed.connect(self._check_failed)
         self.check_job.start()
+
+    def _check_failed(self, *_: object) -> None:   # a bound slot: let go with the dialog
+        self._checked(([], []))
 
     def _checked(self, result) -> None:
         self.check_job = None

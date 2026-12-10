@@ -157,3 +157,33 @@ def test_guide_steps_have_no_layout_problems_at_minimum_size(ctx, qtbot, qapp, d
         assert dlg.next_btn.mapTo(dlg, dlg.next_btn.rect().bottomLeft()).y() <= dlg.height()
     assert not problems, problems
     theme.apply(qapp, dark=False)
+
+
+def test_guide_opened_from_settings_is_let_go(ctx, qtbot, monkeypatch, tmp_path):
+    """Each "Show the welcome guide again" made a new dialog that stayed alive (a child of the window), still
+    listening to card / RTP signals; after it is deleted, a card change must not reach it."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from pspurp.core import card_from_path
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    monkeypatch.setattr(OnboardingDialog, "exec", lambda self: 0)
+    for _ in range(3):
+        win.show_onboarding()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert win.findChildren(OnboardingDialog) == []
+    root = tmp_path / "card"
+    (root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(root))     # used to raise in a slot of a deleted guide
+    ctx.rtp_changed.emit()
+
+
+def test_claude_code_version_stays_after_a_refresh(ctx, qtbot, monkeypatch):
+    """The version found once was dropped by the next refresh (saving a key, any settings change)."""
+    from pspurp.ui import settings_page as SP
+    monkeypatch.setattr(SP.translate, "find_claude", lambda: "/opt/claude")
+    monkeypatch.setattr(SP, "claude_version", lambda p: "2.1.0 (Claude Code)")
+    ts = SP.TranslationSettings(ctx)
+    qtbot.addWidget(ts)
+    qtbot.waitUntil(lambda: "2.1.0" in ts.claude_state.text())
+    ts._refresh()
+    assert ts.claude_state.text() == "Found at /opt/claude · 2.1.0 (Claude Code)"   # no ((nested)) brackets

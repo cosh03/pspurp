@@ -107,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         if _quit_on_signals.requested:   # SIGTERM while the guide was open: straight to the clean end
             win.close()
             return _finish(app, 0)
+        dlg.deleteLater()
         win.after_onboarding(dlg.action)
     if ctx.settings.check_updates:
         QTimer.singleShot(1500, win.check_updates)

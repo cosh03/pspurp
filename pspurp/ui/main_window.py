@@ -398,7 +398,9 @@ class MainWindow(QMainWindow):
         from .onboarding import OnboardingDialog
         dlg = OnboardingDialog(self.ctx, self, resume=False)
         dlg.exec()
-        self.after_onboarding(dlg.action)
+        action = dlg.action
+        dlg.deleteLater()   # a child of the window: kept, it would keep listening to the app's signals
+        self.after_onboarding(action)
 
     def after_onboarding(self, action: str) -> None:
         if action == "add":

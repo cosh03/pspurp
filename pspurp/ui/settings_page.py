@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import shiboken6
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
@@ -920,11 +921,12 @@ class TranslationSettings(QWidget):
         self.custom_key_remove.setVisible(bool(hint))
         path = translate.find_claude()
         if path:
-            self.claude_state.setText(f"Found at {path}")
+            known = getattr(self, "claude_found", None)       # (path, version) once asked: keep showing it
+            v = known[1] if known and known[0] == path else ""
+            self.claude_state.setText(f"Found at {path} · {v}" if v else f"Found at {path}")
             if getattr(self, "version_job", None) is None:
                 self.version_job = Job(lambda p=path: claude_version(p), with_progress=False)
-                self.version_job.finished_ok.connect(
-                    lambda v, p=path: v and self.claude_state.setText(f"Found at {p} ({v})"))
+                self.version_job.finished_ok.connect(lambda v, p=path: self._alive() and self._claude_version(p, v))
                 self.version_job.start()
         else:
             self.claude_state.setText("Claude Code isn't installed on this computer. Install it and sign in "
@@ -979,6 +981,15 @@ class TranslationSettings(QWidget):
         btn.setEnabled(False)
         out.setText("Asking Claude a tiny question…" if kind != "openai-compatible" else "Trying the service…")
         self.test_job = Job(test_provider, provider)
-        self.test_job.finished_ok.connect(lambda msg: (out.setText(str(msg)), btn.setEnabled(True)))
-        self.test_job.failed.connect(lambda m, d: (out.setText(m), btn.setEnabled(True)))
+        self.test_job.finished_ok.connect(lambda msg: self._alive() and (out.setText(str(msg)), btn.setEnabled(True)))
+        self.test_job.failed.connect(lambda m, d: self._alive() and (out.setText(m), btn.setEnabled(True)))
         self.test_job.start()
+
+    def _alive(self) -> bool:
+        """Jobs outlive this panel (the welcome guide is deleted when it closes): answer only while it exists."""
+        return shiboken6.isValid(self)
+
+    def _claude_version(self, path: str, version: str) -> None:
+        self.claude_found = (path, version)
+        if version:
+            self.claude_state.setText(f"Found at {path} · {version}")   # the version may have its own brackets
