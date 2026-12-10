@@ -36,13 +36,18 @@ local GAME, SAVE = "game/", "save/"
 -- answers a small stand-in without cycles (its __index a function into the class), which a deepcopy copies in a
 -- few steps and which still works as the copy's metatable. The wrapper itself reads the real metatable
 -- (debug.getmetatable).
+-- In LÖVE the methods sit on that metatable, and libraries patch them there (SLAM: play_instance =
+-- getmetatable(source).play; getmetatable(source).play = error): the stand-in reads and writes the class's fields
+-- through its own metatable, whose getmetatable answers an empty table (a deepcopy of the stand-in still ends).
 local getmetatable = debug and debug.getmetatable or getmetatable
 PSP_RAW_GETMETATABLE = getmetatable
 local LEAF_MM = { "__tostring", "__eq", "__lt", "__le", "__len", "__call", "__concat", "__unm", "__add", "__sub", "__mul", "__div", "__mod", "__pow", "__newindex" }
+local LEAF_TAG = {}
 function PSP_LEAF_CLASS(C)
     local ci = rawget(C, "__index")
     local P = { __index = type(ci) == "function" and ci or function(_, k) return C[k] end }
     for _, m in ipairs(LEAF_MM) do P[m] = rawget(C, m) end
+    setmetatable(P, { __index = C, __newindex = C, __metatable = LEAF_TAG })
     rawset(C, "__metatable", P)
     return C
 end
