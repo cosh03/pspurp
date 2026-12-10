@@ -11,13 +11,14 @@ import logging
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Iterable, Optional
 
 from . import card as cardmod
-from . import detect, images, names, pbp, paths, plancache, runtimes, systems, pspurp
+from . import detect, gamecache, images, known_sha, names, pbp, paths, plancache, runtimes, systems, pspurp
 from .errors import Cancelled, PSPURPError, SyncError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, hash_index, now_iso
@@ -75,7 +76,7 @@ def _cached_sha(p: Path) -> str:
     st = p.stat()
     key = (str(p), st.st_size, st.st_mtime_ns)
     if key not in _SHA_CACHE:
-        _SHA_CACHE[key] = file_sha256(p)
+        _SHA_CACHE[key] = known_sha.lookup(p) or file_sha256(p)
     return _SHA_CACHE[key]
 
 
@@ -103,6 +104,8 @@ def prepare_card_copies(lib: Library, game_ids: Optional[Iterable[str]] = None, 
             rec.sys.prepare_card_copies(gdir, sub, cancel)
         except OSError:
             continue
+        finally:
+            gamecache.touched(lib, rec.id)    # it may have written card copies: planning walks the entry again
 
 
 def drop_unstorable(files: dict) -> tuple[dict, list]:
@@ -113,8 +116,17 @@ def drop_unstorable(files: dict) -> tuple[dict, list]:
 
 
 def staged_files(lib: Library, game_id: str, layout: Layout, engine: Optional[Path] = None) -> dict[str, StagedFile]:
-    """Exactly what goes into the game's folder on the card for this layout."""
+    """Exactly what goes into the game's folder on the card for this layout. Kept between plans while the game's
+    library entry, record and player EBOOT are unchanged (gamecache)."""
     rec = lib.get(game_id)
+    eng = lib.engine_for(game_id, engine)
+    files = gamecache.cached(lib, rec, ("staged", layout.value, os.fspath(eng)),
+                             lambda: _staged_files(lib, rec, layout, engine), extra=(eng,))
+    return dict(files)
+
+
+def _staged_files(lib: Library, rec: GameRecord, layout: Layout, engine: Optional[Path]) -> dict[str, StagedFile]:
+    game_id = rec.id
     gdir = lib.game_dir(game_id)
     out = {rel: StagedFile(gdir / rel, v[0], v[1]) for rel, v in lib.file_index(game_id).items()}
     for rel, (p, size, sha) in rec.sys.card_sources(gdir).items():
@@ -150,25 +162,68 @@ def game_build_hash(lib: Library, rec: GameRecord, files: dict[str, StagedFile],
     return build_hash(files, gl, pspurp.meta_hash(lib, rec) if gl == Layout.PSPURP else "")
 
 
+def staged_build_hash(lib: Library, rec: GameRecord, layout: Layout, engine: Optional[Path] = None) -> str:
+    """game_build_hash of :func:`staged_files` for this layout, kept between plans like them (gamecache)."""
+    eng = lib.engine_for(rec.id, engine)
+    gl = game_layout(rec, layout)
+    return gamecache.cached(lib, rec, ("build", layout.value, os.fspath(eng)),
+                            lambda: game_build_hash(lib, rec, staged_files(lib, rec.id, layout, engine), gl),
+                            extra=(eng, *pspurp.cover_inputs(rec)))
+
+
 def is_our_manifest(d) -> bool:
     return isinstance(d, dict) and d.get("app") == APP_TAG
 
 
-def read_manifest(folder: Path) -> Optional[dict]:
-    """Our manifest of a folder (``pspurp.json``), else None."""
-    def _read():
-        try:
-            return (Path(folder) / MANIFEST).read_text(encoding="utf-8")
-        except (OSError, ValueError):
-            return None
-    text = plancache.memo(("manifest", str(folder)), _read)
-    if text is None:
-        return None
+# manifest file -> (its stat key, parsed manifest or None, results worked out from it): kept between plans while
+# the file's size, times and inode stay (and it changed more than gamecache.RACY_NS before it was read)
+_MANIFESTS: dict[str, tuple[tuple, Optional[dict], dict]] = {}
+_MANIFESTS_MAX = 4096
+_MANIFESTS_LOCK = threading.Lock()
+
+
+def _manifest_entry(folder) -> Optional[tuple[tuple, Optional[dict], dict]]:
+    f = os.path.join(folder, MANIFEST)
     try:
-        d = json.loads(text)
-    except ValueError:
+        st = os.stat(f)
+    except (OSError, ValueError):
         return None
-    return d if is_our_manifest(d) else None
+    key = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    with _MANIFESTS_LOCK:
+        hit = _MANIFESTS.get(f)
+    if hit is not None and hit[0] == key:
+        return hit
+    try:
+        with open(f, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    entry = (key, d if is_our_manifest(d) else None, {})
+    # read after the stat: a change in between shows as another key next time
+    if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) > gamecache.RACY_NS:
+        with _MANIFESTS_LOCK:
+            if len(_MANIFESTS) >= _MANIFESTS_MAX:
+                _MANIFESTS.clear()
+            _MANIFESTS[f] = entry
+    return entry
+
+
+def read_manifest(folder: Path) -> Optional[dict]:
+    """Our manifest of a folder (``pspurp.json``), else None. The dict is shared (once per pass, and between
+    passes while the file is unchanged): callers never change it."""
+    e = plancache.memo(("manifest", os.fspath(folder)), lambda: _manifest_entry(folder))
+    return None if e is None else e[1]
+
+
+def _manifest_derived(folder, m: dict, what: str, fn):
+    """``fn()`` remembered with the manifest ``m`` of ``folder`` (``what`` names it) while that file is unchanged."""
+    e = plancache.memo(("manifest", os.fspath(folder)), lambda: _manifest_entry(folder))
+    if e is None or e[1] is not m:
+        return fn()
+    v = e[2].get(what)
+    if v is None:
+        v = e[2][what] = fn()
+    return v
 
 
 def write_manifest(folder: Path, data: dict) -> None:
@@ -489,15 +544,21 @@ class CardStatus:
 def damaged_files(cg: CardGame) -> list[str]:
     """Game files on the card (from its manifest) that are missing or have another size than the copy we
     made, e.g. emptied to 0 bytes by a file-system repair. Saves don't count. Only a stat per file: fast."""
+    def checks() -> tuple:
+        out = []
+        for rel, v in fold_case(cg.manifest.get("files") or {})[0].items():
+            if is_save(rel):
+                continue
+            try:
+                out.append((rel, v[0]))
+            except (TypeError, IndexError, KeyError):
+                out.append((rel, None))
+        return tuple(out)
     out = []
-    for rel, v in fold_case(cg.manifest.get("files") or {})[0].items():
-        if is_save(rel):
-            continue
-        try:
-            st = plancache.stat(cg.path / rel)
-            if st is None or st.st_size != v[0]:
-                out.append(rel)
-        except (TypeError, IndexError):
+    base = os.path.join(cg.path, "")      # plain string paths: Path joins were most of the time
+    for rel, size in _manifest_derived(cg.path, cg.manifest, "checks", checks):
+        st = plancache.stat(base + rel)
+        if size is None or st is None or st.st_size != size:
             out.append(rel)
     return out
 
@@ -590,7 +651,7 @@ def _card_status(lib: Library, card_root: Path, layout: Layout, engine: Path) ->
             st.games[rec.id] = GameSync(SyncState.OUTDATED if hc else SyncState.NOT_ON_PSP, hc or cg)
             continue
         gl = game_layout(rec, layout)
-        want = game_build_hash(lib, rec, staged_files(lib, rec.id, layout, engine), gl)
+        want = staged_build_hash(lib, rec, layout, engine)
         gever = ever if rec.system == "rpgmaker" else rec.sys.engine_version()
         ok = (cg.manifest.get("build_hash") == want and cg.layout == gl
               and cg.manifest.get("engine_version") == gever
@@ -904,17 +965,19 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
                 ofiles = dict(other.manifest.get("files", {}))
                 a.extra_old.append((other.path, ofiles))
                 a.bytes_freed += sum(v[0] for r, v in ofiles.items() if not is_save(r))
+        # a folder that isn't there yet holds none of the files: no stat per file (a new game: thousands)
+        ex_there = plancache.is_dir(existing)
+        ex_s = os.path.join(existing, "")
         for rel, sf in files.items():
-            on = existing / rel
             prev = old.get(rel)
-            on_size = plancache.file_size(on)
+            on_size = plancache.file_size(ex_s + rel) if ex_there else None
             if prev and prev[0] == sf.size and prev[1] == sf.sha and on_size == sf.size:
                 continue
             if prev and prev[0] == sf.size and prev[1] == sf.sha:
                 a.repair += 1              # we copied this exact file before; the card's copy is damaged
             if (adopting or orphan_dest) and prev is None and on_size == sf.size:
                 try:                       # hand-copied file that is already identical: keep it
-                    if _cached_sha(on) == sf.sha:
+                    if _cached_sha(existing / rel) == sf.sha:
                         continue
                 except OSError:
                     pass

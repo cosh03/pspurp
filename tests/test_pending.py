@@ -381,6 +381,38 @@ def test_link_watcher_disconnect_waits_for_the_next_session(lib, card, world, mo
     assert w.connected                                            # plugged in again
 
 
+def test_sync_waits_for_the_workers_round(lib, card, world, model, monkeypatch):
+    """No replan runs next to a sync: a sync started while the worker plans waits for that round to end."""
+    connect(model, card)
+    ran = []
+    real = pending.sync_core.run
+    monkeypatch.setattr(pending.sync_core, "run", lambda *a, **k: (ran.append(1), real(*a, **k))[1])
+    with model._lock:
+        model._working = True                         # the worker is in a round
+    assert model.sync(via_usb=False)
+    time.sleep(0.3)
+    assert not ran and model.progress.message == "Waiting for the sync plan to be ready…"
+    with model._lock:
+        model._working = False
+        model._cv.notify_all()
+    assert model.wait_idle(60) and ran
+
+
+def test_sync_waiting_for_the_worker_can_be_cancelled(lib, card, world, model, monkeypatch):
+    connect(model, card)
+    ran = []
+    monkeypatch.setattr(pending.sync_core, "run", lambda *a, **k: ran.append(1))
+    with model._lock:
+        model._working = True
+    assert model.sync(via_usb=False)
+    time.sleep(0.2)
+    model.cancel()
+    model._sync_thread.join(10)
+    assert not model._sync_thread.is_alive() and not ran
+    with model._lock:
+        model._working = False
+
+
 def test_item_progress_reports_each_row(lib, card, world, model):
     connect(model, card)
     seen = {}

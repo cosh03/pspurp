@@ -1139,7 +1139,9 @@ class PendingChanges:
                     self._connect_pending = False
                 self._set_progress(Progress(Phase.IDLE, 0.0, ""))
             finally:
-                self._working = False
+                with self._lock:
+                    self._working = False
+                    self._cv.notify_all()       # a sync waiting for this round (_wait_worker) starts now
 
     def _work(self, fs, connecting: bool, usb_attach: bool, journal: list, verify: bool, full: bool) -> None:
         space_drop, unexplained = 0, False
@@ -1563,6 +1565,20 @@ class PendingChanges:
         return out
 
     # ---- running -------------------------------------------------------------------------------------------
+    def _wait_worker(self, cancel: CancelToken) -> None:
+        """The background worker may be planning, staging card copies or reading the stick right now: the sync
+        waits for that round to end, so no replan runs next to it (and the worker starts no new round while the
+        sync thread is alive: ``busy``)."""
+        with self._lock:
+            if not self._working:
+                return
+            self._set_progress(Progress(Phase.SYNCING, 0.0, "Waiting for the sync plan to be ready…"))
+            while self._working:
+                cancel.check()
+                self._cv.wait(0.1)
+        cancel.check()
+        self._set_progress(Progress(Phase.SYNCING, 0.0, "Starting…"))   # the worker's round ended on Idle
+
     def _run_sync(self, keys: Optional[set], cancel: CancelToken) -> None:
         out = SyncOutcome()
         fs, running, sh = None, None, None
@@ -1572,6 +1588,7 @@ class PendingChanges:
                 running = self._conn.running if self._conn.state == ConnState.LINK else None
             if fs is None or sh is None:
                 raise PSPURPError("The PSP isn't connected.")
+            self._wait_worker(cancel)
             if not sh.verified:
                 self._set_progress(Progress(Phase.SYNCING, 0.0, "Checking the memory stick…"))
                 sh.verify(fs)

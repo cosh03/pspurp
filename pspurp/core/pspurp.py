@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import card as cardmod
-from . import images, plancache
+from . import gamecache, images, known_sha, plancache
 from .errors import PSPURPError
 from .jobs import CancelToken, check
 from .systems.base import bundled_runtime, file_sha256
@@ -266,14 +266,20 @@ def install_rel(card_root: Path) -> str:
 
 
 def card_dir(card_root: Path) -> Path:
-    """PSPURP's folder on this card (see :func:`install_rel`). Also makes it the one :func:`ms0_base` names."""
+    """PSPURP's folder on this card (see :func:`install_rel`). Also makes it the one :func:`ms0_base` names.
+    Looked up once per planning pass (a plan asks for every game in the PSPURP layout)."""
     global _active
-    rel = install_rel(card_root)
+    rel, d = plancache.memo(("pspurp.card_dir", os.fspath(card_root)), lambda: _card_dir(card_root))
     _active = rel
+    return d
+
+
+def _card_dir(card_root: Path) -> tuple[str, Path]:
+    rel = install_rel(card_root)
     d = cardmod.game_root(Path(card_root))
     for part in rel.split("/"):
         d = _ci(d, part)
-    return d
+    return rel, d
 
 
 def use_install(rel: str) -> None:
@@ -707,9 +713,14 @@ def _cover_key(lib, rec) -> str:
 
 def cover_path(lib, rec) -> Path:
     """The cover PNG for this game, cached in the library entry (rebuilt when title / icon / pictures change)."""
-    # once per planning pass: the title screen search behind the key reads the game's pictures
-    return plancache.memo(("cover", id(lib), rec.id, rec.title, rec.icon_source, str(rec.icon_box), rec.title_name),
-                          lambda: _cover_path(lib, rec))
+    # kept between plans (gamecache): the title screen search behind the key reads the game's pictures
+    return gamecache.cached(lib, rec, ("cover",), lambda: _cover_path(lib, rec), extra=cover_inputs(rec))
+
+
+def cover_inputs(rec) -> tuple:
+    """Files outside the game's library entry its cover is made from (a cover picture picked from elsewhere)."""
+    src = Path(rec.icon_source) if rec.icon_source and rec.icon_source != "EBOOT.PBP" else None
+    return (src,) if src is not None and src.is_absolute() else ()
 
 
 def _cover_path(lib, rec) -> Path:
@@ -845,7 +856,7 @@ def _sha(p: Path) -> str:
     st = p.stat()
     key = (str(p), st.st_size, st.st_mtime_ns)
     if key not in _SHA:
-        _SHA[key] = file_sha256(p)
+        _SHA[key] = known_sha.lookup(p) or file_sha256(p)
     return _SHA[key]
 
 

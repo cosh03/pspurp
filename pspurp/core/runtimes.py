@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import paths
+from . import known_sha, paths
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .systems.base import bundled_runtime, file_sha256
@@ -142,7 +142,7 @@ def _sha(p: Path) -> str:
     st = p.stat()
     key = (str(p), st.st_size, st.st_mtime_ns)
     if key not in _SHA:
-        _SHA[key] = file_sha256(p)
+        _SHA[key] = known_sha.lookup(p) or file_sha256(p)
     return _SHA[key]
 
 

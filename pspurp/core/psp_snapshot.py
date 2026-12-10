@@ -244,7 +244,7 @@ def pending(lib: Library, home_menu: Optional[bool] = None, engine: Optional[Pat
             continue
         try:
             gl = sync.game_layout(rec, layout)
-            want = sync.game_build_hash(lib, rec, sync.staged_files(lib, rec.id, layout, engine), gl)
+            want = sync.staged_build_hash(lib, rec, layout, engine)
             gever = ever if rec.system == "rpgmaker" else rec.sys.engine_version()
         except (OSError, ValueError, KeyError):
             continue
