@@ -243,6 +243,47 @@ def test_editor_binds_and_saves(lib, rm, qtbot, tmp_path, monkeypatch):
     assert ro.read_only and not ro.save_btn.isEnabled()
 
 
+def test_editor_asks_before_dropping_unsaved_changes(lib, rm, qtbot, tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from pspurp.core import Settings
+    from pspurp.ui import controls_editor as CE
+    from pspurp.ui.context import AppContext
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    s = Settings()
+    s.library_dir = str(lib.root)
+    ctx = AppContext(s, lib)
+    asked, answer = [], [False]
+    monkeypatch.setattr(CE, "confirm", lambda _p, title, *_a, **_k: (asked.append(title), answer[0])[1])
+    before = C.resolve(lib, lib.get(rm.id))
+    dlg = CE.ControlsEditorDialog(ctx, game_id=rm.id)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.reject()                                    # nothing changed: closes without asking
+    assert not asked and not dlg.isVisible()
+    dlg = CE.ControlsEditorDialog(ctx, game_id=rm.id)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.bind("CROSS", "rpg:shift")
+    dlg.reject()                                    # Cancel / Esc: asks, "keep editing" keeps it open
+    assert asked == ["Discard your changes?"] and dlg.isVisible()
+    dlg.close()                                     # the window's close button asks too
+    assert asked == ["Discard your changes?"] * 2 and dlg.isVisible()
+    answer[0] = True
+    dlg.reject()
+    assert not dlg.isVisible()
+    after = C.resolve(lib, lib.get(rm.id))
+    assert (after.inputs if after else None) == (before.inputs if before else None)
+    dlg = CE.ControlsEditorDialog(ctx, game_id=rm.id)  # saved: nothing left to ask about
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.bind("CROSS", "rpg:shift")
+    dlg.save()
+    asked.clear()
+    dlg.reject()
+    assert not asked and not dlg.isVisible()
+
+
 def test_damaged_card_presets_never_win(lib, card, rm):
     """HW 2026-12-09: the HOME menu wrote 2.8 MB of pixels as presets.cfg; the import must not drop user presets."""
     C.duplicate_preset(lib, "easyrpg-default", "Keep")

@@ -769,7 +769,16 @@ class ControlsEditorDialog(QDialog):
         else:
             self.m.name = self.name_edit.text().strip() or self.m.name
             C.update_user_preset(self.lib, self.m)
+        self.dirty = False
         self.ctx.library_changed.emit()
+
+    def reject(self) -> None:
+        """Cancel, Esc and the window's close button: unsaved changes are only dropped after asking."""
+        if self.dirty and not self.read_only and not confirm(
+                self, "Discard your changes?", "The changes to these controls haven't been saved.",
+                "Discard changes", destructive=True):
+            return
+        super().reject()
 
     def _save(self) -> None:
         try:
