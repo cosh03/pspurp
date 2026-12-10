@@ -137,6 +137,61 @@ class HistoryEntry:
 
 
 @dataclass
+class SyncSummary:
+    """What the last sync did, for the box the page shows until it's closed or the next sync starts."""
+    kind: str = "ok"                  # ok / warn (stopped, or some didn't sync) / danger (nothing could be done)
+    headline: str = ""                # "Synced 3 items" / "Stopped after 2 of 5" / "2 items didn't sync"
+    detail: str = ""                  # "5.3 MB, 81 files in 4 s"
+    done: list = field(default_factory=list)          # titles that synced
+    failed: list = field(default_factory=list)        # (title, why) for items that didn't
+    failed_files: list = field(default_factory=list)  # (card path, why) for each file the PSP didn't take
+    waiting: list = field(default_factory=list)       # titles left for later (the running game, a stop)
+    when: float = 0.0
+
+
+def make_summary(done: list, failed: list, failed_files: list = (), waiting: list = (), stopped: bool = False,
+                 stats=None, seconds: float = 0.0, error: str = "", when: float = 0.0) -> SyncSummary:
+    """The done box's words from what a sync did (live and fake models share them)."""
+    from pspurp.core.report import human_size
+
+    def n_items(n: int) -> str:
+        return f"{n} item{'s' if n != 1 else ''}"
+    bits = []
+    if stats is not None and stats.files_total:
+        if failed_files:      # sent is not kept: a folder the PSP refused a file of isn't installed
+            kept = max(0, min(stats.files_done, stats.files_total - len(failed_files)))
+            bits.append(f"{kept} of {stats.files_total} files written")
+        elif stats.files_done < stats.files_total:
+            bits.append(f"{stats.files_done} of {stats.files_total} files copied")
+        else:
+            bits.append(f"{stats.files_total} file{'s' if stats.files_total != 1 else ''}")
+        if stats.bytes_done:
+            bits.append(human_size(stats.bytes_done) + (" sent" if failed_files else ""))
+    if seconds >= 0.05:
+        bits.append(f"{seconds:.1f} s" if seconds < 10 else f"{seconds:.0f} s" if seconds < 90
+                    else f"{seconds / 60:.0f} min")
+    detail = " · ".join(bits)
+    if stopped:
+        kind, head = "warn", (f"Sync stopped after {n_items(len(done))}" if done else "Sync stopped")
+        detail = "; ".join(x for x in (detail, "the rest goes with the next sync. Nothing half-copied is left "
+                                               "behind as a working game") if x)
+    elif failed or error:
+        if done:
+            kind, head = "warn", f"Synced {n_items(len(done))}, {len(failed) or 1} didn't"
+        else:
+            kind, head = "danger", ("The sync didn't finish" if error and not failed else
+                                    f"{n_items(len(failed))} didn't sync")
+        if error:
+            failed = list(failed) + [("", error)]
+    elif done:
+        kind, head = "ok", f"Synced {n_items(len(done))}"
+    else:
+        kind, head = "ok", "Sync finished: nothing needed copying"
+    return SyncSummary(kind, head, detail, list(done), list(failed), list(failed_files), list(waiting),
+                       when or time.time())
+
+
+@dataclass
 class InstallView:
     """Where PSPURP is on the stick: PSP/GAME/<where> ("PSPURP" or "CAT_x/PSPURP"); "" = not known yet."""
     where: str = ""
@@ -163,6 +218,8 @@ class PspModel(QObject):
     on_psp_changed = Signal()
     health_changed = Signal()
     install_changed = Signal()
+    progress_changed = Signal()       # the running sync's numbers (progress_stats / progress_message), ≤ 10 / s
+    summary_changed = Signal()        # summary set or cleared
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -181,6 +238,10 @@ class PspModel(QObject):
         self.planning = ""
         self.clock = ClockView()
         self.install = InstallView()
+        # while syncing: the copy's numbers (core.sync_stats.SyncStats; None before the copy starts) and the step
+        self.progress_stats = None
+        self.progress_message = ""
+        self.summary: Optional[SyncSummary] = None
 
     # --- reads ---
     def change(self, key: str) -> Optional[Change]:
@@ -205,6 +266,11 @@ class PspModel(QObject):
     def can(self, action: str, connection: str = "") -> bool:
         """Whether an action is available (the page hides the button otherwise)."""
         return True
+
+    def dismiss_summary(self) -> None:
+        if self.summary is not None:
+            self.summary = None
+            self.summary_changed.emit()
 
     # --- actions (subclasses) ---
     def set_selected(self, key: str, on: bool) -> None: ...
@@ -340,7 +406,13 @@ class FakePspModel(PspModel):
             c.state, c.progress, c.message = WAITING, 0.0, ""
         self.syncing = True
         self._started = time.time()
+        self._fake_bytes = 0
+        self.progress_stats, self.progress_message = None, "Starting…"
+        if self.summary is not None:
+            self.summary = None
+            self.summary_changed.emit()
         self.sync_changed.emit()
+        self.progress_changed.emit()
         for c in todo:
             self.item_changed.emit(c.key)
         if self.auto_timer:
@@ -361,11 +433,35 @@ class FakePspModel(PspModel):
             else:
                 cur.state, cur.message = DONE, ""
         self.item_changed.emit(cur.key)
+        self._fake_stats(cur)
+
+    def _fake_stats(self, cur: Optional[Change]) -> None:
+        """Numbers as the live model reports them, from the rows' progress."""
+        from pspurp.core.sync_stats import SyncStats
+        run = [c for c in self.changes if c.state in (WAITING, RUNNING, DONE, FAILED)]
+        files = [max(1, c.files) for c in run]
+        fdone = sum(int(f * (1.0 if c.state in (DONE, FAILED) else c.progress)) for c, f in zip(run, files))
+        bdone = sum(int(c.size_bytes * (1.0 if c.state in (DONE, FAILED) else c.progress)) for c in run)
+        el = max(0.1, time.time() - getattr(self, "_started", time.time()))
+        left = sum(c.size_bytes for c in run) - bdone
+        rate = bdone / el
+        name = f"{cur.title.split(' ')[0]}/file{fdone + 1:03d}.dat" if cur is not None and cur.state == RUNNING else ""
+        self.progress_stats = SyncStats(fdone, sum(files), bdone, sum(c.size_bytes for c in run), name,
+                                        cur.key if cur is not None else "", el, rate,
+                                        left / rate if rate > 0 else None)
+        self.progress_message = "Copying to the PSP…"
+        self.progress_changed.emit()
 
     def _finish(self, stopped: bool = False) -> None:
         self.timer.stop()
         done = [c for c in self.changes if c.state == DONE]
         failed = [c for c in self.changes if c.state == FAILED]
+        self.summary = make_summary([c.title for c in done], [(c.title, c.message) for c in failed],
+                                    getattr(self, "fail_files", []),
+                                    [c.title for c in self.changes if c.state in (WAITING, RUNNING)] if stopped
+                                    else [], stopped, self.progress_stats,
+                                    time.time() - getattr(self, "_started", time.time()))
+        self.progress_stats, self.progress_message = None, ""
         self.history.insert(0, HistoryEntry(time.time(), len(done), len(failed), stopped))
         self.changes = [c for c in self.changes if c.state != DONE]
         for c in self.changes:
@@ -375,6 +471,7 @@ class FakePspModel(PspModel):
         self.sync_changed.emit()
         self.changes_changed.emit()
         self.history_changed.emit()
+        self.summary_changed.emit()
 
     def cancel(self) -> None:
         self.calls.append(("cancel",))

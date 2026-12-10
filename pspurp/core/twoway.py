@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import importer, paths, plancache, saves as savesmod, sync, sync_report
+from . import importer, paths, plancache, saves as savesmod, sync, sync_report, systems
+from . import pspurp as pspurp_mod
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import Library
@@ -111,6 +112,7 @@ class SyncItem:
     # "Keep on PC only" (GameRecord.psp_sync False): unticked by default, listed last
     pc_only: bool = False
     remove_bytes: int = 0                     # > 0: on the card and removable ("Remove from PSP to free X")
+    runtime_need: str = ""                    # TO_PSP: the shared part it needs ("player:<name>" / "retro", RuntimePart)
 
     @property
     def has_saves(self) -> bool:
@@ -221,6 +223,16 @@ def _when(t: Optional[datetime]) -> str:
 
 
 @dataclass
+class RuntimePart:
+    """One piece of the "Players & launcher" item: the launcher, a player, RetroArch, pspurp-link, the HOME menu."""
+    label: str
+    bytes: int = 0              # free space it needs (net growth + room for its biggest replaced file)
+    write_bytes: int = 0        # bytes it copies
+    files: int = 0              # files it writes
+    need: str = ""              # "" = goes with any sync; "player:<name>" / "retro" = only with a ticked game needing it
+
+
+@dataclass
 class TwoWayPlan:
     card_root: Path
     layout: Layout
@@ -230,6 +242,9 @@ class TwoWayPlan:
     total_bytes: int = 0
     runtime_bytes: int = 0         # RetroArch and / or PSPURP launcher install / update, when the games need it
     runtime_label: str = ""        # "" = nothing to do for RetroArch or the PSPURP launcher
+    # runtime_bytes / runtime_label cover every game that could go; these say which part each needs, so the item
+    # and the space check count only what the ticked games bring (runtime_parts_for / runtime_bytes_for)
+    runtime_parts: list = field(default_factory=list)
     engine: Optional[Path] = None
     home_menu: Optional[bool] = None   # Settings › PSPURP menu on HOME (None = leave the plugin lists alone)
     warnings: list = field(default_factory=list)   # games that cannot go to the PSP now, with the reason
@@ -277,16 +292,43 @@ class Selection:
         return self.saves.get(it.key)
 
 
-def selected_bytes(plan: TwoWayPlan, sel: Selection) -> int:
+def runtime_parts_for(plan: TwoWayPlan, sel: Selection) -> list:
+    """The launcher / players / RetroArch / link pieces this selection writes: the ones every sync brings plus
+    the players (and RetroArch) of the ticked games."""
+    want = {it.runtime_need for it in plan.items
+            if it.runtime_need and sel.game_on(it) and it.game_action == Direction.TO_PSP}
+    return [p for p in plan.runtime_parts if not p.need or p.need in want]
+
+
+def runtime_bytes_for(plan: TwoWayPlan, sel: Selection) -> int:
+    if not plan.runtime_parts:
+        return plan.runtime_bytes        # a plan without the breakdown (made by hand): everything
+    return sum(p.bytes for p in runtime_parts_for(plan, sel))
+
+
+def runtime_label_for(plan: TwoWayPlan, sel: Selection) -> str:
+    if not plan.runtime_parts:
+        return plan.runtime_label
+    return " · ".join(p.label for p in runtime_parts_for(plan, sel))
+
+
+def saves_to_psp_bytes(plan: TwoWayPlan, sel: Selection) -> int:
+    """PC saves this selection puts on the memory stick (stats every file: pass it to selected_bytes when
+    calling that many times with the same save choices)."""
+    return sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
+               if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
+
+
+def selected_bytes(plan: TwoWayPlan, sel: Selection, saves: Optional[int] = None) -> int:
     """Free space the memory stick needs for this selection: the net growth of everything going onto it,
     plus room for the largest single copy-then-rename step."""
     to_psp = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP]
     net = sum(it.game_net_bytes for it in to_psp)
     head = max((it.game_headroom for it in to_psp), default=0)
-    net += plan.runtime_bytes
-    net += sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
-               if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
-    return max(0, net) + head if (to_psp or net or plan.runtime_bytes) else 0
+    rt = runtime_bytes_for(plan, sel)
+    net += rt
+    net += saves_to_psp_bytes(plan, sel) if saves is None else saves
+    return max(0, net) + head if (to_psp or net or rt) else 0
 
 
 def selected_change(plan: TwoWayPlan, sel: Selection) -> tuple[int, int]:
@@ -295,7 +337,7 @@ def selected_change(plan: TwoWayPlan, sel: Selection) -> tuple[int, int]:
     to_psp = [it for it in plan.items if sel.game_on(it) and it.game_action == Direction.TO_PSP]
     added = sum(max(0, it.game_net_bytes) for it in to_psp)
     freed = sum(max(0, -it.game_net_bytes) for it in to_psp)
-    added += max(0, plan.runtime_bytes)
+    added += max(0, runtime_bytes_for(plan, sel))
     added += sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
                  if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
     freed += sum(it.remove_bytes for it in plan.items if sel.remove_on(it))
@@ -352,7 +394,7 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         plan.warnings.extend(byte_plan.warnings)
     acts = byte_plan.actions if byte_plan else []
     shared: list = []
-    if status.runtime_needed or any(a.kind == ActionKind.RUNTIME for a in acts):
+    if status.retro_needed or any(a.kind == ActionKind.RUNTIME for a in acts):
         ra = next((a for a in acts if a.kind == ActionKind.RUNTIME), None)
         if ra is None:
             ra = sync._runtime_action(card_root)
@@ -371,10 +413,22 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     if shared:
         plan.runtime_bytes = sum(max(0, a.net_bytes) + a.headroom_bytes for a in shared)
         plan.runtime_label = " · ".join(a.title for a in shared)
+        live = set()
+        if layout == Layout.PSPURP:
+            live = {pspurp_mod.player_of(pspurp_mod.card_need(cg, lib)) for cg in pspurp_mod.live_games(card_root)}
+        for a in shared:
+            if a.kind == ActionKind.PSPURP and a.pspurp_plan is not None:
+                plan.runtime_parts.extend(_launcher_parts(a, live))
+            else:      # RetroArch: with any sync only when a RetroArch game on the card needs it
+                plan.runtime_parts.append(RuntimePart(
+                    a.title, max(0, a.net_bytes) + a.headroom_bytes, a.bytes_to_write, a.files_total,
+                    "" if a.kind != ActionKind.RUNTIME or status.retro_needed else "retro"))
     lp = _link_plan(card_root, layout)
     if lp is not None and lp.needed:
         plan.runtime_bytes += lp.bytes_to_write
         plan.runtime_label = " · ".join(x for x in (plan.runtime_label, lp.label) if x)
+        plan.runtime_parts.append(RuntimePart(lp.label, lp.bytes_to_write, lp.bytes_to_write,
+                                              len(getattr(lp, "files", ()) or ())))
     if home_menu is not None:
         from . import menu_plugin
         try:
@@ -384,6 +438,8 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         if mp is not None and mp.needed:
             plan.runtime_bytes += mp.bytes_to_write
             plan.runtime_label = " · ".join(x for x in (plan.runtime_label, mp.label) if x)
+            plan.runtime_parts.append(RuntimePart(mp.label, mp.bytes_to_write, mp.bytes_to_write,
+                                                  len(getattr(mp, "files", ()) or ()) or 1))
     for rec in lib.games():
         gs = status.games.get(rec.id)
         if gs is None:
@@ -399,6 +455,8 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         a = per_game.get(rec.id)
         if gs.state != SyncState.SYNCED and a is not None:
             it.game_action = Direction.TO_PSP
+            it.runtime_need = "retro" if rec.system in systems.RETRO_IDS else \
+                f"player:{pspurp_mod.player_of(pspurp_mod.need_key(rec.system, rec.player))}"
             it.game_bytes = a.bytes_to_write
             it.game_net_bytes = a.net_bytes
             it.game_headroom = a.headroom_bytes
@@ -658,6 +716,26 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
             pass
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
+
+
+def _launcher_parts(a, live_players: set) -> list:
+    """The launcher action split up: the launcher itself (plus the players of games already on the stick: every
+    sync brings those) and, per player only new games use, a part that comes only when such a game is ticked."""
+    tp = a.pspurp_plan
+    per: dict[str, list] = {}
+    for rel, sf in tp.files.items():
+        bits = rel.split("/")
+        p = bits[1] if len(bits) >= 3 and bits[0] == pspurp_mod.PLAYERS_DIR else ""
+        per.setdefault("" if p in live_players else p, []).append(sf)
+    own = per.pop("", [])
+    out = []
+    if own or tp.remove or tp.index_stale or not per:
+        w = sum(sf.size for sf in own)
+        out.append(RuntimePart(a.title, max(0, w - tp.bytes_freed) + tp.headroom_bytes, w, len(own)))
+    for p in sorted(per):
+        w = sum(sf.size for sf in per[p])
+        out.append(RuntimePart(pspurp_mod.player_label(p), w, w, len(per[p]), f"player:{p}"))
+    return out
 
 
 def _link_plan(card_root: Path, layout: Layout):

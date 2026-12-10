@@ -477,7 +477,8 @@ class CardStatus:
     unmanaged: list[CardGame] = field(default_factory=list)         # hand-copied games that match no library game
     newer_on_card: set = field(default_factory=set)  # library ids whose card copy is a newer (Ren'Py) build
     runtime_needed: bool = False    # a RetroArch game is on the card (or wanted) but RetroArch / its settings aren't
-    runtime_note: str = ""
+    runtime_note: str = ""          # (or: the PSPURP launcher / a player its games need is missing or old)
+    retro_needed: bool = False      # RetroArch only: a RetroArch game is on the card but RetroArch isn't (current)
 
     @property
     def hand_copied(self) -> dict[str, CardGame]:
@@ -607,7 +608,7 @@ def _card_status(lib: Library, card_root: Path, layout: Layout, engine: Path) ->
     if any(lib.get(gid).system in systems.RETRO_IDS for gid, gs in st.games.items()
            if gs.card_game is not None and not gs.card_game.removed):
         rp = runtimes.plan_install(card_root)
-        st.runtime_needed = rp.needed
+        st.runtime_needed = st.retro_needed = rp.needed
         if rp.needed:
             notes.append(runtime_label(rp))
     if layout == Layout.PSPURP:
@@ -622,11 +623,10 @@ def _card_status(lib: Library, card_root: Path, layout: Layout, engine: Path) ->
 def _pspurp_base_plan(lib: Library, card_root: Path, adding: set[str], engine: Path,
                      removing: set[str] = frozenset()) -> Optional["pspurp.BasePlan"]:
     """The PSPURP shared files for the games that will be there (``adding`` = systems of games coming in);
-    None when nothing is (or will be) in the PSPURP layout or the launcher isn't bundled."""
+    None when the launcher isn't bundled. A stick without any of our games still gets the launcher (alone, no
+    players): the PSPURP layout runs everything from it, and pspurp-link (installed with it) is loaded by it."""
     live = [cg for cg in pspurp.live_games(card_root) if cg.game_id not in removing]
     want = set(adding) | {pspurp.card_need(cg, lib) for cg in live}
-    if not want and not pspurp.read_base_manifest(card_root):
-        return None
     try:
         return pspurp.plan_base(card_root, want, engine, lib)
     except pspurp.LauncherMissing:
@@ -962,7 +962,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         ta = _pspurp_action(lib, card_root, adding, engine, set(remove_ids))
         if ta:
             plan.actions.insert(0, ta)
-    if retro_wanted or status.runtime_needed:
+    if retro_wanted or status.retro_needed:     # RetroArch only for RetroArch games (never with a launcher update)
         ra = _runtime_action(card_root)
         if ra:
             plan.actions.insert(0, ra)

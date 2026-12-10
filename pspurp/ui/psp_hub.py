@@ -21,11 +21,13 @@ from pspurp.core import human_size
 from . import theme
 from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel,
                         REBUILD_ACTIVE)
+from .sync_progress import SyncProgressPanel, SyncSummaryBox
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
 
 COVER = QSize(54, 30)   # the PSP's ICON0 is 144x80
 ITEM_RENDER_MS = 100     # row progress renders at most this often (ms)
+START_GRACE_MS = 3000    # the progress panel shows from the click until the model says it syncs (or this passes)
 BULK_ROWS = 16           # more rows than this changing at once render with their host hidden
 
 
@@ -53,6 +55,42 @@ def duration(seconds: float) -> str:
 
 def items(n: int) -> str:
     return f"{n} item{'s' if n != 1 else ''}"
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'s' if n != 1 else ''}"
+
+
+def sync_label(sel: list, nbytes: int, eta: str = "") -> str:
+    """The Sync button: what the click writes, in words. "Sync 2 games + 1 save + players · 12.4 MB · under a
+    minute"; only the launcher/players pending → "Install launcher & players · 0.5 MB"."""
+    if not sel:
+        return "Sync"
+    by = lambda *gs: sum(1 for c in sel if c.group in gs)   # noqa: E731
+    parts = []
+    games = by("new", "updates")
+    if games:
+        parts.append(_count(games, "game"))
+    back = by("games-from-psp")
+    if back:
+        parts.append(_count(back, "game") + " from the PSP")
+    saves = by("saves-from-psp", "saves-to-psp")
+    if saves:
+        parts.append(_count(saves, "save"))
+    gone = by("removed")
+    if gone:
+        parts.append(_count(gone, "removal"))
+    other = len(sel) - games - back - saves - gone - by("players")
+    if other > 0:
+        parts.append(items(other))
+    if by("players"):
+        head = ("Sync " + " + ".join(parts) + " + players") if parts else "Install launcher & players"
+    else:
+        head = "Sync " + " + ".join(parts)
+    tail = [human_size(nbytes)] if nbytes > 0 else []
+    if eta:
+        tail.append(eta)
+    return "  ·  ".join([head] + tail)
 
 
 def connection_text(status) -> tuple[str, str]:
@@ -617,14 +655,27 @@ class PspHubPage(QWidget):
         self.changes_title = section_label("Changes")
         crow.addWidget(self.changes_title, 0, Qt.AlignmentFlag.AlignVCenter)
         crow.addStretch(1)
-        self.stop_btn = button("Stop")
-        self.stop_btn.setToolTip("Stop after the current file; anything half-copied is fixed by the next sync")
-        self.stop_btn.clicked.connect(self.model.cancel)
-        crow.addWidget(self.stop_btn)
         self.sync_btn = primary_button("Sync", "sync")
-        self.sync_btn.clicked.connect(self.model.sync)
+        self.sync_btn.clicked.connect(self._sync_clicked)
         crow.addWidget(self.sync_btn)
         self.changes_card.body.addLayout(crow)
+        # the running sync (bar, step, numbers, Stop): shows on the click itself, before the model answers
+        self.progress = SyncProgressPanel()
+        self.progress.stop_requested.connect(self.model.cancel)
+        self.progress.hide()
+        self.stop_btn = self.progress.stop_btn
+        self.changes_card.body.addWidget(self.progress)
+        self._starting = False
+        self._shown_summary = None
+        self._start_grace = QTimer(self)
+        self._start_grace.setSingleShot(True)
+        self._start_grace.setInterval(START_GRACE_MS)
+        self._start_grace.timeout.connect(self._start_over)
+        # the last sync's result, until closed or the next sync
+        self.summary_box = SyncSummaryBox()
+        self.summary_box.dismissed.connect(self.model.dismiss_summary)
+        self.summary_box.hide()
+        self.changes_card.body.addWidget(self.summary_box)
         self.lead = muted_label("")
         self.changes_card.body.addWidget(self.lead)
         self.error = QWidget()
@@ -710,6 +761,8 @@ class PspHubPage(QWidget):
         m.status_changed.connect(self._render_install)
         m.status_changed.connect(self._render_on_psp)
         m.status_changed.connect(self._render_clock)
+        m.progress_changed.connect(self._render_progress)
+        m.summary_changed.connect(self._render_summary)
         # "2 min ago" keeps moving without anything else changing
         self.clock = QTimer(self)
         self.clock.setInterval(30_000)
@@ -722,6 +775,33 @@ class PspHubPage(QWidget):
         self._throttle.setInterval(ITEM_RENDER_MS)
         self._throttle.timeout.connect(self._flush_items)
         self.render()
+
+    # --- sync start / progress / result ------------------------------------
+    def _sync_clicked(self) -> None:
+        """Feedback first, work second: the panel shows (and paints) before the model starts planning."""
+        self._starting = True
+        self.summary_box.hide()
+        self.progress.start()
+        self.progress.show()
+        self.sync_btn.hide()
+        self._start_grace.start()
+        self.model.sync()
+
+    def _start_over(self) -> None:
+        if self._starting:
+            self._starting = False
+            self._render_lead()
+
+    def _render_progress(self) -> None:
+        m = self.model
+        st = m.progress_stats
+        c = m.change(st.item) if st is not None and st.item else None
+        self.progress.set_progress(st, m.progress_message, c.title if c is not None else "")
+
+    def _render_summary(self) -> None:
+        if self.model.summary is not None:
+            self._starting = False      # a sync that ended before the page saw it start
+        self._render_lead()
 
     # --- rendering ----------------------------------------------------------
     def set_device_panel(self, panel: QWidget) -> None:
@@ -965,18 +1045,20 @@ class PspHubPage(QWidget):
         m, s = self.model, self.model.status
         connected = s.connection != NOT_CONNECTED
         changes = m.changes
-        sel = m.selected()
+        sel = [c for c in m.selected() if c.state != DONE]   # rows the last sync finished wait for the next plan
         nbytes = sum(c.size_bytes for c in sel)
         self.changes_title.setText("Changes" if connected or not changes else "Next time you plug in")
+        if m.syncing or m.error:
+            self._starting = False
+        running = m.syncing or self._starting
         if m.syncing:
+            # the numbers (files, MB, rate, time left) are on the progress panel: this line says which item
             active = [c for c in changes if c.state in (WAITING, RUNNING, DONE, FAILED)]
             done = sum(1 for c in active if c.state in (DONE, FAILED))
-            left = sum(c.size_bytes * (1 - c.progress) for c in active if c.state in (WAITING, RUNNING))
-            left_files = int(sum(c.files * (1 - c.progress) for c in active if c.state in (WAITING, RUNNING)))
-            lead = f"Syncing {min(done + 1, len(active))} of {len(active)}"
-            if left:
-                lead += f"  ·  {human_size(int(left))} to go, {duration(m.estimate_seconds(int(left), left_files))}"
-            lead += ". Keep the PSP connected."
+            lead = (f"Syncing {min(done + 1, len(active))} of {items(len(active))}. " if len(active) > 1 else "") \
+                + "Keep the PSP connected."
+        elif self._starting:
+            lead = "Keep the PSP connected."
         elif not changes:
             lead = "" if connected else "Nothing waiting. Your library and the PSP matched when it was last seen."
         elif s.storage_closed:
@@ -988,14 +1070,17 @@ class PspHubPage(QWidget):
             lead = "Untick anything you'd rather leave for later. PSP saves are backed up before anything replaces them."
         self.lead.setText(lead)
         self.lead.setVisible(bool(lead))
-        self.stop_btn.setVisible(m.syncing)
-        self.sync_btn.setVisible(connected and bool(changes) and not m.syncing)
+        if running and not self.progress.isVisible():
+            self.progress.start("Preparing…")
+        self.progress.setVisible(running)
+        if m.summary is not None and m.summary is not self._shown_summary:
+            self.summary_box.show_summary(m.summary)
+        self._shown_summary = m.summary
+        self.summary_box.setVisible(m.summary is not None and not running)
+        self.sync_btn.setVisible(connected and bool(changes) and not running)
         self.sync_btn.setEnabled(bool(sel) and not s.busy)
-        if sel:
-            self.sync_btn.setText(f"Sync {items(len(sel))}  ·  {human_size(nbytes)}  ·  "
-                                  f"{duration(m.estimate_seconds(nbytes, sum(c.files for c in sel)))}")
-        else:
-            self.sync_btn.setText("Sync")
+        eta = duration(m.estimate_seconds(nbytes, sum(c.files for c in sel))) if nbytes else ""
+        self.sync_btn.setText(sync_label(sel, nbytes, eta))
         self.sync_btn.setAccessibleName(self.sync_btn.text())
 
     def _render_space(self) -> None:
@@ -1138,7 +1223,7 @@ class PspHubPage(QWidget):
             if row is not None and c is not None:
                 row.set_change(c, m.syncing)
         if m.syncing:
-            self._render_lead()      # "Syncing 2 of 4 · 40 MB to go"
+            self._render_lead()      # "Syncing 2 of 4 items"
         self._throttle.start()
 
     def _render_history(self) -> None:
