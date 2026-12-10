@@ -22,6 +22,7 @@ from .library import Library
 from .link_state import Running
 from .settings import Layout
 from .shadow import Ops, ReplayResult, ShadowCard
+from .sync_stats import SyncMeter, SyncStats
 
 
 def shadow_for(lib: Library, card_id: str = "") -> ShadowCard:
@@ -73,6 +74,8 @@ class CoreResult:
     ops: Ops = field(default_factory=Ops)
     reread: list = field(default_factory=list)     # folders read back from the card after skips / failures
     extra: object = None                           # what run()'s ``extra`` returned
+    stats: Optional[SyncStats] = None              # the copy's last numbers (run(on_stats=…))
+    file_keys: dict = field(default_factory=dict)  # card path -> pending item key of each file it meant to write
 
     @property
     def failed(self) -> dict:
@@ -94,9 +97,12 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         cancel: Optional[CancelToken] = None, home_menu: Optional[bool] = None,
         layout: Optional[Layout] = None, label: str = "",
         on_item: Optional[Callable[[str, float], None]] = None,
-        extra: Optional[Callable[[Path], object]] = None) -> CoreResult:
+        extra: Optional[Callable[[Path], object]] = None,
+        on_stats: Optional[Callable[[SyncStats], None]] = None) -> CoreResult:
     """``on_item(key, fraction)``: progress per pending item ("game:<id>", "save:<id>", "players") while the
-    replay writes (files are written in the order of the ops, so the running byte count tells the file)."""
+    replay writes (files are written in the order of the ops, so the running byte count tells the file).
+    ``on_stats(SyncStats)``: files x of y, bytes, rate, time left and the file being written, per write and once
+    more at the end (``CoreResult.stats`` keeps the last)."""
     rep = Reporter(progress)
     out = CoreResult()
     prot = protected_dirs(running)
@@ -119,17 +125,30 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         out.ops = shadow.diff(before, after, rec)
         total = max(out.ops.bytes_to_write, 1)
         done = [0]
-        track = _ItemTracker(shadow, out.ops, prot, on_item, hasattr(fs, "install_folder"))
+        track = _ItemTracker(shadow, out.ops, prot, on_item, hasattr(fs, "install_folder"),
+                             meter=on_stats is not None)
+        meter = track.meter
+        out.file_keys = track.keys
 
         def on_bytes(n: int) -> None:
             done[0] += n
             rep(0.08 + 0.9 * min(1.0, done[0] / total), "Copying to the PSP…")
             track.at(done[0])
+            if meter is not None:
+                meter.add(n)
+                on_stats(meter.stats())
 
         rep(0.08, "Copying to the PSP…")
+        if meter is not None:
+            meter.start()
+            on_stats(meter.stats())          # "0 of N files" at once: the count is known before the first byte
         out.replay = shadow.replay(fs, out.ops, prot, on_bytes,
                                    cancelled=(lambda: bool(cancel and cancel.cancelled)))
         track.finish(out.replay)
+        if meter is not None:
+            out.stats = meter.stats(final=not out.replay.cancelled and not out.replay.error
+                                    and not out.replay.failed)
+            on_stats(out.stats)
         out.reread = shadow.commit(out.ops, out.replay)
         if out.reread:
             try:
@@ -181,13 +200,17 @@ def item_key(shadow: ShadowCard, rel: str) -> str:
 
 
 class _ItemTracker:
-    def __init__(self, shadow: ShadowCard, ops: Ops, protected, cb, staging: bool = False) -> None:
+    def __init__(self, shadow: ShadowCard, ops: Ops, protected, cb, staging: bool = False,
+                 meter: bool = False) -> None:
         self.cb = cb
         self.order: list[tuple[int, int, str]] = []      # (start byte, size, key) in write order
         self.sizes: dict[str, int] = {}
         self.sent: dict[str, float] = {}
-        if cb is None:
+        self.keys: dict[str, str] = {}                   # rel -> item key (told before the copy: a failed
+        self.meter: Optional[SyncMeter] = None           # folder is gone from the shadow afterwards)
+        if cb is None and not meter:
             return
+        writes: list[tuple[str, int, str]] = []
         from .shadow import plan_writes
         prot = [p.lower() for p in protected]
 
@@ -197,9 +220,13 @@ class _ItemTracker:
         pos = 0
         for o in plan_writes(ops, shadow.entries, blocked, staging).order():
             k = item_key(shadow, o.rel)
+            self.keys[o.rel] = k
             self.order.append((pos, o.size, k))
             self.sizes[k] = self.sizes.get(k, 0) + o.size
+            writes.append((o.rel, o.size, k))
             pos += o.size
+        if meter:
+            self.meter = SyncMeter(writes)
 
     def at(self, done: int) -> None:
         if self.cb is None:

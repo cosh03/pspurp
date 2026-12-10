@@ -56,7 +56,7 @@ def test_connected_groups_rows_and_sync_button(page_for):
     for gid in ("new", "updates", "saves-from-psp", "removed", "players"):
         assert visible(p.groups[gid])
     # "Removed" starts unticked: 5 of 6 selected
-    assert p.sync_btn.text().startswith("Sync 5 items") and "MB" in p.sync_btn.text() and "min" in p.sync_btn.text()
+    assert p.sync_btn.text().startswith("Sync 3 games + 1 save + players  ·  ") and "MB" in p.sync_btn.text() and "min" in p.sync_btn.text()
     assert visible(p.usb_btn) and p.eject_btn.text() == "Disconnect"
 
 
@@ -65,7 +65,7 @@ def test_unticking_updates_model_and_button_live(page_for):
     p = page_for(m)
     p.rows["g:yume"].check.click()
     assert ("select", "g:yume", False) in m.calls
-    assert p.sync_btn.text().startswith("Sync 4 items")
+    assert p.sync_btn.text().startswith("Sync 2 games + 1 save + players")
     assert p.groups["new"].count.text() == "1 of 2"
     p._toggle_group("new")                       # Tick all
     assert all(c.selected for c in m.changes if c.group == "new")
@@ -88,7 +88,9 @@ def test_inline_progress_then_history(page_for, qtbot):
     p = page_for(m)
     assert visible(p.folder_btn) and p.eject_btn.text() == "Eject" and not visible(p.usb_btn)
     p.sync_btn.click()
-    assert m.syncing and visible(p.stop_btn) and not visible(p.sync_btn)
+    assert visible(p.progress) and visible(p.stop_btn) and not visible(p.sync_btn)   # at once, before the model
+    qtbot.waitUntil(lambda: m.syncing, timeout=1000)
+    assert visible(p.stop_btn) and not visible(p.sync_btn)
     assert p.lead.text().startswith("Syncing 1 of 5")
     m.step()
     qtbot.waitUntil(lambda: visible(p.rows["g:yume"].bar), timeout=1000)   # row renders are throttled
@@ -130,7 +132,7 @@ def test_running_game_blocks_its_folder(page_for):
     assert not row.check.isEnabled() and row.chip.text() == "In use on the PSP"
     assert visible(p.blocked_note) and "In the Pines is running" in p.blocked_note.label.text()
     assert "Playing In the Pines" in p.running.text()
-    assert p.sync_btn.text().startswith("Sync 4 items")
+    assert p.sync_btn.text().startswith("Sync 3 games + players")
 
 
 def test_error_with_retry(page_for):
@@ -226,7 +228,7 @@ def test_always_synced_row_has_no_misleading_box(page_for):
     row = p.rows["players"]
     assert not visible(row.check) and row.toolTip() == "Always part of the sync"
     assert row.parent() is not None and row.window() is p.window()
-    assert p.sync_btn.text().startswith("Sync 1 item")
+    assert p.sync_btn.text().startswith("Install launcher & players  ·  1.0 MB")
 
 
 # ---- On your PSP ------------------------------------------------------------------------------------------

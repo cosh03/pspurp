@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
 from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HealthView,
-                        HistoryEntry, InstallView, OnPspRow, PspModel, PspStatus)
+                        HistoryEntry, InstallView, OnPspRow, PspModel, PspStatus, make_summary)
 
 HISTORY_KEY = "psp_history"
 HISTORY_MAX = 10
@@ -227,12 +227,18 @@ class LivePspModel(PspModel):
             self.error = ""
             for k in self._run:
                 self._apply_run(k)
+            if self.summary is not None:
+                self.summary = None
+                self.summary_changed.emit()
             self.error_changed.emit()
             self.sync_changed.emit()
         if self.syncing:
             # the overall fraction only: row states move with itemProgress. No per-row work here — this fires for
             # every chunk the sync writes (re-rendering every row per event froze the window with ~200 changes)
             self._progress = (max(0.0, min(1.0, p.fraction)), p.message)
+            self.progress_stats = getattr(p, "stats", None)
+            self.progress_message = p.message or ""
+            self.progress_changed.emit()
         if phase in ("planning", "idle") and self._pull_planning():
             self.changes_changed.emit()
         if phase == "verifying" or (phase == "idle" and self.status.busy):
@@ -325,6 +331,22 @@ class LivePspModel(PspModel):
                 self._run[k] = DONE
         general = [m for t, m in out.failed.items() if t not in by_title]
         self.error = " ".join(general)
+        titles = self._run_titles
+        done_t = [titles[k] for k, v in self._run.items() if "#" not in k and v == DONE and k in titles]
+        failed_t = [(titles[k], self._run.get(k + "#msg", "")) for k, v in self._run.items()
+                    if "#" not in k and v == FAILED and k in titles]
+        waiting = [titles.get(k, k) for k in getattr(out, "deferred", []) if k in titles]
+        if out.cancelled:
+            waiting += [t for k, t in titles.items() if k not in self._run and t not in waiting]
+        ff = getattr(out, "failed_files", {}) or {}
+        # a "PSP: N files couldn't be written" line says the same as the file list below it
+        err = " ".join(m for t, m in out.failed.items() if t not in by_title and not (t == "PSP" and ff))
+        started = getattr(out, "started_at", 0.0) or 0.0
+        self.summary = make_summary(done_t, failed_t, sorted(ff.items()), waiting, out.cancelled,
+                                    getattr(out, "stats", None),
+                                    (out.finished_at - started) if started and out.finished_at else 0.0, err,
+                                    out.finished_at or time.time())
+        self.progress_stats, self.progress_message = None, ""
         n_done = sum(1 for k, v in self._run.items() if v == DONE)
         if n_done or out.failed or out.cancelled:
             self.history.insert(0, HistoryEntry(out.finished_at or time.time(), n_done, len(out.failed),
@@ -339,6 +361,7 @@ class LivePspModel(PspModel):
         self.changes_changed.emit()
         self.history_changed.emit()
         self.error_changed.emit()
+        self.summary_changed.emit()
 
     # --- actions ----------------------------------------------------------------
     def set_selected(self, key: str, on: bool) -> None:

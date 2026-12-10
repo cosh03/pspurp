@@ -243,7 +243,11 @@ def describe(plan, sel) -> dict:
             "remove_bytes": it.remove_bytes if r else 0, "pc_only": it.pc_only,
         })
     need, freed, free = need_free(plan, sel)
-    return {"items": items, "need_bytes": need, "freed_bytes": freed, "free_bytes": free,
+    runtime = [{"label": p.label, "bytes": p.write_bytes, "files": p.files}
+               for p in twoway.runtime_parts_for(plan, sel)]
+    if not plan.runtime_parts and plan.runtime_label:     # a plan without the breakdown
+        runtime = [{"label": plan.runtime_label, "bytes": plan.runtime_bytes, "files": 0}]
+    return {"items": items, "runtime": runtime, "need_bytes": need, "freed_bytes": freed, "free_bytes": free,
             "total_bytes": int(plan.total_bytes or 0), "fits": fits(plan, sel),
             "unticked_proposals": [it.key for it in plan.items
                                    if twoway.Selection.proposed(plan).game_on(it) and not sel.game_on(it)]}
@@ -257,8 +261,12 @@ def _mb(n: int) -> str:
 def print_plan(d: dict, out=None) -> None:
     out = out or sys.stdout
     acts = [i for i in d["items"] if i["game"] or i["remove"] or i["saves"]]
-    if not acts:
+    runtime = d.get("runtime") or []
+    if not acts and not runtime:
         print("Everything is in sync.", file=out)
+    for r in runtime:       # launcher / players / RetroArch / pspurp-link / HOME menu updates
+        files = f", {r['files']} file{'s' if r['files'] != 1 else ''}" if r.get("files") else ""
+        print(f"  {'Players & launcher':44}  {r['label']} ({_mb(r['bytes'])}{files})  [players]", file=out)
     for i in acts:
         bits = []
         if i["game"] == "to_psp":
@@ -382,12 +390,16 @@ def cmd_sync(args, opener=open_card) -> int:
                 print(f"{max(f, 0) * 100:5.1f}% {m}", file=sys.stderr, flush=True)
         r = sync_core.run(lib, sh, conn.fs, p, sel, running=conn.running, progress=progress,
                           home_menu=settings.home_menu, layout=layout, label=conn.label)
-        res = {"failed": r.failed, "cancelled": r.cancelled, "plan": d}
+        from .pending import failed_file_reason
+        res = {"failed": r.failed, "cancelled": r.cancelled, "plan": d,
+               "failed_files": {rel: failed_file_reason(m) for rel, m in sorted(r.replay.failed.items())}}
         if args.json:
             print(json.dumps(res, indent=1, default=str))
         else:
             for t, m in r.failed.items():
                 print(f"FAILED {t}: {m}")
+            for rel, m in sorted(r.replay.failed.items()):      # each file the PSP didn't take, and why
+                print(f"  not written: {rel}: {failed_file_reason(m)}")
             print("Sync finished." if not r.failed else f"Sync finished with {len(r.failed)} failure(s).")
         return EXIT_FAILED if (r.failed or r.cancelled) else EXIT_OK
     finally:
