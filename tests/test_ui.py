@@ -68,6 +68,21 @@ def test_add_game_refuses_non_game(ctx, qtbot, tmp_path):
     qtbot.waitUntil(lambda: dlg.stack.currentIndex() == 2, timeout=30000)
     assert dlg.failures and not dlg.added
     assert ctx.library.games() == []
+    assert dlg.res_title.text() == "The game couldn't be added"
+
+
+def test_add_game_several_failures_say_games(ctx, qtbot, tmp_path):
+    zero = tmp_path / "zero.zip"
+    zero.write_bytes(b"")
+    kanji = tmp_path / "日本語のゲーム"
+    kanji.mkdir()
+    (kanji / "readme.txt").write_text("hi")
+    dlg = AddGameDialog(ctx, None)
+    qtbot.addWidget(dlg)
+    dlg.start([zero, kanji])
+    qtbot.waitUntil(lambda: dlg.stack.currentIndex() == 2, timeout=30000)
+    assert [n for n, _ in dlg.failures] == ["zero.zip", "日本語のゲーム"] and not dlg.added
+    assert dlg.res_title.text() == "The 2 games couldn't be added"
 
 
 def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):

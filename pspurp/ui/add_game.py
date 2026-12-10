@@ -213,11 +213,12 @@ class AddGameDialog(QDialog):
     def _show_results(self) -> None:
         n = len(self.added)
         if n and not self.failures:
-            self.res_title.setText("Added to your library" if n > 1 else "Added to your library")
+            self.res_title.setText("Added to your library")
         elif n:
             self.res_title.setText(f"{n} added, {len(self.failures)} couldn't be added")
         else:
-            self.res_title.setText("The game couldn't be added")
+            self.res_title.setText("The game couldn't be added" if len(self.failures) == 1 else
+                                   f"The {len(self.failures)} games couldn't be added")
         for rec in self.added:
             card = Card()
             banner = ResultBanner()
