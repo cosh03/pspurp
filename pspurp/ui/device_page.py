@@ -1063,6 +1063,7 @@ class DevicePage(QWidget):
         lead()
         lay.addWidget(self.stack)
         lay.addStretch(1)
+        self.hub.scroll = self.scroll     # a bulk re-render (sync start / end) keeps *this* page's scroll position
         p = dev.psp
         for sig in (p.changes_changed, p.on_psp_changed, p.status_changed, dev.log_changed, p.sync_changed):
             sig.connect(self._render_tabs)
