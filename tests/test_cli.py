@@ -158,3 +158,26 @@ def test_card_lists_games_with_sizes(lib, card, world, settings, capsys):
     code, d, _ = jrun(capsys, "card", "--card", str(card))
     g = {x["title"]: x for x in d["games"]}
     assert g["Alpha Game"]["bytes"] > 0 and g["Alpha Game"]["in_library"]
+
+
+def test_link_card_picks_that_psps_relay_and_port(lib, card, world, settings, capsys, tmp_path, monkeypatch):
+    """--link-card: host0 + transfer port (base + 8) of the relay whose hello names the card (a WiFi PSP)."""
+    from pspurp.core import psp_link, psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    fake = FakePsp(card)
+    host0 = tmp_path / "run-slim"
+    _hello(host0, 1024)
+    seen = {}
+
+    def connector(host=None, port=None, timeout=3.0):
+        seen["port"] = port
+        return fake.connector
+    monkeypatch.setattr(psp_link, "find_relay", lambda cid, proc=None: psp_link.Relay(host0, 10100, True)
+                        if cid == "slimcard" else None)
+    monkeypatch.setattr(pt, "tcp_connector", connector)
+    code, d, _ = jrun(capsys, "card", "--link-card", "slimcard")
+    assert code == 0 and d["card"]["kind"] == "link" and seen["port"] == 10108
+    code, out, err = run(capsys, "card", "--link-card", "other")
+    assert code != 0 and "other" in err
+    code, out, err = run(capsys, "card", "--link-card", "slimcard", "--card", str(card))
+    assert code != 0 and "exclude" in err

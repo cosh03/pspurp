@@ -175,3 +175,41 @@ def test_compile_input_rejects_unknown():
     from pspurp.core.psp_link import compile_input
     with pytest.raises(ValueError):
         compile_input("crass")
+
+
+def _relay_proc(proc: Path, pid: int, argv: list, cwd: Path) -> None:
+    p = proc / str(pid)
+    p.mkdir(parents=True)
+    (p / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    (p / "cwd").symlink_to(cwd)
+
+
+def test_host0_from_cmdline_skips_wifi_relay_options() -> None:
+    argv = ["usbhostfs_pc-wifi", "-c", "-W", "10150", "-A", "10.42.0.1/24", "-K", "/k", "-b", "10100", "/h/run-slim"]
+    assert pl.host0_from_cmdline(argv, "/x") == Path("/h/run-slim")
+
+
+def test_relays_usb_first_wifi_only_by_card(tmp_path: Path) -> None:
+    """The window / plain CLI keep the USB relay (as before); a WiFi PSP is picked by its card id (hello)."""
+    proc, usb, slim = tmp_path / "proc", tmp_path / "run", tmp_path / "run-slim"
+    usb.mkdir(); slim.mkdir()
+    _relay_proc(proc, 50, [str(tmp_path / "usbhostfs_pc-wifi"), "-c", "-W", "10150", "-A", "10.42.0.1/24", "-K",
+                           str(tmp_path / "k"), "-b", "10100", str(slim)], tmp_path)
+    _relay_proc(proc, 90, [str(tmp_path / "usbhostfs_pc"), "-c", str(usb)], tmp_path)
+    _relay_proc(proc, 91, ["bash", "usbhostfs_pc"], tmp_path)
+    rs = pl.find_relays(proc)
+    assert [(r.host0, r.base, r.wifi, r.tunnel_port) for r in rs] == [(usb, 10000, False, 10008), (slim, 10100, True, 10108)]
+    assert pl.find_host0(proc) == usb
+    (slim / "pspurp-hello").write_text("pspurp-hello=1\ncard_id=6b0be8a237854ffc\nlink_via=wifi\n")
+    (usb / "pspurp-hello").write_text("pspurp-hello=1\ncard_id=aaaa\n")
+    assert pl.find_relay("6b0be8a237854ffc", proc).host0 == slim
+    assert pl.find_relay("aaaa", proc).host0 == usb
+    assert pl.find_relay("nope", proc) is None
+
+
+def test_wifi_relay_alone_is_not_picked_without_a_card(tmp_path: Path) -> None:
+    proc, slim = tmp_path / "proc", tmp_path / "run-slim"
+    slim.mkdir()
+    _relay_proc(proc, 7, ["usbhostfs_pc-wifi", "-W", "10150", "-b", "10100", str(slim)], tmp_path)
+    assert pl.find_host0(proc) is None
+    assert pl.find_relay(proc=proc) is None
