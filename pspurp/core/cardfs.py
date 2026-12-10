@@ -144,6 +144,7 @@ class PushItem:
     size: int = -1
     sha: str = ""                            # SHA-256 of the content; checked after writing
     mtime: Optional[float] = None            # set on the card file when the backend can (saves keep their dates)
+    force: bool = False                      # known to replace other content: never skipped as "already there"
 
     def data(self) -> bytes:
         return self.src if isinstance(self.src, (bytes, bytearray)) else Path(self.src).read_bytes()
@@ -153,14 +154,15 @@ class PushItem:
         if self.size >= 0 and self.sha:
             return self
         if isinstance(self.src, (bytes, bytearray)):
-            return PushItem(self.rel, self.src, len(self.src), hashlib.sha256(self.src).hexdigest(), self.mtime)
+            return PushItem(self.rel, self.src, len(self.src), hashlib.sha256(self.src).hexdigest(), self.mtime,
+                            self.force)
         h = hashlib.sha256()
         n = 0
         with open(self.src, "rb") as f:
             for b in iter(lambda: f.read(1 << 20), b""):
                 h.update(b)
                 n += len(b)
-        return PushItem(self.rel, self.src, n, h.hexdigest(), self.mtime)
+        return PushItem(self.rel, self.src, n, h.hexdigest(), self.mtime, self.force)
 
 
 @dataclass
@@ -436,6 +438,17 @@ _LINK_IO = {"manifest", "stat", "read_bytes", "pull", "push_batch", "delete_batc
             "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock", "statfs", "push_stream"}
 
 
+def _force_kw(fn, force) -> dict:
+    """``force=`` only for transports that take it (other / older transports compare as before)."""
+    if not force:
+        return {}
+    import inspect
+    try:
+        return {"force": force} if "force" in inspect.signature(fn).parameters else {}
+    except (TypeError, ValueError):
+        return {}
+
+
 class LinkCardFS:
     """The card through pspurp-link. ``transport`` is ``psplink_transfer``'s connection object (or a fake in tests);
     ``hello`` gives free space when the transport can't."""
@@ -537,9 +550,10 @@ class LinkCardFS:
         items = [it.resolved() for it in items]
         if not items:
             return BatchResult()
+        force = {ms0(it.rel) for it in items if it.force}
         raw = self.t.push_batch([(it.src, ms0(it.rel), it.size, it.sha,
                                   None if it.mtime is None else it.mtime + self.clock_corr_s) for it in items],
-                                on_bytes=on_bytes, cancelled=cancelled)
+                                on_bytes=on_bytes, cancelled=cancelled, **_force_kw(self.t.push_batch, force))
         return self._result(raw, [it.rel for it in items])
 
     def can_stream(self) -> bool:
@@ -557,9 +571,10 @@ class LinkCardFS:
 
         def tup(it):
             return (it.src, ms0(it.rel), it.size, it.sha, None if it.mtime is None else it.mtime + self.clock_corr_s)
+        force = {ms0(it.rel) for p in (parts[0], parts[2], parts[3]) for it in p if it.force}
         raws = self.t.push_stream([("prov", [tup(i) for i in parts[0]]), ("remove", [ms0(r) for r in parts[1]]),
                                    ("data", [tup(i) for i in parts[2]]), ("final", [tup(i) for i in parts[3]])],
-                                  on_bytes=on_bytes, cancelled=cancelled)
+                                  on_bytes=on_bytes, cancelled=cancelled, **_force_kw(self.t.push_stream, force))
         return [self._result(raw, [r if isinstance(r, str) else r.rel for r in part])
                 for raw, part in zip(raws, parts)]
 
@@ -715,7 +730,8 @@ class PspTransferLink:
                 out["failed"][f.dest] = f.message or "failed"
         return out
 
-    def push_batch(self, items, on_bytes=None, cancelled=None) -> dict:
+    def push_batch(self, items, on_bytes=None, cancelled=None, force=()) -> dict:
+        """force: dests never skipped by the compare (the caller knows they replace other content)."""
         import threading
         from . import psplink_transfer as pt
         ev = threading.Event()
@@ -729,7 +745,8 @@ class PspTransferLink:
                 ev.set()
 
         batch = [pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), dst,
-                             int(mtime) if mtime is not None else None) for src, dst, _n, _sha, mtime in items]
+                             int(mtime) if mtime is not None else None, force=dst in force)
+                 for src, dst, _n, _sha, mtime in items]
         big = any((n or 0) >= RESUME_MIN for _s, _d, n, _h, _m in items)
         try:
             r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare, resume=big,
@@ -747,7 +764,7 @@ class PspTransferLink:
         from . import psplink_transfer as pt
         return (getattr(self.t.hello, "version", 0) or 0) >= pt.IFOK_VERSION
 
-    def push_stream(self, parts, on_bytes=None, cancelled=None) -> list:
+    def push_stream(self, parts, on_bytes=None, cancelled=None, force=()) -> list:
         """parts = [(kind, items)] in stream order; kind "remove": items are ms0 paths (deleted there, missing = ok),
         "final": files written only when nothing before them in the stream failed (PF_IFOK), else (src, dest, size,
         sha, mtime) files. One dict {"done", "failed", "cancelled"} per part."""
@@ -771,7 +788,8 @@ class PspTransferLink:
                 else:
                     src, dst, _n, _sha, mtime = x
                     batch.append(pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), dst,
-                                             int(mtime) if mtime is not None else None, ifok=kind == "final"))
+                                             int(mtime) if mtime is not None else None, ifok=kind == "final",
+                                             force=dst in force))
             spans.append((a, len(batch)))
         if not batch:
             return [{"done": [], "failed": {}, "cancelled": False} for _p in parts]

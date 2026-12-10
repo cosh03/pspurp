@@ -833,7 +833,7 @@ class ShadowCard:
             new_rels = {o.rel[len(folder) + 1:] for o in pushes if o.rel.startswith(folder + "/")}
             m["build_hash"] = ""
             m["files"] = {r: ([v[0], ""] if r in new_rels else v) for r, v in (m.get("files") or {}).items()}
-            prov.append(PushItem(op.rel, json.dumps(m, indent=1, ensure_ascii=False).encode("utf-8")))
+            prov.append(PushItem(op.rel, json.dumps(m, indent=1, ensure_ascii=False).encode("utf-8"), force=True))
             # game files replaced in a folder under a provisional manifest go first (the card never holds both)
             sysm = systems.get(str(m.get("system", "rpgmaker")))
             for o in pushes:
@@ -843,7 +843,7 @@ class ShadowCard:
         if (not wp.installs and not wp.mkdirs and (prov or pushes or finals or deletes or free_first) and not stop()
                 and getattr(fs, "can_stream", None) is not None and fs.can_stream()):
             # pspurp-link v5: the whole update in ONE stream (same order and rules as the steps below)
-            self._replay_stream(fs, prov, deletes, free_first, pushes, finals, res, on_bytes, cancelled)
+            self._replay_stream(fs, prov, deletes, free_first, pushes, finals, res, on_bytes, cancelled, self.entries)
             prov, deletes, free_first, pushes, finals = [], [], [], [], []
         if prov and not stop():
             try:
@@ -902,7 +902,9 @@ class ShadowCard:
                 res.cancelled = True
                 break
             batch = pushes if stage == "data" else finals
-            items = [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in batch]
+            # a file the shadow has (other content: that's why it is pushed) is always sent; size + mtime may match
+            # by chance (archives with fixed dates, two edits within FAT's 2 s): only new files may be skipped (resume)
+            items = [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime, force=o.rel in self.entries) for o in batch]
             try:
                 r = fs.push_batch(items, on_bytes=on_bytes, cancelled=cancelled)
             except (OSError, PSPURPError) as e:
@@ -942,12 +944,13 @@ class ShadowCard:
         return res
 
     @staticmethod
-    def _replay_stream(fs, prov, deletes, free_first, pushes, finals, res: "ReplayResult", on_bytes, cancelled) -> None:
+    def _replay_stream(fs, prov, deletes, free_first, pushes, finals, res: "ReplayResult", on_bytes, cancelled,
+                       entries=None) -> None:
         """Provisional manifests, deletes (+ replaced game files first), files, final manifests in one stream. A final
         manifest is written only when nothing before it failed (link PF_IFOK): a game whose files didn't all arrive
         keeps its provisional manifest (Outdated), as with the separate steps."""
         def item(o) -> PushItem:
-            return PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime)
+            return PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime, force=o.rel in (entries or {}))
         try:
             rp, rd, rdata, rfin = fs.push_stream(prov, [o.rel for o in deletes] + free_first,
                                                  [item(o) for o in pushes], [item(o) for o in finals],

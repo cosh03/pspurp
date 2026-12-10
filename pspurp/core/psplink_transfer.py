@@ -167,6 +167,7 @@ class PushItem:
     mtime: Optional[int] = None  # default: the local file's mtime (bytes: now)
     ifok: bool = False       # link v5+: written only when no file before it in this batch failed (else XE_SKIP)
     remove: bool = False     # not a file: dest is deleted at this point of the stream (src ignored; missing = ok)
+    force: bool = False      # always sent: the caller knows the card holds other content (same size + mtime or not)
 
 
 @dataclass
@@ -925,12 +926,13 @@ class PspTransfer:
             if it.remove:
                 plan[i] = 0
                 continue
-            if it.dest.lower() in gone or it.dest.lower() in seen:
+            dup = it.dest.lower() in seen
+            seen.add(it.dest.lower())
+            if it.dest.lower() in gone or dup or it.force:
                 # the file there now is gone by the time this one arrives / an earlier item of this stream writes the
-                # same path (a provisional manifest): the card's state now says nothing about it
+                # same path (a provisional manifest) / the caller knows it replaces other content: no compare
                 plan[i] = 0
                 continue
-            seen.add(it.dest.lower())
             e = st.get(it.dest)
             if e is not None and not e.is_dir and e.size == size and compare != "none":
                 if compare == "size":

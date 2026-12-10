@@ -1059,3 +1059,42 @@ def test_v5_replay_of_an_update_is_one_stream(tmp_path: Path) -> None:
             assert "PSP/GAME/PSPURP/games/g1/pspurp.json" in res.failed
         else:
             assert card_m["build_hash"] == "b1" and not res.failed and (g / "f2.dat").read_bytes() == b"y" * 120
+
+
+def test_replay_sends_changed_content_even_with_same_size_and_mtime(tmp_path: Path) -> None:
+    """CRITIC review of 3047a91: a library file changed with the same size and the same (archive-fixed) date must
+    still reach the card; the size+mtime skip is only for files the shadow doesn't know (a resumed sync)."""
+    import json
+    from pspurp.core import cardfs, shadow as shm
+    for v in (4, 5):
+        fake = FakePsp(tmp_path / f"card{v}")
+        fake.version = v
+        g = fake.root / "PSP/GAME/PSPURP/games/g1"
+        g.mkdir(parents=True)
+        for i in range(6):
+            (g / f"f{i}.dat").write_bytes(b"x" * 100)
+        (g / "pspurp.json").write_text(json.dumps({"game_id": "g1", "system": "rpgmaker", "build_hash": "b0",
+                                                   "files": {f"f{i}.dat": [100, "h"] for i in range(6)}}))
+        for f in g.iterdir():
+            os.utime(f, (1.6e9, 1.6e9))
+        with pt.PspTransfer.connect(fake.connector) as t:
+            fs = cardfs.link_cardfs(t)
+            sh = shm.ShadowCard(tmp_path / f"shadow{v}")
+            sh.verify(fs)
+            before = sh.walk()
+            rec = shm._Recorder(sh)
+            src = tmp_path / f"same{v}.dat"
+            src.write_bytes(b"z" * 100)                      # other content, same size
+            os.utime(src, (1.6e9, 1.6e9))
+
+            class SF:
+                pass
+            sf = SF()
+            sf.src, sf.size, sf.sha = src, 100, "z"
+            rec.copy(sf, sh.path("PSP/GAME/PSPURP/games/g1/f2.dat"), None, None)
+            ops = sh.diff(before, sh.walk(), rec)
+            assert [o.rel for o in ops.pushes] == ["PSP/GAME/PSPURP/games/g1/f2.dat"]
+            ops.pushes[0].mtime = 1.6e9                      # the same (archive-fixed) date as the card's file
+            res = sh.replay(fs, ops)
+        assert not res.failed, res.failed
+        assert (g / "f2.dat").read_bytes() == b"z" * 100, v
