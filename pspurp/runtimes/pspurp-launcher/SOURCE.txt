@@ -5,7 +5,7 @@ kernel_functions.prx: PSPURP's own chain-load helper (source tools/kernel_functi
 drop-in for RetroArch's (same module, library and export NID): an EBOOT on a PSP Go's internal storage (ef0:) is
 started with SystemCtrl's sctrlKernelLoadExecVSHWithApitype and the ef0 apitype 0x152, everything else with
 sceKernelLoadExecVSHMs2 exactly as RetroArch's. The app installs it next to the launcher (PSP/GAME/PSPURP/).
-Built from commit c183417 (branch main; clean `git archive` + build.sh, pspdev on the server, 2026-12-10): WiFi link: with link.ini wifi=1 the launcher loads pspurp_wnet.prx, watches the connection and stops it before LoadExec / USB mode (HW: Slim PSP-2000, 2026-12-10). Earlier 0f65715 (branch main; clean `git archive` + build.sh, pspdev, 2026-12-05; EBOOT byte-identical on
+Built from commit 7ffb3b8 (branch main; clean `git archive` + build.sh, pspdev on the server, 2026-12-10): WiFi link: with link.ini wifi=1 the launcher loads pspurp_wnet.prx, watches the connection and stops it before LoadExec / USB mode (HW: Slim PSP-2000, 2026-12-10). Earlier 0f65715 (branch main; clean `git archive` + build.sh, pspdev, 2026-12-05; EBOOT byte-identical on
 moonfall and the server): PSP Go internal storage: every PSPURP file on the launcher's own device (argv[0]: ms0: or
 ef0:), the index's ms0: paths moved onto it, ef0: EBOOTs started with the ef0 apitype (XMB error 80010002 before);
 USB storage mode refused on an ef0: install (it exports only the Memory Stick). PPSSPP: launcher booted under another
@@ -18,3 +18,4 @@ written again after a refused write (bcf8f27, 8023030); no periodic card writes 
 repair" message at start when the stick has under 4 MB free; HW-tested 2026-12-05 (70 HOME open/close cycles over
 the launcher, free space intact). Earlier on this line: e9c9050's install in an XMB category folder (b6adce5), the
 sleep-timer fix, card logs one writer at a time, restart after USB storage, transfer window (see git history).
+2026-12-10 7ffb3b8: Settings > WiFi link (cable out) On/Off, live start/stop of pspurp_wnet.
