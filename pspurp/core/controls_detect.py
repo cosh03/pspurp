@@ -684,7 +684,8 @@ def detect_game(lib, rec, page_text: Optional[str] = None) -> dict:
     return info
 
 
-DETECT_VERSION = 2   # 2: LÖVE library copies scanned without the wrapper's own Lua (it gave false keys: r, /, -)
+DETECT_VERSION = 3   # 2: LÖVE library copies scanned without the wrapper's own Lua (it gave false keys: r, /, -)
+                     # 3: LÖVE games whose player 1 reads gamepad 2 (second_pad_first)
 
 
 def ensure_detected(lib, rec) -> bool:

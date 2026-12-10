@@ -500,6 +500,104 @@ a.getVelocity = a.getVelocity or function() return 0, 0, 0 end
 
 love.system.vibrate = love.system.vibrate or noop
 package.loaded.love = package.loaded.love or love   -- require "love" (LÖVE preloads it)
+
+-- ── offline stand-ins for PC-only modules ────────────────────────
+-- LuaSocket (socket, socket.http, socket.url, ltn12), LuaSec / lua-https (ssl.https, https) and LuaFileSystem (lfs)
+-- are C modules on a PC. Many games load them for a clock (socket.gettime), an optional online high-score table or a
+-- branch that never runs in LÖVE. A searcher at the end of the list answers them only when the game ships no file of
+-- that name: the clock and sleep work, every network call returns nil, "no network on the PSP" (as offline), lfs
+-- works on the game folder through love.filesystem.
+do
+    local OFF = "no network on the PSP"
+    local function offline() return nil, OFF end
+    local T, fs = love.timer, love.filesystem
+    local mods = {}
+    mods.socket = function()
+        local s = { _VERSION = "LuaSocket 3.0 (PSP offline)" }
+        s.gettime = function() return T.getTime() end
+        s.sleep = function(t) if t and t > 0 then T.sleep(t) end end
+        s.tcp, s.tcp4, s.tcp6, s.udp, s.udp4, s.udp6 = offline, offline, offline, offline, offline, offline
+        s.connect, s.connect4, s.connect6, s.bind = offline, offline, offline, offline
+        s.select = function() return {}, {}, "timeout" end
+        s.skip = function(n, ...) return select(n + 1, ...) end
+        s.newtry = function(f) return function(...) local ok = ...; if not ok then if f then pcall(f) end; error(select(2, ...), 0) end; return ... end end
+        s.protect = function(f) return function(...) local r = { pcall(f, ...) }; if r[1] then return unpack(r, 2) end; return nil, r[2] end end
+        s.try = s.newtry()
+        s.dns = { toip = offline, tohostname = offline, getaddrinfo = offline, gethostname = function() return "psp" end }
+        s._SETSIZE = 64
+        return s
+    end
+    mods["socket.core"] = mods.socket
+    local function http()
+        return { request = offline, TIMEOUT = 60, USERAGENT = "PSP", PORT = 80 }
+    end
+    mods["socket.http"], mods["ssl.https"], mods.https = http, http, http
+    mods.ssl = function() return { wrap = offline, newcontext = offline } end
+    mods["socket.url"] = function()
+        local u = {}
+        u.escape = function(s) return (tostring(s):gsub("[^%w%-_%.~]", function(c) return string.format("%%%02X", c:byte()) end)) end
+        u.unescape = function(s) return (tostring(s):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)) end
+        u.parse = function(s, d)
+            local p = {}; for k, v in pairs(d or {}) do p[k] = v end
+            s = tostring(s or "")
+            local scheme, rest = s:match("^([%w][%w%+%-%.]*):(.*)$")
+            if scheme then p.scheme = scheme; s = rest end
+            local auth, path = s:match("^//([^/%?#]*)(.*)$")
+            if auth then p.authority = auth; p.host = auth:match("([^@:]+):?%d*$"); p.port = auth:match(":(%d+)$"); s = path end
+            p.path = s:match("^([^%?#]*)"); p.query = s:match("%?([^#]*)"); p.fragment = s:match("#(.*)$")
+            return p
+        end
+        u.build = function(p)
+            return (p.scheme and p.scheme .. ":" or "") .. (p.host and "//" .. p.host .. (p.port and ":" .. p.port or "") or "")
+                .. (p.path or "") .. (p.query and "?" .. p.query or "") .. (p.fragment and "#" .. p.fragment or "")
+        end
+        return u
+    end
+    mods.ltn12 = function()
+        local l = { source = {}, sink = {}, pump = {}, filter = {} }
+        l.source.string = function(s) local done = false; return function() if done then return nil end; done = true; return s end end
+        l.source.empty = function() return function() return nil end end
+        l.sink.table = function(t) t = t or {}; return function(c) if c then t[#t + 1] = c end; return 1 end, t end
+        l.sink.null = function() return function() return 1 end end
+        l.pump.all = function(src, snk) while true do local c = src(); snk(c); if not c then return 1 end end end
+        l.pump.step = function(src, snk) local c = src(); snk(c); return c ~= nil end
+        return l
+    end
+    mods.lfs = function()
+        local l = { _VERSION = "LuaFileSystem (PSP: the game folder through love.filesystem)" }
+        l.attributes = function(path, what)
+            local i = fs.getInfo(tostring(path))
+            if not i then return nil, tostring(path) .. ": No such file or directory" end
+            local a = { mode = i.type == "directory" and "directory" or "file", size = i.size or 0,
+                        modification = i.modtime or 0, access = i.modtime or 0, change = i.modtime or 0 }
+            if type(what) == "string" then return a[what] end
+            return a
+        end
+        l.symlinkattributes = l.attributes
+        l.dir = function(path)
+            local items, i = fs.getDirectoryItems(tostring(path)), -1
+            local list = { ".", ".." }; for _, n in ipairs(items) do list[#list + 1] = n end
+            return function() i = i + 1; return list[i + 1] end
+        end
+        l.mkdir = function(path) if fs.createDirectory(tostring(path)) then return true end; return nil, "cannot create " .. tostring(path) end
+        l.rmdir = function(path) if fs.remove(tostring(path)) then return true end; return nil, "cannot remove " .. tostring(path) end
+        l.currentdir = function() return "" end
+        l.chdir = function() return nil, "chdir is not available on the PSP" end
+        l.touch = function() return true end
+        l.lock, l.unlock = function() return true end, function() return true end
+        return l
+    end
+    PSP_OFFLINE_MODULES = mods
+    local loaders = package.loaders or package.searchers
+    loaders[#loaders + 1] = function(name)
+        local f = mods[name]
+        if f then
+            if PSP_LOG then PSP_LOG("require " .. name .. ": offline stand-in (PC-only module)") end
+            return function() local m = f(); package.loaded[name] = m; return m end
+        end
+        return "\n\tno PC-only stand-in '" .. name .. "'"
+    end
+end
 love.touch = love.touch or {}
 love.touch.getTouchCount = love.touch.getTouchCount or function() return #(love.touch.getTouches and love.touch.getTouches() or {}) end
 -- LuaJIT (real LÖVE) lets a coroutine yield from inside pcall / xpcall; Lua 5.1 raises "attempt to yield across

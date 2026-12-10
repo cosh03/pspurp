@@ -898,8 +898,8 @@ def test_love_physics_game_is_accepted(tmp_path, lib):
     {"main.lua": 'local ffi = require("ffi")\nlocal fmod = ffi.load("fmodstudio")\n'},
     {"lib/fmodstudio/readme.txt": "x"},
     {"main.lua": 'package.cpath = package.cpath .. ";./?.dll"\nlocal steam = require("luasteam")\n', "luasteam.dll": "MZ"},
-    {"net.lua": 'local http = require("socket.http")\n'},
     {"audio.lua": 'local fmod = require "fmodlua"\n'},
+    {"db.lua": 'local sqlite = require("lsqlite3")\n'},
 ])
 def test_love_game_needing_a_native_library_is_refused(tmp_path, lib, extra):
     """Ines in: Not enough time (FMOD through FFI) and the like: a clear refusal, the game is not added."""
@@ -943,6 +943,29 @@ def test_love_game_compiled_to_luajit_bytecode_is_refused_with_its_reason(tmp_pa
     assert not lib.games()
     from pspurp.core import detect
     assert "LuaJIT bytecode" in detect.engine_message(lovemod.LUAJIT_ENGINE, "Zenkai")
+
+
+@pytest.mark.parametrize("extra", [
+    {"net.lua": 'local http = require("socket.http")\nlocal t = require "socket".gettime()\n'},
+    {"score.lua": 'local https = require("https")\n'},
+    {"files.lua": 'local lfs = require "lfs"\n'},
+])
+def test_love_game_using_socket_https_or_lfs_is_imported_with_an_offline_note(tmp_path, lib, extra):
+    """Boxlee / flash-blip (socket.http high scores), a-village-in-the-sky (lfs outside LÖVE): the player's offline
+    stand-ins answer these, so the game is added; network use gets an INFO note, lfs nothing."""
+    game = love_folder(tmp_path / "net", title="Net", with_wav=False, shader=False)
+    for rel, text in extra.items():
+        (game / rel).write_text(text)
+    assert lovemod.native_library_needs(game) == []
+    issues = {i.code: i for i in lovemod.compat_issues(game)}
+    assert "love_native_library" not in issues
+    if "files.lua" in extra:
+        assert "love_offline" not in issues and lovemod.network_requires(game) == []
+    else:
+        assert issues["love_offline"].severity == lovemod.Severity.INFO
+        assert issues["love_offline"].files[0].endswith(".lua: require " + ("socket.http" if "net.lua" in extra else "https"))
+    import_game(game, lib)
+    assert len(lib.games()) == 1
 
 
 def test_love_game_without_native_libraries_is_not_flagged(tmp_path):

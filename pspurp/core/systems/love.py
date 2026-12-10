@@ -277,11 +277,16 @@ NATIVE_LIB_MSG = "This game needs a PC-only library (e.g. FMOD) and won't run on
 NATIVE_LIB_ENGINE = "LÖVE (needs a native library)"   # the bench's "needs a native library" class
 _FFI_LOAD_RE = re.compile(r"\bffi\.load\s*\(")
 _CPATH_RE = re.compile(r"package\.cpath")
+# LuaSocket / LuaSec / lua-https: the PSP player answers them with offline stand-ins (clock works, every network call
+# returns nil, "no network on the PSP"), so the game runs; only its online parts (high-score servers, updates) don't
 _NET_REQUIRE_RE = re.compile(r"""require\s*\(?\s*["'](socket|socket\.[\w.]+|ssl|ssl\.[\w.]+|https|luasocket|luasec)["']""")
+OFFLINE_MSG = ("This game loads network libraries (LuaSocket / https). The PSP plays it offline: its online parts "
+               "(high-score servers, downloads, updates) won't work.")
 _NATIVE_EXT = (".dll", ".so", ".dylib")
 # C modules a game may require without shipping them as Lua (Catabasi di Norina: require "fmodlua", no .dll left)
 _REQUIRE_RE = re.compile(r"""\brequire\s*\(?\s*["']([\w.]+)["']""")
-_NATIVE_MODULE_RE = re.compile(r"^(fmod\w*|luasteam|steamworks\w*|discord\w*|lfs|lpeg|lsqlite3\w*|luasql\w*)$", re.I)
+# (lfs is not here: the player's stand-in serves it from the game folder through love.filesystem)
+_NATIVE_MODULE_RE = re.compile(r"^(fmod\w*|luasteam|steamworks\w*|discord\w*|lpeg|lsqlite3\w*|luasql\w*)$", re.I)
 THREE_D_MSG = "This game draws in 3D (depth buffer and 3D meshes), which the PSP's LÖVE engine can't do."
 THREE_D_ENGINE = "LÖVE (3D)"
 
@@ -308,7 +313,8 @@ def luajit_bytecode_files(game_dir: Path) -> list[str]:
 
 def native_library_needs(game_dir: Path) -> list[str]:
     """Why the game needs a PC-only library, as "file: reason" lines (empty when it doesn't): ffi.load of a native
-    library, package.cpath with .dll/.so/.dylib modules shipped, an FMOD Studio folder, LuaSocket / LuaSec / https."""
+    library, package.cpath with .dll/.so/.dylib modules shipped, an FMOD Studio folder, a C module required without
+    its Lua file (FMOD, Steam, Discord, LPeg, SQLite). Network libraries are not here: see network_requires."""
     out: list[str] = []
     files = list(walk_files(game_dir, max_depth=8))
     natives = [p for p in files if p.suffix.lower() in _NATIVE_EXT]
@@ -329,9 +335,6 @@ def native_library_needs(game_dir: Path) -> list[str]:
             out.append(f"{rel}: ffi.load (a native library)")
         if natives and _CPATH_RE.search(text):
             out.append(f"{rel}: package.cpath with native modules ({natives[0].name})")
-        m = _NET_REQUIRE_RE.search(text)
-        if m:
-            out.append(f"{rel}: require {m.group(1)}")
         for m in _REQUIRE_RE.finditer(text):
             mod = m.group(1)
             if _NATIVE_MODULE_RE.match(mod):
@@ -340,6 +343,23 @@ def native_library_needs(game_dir: Path) -> list[str]:
                 if not lua.is_file() and not init.is_file():
                     out.append(f"{rel}: require {mod} (a C module)")
                     break
+    return out
+
+
+def network_requires(game_dir: Path) -> list[str]:
+    """Where the game loads LuaSocket / LuaSec / https, as "file: require <module>" lines (empty when it doesn't).
+    Not a refusal: the player's offline stand-ins answer them."""
+    out: list[str] = []
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = _NET_REQUIRE_RE.search(text)
+        if m:
+            out.append(f"{p.relative_to(game_dir).as_posix()}: require {m.group(1)}")
     return out
 
 
@@ -378,6 +398,9 @@ def compat_issues(game_dir: Path) -> list[Issue]:
     native = native_library_needs(game_dir)
     if native:
         out.append(Issue(Severity.WARNING, "love_native_library", NATIVE_LIB_MSG, native[:40]))
+    net = network_requires(game_dir)
+    if net:
+        out.append(Issue(Severity.INFO, "love_offline", OFFLINE_MSG, net[:40]))
     three = three_d_needs(game_dir)
     if three:
         out.append(Issue(Severity.WARNING, "love_3d", THREE_D_MSG, three[:40]))
