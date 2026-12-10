@@ -55,6 +55,19 @@ def stat(p) -> Optional[os.stat_result]:
     return memo(("stat", os.fspath(p)), _do)
 
 
+def forget(key: tuple) -> None:
+    """Drop one remembered answer of the current pass (something it depends on was just written)."""
+    d = _PASS.get()
+    if d is not None:
+        d.pop(key, None)
+
+
+def is_dir(p) -> bool:
+    """A folder is there (one memoized stat)."""
+    st = stat(p)
+    return st is not None and statmod.S_ISDIR(st.st_mode)
+
+
 def file_size(p) -> Optional[int]:
     """Size of a regular file, None when there is no such file (one stat instead of ``is_file`` + ``stat``)."""
     st = stat(p)

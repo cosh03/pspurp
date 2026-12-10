@@ -342,20 +342,21 @@ class ShadowCard:
 
     # ---- hash caches ----------------------------------------------------------------------------------------
     def seed_caches(self) -> None:
-        """Placeholders with a known SHA-256: the sync's hash caches answer for them (never read)."""
-        from . import pspurp as base, runtimes, sync
-        for rel, (size, _mt, sha, real) in list(self.entries.items()):
-            if real or not sha:
-                continue
-            p = self.path(rel)
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            key = (str(p), st.st_size, st.st_mtime_ns)
-            sync._SHA_CACHE[key] = sha
-            base._SHA[key] = sha
-            runtimes._SHA[key] = sha
+        """Placeholders with a known SHA-256: the sync's hash caches answer for them (never read). Lazily: the
+        caches ask :meth:`known_sha` when they meet a file they don't know (see known_sha)."""
+        from . import known_sha
+        known_sha.add(self)
+
+    def known_sha(self, path: str) -> Optional[str]:
+        """The card file's SHA-256 when ``path`` is one of this shadow's placeholders, else None."""
+        pre = str(self.card_root) + os.sep
+        if not path.startswith(pre):
+            return None
+        e = self.entries.get(self._rel_str(path))
+        try:
+            return e[2] if e is not None and e[2] and not e[3] else None
+        except (IndexError, TypeError):
+            return None
 
     # ---- building it ----------------------------------------------------------------------------------------
     def _mirror(self, fs: CardFS, listing: dict[str, FileInfo], scope: Iterable[str], progress=None,

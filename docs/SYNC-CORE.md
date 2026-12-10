@@ -28,7 +28,13 @@ USB mount ──────┘        ▼
   → empty folders. A game whose data failed keeps its provisional manifest (shows Outdated).
 * Background staging = planning: the worker re-plans whenever something changes (library event, 3-s stat
   fingerprint of library/settings/engine/runtimes, journal, selection of a removal). Planning makes card copies,
-  covers, file lists and hashes, so Sync starts writing at once.
+  covers, file lists and hashes, so Sync starts writing at once. A Sync started while the worker is in a round
+  waits for that round (`PendingChanges._wait_worker`); the worker starts none while the sync thread is alive.
+* Fast replans: inside one `plancache.planning_pass()` stats, listings, manifests and per-game results are read
+  once; between passes `core/gamecache.py` keeps each game's staged file list, build hash and cover on a signature
+  of its library entry (originals in `game/` by their folders only: `files.json` is the trusted list there), record
+  and outside inputs, and `sync.read_manifest` keeps card manifests on their stat. Code writing into a library
+  entry mid-pass calls `gamecache.touched`. A no-change replan of 90 games takes ~0.25 s (was 2-4 s).
 * Instant plan on connect: hello + journal → `ShadowCard.apply_journal` (pulls only the changed small files) →
   re-plan. Full verification (`ShadowCard.verify`, a card listing + pulling changed small files) only on first
   contact, a journal gap, weekly, after an unclean USB-storage session, or `verify_now()`.

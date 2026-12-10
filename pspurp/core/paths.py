@@ -1,6 +1,7 @@
 """Locations: app data dir (platformdirs-style), bundled tools, bundled engine."""
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import sys
@@ -17,7 +18,12 @@ def package_dir() -> Path:
     base = getattr(sys, "_MEIPASS", None)
     if base:
         return Path(base) / "pspurp"
-    return Path(__file__).resolve().parent.parent
+    return _source_package_dir()
+
+
+@functools.lru_cache(maxsize=1)
+def _source_package_dir() -> Path:
+    return Path(__file__).resolve().parent.parent      # resolve() walks the path: once (a plan asks ~250 times)
 
 
 def _home_env() -> Optional[str]:

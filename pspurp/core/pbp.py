@@ -127,7 +127,13 @@ _ENGINE_VER_CACHE: dict[tuple, str] = {}
 
 
 def engine_version(eboot: Path) -> str:
-    """Stable id of an engine build: hash of its DATA.PSP (branding doesn't change it)."""
+    """Stable id of an engine build: hash of its DATA.PSP (branding doesn't change it). Once per planning pass
+    per path (the resolve + stat below cost ~1 ms; a plan asks for every game)."""
+    from . import plancache
+    return plancache.memo(("engine_version", str(eboot)), lambda: _engine_version(eboot))
+
+
+def _engine_version(eboot: Path) -> str:
     st = Path(eboot).stat()
     key = (str(Path(eboot).resolve()), st.st_size, st.st_mtime_ns)
     if key in _ENGINE_VER_CACHE:
