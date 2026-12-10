@@ -40,7 +40,7 @@ TUNNEL_PORT = 10008          # usbhostfs_pc base port (10000) + 8
 # HELLO must wait longer than that: with 4 s every attempt gave up (and reconnected) just before the probe.
 HELLO_WAIT = 6.5
 MAGIC = 0x31465850           # "PXF1"
-VERSION = 4
+VERSION = 5
 HDR = struct.Struct("<IHHII")  # magic, type, flags, seq, payload length
 MAX_PAYLOAD = 4096
 
@@ -52,6 +52,8 @@ PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC, PF_NEW, PF_KEEP, PF_DIRECT = 
 JF_DIRECT, JF_KEEP = 0x01, 0x02     # batch journal entry flags (engine v4)
 HF_LAUNCHER, HF_JOURNAL = 0x01, 0x02  # HELLO flags: in the launcher; a batch journal waits for recovery (v4)
 STREAM_VERSION = 4                  # engine version with streamed batches (SBEGIN / PF_DIRECT / SCOMMIT / RECOVER)
+IFOK_VERSION = 5                    # engine version with PF_IFOK
+PF_IFOK = 0x100                     # v5: write only when no PUT of the batch failed before it (else XE_SKIP)
 DF_RECURSIVE = 0x01
 MF_RECURSIVE, MF_HASH = 0x01, 0x02
 RF_OVERWRITE = 0x01
@@ -73,8 +75,8 @@ CLOCK_KEEP = -100000
 
 # status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
 SCE_EEXIST = 0x80010011     # sceIo "already exists"
-XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF, XE_SPACE, XE_XDIR = (
-    0x8F580001 + i for i in range(12))
+XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF, XE_SPACE, XE_XDIR, \
+    XE_SKIP = (0x8F580001 + i for i in range(13))
 _MESSAGES = {
     XE_PATH: "path not allowed on the PSP (must be ms0:/..., no '..')",
     XE_BUSY: "that folder belongs to the game running on the PSP right now",
@@ -88,6 +90,7 @@ _MESSAGES = {
     XE_SPACE: "not enough free space on the memory stick",
     XE_XDIR: "the PSP can only rename within one folder (a move needs copy + delete)",
     XE_OFF: "clock sync is turned off on the PSP (launcher setting); use the manual fix",
+    XE_SKIP: "not written: a file before it in the same batch failed",
     0x80010002: "not found", 0x80010011: "already exists", 0x80010014: "not a folder", 0x80010015: "is a folder",
     0x8001001C: "the memory stick is full", 0x8001000D: "permission denied", 0x8001005A: "folder not empty",
     0x8001005B: "name too long", 0x80010005: "memory stick I/O error",
@@ -162,6 +165,8 @@ class PushItem:
     src: Union[Path, bytes]  # local file, or the bytes themselves
     dest: str                # ms0:/...
     mtime: Optional[int] = None  # default: the local file's mtime (bytes: now)
+    ifok: bool = False       # link v5+: written only when no file before it in this batch failed (else XE_SKIP)
+    remove: bool = False     # not a file: dest is deleted at this point of the stream (src ignored; missing = ok)
 
 
 @dataclass
@@ -753,9 +758,13 @@ class PspTransfer:
                 stt = os.stat(it.src)
                 prep.append([it, stt.st_size, it.mtime or int(stt.st_mtime), None, None])
         results = {i: None for i in range(len(prep))}
+        bad = False
         for i, (it, *_rest) in enumerate(prep):
             if self.hello.busy_path and under(it.dest, self.hello.busy_path):
                 results[i] = FileResult(it.dest, "error", XE_BUSY, status_text(XE_BUSY))
+                bad = bad or not it.remove
+            elif it.ifok and bad:      # (the PSP never sees this batch's refusals made here)
+                results[i] = FileResult(it.dest, "error", XE_SKIP, status_text(XE_SKIP))
         total = sum(p[1] for i, p in enumerate(prep) if results[i] is None)
         done_bytes = [0]
         attempts = 0
@@ -789,7 +798,12 @@ class PspTransfer:
                 # CRC failures: one more try from scratch. "Already exists": the file was sent as new (PF_NEW, the
                 # PSP skips the remove before the rename) but is there after all (FAT matched another case of the
                 # name, or it appeared meanwhile): the next try looks again and replaces it
-                retry = [i for i in plan if results[i] and results[i].code in (XE_CRC, XE_RESUME, XE_SIZE, SCE_EEXIST)]
+                again = (XE_CRC, XE_RESUME, XE_SIZE, SCE_EEXIST)
+                retry = [i for i in plan if results[i] and results[i].code in again]
+                if retry and all(r.code in again + (XE_SKIP,) for r in results.values()
+                                 if r is not None and r.status == "error"):
+                    # every failure is retried: the files skipped after them (PF_IFOK) go again too, behind them
+                    retry = sorted(retry + [i for i in plan if results[i] and results[i].code == XE_SKIP])
                 if retry and attempts < 2:
                     attempts += 1
                     for i in retry:
@@ -825,17 +839,20 @@ class PspTransfer:
         """SBEGIN (v4): the batch's verify list goes to the PSP's journal before any file. Returns the plan indexes
         that may go straight to their final name (new files with an mtime: the mtime, set last, marks them
         complete for a recovery); empty when the PSP could not keep a journal (it then uses .part for all)."""
-        direct = {i for i, off in plan.items()
-                  if set_mtime and not keep and off == 0 and prep[i][2] > 0 and prep[i][0].dest in self._missing}
+        direct = {i for i, off in plan.items() if set_mtime and not keep and off == 0 and prep[i][2] > 0
+                  and not prep[i][0].remove and prep[i][0].dest in self._missing}
         jl = bytearray()
         for i in plan:
             it, size, mtime, crc, _ = prep[i]
+            if it.remove:
+                continue
             p = it.dest.encode()
             fl = (JF_DIRECT if i in direct else 0) | (JF_KEEP if keep else 0)
             jl += _JENTRY.pack(size, (crc or 0) & 0xFFFFFFFF, mtime & 0xFFFFFFFF, fl, len(p)) + p
         seq = self._next()
         lab = (label or "").encode("utf-8", "replace")[:63]
-        self._w.send(T_SBEGIN, seq, _SBEGIN.pack(len(plan), max(0, nbytes), len(jl)) + lab)
+        nfiles = sum(1 for i in plan if not prep[i][0].remove)
+        self._w.send(T_SBEGIN, seq, _SBEGIN.pack(nfiles, max(0, nbytes), len(jl)) + lab)
         self._w.send_raw(jl)
         # the files follow at once (no round trip): the PSP takes PF_DIRECT only while its journal is on the card,
         # else it writes those the .part way; the answer arrives first in the stream (_stream records it)
@@ -847,9 +864,10 @@ class PspTransfer:
         its size (one listing per folder, all asked at once). A miss turns into an error (retried); a missing or
         wrong file that went straight to its final name is removed."""
         by_dir: dict = {}
-        for i in plan:
+        last = {prep[i][0].dest.lower(): i for i in plan}   # a path written twice (provisional, then final manifest):
+        for i in plan:                                       # only its last version is on the card
             r = results.get(i)
-            if r is not None and r.status == "ok":
+            if r is not None and r.status == "ok" and not prep[i][0].remove and last[prep[i][0].dest.lower()] == i:
                 d, _, name = prep[i][0].dest.rpartition("/")
                 by_dir.setdefault(d, []).append((i, name))
         if not by_dir:
@@ -895,13 +913,24 @@ class PspTransfer:
 
     def _plan(self, prep, todo, results, compare, resume, direct) -> dict:
         """{index: offset} to send; fills results with skips."""
-        dests = [prep[i][0].dest for i in todo]
+        dests = [prep[i][0].dest for i in todo if not prep[i][0].remove]
         st = self._lookup(dests + ([] if direct else [d + ".part" for d in dests]))
-        self._missing = {d for d in dests if st.get(d) is None}
+        gone = {prep[i][0].dest.lower() for i in todo if prep[i][0].remove}   # deleted earlier in this stream
+        self._missing = {d for d in dests if st.get(d) is None or d.lower() in gone}
         need_hash = []
         plan = {}
+        seen: set = set()
         for i in todo:
             it, size, mtime, crc, _ = prep[i]
+            if it.remove:
+                plan[i] = 0
+                continue
+            if it.dest.lower() in gone or it.dest.lower() in seen:
+                # the file there now is gone by the time this one arrives / an earlier item of this stream writes the
+                # same path (a provisional manifest): the card's state now says nothing about it
+                plan[i] = 0
+                continue
+            seen.add(it.dest.lower())
             e = st.get(it.dest)
             if e is not None and not e.is_dir and e.size == size and compare != "none":
                 if compare == "size":
@@ -953,13 +982,19 @@ class PspTransfer:
                     if cancel is not None and cancel.is_set():
                         break
                     it, size, mtime, crc, data = prep[i]
+                    if it.remove:              # a delete at this point of the stream (answered like a PUT)
+                        seq = self._next()
+                        seqmap[seq] = (i, 0)
+                        self._w.send(T_DELETE, seq, it.dest.encode(), 0)
+                        continue
                     if crc is None:
                         crc = prep[i][3] = file_crc(it.src)
                     seq = self._next()
                     seqmap[seq] = (i, off)
                     current[0] = it.dest
                     self._w.send(T_PUT, seq, _PUT.pack(size, off, crc, mtime) + it.dest.encode(),
-                                 flags | (PF_NEW if it.dest in self._missing else 0) | (PF_DIRECT if i in to_direct else 0))
+                                 flags | (PF_NEW if it.dest in self._missing else 0) | (PF_DIRECT if i in to_direct else 0)
+                                 | (PF_IFOK if it.ifok and (self.hello.version or 0) >= IFOK_VERSION else 0))
                     if data is not None:
                         self._w.send_raw(memoryview(data)[off:])
                         res.bytes_sent += size - off
@@ -1026,6 +1061,8 @@ class PspTransfer:
                     continue
                 i, off = seqmap[seq]
                 st, crc, n, _ms, _p = _result(pl)
+                if prep[i][0].remove and st == 0x80010002:
+                    st = 0                     # already gone
                 acked[0] += 1
                 acked[1] += prep[i][1] - off
                 it = prep[i][0]

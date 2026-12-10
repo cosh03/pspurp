@@ -840,6 +840,11 @@ class ShadowCard:
                 r = o.rel[len(folder) + 1:] if o.rel.startswith(folder + "/") else None
                 if r and r in m["files"] and not sync.is_save(r) and not sysm.is_user_file(r) and o.rel in self.entries:
                     free_first.append(o.rel)
+        if (not wp.installs and not wp.mkdirs and (prov or pushes or finals or deletes or free_first) and not stop()
+                and getattr(fs, "can_stream", None) is not None and fs.can_stream()):
+            # pspurp-link v5: the whole update in ONE stream (same order and rules as the steps below)
+            self._replay_stream(fs, prov, deletes, free_first, pushes, finals, res, on_bytes, cancelled)
+            prov, deletes, free_first, pushes, finals = [], [], [], [], []
         if prov and not stop():
             try:
                 r = fs.push_batch(prov, cancelled=cancelled)
@@ -935,6 +940,33 @@ class ShadowCard:
         except (OSError, PSPURPError):
             pass
         return res
+
+    @staticmethod
+    def _replay_stream(fs, prov, deletes, free_first, pushes, finals, res: "ReplayResult", on_bytes, cancelled) -> None:
+        """Provisional manifests, deletes (+ replaced game files first), files, final manifests in one stream. A final
+        manifest is written only when nothing before it failed (link PF_IFOK): a game whose files didn't all arrive
+        keeps its provisional manifest (Outdated), as with the separate steps."""
+        def item(o) -> PushItem:
+            return PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime)
+        try:
+            rp, rd, rdata, rfin = fs.push_stream(prov, [o.rel for o in deletes] + free_first,
+                                                 [item(o) for o in pushes], [item(o) for o in finals],
+                                                 on_bytes=on_bytes, cancelled=cancelled)
+        except (OSError, PSPURPError) as e:
+            res.error = str(e) or "Writing to the PSP failed."
+            res.failed.update({o.rel: res.error for o in pushes + finals})
+            res.failed.update({it.rel: res.error for it in prov})
+            res.cancelled = True          # what wasn't written is read back from the card
+            return
+        dels = {o.rel for o in deletes}
+        res.failed.update(rp.failed)
+        res.written += [r for r in rd.done if r in dels]
+        res.failed.update({r: m for r, m in rd.failed.items() if r in dels})
+        res.written += rdata.done + rfin.done
+        res.failed.update(rdata.failed)
+        res.failed.update(rfin.failed)
+        if any(x.cancelled for x in (rp, rd, rdata, rfin)):
+            res.cancelled = True
 
     def commit(self, ops: Ops, res: ReplayResult) -> list[str]:
         """After a replay: the shadow index learns what was written. Returns the folders to re-read from the card

@@ -25,7 +25,8 @@ def make_game(card: Path, name: str, n: int, size: int = 4096) -> None:
     d.mkdir(parents=True, exist_ok=True)
     for i in range(n):
         (d / f"f{i:04}.dat").write_bytes(os.urandom(size))
-    (d / "pspurp.json").write_text(json.dumps({"id": name, "complete": True}))
+    (d / "pspurp.json").write_text(json.dumps({"id": name, "system": "rpgmaker", "build_hash": "b0",
+                                               "files": {f"f{i:04}.dat": [size, "h"] for i in range(n)}}))
     for f in d.iterdir():
         os.utime(f, (1.6e9, 1.6e9))          # written long ago (a same-size file within 2 s counts as unchanged)
 
@@ -68,7 +69,9 @@ def push(sh, rec, src, rel, data: bytes):
 
 def touch_manifest(sh, name):
     p = sh.path(f"{G}/{name}/pspurp.json")
-    p.write_text(json.dumps({"id": name, "complete": True, "v": time.time()}))
+    m = json.loads(p.read_text())
+    m["build_hash"] = f"b{time.time()}"
+    p.write_text(json.dumps(m))
 
 
 def sc_one(sh, rec, src):

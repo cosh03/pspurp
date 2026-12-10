@@ -30,7 +30,7 @@ def mk(tmp: Path, n: int = 20, size: int = 3000) -> list:
 def test_hello_and_ping(tmp_path: Path) -> None:
     fake = FakePsp(tmp_path / "card")
     with pt.PspTransfer.connect(fake.connector) as t:
-        assert t.hello.version == 4 and t.hello.in_launcher and t.hello.busy_path == ""
+        assert t.hello.version == 5 and t.hello.in_launcher and t.hello.busy_path == ""
         assert t.ping() < 1
 
 
@@ -948,3 +948,114 @@ def test_cancel_returns_at_once_on_a_stalled_card(tmp_path: Path) -> None:
     with pytest.raises(Cancelled):
         t.push_batch([pt.PushItem(big, f"{G}/big/b.bin")], cancel=ev)
     assert time.monotonic() - t0 < 2.0
+
+
+# ---- v5: a whole update in one stream (PF_IFOK) --------------------------------------------------------------
+
+def _update_card(fake: FakePsp) -> tuple:
+    g = fake.root / "PSP/GAME/PSPURP/games/g"
+    g.mkdir(parents=True)
+    (g / "pspurp.json").write_bytes(b"OLD-MANIFEST")
+    (g / "a.bin").write_bytes(b"old a")
+    (g / "x.bin").write_bytes(b"to delete")
+    for f in g.iterdir():
+        os.utime(f, (1.6e9, 1.6e9))
+    return g, f"{G}/g/pspurp.json", f"{G}/g/a.bin", f"{G}/g/x.bin"
+
+
+def _update_items(m: str, a: str, x: str) -> list:
+    return [pt.PushItem(b"PROVISIONAL", m), pt.PushItem(b"", x, remove=True), pt.PushItem(b"", a, remove=True),
+            pt.PushItem(b"new a, longer", a), pt.PushItem(b"FINAL-MANIFEST", m, ifok=True)]
+
+
+def test_v5_update_in_one_stream(tmp_path: Path) -> None:
+    """Provisional manifest, deletes, a replaced file (deleted first: written straight to its name) and the final
+    manifest in ONE journaled batch; the final manifest is the one on the card (the provisional one, written to the
+    same path earlier in the stream, is neither verified nor retried)."""
+    fake = FakePsp(tmp_path / "card")
+    g, m, a, x = _update_card(fake)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(_update_items(m, a, x))
+    assert r.ok and [f.status for f in r.files] == ["ok"] * 5
+    assert (g / "pspurp.json").read_bytes() == b"FINAL-MANIFEST" and (g / "a.bin").read_bytes() == b"new a, longer"
+    assert not (g / "x.bin").exists()
+    assert sum(1 for typ, _ in fake.log if typ == pt.T_SBEGIN) == 1
+    assert fake.ops["rename"] == 2               # the two manifests (.part); a.bin went straight to its name
+    _no_leftovers(fake)
+
+
+def test_v5_a_failed_file_keeps_the_provisional_manifest(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    g, m, a, x = _update_card(fake)
+    fake.fail_paths = {a: 0x80010005}
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(_update_items(m, a, x))
+    st = [(f.status, f.code) for f in r.files]
+    assert st[3] == ("error", 0x80010005) and st[4] == ("error", pt.XE_SKIP)
+    assert (g / "pspurp.json").read_bytes() == b"PROVISIONAL"           # the game shows as Outdated, never complete
+    # refused on the PC (the running game's folder): the PSP never sees it, the final is skipped here
+    fake2 = FakePsp(tmp_path / "card2", busy_path=f"{G}/g/sub")
+    g2, m2, a2, x2 = _update_card(fake2)
+    with pt.PspTransfer.connect(fake2.connector) as t:
+        items = _update_items(m2, a2, x2)
+        items.insert(3, pt.PushItem(b"s", f"{G}/g/sub/s.bin"))
+        r = t.push_batch(items)
+    assert [f.code for f in r.files][3:] == [pt.XE_BUSY, 0, pt.XE_SKIP]
+    assert (g2 / "pspurp.json").read_bytes() == b"PROVISIONAL"
+
+
+def test_v5_stream_only_offered_to_v5_links(tmp_path: Path) -> None:
+    from pspurp.core import cardfs
+    for v, want in ((4, False), (5, True)):
+        fake = FakePsp(tmp_path / f"c{v}")
+        fake.version = v
+        with pt.PspTransfer.connect(fake.connector) as t:
+            assert cardfs.link_cardfs(t).can_stream() is want
+
+
+def test_v5_replay_of_an_update_is_one_stream(tmp_path: Path) -> None:
+    """The app's replay of a changed file in an existing game: one batch (was: provisional manifest, a delete round,
+    the files, the final manifest = 3 batches); a file that fails leaves the provisional manifest."""
+    import json
+    from pspurp.core import cardfs, shadow as shm
+    for fail in (False, True):
+        fake = FakePsp(tmp_path / f"card{fail}")
+        g = fake.root / "PSP/GAME/PSPURP/games/g1"
+        g.mkdir(parents=True)
+        for i in range(6):
+            (g / f"f{i}.dat").write_bytes(b"x" * 100)
+        (g / "pspurp.json").write_text(json.dumps({"game_id": "g1", "system": "rpgmaker", "build_hash": "b0",
+                                                   "files": {f"f{i}.dat": [100, "h"] for i in range(6)}}))
+        for f in g.iterdir():
+            os.utime(f, (1.6e9, 1.6e9))
+        with pt.PspTransfer.connect(fake.connector) as t:
+            fs = cardfs.link_cardfs(t)
+            sh = shm.ShadowCard(tmp_path / f"shadow{fail}")
+            sh.verify(fs)
+            before = sh.walk()
+            rec = shm._Recorder(sh)
+            src = tmp_path / f"new{fail}.dat"
+            src.write_bytes(b"y" * 120)
+
+            class SF:
+                pass
+            sf = SF()
+            sf.src, sf.size, sf.sha = src, 120, "s"
+            rec.copy(sf, sh.path("PSP/GAME/PSPURP/games/g1/f2.dat"), None, None)
+            mp = sh.path("PSP/GAME/PSPURP/games/g1/pspurp.json")
+            m = json.loads(mp.read_text())
+            m["build_hash"] = "b1"
+            m["files"]["f2.dat"] = [120, "s"]
+            mp.write_text(json.dumps(m))
+            ops = sh.diff(before, sh.walk(), rec)
+            if fail:
+                fake.fail_paths = {f"{G}/g1/f2.dat": 0x80010005}
+            n0 = len(fake.log)
+            res = sh.replay(fs, ops)
+        assert sum(1 for typ, _ in fake.log[n0:] if typ in (pt.T_SBEGIN, pt.T_BATCH)) == 1
+        card_m = json.loads((g / "pspurp.json").read_text())
+        if fail:
+            assert card_m["build_hash"] == "" and "PSP/GAME/PSPURP/games/g1/f2.dat" in res.failed
+            assert "PSP/GAME/PSPURP/games/g1/pspurp.json" in res.failed
+        else:
+            assert card_m["build_hash"] == "b1" and not res.failed and (g / "f2.dat").read_bytes() == b"y" * 120

@@ -41,7 +41,9 @@ class FakePsp:
         self.slow = 0.0               # seconds of sleep per 64 KB of PUT data (a slow memory stick)
         self.log: list = []          # (type, path) of every command seen
         self.sessions = 0
-        self.version = 4                      # the link's xfer version (4: streamed batches; 3: BATCH; 2: stops on it)
+        self.version = 5                      # the link's xfer version (5: PF_IFOK; 4: streamed batches; 3: BATCH; 2: stops on it)
+        self.batch_err = False                # v5: a PUT of the batch failed (PF_IFOK files are skipped)
+        self.fail_paths: dict = {}            # ms0 path -> status a PUT of it fails with (e.g. 0x80010005 I/O error)
         self.crash_after: Optional[int] = None
         self.ops: Counter = Counter()         # memory stick work: open / close / rename / remove / chstat (PUTs only)
         self.jnl_clean = True                 # False = the engine just "loaded" after a crash: check the journal
@@ -135,6 +137,7 @@ class FakePsp:
     def _serve(self, s: socket.socket) -> None:
         self.sessions += 1
         self.jnl_active = False
+        self.batch_err = False
         self.s = s
         self.rbuf = bytearray()
         self.out = bytearray()
@@ -342,10 +345,12 @@ class FakePsp:
         elif typ == pt.T_BATCH and self.version >= 3:
             files, nbytes = struct.unpack_from("<IQ", pl)
             self.batches.append((files, nbytes, pl[12:].decode(errors="replace")))
+            self.batch_err = False
             self._result(seq, 0)
         elif typ == pt.T_SBEGIN and self.version >= 4:
             files, nbytes, ll = pt._SBEGIN.unpack_from(pl)
             self.batches.append((files, nbytes, pl[pt._SBEGIN.size:].decode(errors="replace")))
+            self.batch_err = False
             st, _n = self._jnl_settle()
             self.jnl_active = False
             jl = self._read(ll) if ll else b""
@@ -392,6 +397,10 @@ class FakePsp:
             err = pt.XE_PATH
         elif self._busy(p):
             err = pt.XE_BUSY
+        elif flags & pt.PF_IFOK and self.version >= 5 and self.batch_err:
+            err = pt.XE_SKIP
+        elif p in self.fail_paths:
+            err = self.fail_paths[p]
         lp = self.local(p) if not err or err == pt.XE_BUSY else None
         tmp = None
         crc = 0
@@ -468,6 +477,8 @@ class FakePsp:
         if not err and flags & pt.PF_MTIME and mtime:
             os.utime(lp, (mtime, mtime))
             self.ops["chstat"] += 1
+        if err:
+            self.batch_err = True
         self._result(seq, err, crc, done, p)
         return None
 

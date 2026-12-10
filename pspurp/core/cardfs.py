@@ -433,7 +433,7 @@ class LinkTransport(Protocol):
 
 
 _LINK_IO = {"manifest", "stat", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs", "rename",
-            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock", "statfs"}
+            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock", "statfs", "push_stream"}
 
 
 class LinkCardFS:
@@ -541,6 +541,27 @@ class LinkCardFS:
                                   None if it.mtime is None else it.mtime + self.clock_corr_s) for it in items],
                                 on_bytes=on_bytes, cancelled=cancelled)
         return self._result(raw, [it.rel for it in items])
+
+    def can_stream(self) -> bool:
+        """The transport takes a whole update in one stream (:meth:`push_stream`; pspurp-link v5)."""
+        f = getattr(self.t, "can_stream", None)
+        return bool(f and f())
+
+    def push_stream(self, prov: list[PushItem], removes: list[str], data: list[PushItem], finals: list[PushItem],
+                    on_bytes: Optional[ProgressBytes] = None, cancelled: Optional[CancelCheck] = None) -> list:
+        """An update in ONE stream: provisional manifests, deletes, files, final manifests (a final is written only
+        when no file before it failed). Instead of three batches and a delete round, each with its own lookups,
+        journal and verify. Returns a BatchResult per part (prov, removes, data, finals)."""
+        parts = [[it.resolved() for it in prov], [card_rel(r) for r in removes], [it.resolved() for it in data],
+                 [it.resolved() for it in finals]]
+
+        def tup(it):
+            return (it.src, ms0(it.rel), it.size, it.sha, None if it.mtime is None else it.mtime + self.clock_corr_s)
+        raws = self.t.push_stream([("prov", [tup(i) for i in parts[0]]), ("remove", [ms0(r) for r in parts[1]]),
+                                   ("data", [tup(i) for i in parts[2]]), ("final", [tup(i) for i in parts[3]])],
+                                  on_bytes=on_bytes, cancelled=cancelled)
+        return [self._result(raw, [r if isinstance(r, str) else r.rel for r in part])
+                for raw, part in zip(raws, parts)]
 
     def delete_batch(self, rels: Iterable[str]) -> BatchResult:
         rels = [card_rel(r) for r in rels]
@@ -720,6 +741,55 @@ class PspTransferLink:
             raise
         out = self._files(r.files)
         out["cancelled"] = ev.is_set()
+        return out
+
+    def can_stream(self) -> bool:
+        from . import psplink_transfer as pt
+        return (getattr(self.t.hello, "version", 0) or 0) >= pt.IFOK_VERSION
+
+    def push_stream(self, parts, on_bytes=None, cancelled=None) -> list:
+        """parts = [(kind, items)] in stream order; kind "remove": items are ms0 paths (deleted there, missing = ok),
+        "final": files written only when nothing before them in the stream failed (PF_IFOK), else (src, dest, size,
+        sha, mtime) files. One dict {"done", "failed", "cancelled"} per part."""
+        import threading
+        from . import psplink_transfer as pt
+        ev = threading.Event()
+        last = [0]
+
+        def progress(done, _total, _fd, _ft, _cur) -> None:
+            if on_bytes is not None and done > last[0]:
+                on_bytes(done - last[0])
+                last[0] = done
+            if cancelled is not None and cancelled():
+                ev.set()
+        batch, spans = [], []
+        for kind, items in parts:
+            a = len(batch)
+            for x in items:
+                if kind == "remove":
+                    batch.append(pt.PushItem(b"", x, remove=True))
+                else:
+                    src, dst, _n, _sha, mtime = x
+                    batch.append(pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), dst,
+                                             int(mtime) if mtime is not None else None, ifok=kind == "final"))
+            spans.append((a, len(batch)))
+        if not batch:
+            return [{"done": [], "failed": {}, "cancelled": False} for _p in parts]
+        big = any((x[2] or 0) >= RESUME_MIN for kind, items in parts if kind != "remove" for x in items)
+        try:
+            r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare, resume=big,
+                                  reconnect_wait=self.reconnect_wait,
+                                  label=batch_label(b.dest for b in batch if not b.remove))
+        except Cancelled:
+            return [{"done": [], "failed": {}, "cancelled": True} for _p in parts]
+        except pt.TransferError as e:
+            self._raise_space(e)
+            raise
+        out = []
+        for a, b in spans:
+            o = self._files(r.files[a:b])
+            o["cancelled"] = ev.is_set()
+            out.append(o)
         return out
 
     def install_folder(self, dest: str, stage: str, items, replace: bool = False, on_bytes=None,
@@ -1042,4 +1112,6 @@ LinkCardFS.install_folders = _perf.timed("stream", lambda self, installs, *a, **
 LinkCardFS.install_folder = _perf.timed("install", lambda self, dest, items, *a, **kw: {
     "files": len(items)})(LinkCardFS.install_folder)
 LinkCardFS.push_batch = _perf.timed("push", lambda self, items, *a, **kw: {"files": len(items)})(LinkCardFS.push_batch)
+LinkCardFS.push_stream = _perf.timed("push-stream", lambda self, prov, removes, data, finals, *a, **kw: {
+    "files": len(prov) + len(data) + len(finals), "deletes": len(removes)})(LinkCardFS.push_stream)
 LinkCardFS.pull = _perf.timed("pull", lambda self, rels, *a, **kw: {"files": len(rels)})(LinkCardFS.pull)
