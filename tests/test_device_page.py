@@ -52,7 +52,7 @@ def test_connection_rows_follow_the_transport(page):
     c.wifi_box.setChecked(False)
     assert dev.link.wifi_enabled is False and "off" in dev.log[-1].text
     dev.set_state("wifi-link")
-    assert c.wifi.dot.on and "Connected" in c.wifi.line.text()
+    assert c.wifi.dot.on and c.wifi.line.text().startswith("In use")
     assert "Playing" in p.hero.c_run.text()
     dev.set_state("usb-drive")
     assert dev.link.transport == T_USB_DRIVE and c.drive.dot.on
@@ -112,9 +112,100 @@ def test_details_and_activity(page):
     p.hero.details_btn.click()
     assert visible(p.hero.details) and p.hero.grid.count() >= 14
     assert "6b0be8a237854ffc" in "\n".join(v for _k, v in p.hero._rows())
-    assert "!" in p.tabs.tabText(2)
+    assert "1 problem" in p.tabs.tabText(2)
     p.tabs.setCurrentIndex(2)
     a = p.activity
     n_all = a.rows.count()
     a.problems.setChecked(True)
     assert 0 < a.rows.count() < n_all
+
+
+def test_header_auto_sync_and_more_button(page):
+    from PySide6.QtWidgets import QLabel, QPushButton
+    dev, p = page("usb-link")
+    titles = [w.text() for w in p.findChildren(QLabel) if w.objectName() == "PageTitle" and visible(w)]
+    assert "PSP" not in titles                                   # the device name is the title
+    assert p.hub.auto.parent() is not None and p.conn.isAncestorOf(p.hub.auto)
+    assert isinstance(p.hero.more, QPushButton) and p.hero.more.menu() is p.hero.menu
+    assert p.hero.details_btn.isCheckable() and not p.hero.details_btn.isChecked()
+    p.hero.details_btn.click()
+    assert p.hero.details_btn.isChecked() and visible(p.hero.details)
+
+
+def test_wifi_allowed_and_in_use_are_separate(page):
+    dev, p = page("usb-link")
+    c = p.conn
+    assert c.wifi_box.isChecked() and c.wifi_box.text() == "Allowed" and not c.wifi.dot.on
+    assert c.wifi.line.text().startswith("Allowed")
+    assert visible(c.usb_btn) and c.usb_btn.text() == "Disconnect"
+    c.wifi_box.click()
+    assert dev.link.wifi_enabled is False and c.wifi_box.text() == "Allow"
+    dev.set_state("offline")
+    dev.set_wifi(True)                                           # not connected: applies at the next sync
+    assert c.wifi.dot.kind == "warn" and "next sync" in c.wifi.line.text()
+    assert not visible(c.usb_btn)
+
+
+def test_never_connected_steps_watch_and_mod(page, monkeypatch):
+    dev, p = page("never")
+    h = p.hero.howto
+    assert visible(h) and len(h.steps) == 2 and h.timer.isActive()
+    k0 = h.live.kind
+    h._blink()
+    assert h.live.kind != k0
+    h.mod.click()
+    assert dev.busy_action == "" and visible(h.mod)
+    from PySide6.QtWidgets import QFileDialog
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: "/mnt/stick"))
+    h.pick.click()
+    from pspurp.ui.device_model import T_READER
+    assert dev.link.transport == T_READER and not h.timer.isActive() and not visible(h)
+
+
+def test_tabs_badges_and_list_level_tick_all(page):
+    dev, p = page("usb-link")
+    n_all = len(dev.psp.changes)
+    n_sel = len(dev.psp.selected())
+    assert p.tabs.tabText(0) == f"Changes  {n_sel} of {n_all}"
+    assert not any(visible(g.toggle_all) for g in p.hub.groups.values())   # one toggle for the list
+    assert visible(p.tick_all) and p.tick_all.text() == "Tick all"          # one change starts unticked
+    p.tick_all.click()
+    assert all(c.selected for c in dev.psp.changes if not c.blocked) and p.tick_all.text() == "Untick all"
+    p.tick_all.click()
+    assert not dev.psp.selected() and p.tabs.tabText(0) == f"Changes  0 of {n_all}"
+    assert all(g.count.text().endswith(f"of {len([c for c in dev.psp.changes if c.group == gid])}")
+               for gid, g in p.hub.groups.items() if visible(g))
+    p.tabs.tabs[1].clicked.emit()
+    assert p.tabs.currentIndex() == 1 and p.stack.currentIndex() == 1 and not visible(p.tick_all)
+
+
+def test_sync_button_two_lines_and_covers(page):
+    from pspurp.ui.device_page import two_line
+    assert two_line("Sync 5 items  ·  155 MB  ·  about 2 min") == "Sync 5 items\n155 MB · about 2 min"
+    assert two_line(two_line("Sync 5 items  ·  155 MB")) == "Sync 5 items\n155 MB"
+    assert two_line("Sync") == "Sync"
+    dev, p = page("usb-link")
+    assert "\n" in p.hub.sync_btn.text() or "·" not in p.hub.sync_btn.text()
+    row = p.hub.rows["g:yume"]
+    assert row.cover.pixmap().width() == 144                     # the demo's painted cover, not the group icon
+
+
+def test_storage_headline_after_sync_and_pending_legend(page, qapp):
+    dev, p = page("usb-link")
+    s = p.storage
+
+    def legend():
+        qapp.processEvents()       # new legend items show on the next event loop pass
+        return [w.text() for w in s.findChildren(QLabel_()) if visible(w)]
+    assert "after sync" in s.after_head.text()
+    assert any(t.startswith("To sync  +") for t in legend())
+    assert s.review_btn is not None and visible(s.review_btn)
+    for c in list(dev.psp.changes):
+        dev.psp.set_selected(c.key, False)
+    assert "after sync" not in s.after_head.text()
+    assert not any(t.startswith("To sync") for t in legend())
+
+
+def QLabel_():  # noqa: N802
+    from PySide6.QtWidgets import QLabel
+    return QLabel

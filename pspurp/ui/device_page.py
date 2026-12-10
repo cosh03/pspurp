@@ -8,26 +8,26 @@ Run the clickable demo: python -m pspurp.ui.device_page [state] [--light]
 """
 from __future__ import annotations
 
+import re
 import sys
 import time
-from typing import Optional
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter
-from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QLabel,
-                               QMenu, QProgressBar, QPushButton, QStackedWidget, QTabBar, QToolButton, QTreeWidget,
+from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QMenu, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size
 
-from . import icons, theme
+from . import icons, theme, theme_tokens
 from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK,
                            TRANSPORT_LABEL, U_GAMES, U_OTHER, U_SAVES, U_SYSTEM, USAGE_LABEL, DeviceModel,
                            FakeDeviceModel)
 from .psp_hub import PspHubPage, StatusDot, ago, duration
 from .psp_model import DONE, FAILED, NOT_CONNECTED, RUNNING, WAITING
-from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, edge_note, muted_label, primary_button,
-                      section_label, title_label)
+from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, chip_colors, edge_note, muted_label,
+                      primary_button, section_label)
 
 WIDE = 980          # at least this wide: Connection and Storage side by side
 
@@ -49,6 +49,57 @@ def usage_color(kind: str) -> str:
 
 def rate_text(bps: float) -> str:
     return f"{bps / 1e6:.1f} MB/s" if bps >= 1e5 else f"{bps / 1e3:.0f} KB/s"
+
+
+def text2() -> str:
+    """THEME's second text colour: facts that must stay readable (chips, sublines), brighter than dim."""
+    return (theme_tokens.DARK if theme.tokens().dark else theme_tokens.LIGHT)["text2"]
+
+
+def bold_label(text: str = "") -> QLabel:
+    """A bold UI-font label. Bold comes from the pixel font's own bold cut: a stylesheet font-weight on the pixel
+    font is drawn as a faux bold that reads as italic."""
+    lb = QLabel(text)
+    lb.setFont(theme.pixel_font(16, bold=True))
+    return lb
+
+
+class FactChip(Chip):
+    """A chip whose neutral kind (a plain fact: battery, firmware) uses text2 instead of the dim text colour."""
+
+    def set_kind(self, kind: str) -> None:
+        if kind != "neutral":
+            return super().set_kind(kind)
+        self.kind = kind
+        self.setObjectName("Badge")
+        _fg, bg = chip_colors(kind)
+        fg = text2()
+        self.setStyleSheet(f"QLabel {{ color: {fg}; background: {bg}; border: 1px solid {theme._mix(fg, bg, 0.5)}; "
+                           "padding: 3px 7px; }")
+
+
+def swatch(kind: str) -> QWidget:
+    """A legend square: the slice colour, hollow for free, hatched accent for the ticked changes."""
+    t = theme.tokens()
+
+    class _Sw(QWidget):
+        def paintEvent(self, _e) -> None:  # noqa: N802
+            p = QPainter(self)
+            if kind == "free":
+                p.fillRect(self.rect(), QColor(t.text_muted))
+                p.fillRect(self.rect().adjusted(1, 1, -1, -1), QColor(t.surface_alt))
+            elif kind in ("pending", "pending-full"):
+                p.fillRect(self.rect(), QColor(t.surface_alt))
+                col = QColor(t.danger if kind == "pending-full" else t.accent)
+                p.fillRect(self.rect(), QBrush(col, Qt.BrushStyle.BDiagPattern))
+                p.setPen(col)
+                p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            else:
+                p.fillRect(self.rect(), QColor(usage_color(kind)))
+            p.end()
+    sw = _Sw()
+    sw.setFixedSize(10, 10)
+    return sw
 
 
 # ------------------------------------------------------------------------------------------------ storage
@@ -79,10 +130,10 @@ class UsageBar(QWidget):
                 sw = n * w / self.total
                 if sw <= 0:
                     continue
-                sw = max(3.0, sw)    # a few MB of saves still shows
+                sw = max(4.0, sw)    # a few MB of saves still shows
                 p.fillRect(QRectF(x, r.top(), sw, r.height()), QColor(usage_color(kind)))
                 x += sw
-                if sw >= 5:
+                if sw >= 6:
                     p.fillRect(QRectF(x - 1, r.top(), 1, r.height()), QColor(t.surface))   # pixel gap between slices
             if self.added:
                 aw = max(4.0, self.added * w / self.total)
@@ -98,17 +149,22 @@ class StorageCard(Card):
         super().__init__(parent, margin=theme.sp(4), spacing=theme.sp(2))
         self.dev = dev
         self.body.addWidget(section_label("Memory stick"))
+        head = QHBoxLayout()
+        head.setSpacing(theme.sp(3))
         self.free = QLabel()
         self.free.setFont(theme.pixel_font(32))
-        self.body.addWidget(self.free)
+        head.addWidget(self.free, 0, Qt.AlignmentFlag.AlignBaseline)
+        self.after_head = QLabel()          # "·  664 MB after sync": the number that decides whether it fits
+        self.after_head.setFont(theme.pixel_font(16))
+        head.addWidget(self.after_head, 0, Qt.AlignmentFlag.AlignBaseline)
+        head.addStretch(1)
+        self.body.addLayout(head)
         self.bar = UsageBar()
         self.body.addWidget(self.bar)
         self.legend = QGridLayout()
         self.legend.setHorizontalSpacing(theme.sp(4))
         self.legend.setVerticalSpacing(theme.sp(1))
         self.body.addLayout(self.legend)
-        self.after = muted_label("")
-        self.body.addWidget(self.after)
         self.low = QWidget()
         lr = QHBoxLayout(self.low)
         lr.setContentsMargins(0, 0, 0, 0)
@@ -127,26 +183,27 @@ class StorageCard(Card):
         dev.psp.item_changed.connect(lambda _k: None)
         self.render()
 
+    LEGEND = {"free": "Free", "pending": "To sync", "pending-full": "To sync (doesn't fit)"}
+
     def _legend_item(self, kind: str, n: int, row: int, col: int) -> None:
-        sw = QLabel()
-        sw.setFixedSize(10, 10)
-        t = theme.tokens()
-        sw.setStyleSheet(f"background: {t.surface_alt}; border: 1px solid {t.text_muted};" if kind == "free" else
-                         f"background: {usage_color(kind)}; border: none;")
         hold = QWidget()
         hl = QHBoxLayout(hold)
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(theme.sp(2))
-        hl.addWidget(sw)
+        hl.addWidget(swatch(kind), 0, Qt.AlignmentFlag.AlignVCenter)
+        lb = QLabel(f"{USAGE_LABEL.get(kind) or self.LEGEND[kind]}  "
+                    + ("+" if kind.startswith("pending") else "") + human_size(n))
+        if kind == U_GAMES:
+            lb.setToolTip("Your games plus the PSPURP launcher, players and their files")
+        elif kind.startswith("pending"):
+            lb.setToolTip("What the ticked changes add (hatched in the bar)")
+        hl.addWidget(lb, 0, Qt.AlignmentFlag.AlignVCenter)
         if kind == U_OTHER and self.dev.other:
-            lb = link_button(f"{USAGE_LABEL[kind]}  {human_size(n)}")
-            lb.setToolTip("What else is on the stick (ISOs, other homebrew, music…): see it, remove what you don't need")
-            lb.clicked.connect(self.open_other)
-        else:
-            lb = QLabel(f"{USAGE_LABEL.get(kind, 'Free')}  " + human_size(n))
-            if kind == U_GAMES:
-                lb.setToolTip("Your games plus the PSPURP launcher, players and their files")
-        hl.addWidget(lb)
+            self.review_btn = button("Review…")
+            self.review_btn.setToolTip("What else is on the stick (ISOs, other homebrew, music…): see it, remove "
+                                       "what you don't need")
+            self.review_btn.clicked.connect(self.open_other)
+            hl.addWidget(self.review_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         hl.addStretch(1)
         self.legend.addWidget(hold, row, col)
 
@@ -155,7 +212,9 @@ class StorageCard(Card):
         while self.legend.count():
             w = self.legend.takeAt(0).widget()
             if w:
+                w.hide()
                 w.deleteLater()
+        self.review_btn = None
         known = bool(s.total_bytes)
         self.setVisible(known)
         if not known:
@@ -174,15 +233,23 @@ class StorageCard(Card):
         added = 0 if m.syncing else max(0, sum(c.net_bytes if c.net_bytes is not None else c.size_bytes for c in sel))
         full = added > s.free_bytes
         self.bar.set_data(s.total_bytes, slices, added, full)
-        for i, (k, n) in enumerate(slices + [("free", s.free_bytes)]):
+        items = slices + [("free", s.free_bytes)] + ([("pending-full" if full else "pending", added)] if added else [])
+        for i, (k, n) in enumerate(items):
             self._legend_item(k, n, i // 2, i % 2)
         offline = s.connection == NOT_CONNECTED
+        t = theme.tokens()
+        low_now = s.free_bytes < LOW_SPACE * s.total_bytes
         self.free.setText(f"{human_size(s.free_bytes)} free")
         self.free.setToolTip(f"of {human_size(s.total_bytes)}")
-        self.free.setStyleSheet(f"color: {theme.tokens().danger if full else (theme.tokens().warn if s.free_bytes < LOW_SPACE * s.total_bytes else theme.tokens().text)};")
-        self.after.setText(f"▨ The ticked changes add {human_size(added)}: {human_size(max(0, s.free_bytes - added))} "
-                           "free afterwards." if added and not full else "")
-        self.after.setVisible(bool(self.after.text()))
+        self.free.setStyleSheet(f"color: {t.danger if full else (t.warn if low_now else t.text)};")
+        if added:
+            after = s.free_bytes - added
+            self.after_head.setText(f"·  {human_size(after)} after sync" if not full else
+                                    f"·  {human_size(-after)} short for this sync")
+            self.after_head.setStyleSheet(f"color: {t.danger if full else text2()};")
+        else:
+            self.after_head.setText(f"of {human_size(s.total_bytes)}")
+            self.after_head.setStyleSheet(f"color: {t.text_muted};")
         other = sum(o.size_bytes for o in self.dev.other if not o.protected)
         low = full or s.free_bytes < LOW_SPACE * s.total_bytes
         self.low.setVisible(low and bool(other) and not offline)
@@ -265,8 +332,8 @@ class OtherContentDialog(QDialog):
 
 # ------------------------------------------------------------------------------------------------ connection
 class RadioDot(QWidget):
-    """A square pixel dot: the state colour when this way is in use, the muted colour otherwise (a hollow frame
-    read as an unticked checkbox next to the WiFi switch)."""
+    """A square pixel dot per connection row, THEME colours: ok = in use, warn = needs something (WiFi allowed but
+    applies at the next sync, plugged in without PSPURP), dim = available. In use draws it full size."""
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedSize(10, 10)
@@ -297,8 +364,7 @@ class ConnRow(QWidget):
         top.setSpacing(theme.sp(2))
         self.dot = RadioDot()
         top.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.name = QLabel(name)
-        self.name.setStyleSheet("font-weight: 600;")
+        self.name = bold_label(name)
         top.addWidget(self.name)
         self.badge = Chip("", "neutral")
         top.addWidget(self.badge)
@@ -313,6 +379,8 @@ class ConnRow(QWidget):
 
     def set(self, active: bool, line: str, badge: str = "", badge_kind: str = "neutral", dot: str = "") -> None:
         self.dot.set(active, dot or ("ok" if active else "neutral"))
+        self.dot.setToolTip({"ok": "In use", "warn": "Needs a step", "danger": "Problem"}.get(self.dot.kind,
+                                                                                            "Available"))
         self.line.setText(line)
         self.badge.set(badge, badge_kind)
         self.badge.setVisible(bool(badge))
@@ -336,9 +404,15 @@ class ConnectionCard(Card):
         self.drive = ConnRow("USB drive")
         for r in (self.usb, self.wifi, self.drive):
             self.body.addWidget(r)
-        self.wifi_box = QCheckBox("On")
+        # one control type on every row: a button (WiFi's is checkable: allowed or not; in use shows in its line)
+        self.usb_btn = button("Disconnect")
+        self.usb_btn.setToolTip("End the link; PSPURP on the PSP keeps running and reconnects when you sync")
+        self.usb_btn.clicked.connect(lambda: self.dev.act("disconnect"))
+        self.usb.action_host.addWidget(self.usb_btn)
+        self.wifi_box = button("Allowed", "check")
+        self.wifi_box.setCheckable(True)
         self.wifi_box.setToolTip("Let this PSP connect over WiFi (the laptop's PSPLINK hotspot) when the cable is out")
-        self.wifi_box.toggled.connect(lambda on: self.dev.set_wifi(on))
+        self.wifi_box.toggled.connect(self._wifi_toggled)
         self.wifi.action_host.addWidget(self.wifi_box)
         self.drive_btn = button("Open as USB drive", "card")
         self.drive_btn.setToolTip("The PSP shows its memory stick to this PC: for big copies, repairs and other tools. "
@@ -348,9 +422,17 @@ class ConnectionCard(Card):
         self.back_btn.clicked.connect(lambda: self.dev.act("back_to_link"))
         self.drive.action_host.addWidget(self.drive_btn)
         self.drive.action_host.addWidget(self.back_btn)
-        self.why = link_button("Which one should I use?")
-        self.why.clicked.connect(self._toggle_why)
-        self.body.addWidget(self.why, 0, Qt.AlignmentFlag.AlignLeft)
+        foot = QHBoxLayout()
+        foot.setContentsMargins(0, theme.sp(2), 0, 0)
+        foot.setSpacing(theme.sp(4))
+        self.why = button("Which one should I use?", "help")
+        self.why.setCheckable(True)
+        self.why.toggled.connect(lambda on: self.why_text.setVisible(on))
+        foot.addWidget(self.why)
+        foot.addStretch(1)
+        self.auto = None                   # the hub's Auto-sync box, set by DevicePage (it belongs to the link)
+        self.foot = foot
+        self.body.addLayout(foot)
         self.why_text = muted_label(
             "USB link (default): plug in the cable and leave the PSP in PSPURP; syncs run in the background and the "
             "PSP stays usable. WiFi link: the same without the cable, slower (about a third). USB drive: the PSP "
@@ -363,8 +445,12 @@ class ConnectionCard(Card):
         dev.psp.sync_changed.connect(self.render)
         self.render()
 
-    def _toggle_why(self) -> None:
-        self.why_text.setVisible(not self.why_text.isVisible())
+    def set_auto(self, box: QCheckBox) -> None:
+        self.auto = box
+        self.foot.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def _wifi_toggled(self, on: bool) -> None:
+        self.dev.set_wifi(on)
 
     def render(self) -> None:
         L, s = self.dev.link, self.dev.psp.status
@@ -372,18 +458,33 @@ class ConnectionCard(Card):
         speed = (f" · {rate_text(L.rate_bps)}" if self.dev.psp.syncing else f" · last sync {rate_text(L.rate_bps)}") \
             if L.rate_bps else ""
         since = f" · since {time.strftime('%H:%M', time.localtime(L.since))}" if L.since and t else ""
+        plugged = s.storage_closed and t == T_NONE
         self.usb.set(t == T_USB_LINK, ("Connected" + speed + since) if t == T_USB_LINK else
-                     "Plug in the cable with PSPURP open on the PSP", "Default", "accent")
-        wifi_line = {True: "Used when the cable is out", False: "Off for this PSP", None: "Set up when the PSP is connected"}[L.wifi_enabled]
+                     "Plugged in: open PSPURP on the PSP" if plugged else
+                     "Plug in the cable with PSPURP open on the PSP", "Default", "accent",
+                     dot="warn" if plugged else "")
+        self.usb_btn.setVisible(t == T_USB_LINK and self.dev.can("disconnect"))
+        # WiFi: "allowed" (the switch, link.ini on the PSP) and "in use" (the line + dot) are two separate facts
+        allowed = L.wifi_enabled
         if t == T_WIFI_LINK:
-            wifi_line = "Connected" + speed + (f" · {L.address}" if L.address else "")
-        elif L.wifi_pending:
-            wifi_line += " (applies at the next sync)"
-        self.wifi.set(t == T_WIFI_LINK, wifi_line)
+            wifi_line, dot = "In use" + speed + (f" · {L.address}" if L.address else ""), "ok"
+        elif allowed is None:
+            wifi_line, dot = "Can be allowed once the PSP has connected", ""
+        elif allowed:
+            wifi_line = "Allowed · takes over when the cable is out"
+            dot = ""
+            if L.wifi_pending:
+                wifi_line, dot = "Allowed · applies at the next sync", "warn"
+        else:
+            wifi_line = "Not allowed on this PSP" + (" (applies at the next sync)" if L.wifi_pending else "")
+            dot = "warn" if L.wifi_pending else ""
+        self.wifi.set(t == T_WIFI_LINK, wifi_line, dot=dot)
         self.wifi_box.blockSignals(True)
-        self.wifi_box.setChecked(bool(L.wifi_enabled))
+        self.wifi_box.setChecked(bool(allowed))
         self.wifi_box.blockSignals(False)
-        self.wifi_box.setEnabled(L.wifi_enabled is not None)
+        self.wifi_box.setText("Allowed" if allowed else "Allow")
+        self.wifi_box.setIcon(icons.icon("check" if allowed else "plus", 18))
+        self.wifi_box.setEnabled(allowed is not None)
         drive_line = ("Open" + (f" · {s.card_folder}" if s.card_folder else "") if t in (T_USB_DRIVE, T_READER) else
                       "For big copies and repairs; the PSP pauses meanwhile")
         self.drive.set(t in (T_USB_DRIVE, T_READER), drive_line)
@@ -393,6 +494,95 @@ class ConnectionCard(Card):
 
 
 # ------------------------------------------------------------------------------------------------ hero
+def hline() -> QFrame:
+    f = QFrame()
+    f.setFixedHeight(1)
+    f.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    f.setStyleSheet(f"background: {theme.tokens().border};")
+    return f
+
+
+class ConnectSteps(QWidget):
+    """No PSP yet: two numbered steps for the cable, "or" the card reader, a live "Watching for a PSP…" line (the
+    app finds it by itself) and, for a PSP without custom firmware, the modding wizard as the secondary way in."""
+    BLINK_MS = 600
+
+    def __init__(self, dev: DeviceModel, hub: PspHubPage, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.dev, self.hub = dev, hub
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(48 + theme.sp(4), theme.sp(2), 0, 0)
+        lay.setSpacing(theme.sp(2))
+        lay.addWidget(section_label("Connect your PSP"))
+        self.steps = []
+        for n, text in ((1, "Plug the PSP into this computer with its USB cable."),
+                        (2, "On the PSP, open PSPURP. It connects by itself: nothing to press here.")):
+            row = QHBoxLayout()
+            row.setSpacing(theme.sp(3))
+            num = Chip(str(n), "accent")
+            num.setFixedWidth(26)
+            row.addWidget(num, 0, Qt.AlignmentFlag.AlignVCenter)
+            lb = WrapLabel(text)
+            row.addWidget(lb, 1, Qt.AlignmentFlag.AlignVCenter)
+            lay.addLayout(row)
+            self.steps.append(lb)
+        orow = QHBoxLayout()
+        orow.setSpacing(theme.sp(3))
+        orow.addWidget(hline(), 1, Qt.AlignmentFlag.AlignVCenter)
+        orl = QLabel("or")
+        orl.setStyleSheet(f"color: {text2()};")
+        orow.addWidget(orl)
+        orow.addWidget(hline(), 1, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(orow)
+        rrow = QHBoxLayout()
+        rrow.setSpacing(theme.sp(3))
+        rrow.addWidget(WrapLabel("No cable? Put the memory stick in a card reader; if it doesn't show up, pick its "
+                                 "top folder."), 1, Qt.AlignmentFlag.AlignVCenter)
+        self.pick = button("Choose card folder…", "folder")
+        self.pick.setToolTip("Pick the top folder of the memory stick by hand")
+        self.pick.clicked.connect(self._choose_folder)
+        rrow.addWidget(self.pick, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(rrow)
+        wrow = QHBoxLayout()
+        wrow.setContentsMargins(0, theme.sp(2), 0, 0)
+        wrow.setSpacing(theme.sp(2))
+        self.live = StatusDot("ok", 8)
+        wrow.addWidget(self.live, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.watching = QLabel("Watching for a PSP…")
+        self.watching.setStyleSheet(f"color: {text2()};")
+        wrow.addWidget(self.watching, 0, Qt.AlignmentFlag.AlignVCenter)
+        wrow.addStretch(1)
+        self.mod = button("Mod this PSP…", "edit")
+        self.mod.setToolTip("No custom firmware yet? The modding guide walks through it step by step")
+        self.mod.clicked.connect(lambda: self.dev.act("mod"))
+        wrow.addWidget(self.mod, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(wrow)
+        self._on = True
+        self.timer = QTimer(self)
+        self.timer.setInterval(self.BLINK_MS)
+        self.timer.timeout.connect(self._blink)
+
+    def watch(self, on: bool) -> None:
+        """Blink while this is shown (never connected); stopped otherwise so a hidden page costs nothing."""
+        self.mod.setVisible(self.dev.can("mod"))
+        if on and not self.timer.isActive():
+            self.timer.start()
+        elif not on:
+            self.timer.stop()
+            self._on = True
+            self.live.set_kind("ok")
+
+    def _blink(self) -> None:
+        self._on = not self._on
+        self.live.set_kind("ok" if self._on else "neutral")
+
+    def _choose_folder(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "Pick the top folder of the memory stick")
+        if d:
+            self.dev.choose_folder(d)
+
+
 class DeviceHero(Card):
     """Who the PSP is, how it's connected, the few facts that matter (battery, firmware, what's running) as chips,
     its actions (one visible, the rest under More) and Details on demand."""
@@ -414,23 +604,18 @@ class DeviceHero(Card):
         srow.setSpacing(theme.sp(2))
         self.dot = StatusDot("neutral", 10)
         srow.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.state = QLabel()
-        self.state.setStyleSheet("font-weight: 600;")
+        self.state = bold_label()
         srow.addWidget(self.state)
         self.state2 = QLabel()
-        self.state2.setObjectName("Muted")
+        self.state2.setStyleSheet(f"color: {text2()};")
         srow.addWidget(self.state2, 1)
         col.addLayout(srow)
         top.addLayout(col, 1)
         self.primary = primary_button("", "card")
         self.primary.clicked.connect(self._primary)
         top.addWidget(self.primary, 0, Qt.AlignmentFlag.AlignTop)
-        self.more = QToolButton()
-        self.more.setText("More")
-        self.more.setIcon(icons.icon("psp", 18))
-        self.more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.more.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more = button("More", "psp")           # a QPushButton menu: its arrow is laid out, never clipped
+        self.more.setToolTip("Start or quit a game, screenshot, restart PSPURP, USB drive, card check, clock")
         self.menu = QMenu(self.more)
         self.menu.aboutToShow.connect(self._fill_menu)
         self.more.setMenu(self.menu)
@@ -440,17 +625,18 @@ class DeviceHero(Card):
         chips = QHBoxLayout()
         chips.setSpacing(theme.sp(2))
         chips.setContentsMargins(48 + theme.sp(4), 0, 0, 0)
-        self.c_batt, self.c_fw, self.c_run, self.c_busy = Chip(), Chip(), Chip(), Chip()
+        self.c_batt, self.c_fw, self.c_run, self.c_busy = FactChip(), FactChip(), FactChip(), FactChip()
         for c in (self.c_batt, self.c_fw, self.c_run, self.c_busy):
             chips.addWidget(c)
-        self.details_btn = link_button("Details")
+        self.details_btn = button("Details", "info")
+        self.details_btn.setCheckable(True)
         self.details_btn.clicked.connect(self._toggle_details)
         chips.addSpacing(theme.sp(2))
         chips.addWidget(self.details_btn)
         chips.addStretch(1)
         self.body.addLayout(chips)
-        # never connected: how to connect (the hub's card, moved here)
-        self.howto = hub.howto
+        # never connected: how to connect
+        self.howto = ConnectSteps(dev, hub)
         self.body.addWidget(self.howto)
         # the hub's notes that need the user (clock, card health, no link yet): right under the facts
         self.notes = QVBoxLayout()
@@ -474,6 +660,7 @@ class DeviceHero(Card):
         lr.setSpacing(theme.sp(6))
         self.guide = link_button("Modding guide…")
         self.guide.setToolTip("What your PSP runs and what each modding step does")
+        self.guide.clicked.connect(lambda: self.dev.act("mod"))
         lr.addWidget(self.guide)
         self.copy = link_button("Copy details")
         self.copy.clicked.connect(self._copy)
@@ -487,7 +674,7 @@ class DeviceHero(Card):
         self.render()
 
     def _toggle_details(self) -> None:
-        self.details.setVisible(not self.details.isVisible())
+        self.details.setVisible(self.details.isHidden())
         self.render()
 
     def _rows(self) -> list[tuple[str, str]]:
@@ -543,8 +730,9 @@ class DeviceHero(Card):
         self.c_busy.set(d.busy_action, "info")
         self.c_busy.setVisible(bool(d.busy_action))
         self.details_btn.setVisible(not never)
-        self.details_btn.setText("Hide details" if self.details.isVisible() else "Details")
+        self.details_btn.setChecked(not self.details.isHidden())
         self.howto.setVisible(never)
+        self.howto.watch(never)
         # the one visible action: whatever moves the user on from this state
         if L.transport == T_USB_DRIVE:
             self.primary.setText("Eject")
@@ -557,7 +745,7 @@ class DeviceHero(Card):
         else:
             self.primary.setVisible(False)
         self.more.setVisible(connected)
-        if self.details.isVisible():
+        if not self.details.isHidden():
             while self.grid.count():
                 w = self.grid.takeAt(0).widget()
                 if w:
@@ -722,6 +910,15 @@ class ActivityView(QWidget):
 
 
 # ------------------------------------------------------------------------------------------------ page
+def two_line(text: str) -> str:
+    """"Sync 5 items  ·  155 MB  ·  about 2 min" → "Sync 5 items\\n155 MB · about 2 min" (a label without a
+    middle dot stays as it is)."""
+    parts = re.split(r"\s+·\s+", text.replace("\n", " · "), maxsplit=1)
+    if len(parts) < 2:
+        return text
+    return parts[0] + "\n" + re.sub(r"\s+·\s+", " · ", parts[1])
+
+
 class TwoUp(QWidget):
     """Two cards side by side when there is room, stacked otherwise."""
     def __init__(self, a: QWidget, b: QWidget, parent: QWidget | None = None) -> None:
@@ -737,6 +934,103 @@ class TwoUp(QWidget):
         if self.lay.direction() != want:
             self.lay.setDirection(want)
         super().resizeEvent(e)
+
+
+class TabButton(QFrame):
+    """One tab: bold label + a count badge (Chip). Inactive tabs keep a border so they read as clickable."""
+    clicked = Signal()
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("DevTab")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(theme.sp(4), theme.sp(2), theme.sp(4), theme.sp(2))
+        lay.setSpacing(theme.sp(2))
+        self.label = bold_label(text)
+        lay.addWidget(self.label, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.badge = Chip("", "neutral")
+        self.badge.hide()
+        lay.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.checked = False
+        self.restyle()
+
+    def set_badge(self, text: str, kind: str = "neutral") -> None:
+        self.badge.set(text, kind)
+        self.badge.setVisible(bool(text))
+
+    def set_checked(self, on: bool) -> None:
+        self.checked = on
+        self.restyle()
+
+    def restyle(self) -> None:
+        t = theme.tokens()
+        b = theme.SP["border"]
+        if self.checked:
+            css = f"QFrame#DevTab {{ background: {t.sel}; border: {b}px solid {t.edge}; }}"
+            col = t.text
+        else:
+            css = (f"QFrame#DevTab {{ background: {t.surface}; border: {b}px solid {t.border}; }} "
+                   f"QFrame#DevTab:hover {{ border-color: {t.edge}; }}")
+            col = text2()
+        self.setStyleSheet(css)
+        self.label.setStyleSheet(f"color: {col}; background: transparent;")
+
+    retheme = restyle
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802
+        if e.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.clicked.emit()
+        else:
+            super().keyPressEvent(e)
+
+
+class TabStrip(QWidget):
+    """The page's own tab strip (QTabBar's look had no affordance on inactive tabs and no real badges); the
+    QTabBar bits the page and tests use: currentIndex / setCurrentIndex / currentChanged / tabText."""
+    currentChanged = Signal(int)
+
+    def __init__(self, names: list[str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setSpacing(theme.sp(2))
+        self.tabs: list[TabButton] = []
+        for i, n in enumerate(names):
+            tb = TabButton(n)
+            tb.clicked.connect(lambda i=i: self.setCurrentIndex(i))
+            self.lay.addWidget(tb)
+            self.tabs.append(tb)
+        self.lay.addStretch(1)
+        self._cur = -1
+        self.setCurrentIndex(0)
+
+    def add_right(self, w: QWidget) -> None:
+        self.lay.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def currentIndex(self) -> int:  # noqa: N802
+        return self._cur
+
+    def setCurrentIndex(self, i: int) -> None:  # noqa: N802
+        if i == self._cur or not 0 <= i < len(self.tabs):
+            return
+        self._cur = i
+        for j, tb in enumerate(self.tabs):
+            tb.set_checked(j == i)
+        self.currentChanged.emit(i)
+
+    def set_badge(self, i: int, text: str, kind: str = "neutral") -> None:
+        self.tabs[i].set_badge(text, kind)
+
+    def tabText(self, i: int) -> str:  # noqa: N802
+        tb = self.tabs[i]
+        return tb.label.text() + (f"  {tb.badge.text()}" if not tb.badge.isHidden() else "")
 
 
 class DevicePage(QWidget):
@@ -755,23 +1049,23 @@ class DevicePage(QWidget):
         lay.setSpacing(theme.PAGE_GAP)
         self.scroll = VScrollArea(content)
         outer.addWidget(self.scroll)
-        head = QHBoxLayout()
-        head.addWidget(title_label("PSP"), 1, Qt.AlignmentFlag.AlignBottom)
-        head.addWidget(self.hub.auto, 0, Qt.AlignmentFlag.AlignBottom)
-        lay.addLayout(head)
+        self.hub.group_toggles = False          # one Tick all / Untick all for the list, beside the tabs
+        self.hub._render_changes()
         self.hero = DeviceHero(dev, self.hub)
         lay.addWidget(self.hero)
         self.transfer = TransferPanel(dev)
         lay.addWidget(self.transfer)
         self.conn = ConnectionCard(dev)
+        self.conn.set_auto(self.hub.auto)
         self.storage = StorageCard(dev)
         self.two = TwoUp(self.conn, self.storage)
         lay.addWidget(self.two)
-        self.tabs = QTabBar()
-        self.tabs.setDrawBase(False)
-        self.tabs.setExpanding(False)
-        for t in ("Changes", "On the PSP", "Activity"):
-            self.tabs.addTab(t)
+        self.tabs = TabStrip(["Changes", "On the PSP", "Activity"])
+        self.tick_all = button("Untick all")
+        self.tick_all.setToolTip("Tick or untick every change in the list")
+        self.tick_all.clicked.connect(self._tick_all)
+        self.tabs.add_right(self.tick_all)
+        lay.addSpacing(theme.sp(2))
         lay.addWidget(self.tabs)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.hub.changes_card)
@@ -779,8 +1073,9 @@ class DevicePage(QWidget):
         self.activity = ActivityView(dev, self.hub)
         self.stack.addWidget(self.activity)
         self.tabs.currentChanged.connect(self.stack.setCurrentIndex)
+        self.tabs.currentChanged.connect(lambda _i: self._render_tabs())
         # the transfer card owns progress + Stop while a sync runs: the Changes card's own lead line / Stop step
-        # aside (M4 removes them from the card itself)
+        # aside (M4 removes them from the card itself); the Sync button's "· size · time" goes on a second line
         hub_lead = self.hub._render_lead
 
         def lead() -> None:
@@ -788,6 +1083,7 @@ class DevicePage(QWidget):
             if dev.psp.syncing:
                 self.hub.stop_btn.hide()
                 self.hub.lead.hide()
+            self.hub.sync_btn.setText(two_line(self.hub.sync_btn.text()))
         self.hub._render_lead = lead
         lead()
         lay.addWidget(self.stack)
@@ -797,13 +1093,26 @@ class DevicePage(QWidget):
             sig.connect(self._render_tabs)
         self._render_tabs()
 
+    def _pickable(self) -> list:
+        return [c for c in self.dev.psp.changes if not c.blocked]
+
+    def _tick_all(self) -> None:
+        pick = self._pickable()
+        on = not all(c.selected for c in pick)
+        for c in pick:
+            self.dev.psp.set_selected(c.key, on)
+
     def _render_tabs(self) -> None:
         p = self.dev.psp
-        n = len(p.selected())
-        self.tabs.setTabText(0, f"Changes  {n}" if n else "Changes")
-        self.tabs.setTabText(1, f"On the PSP  {len(p.on_psp)}" if p.on_psp else "On the PSP")
+        n_sel = len(p.selected())
+        n_all = len(p.changes)
+        self.tabs.set_badge(0, f"{n_sel} of {n_all}" if n_all else "", "accent" if n_sel else "neutral")
+        self.tabs.set_badge(1, str(len(p.on_psp)) if p.on_psp else "")
         bad = sum(1 for e in self.dev.log if e.level == "error" and time.time() - e.when < 86400)
-        self.tabs.setTabText(2, f"Activity  !" if bad else "Activity")
+        self.tabs.set_badge(2, f"{bad} problem{'s' if bad != 1 else ''}" if bad else "", "danger")
+        pick = self._pickable()
+        self.tick_all.setText("Untick all" if pick and all(c.selected for c in pick) else "Tick all")
+        self.tick_all.setVisible(self.tabs.currentIndex() == 0 and len(pick) > 1 and not p.syncing)
         never = not p.status.ever_connected and p.status.connection == NOT_CONNECTED
         self.tabs.setVisible(not never)
         self.stack.setVisible(not never)

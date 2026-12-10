@@ -432,6 +432,7 @@ class PspHubPage(QWidget):
         self.model = model
         self.rows: dict[str, ChangeRow] = {}
         self.groups: dict[str, GroupBlock] = {}
+        self.group_toggles = True    # per-group Tick all / Untick all (a host with one list-level toggle: False)
         self.psp_rows: dict[str, OnPspRowWidget] = {}
         self.psp_picked: set[str] = set()
 
@@ -928,10 +929,10 @@ class PspHubPage(QWidget):
                 row.set_change(c, m.syncing)
             g.setVisible(bool(mine))
             n_sel = sum(1 for c in mine if c.selected and not c.blocked)
-            g.count.setText(f"{n_sel} of {len(mine)}" if n_sel != len(mine) else str(len(mine)))
+            g.count.setText(f"{n_sel} of {len(mine)}")      # one count format everywhere: "n of m"
             pickable = [c for c in mine if not c.blocked]
             g.toggle_all.setText("Untick all" if pickable and all(c.selected for c in pickable) else "Tick all")
-            g.toggle_all.setVisible(len(pickable) > 1 and not m.syncing)
+            g.toggle_all.setVisible(self.group_toggles and len(pickable) > 1 and not m.syncing)
         self.groups_host.setVisible(bool(changes))
         if bulk:
             self.setUpdatesEnabled(True)

@@ -25,7 +25,8 @@ U_GAMES, U_SYSTEM, U_SAVES, U_OTHER = "games", "system", "saves", "other"
 USAGE_LABEL = {U_GAMES: "PSPURP games", U_SYSTEM: "PSPURP & players", U_SAVES: "Saves", U_OTHER: "Other content"}
 
 # remote actions (DeviceModel.can / .act)
-ACTIONS = ("launch", "quit", "screenshot", "restart", "usb_drive", "back_to_link", "eject", "check", "fix_clock")
+ACTIONS = ("launch", "quit", "screenshot", "restart", "usb_drive", "back_to_link", "eject", "check", "fix_clock",
+           "disconnect", "mod")
 
 LOW_SPACE = 0.10        # under this share free (or a sync that doesn't fit): the storage card offers "Free up space"
 
@@ -52,7 +53,8 @@ class DeviceInfo:
 @dataclass
 class LinkView:
     transport: str = T_NONE
-    wifi_enabled: Optional[bool] = None   # link.ini wifi= on this PSP (None: unknown / no card id yet)
+    wifi_enabled: Optional[bool] = None   # allowed: link.ini wifi= on this PSP (None: unknown / no card id yet);
+    #                                       in use = transport == T_WIFI_LINK
     wifi_pending: bool = False            # the switch applies at the next sync
     address: str = ""                     # "USB 054c:01c9", "192.168.12.40 via the PSPLINK hotspot"
     rate_bps: float = 0.0                 # last measured transfer speed
@@ -106,6 +108,11 @@ class DeviceModel(QObject):
         return False
 
     def act(self, action: str, arg: str = "") -> None: ...
+
+    def choose_folder(self, path: str) -> None:
+        """The memory stick picked by hand (card reader / a mount PSPURP didn't spot)."""
+        self.psp.choose_folder(path)
+
     def set_wifi(self, on: bool) -> None: ...
     def remove_other(self, paths: list) -> None: ...
 
@@ -133,6 +140,32 @@ def demo_other() -> list[OtherItem]:
             OtherItem("SEPLUGINS", "Plugins", "plugin", 1 * MB, "Used by ARK-4: keep", protected=True),
             OtherItem("PSP/GAME/ARK_Loader", "ARK Loader", "homebrew", 2 * MB, "Starts the custom firmware: keep",
                       protected=True)]
+
+
+def demo_cover(title: str) -> bytes:
+    """A stand-in ICON0 (144x80 PNG) for the demo: a colour from the title, a darker band, the initials."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, Qt
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    h = sum(ord(ch) * (i + 1) for i, ch in enumerate(title)) % 360
+    img = QImage(144, 80, QImage.Format.Format_RGB32)
+    img.fill(QColor.fromHsv(h, 120, 150))
+    p = QPainter(img)
+    p.fillRect(0, 52, 144, 28, QColor.fromHsv((h + 40) % 360, 160, 70))
+    p.fillRect(8, 8, 24, 24, QColor.fromHsv((h + 180) % 360, 90, 230))
+    f = QFont()
+    f.setPixelSize(20)
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor("#ffffff"))
+    initials = "".join(w[0] for w in title.split()[:2] if w[0].isalnum()).upper() or "?"
+    p.drawText(QRect(0, 52, 144, 28), Qt.AlignmentFlag.AlignCenter, initials)
+    p.end()
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    buf.close()
+    return bytes(ba.data())
 
 
 DEMO_STATES = ("never", "offline", "usb-link", "wifi-link", "usb-drive", "syncing", "low-space", "error")
@@ -179,7 +212,12 @@ class FakeDeviceModel(DeviceModel):
         p.history = [HistoryEntry(now - 3 * 3600, 4), HistoryEntry(now - 26 * 3600, 12, failed=1),
                      HistoryEntry(now - 3 * 86400, 2, stopped=True)]
         p.error = ""
+        for c in changes:                  # covers for games (saves/removed/players keep their group icon)
+            if c.group in ("new", "updates", "removed"):
+                c.cover = demo_cover(c.title)
         p.on_psp = demo_on_psp()
+        for r in p.on_psp:
+            r.cover = demo_cover(r.title)
         p.on_psp_as_of = now - 300
         if name == "never":
             self.info = DeviceInfo()
@@ -236,14 +274,16 @@ class FakeDeviceModel(DeviceModel):
         linked = t in (T_USB_LINK, T_WIFI_LINK)
         return {"launch": linked, "quit": linked and bool(self.psp.status.running), "screenshot": linked,
                 "restart": linked, "usb_drive": t == T_USB_LINK, "back_to_link": t == T_USB_DRIVE,
-                "eject": t in (T_USB_DRIVE, T_READER), "check": t != T_NONE, "fix_clock": linked}.get(action, False)
+                "eject": t in (T_USB_DRIVE, T_READER), "check": t != T_NONE, "fix_clock": linked,
+                "disconnect": linked, "mod": True}.get(action, False)
 
     def act(self, action: str, arg: str = "") -> None:
         text = {"launch": f"Starting {arg} on the PSP", "quit": "Back to the PSPURP launcher",
                 "screenshot": "Screenshot saved to Pictures/PSPURP", "restart": "PSPURP restarted on the PSP",
                 "usb_drive": "Opened the memory stick as a USB drive", "back_to_link": "Back on the USB link",
                 "eject": "Memory stick ejected", "check": "Card checked: no problems",
-                "fix_clock": "PSP clock set to this PC's time"}.get(action, action)
+                "fix_clock": "PSP clock set to this PC's time", "disconnect": "Disconnected the link",
+                "mod": "Opened the modding guide"}.get(action, action)
         self.busy_action = text.split(" saved")[0].rstrip(".") + "…" if action == "screenshot" else ""
         self.log_changed.emit()
 
@@ -258,9 +298,21 @@ class FakeDeviceModel(DeviceModel):
                 self.set_state("usb-drive")
             elif action in ("back_to_link", "eject"):
                 self.set_state("usb-link")
+            elif action == "disconnect":
+                self.set_state("offline")
             self.log_changed.emit()
             self.link_changed.emit()
         QTimer.singleShot(700, done)
+
+    def choose_folder(self, path: str) -> None:
+        self.set_state("usb-drive")
+        self.link = LinkView(T_READER, self.link.wifi_enabled, address=f"Card reader · {path}", since=time.time())
+        self.psp.status.card_folder = path
+        self.psp.status.battery = None
+        self.log.append(LogEntry(time.time(), "info", "Memory stick opened from a card reader", f"folder {path}"))
+        self.psp.status_changed.emit()
+        self.link_changed.emit()
+        self.log_changed.emit()
 
     def set_wifi(self, on: bool) -> None:
         self.link.wifi_enabled = on
