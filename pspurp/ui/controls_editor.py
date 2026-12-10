@@ -847,6 +847,7 @@ class PresetsPanel(QWidget):
     def reload(self) -> None:
         lib = self.ctx.library
         eng = self.engine.currentData() or ""
+        keep = self._current()    # library_changed fires for any game edit: keep the row the user picked
         self.tree.clear()
         use: dict[str, int] = {}
         for rec in lib.games():
@@ -878,6 +879,14 @@ class PresetsPanel(QWidget):
             it.setData(0, Qt.ItemDataRole.UserRole, ("game", rec.id))
             g.addChild(it)
         g.setExpanded(True)
+        if keep[0]:
+            for i in range(self.tree.topLevelItemCount()):
+                grp = self.tree.topLevelItem(i)
+                hit = next((grp.child(j) for j in range(grp.childCount())
+                            if tuple(grp.child(j).data(0, Qt.ItemDataRole.UserRole) or ()) == keep), None)
+                if hit is not None:
+                    self.tree.setCurrentItem(hit)
+                    break
         self._sel_changed()
 
     def _current(self) -> tuple[str, str]:

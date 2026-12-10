@@ -284,6 +284,29 @@ def test_editor_asks_before_dropping_unsaved_changes(lib, rm, qtbot, tmp_path, m
     assert not asked and not dlg.isVisible()
 
 
+def test_presets_panel_keeps_the_selection_when_the_library_changes(lib, rm, qtbot, tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from pspurp.core import Settings
+    from pspurp.ui.context import AppContext
+    from pspurp.ui.controls_editor import PresetsPanel
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    s = Settings()
+    s.library_dir = str(lib.root)
+    ctx = AppContext(s, lib)
+    p = C.duplicate_preset(lib, "easyrpg-default", "Mine", "easyrpg")
+    panel = PresetsPanel(ctx)
+    qtbot.addWidget(panel)
+    mine = panel.tree.topLevelItem(1).child(0)
+    panel.tree.setCurrentItem(mine)
+    assert panel._current() == ("preset", p.id) and panel.delete_btn.isEnabled()
+    ctx.library_changed.emit()                     # any game edit (a background job, a rename…)
+    assert panel._current() == ("preset", p.id) and panel.delete_btn.isEnabled()
+    C.delete_user_preset(lib, p.id)                # gone: nothing selected, nothing to act on
+    ctx.library_changed.emit()
+    assert panel._current() == ("", "") and not panel.delete_btn.isEnabled()
+
+
 def test_damaged_card_presets_never_win(lib, card, rm):
     """HW 2026-12-09: the HOME menu wrote 2.8 MB of pixels as presets.cfg; the import must not drop user presets."""
     C.duplicate_preset(lib, "easyrpg-default", "Keep")
