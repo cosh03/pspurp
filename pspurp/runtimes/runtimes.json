@@ -204,15 +204,15 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    770235,
-    "1d116d4c89ccfef60322018acd8526365d3c779843a9e40ded5ae9e159e38993"
+    771739,
+    "c2e0eae9ea5a5bda768fafb83207d783b3c36a95b308bcca743a55d1a59c1a66"
    ],
    "kernel_functions.prx": [
     2274,
     "74941468747eb0ff3af4efed885d5dd23d61ea0f5f782f65a47102aa8c5b2e0a"
    ]
   },
-  "version": "b68ee943641e"
+  "version": "572717c1c665"
  },
  "tic80": {
   "files": {
@@ -270,14 +270,18 @@
     "e3b770f8ac908da2f7e2a85703da8342d8602cdc4010cbef45b74e3c08044285"
    ],
    "link.ini": [
-    638,
-    "deb83d149db521d14690f44c599be9f2481bab158fd3e99c4a9c18d294b92a63"
+    917,
+    "cc3c63587cab5f28d52182ded658529913efc6f7c48ea99234522bc86e7b8ddf"
    ],
    "pspurp_link.prx": [
-    108150,
-    "27dd211e96dc88d4bf0717a9d4a1950b20b8dc6a45ac2896c84533883b4c22ea"
+    113378,
+    "30df564bca113d7efa12394f512e3a8000f8594d7db2264ea306a49eebd59ee8"
+   ],
+   "pspurp_wnet.prx": [
+    116410,
+    "f1bbb0d86f846fc87788f2c225b386d1e35097ae5b3270f4ff874b115946e50e"
    ]
   },
-  "version": "27dd211e96dc"
+  "version": "30df564bca11"
  }
 }

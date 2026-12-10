@@ -17,7 +17,7 @@ from .systems.base import bundled_runtime, file_sha256
 
 RUNTIME = "pspurp-link"
 CARD_DIR = ("PSP", "GAME", "PSPURPLINK")
-KEEP_FILES = ("EBOOT.PBP", "pspurp_link.prx")      # always the bundled version
+KEEP_FILES = ("EBOOT.PBP", "pspurp_link.prx", "pspurp_wnet.prx")  # always the bundled version (wnet: WiFi link, WIFI.md)
 SEED_FILES = ("link.ini",)                          # written only when missing
 KIND = "pspurp-link"
 LABEL = "pspurp-link (the PC link)"

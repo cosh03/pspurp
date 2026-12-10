@@ -6,6 +6,9 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+### Added
+- pspurp-link over WiFi (developer feature, off by default): with `wifi=1` in PSP/GAME/PSPURPLINK/link.ini the launcher joins a WLAN profile and links to the PC relay over TCP (pspurp-link WIFI.md); for a PSP without the cable. The app installs the new `pspurp_wnet.prx` next to the link.
+
 ## [0.5.9] — 2026-12-10
 
 ### Added

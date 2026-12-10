@@ -18,9 +18,9 @@ def test_installed_with_the_launcher_and_kept_up_to_date(lib, card, world, monke
     assert not res.failed and any("pspurp-link" in d for d in res.done)
     d = card / LINK
     src = link_runtime.bundled()
-    for name in ("EBOOT.PBP", "pspurp_link.prx", "link.ini"):
+    for name in ("EBOOT.PBP", "pspurp_link.prx", "pspurp_wnet.prx", "link.ini"):
         assert (d / name).read_bytes() == src[name].read_bytes()
-    assert link_runtime.read_manifest(card)["files"].keys() == {"EBOOT.PBP", "pspurp_link.prx"}
+    assert link_runtime.read_manifest(card)["files"].keys() == {"EBOOT.PBP", "pspurp_link.prx", "pspurp_wnet.prx"}
     assert not link_runtime.plan(card).needed
     assert "pspurp-link" not in twoway.plan_two_way(lib, card, LA).runtime_label
     # the owner's flags stay; a new bundled PRX replaces only the PRX

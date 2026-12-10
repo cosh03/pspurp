@@ -3,7 +3,7 @@ host0:, the xfer transfer engine, clock command; shell / tty / crash capture in 
 PSPLink's). Source: https://github.com/cosh03/pspurp-link. Card: PSP/GAME/PSPURPLINK/ (the launcher loads
 pspurp_link.prx from there in "user" mode when the cable is in; developer mode = "dev"). link.ini: keep the user's
 copy if present (flags), else install this one.
-Built from commit b21e79c (plain build from a clean `git archive`, pspdev on the server, 2026-12-09; developer-mode
+Built from commit 96ba70b (master, plain build from a clean `git archive`, pspdev on the server, 2026-12-10; WiFi link: pspurp_wnet.prx (user-mode sockets, loaded by the launcher only with link.ini wifi=1) tunnels the usbhostfs endpoints over TCP to the PC relay (usbhostfs_pc -W, psplink-host/wifihost.sh); WIFI.md. HW-verified on the Slim PSP-2000 over a laptop hotspot: connect, shell, screenshot, push 100 KB/s / pull 138 KB/s, reconnect after LoadExec. link.ini gains wifi keys (wifi=0 default); bootstrap EBOOT byte-identical); earlier b21e79c (plain build from a clean `git archive`, pspdev on the server, 2026-12-09; developer-mode
 `scrshot` tear-free: copies the shown frame in one go right after a vblank and retries if the game flipped meanwhile,
 no new kernel imports (209d154, ae48937; HW-verified 2026-12-06); b21e79c adds only PC-side FAT leak test tools;
 bootstrap EBOOT and link.ini byte-identical); earlier 00c5fdc (2026-12-05; PSP Go internal storage: the link works on the device it was loaded from (ef0:), the ms0:/ paths from the PC go there; bootstrap EBOOT and link.ini unchanged); earlier c1c80df ( card-write safety:
