@@ -829,3 +829,42 @@ def test_thousands_of_simple_requests_never_deadlock(tmp_path: Path) -> None:
         th.join(30)
         assert not th.is_alive(), "3000 folder listings hung"
         assert out[2] == {x: {} for x in dirs}
+
+
+def test_a_small_push_waits_for_few_round_trips(tmp_path: Path) -> None:
+    """One journaled 1-file push: the PC waits for the lookup, the space check, the stream (SBEGIN is answered in it)
+    and the verify; SCOMMIT is not waited for. 4 round trips (was 6), what WiFi's ~100+ ms round trips multiply."""
+    from pspurp.core.psplink_fake import CostedFakePsp
+    fake = CostedFakePsp(tmp_path / "card", rtt=0.2, costs=False)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        t0 = time.monotonic()
+        r = t.push_batch([pt.PushItem(b"x" * 4096, f"{G}/one/a.bin")])
+        dt = time.monotonic() - t0
+        assert r.ok and r.files[0].status == "ok"
+        assert 0.75 < dt < 1.0, dt
+        assert t.stat([f"{G}/one/a.bin"])[f"{G}/one/a.bin"].size == 4096
+        assert [typ for typ, _ in fake.log[1:]] == [pt.T_STAT, pt.T_STATFS, pt.T_SBEGIN, pt.T_PUT, pt.T_STAT,
+                                                     pt.T_SCOMMIT, pt.T_STAT]
+    assert not fake.journal.exists()          # the unanswered SCOMMIT still removed the journal
+
+
+def test_a_refused_journal_mid_stream_writes_the_part_way(tmp_path: Path) -> None:
+    """SBEGIN isn't waited for: when the PSP can't keep the journal, it writes every file the .part way and the PC's
+    verify still passes (nothing is deleted as a 'wrong direct file')."""
+    fake = FakePsp(tmp_path / "card")
+    real = fake._cmd
+
+    def no_journal(typ, flags, seq, pl):
+        if typ == pt.T_SBEGIN:
+            files, nbytes, ll = pt._SBEGIN.unpack_from(pl)
+            fake._read(ll)
+            fake._result(seq, 0x80010005)      # I/O error writing the journal
+            return None
+        return real(typ, flags, seq, pl)
+    fake._cmd = no_journal
+    items = mk(tmp_path, 6)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items)
+    assert r.ok and all(f.status == "ok" for f in r.files)
+    for it in items:
+        assert (fake.local(it.dest)).read_bytes() == it.src.read_bytes()

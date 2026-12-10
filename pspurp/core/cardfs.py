@@ -663,7 +663,9 @@ class PspTransferLink:
     """:class:`LinkTransport` over ``psplink_transfer.PspTransfer`` (pspurp-link's batch transfer engine)."""
     ENOENT = 0x80010002
 
-    def __init__(self, transfer, compare: str = "mtime+hash", reconnect_wait: float = 20.0) -> None:
+    # "mtime": a file whose size and time match is there already (a resumed sync skips what it finished). No CRC
+    # compare: what a sync pushes changed by its plan, and a CRC makes the PSP read the whole old file first (~10 MB/s)
+    def __init__(self, transfer, compare: str = "mtime", reconnect_wait: float = 20.0) -> None:
         self.t = transfer
         self.compare = compare
         self.reconnect_wait = reconnect_wait

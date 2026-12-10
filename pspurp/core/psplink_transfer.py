@@ -346,6 +346,8 @@ class PspTransfer:
         self._missing: set = set()
         self._parts_seen: set = set()
 
+        self._sbegin: Optional[list] = None    # [seq, status or None] of the batch's SBEGIN (answered mid-stream)
+
     # -- connect / close --
     @classmethod
     def connect(cls, connector: Optional[Connector] = None, hello_timeout: float = HELLO_WAIT,
@@ -749,6 +751,7 @@ class PspTransfer:
             try:
                 if journaled() and self.hello.journal_pending:
                     self.recover()          # before the plan: a cut-off file must not look like an old version
+                self._sbegin = None
                 plan = self._plan(prep, todo, results, compare, resume, direct)
                 self._check_space(prep, plan)
                 nbytes = sum(prep[i][1] - off for i, off in plan.items())
@@ -760,6 +763,8 @@ class PspTransfer:
                 self._stream(prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct,
                              res, resume, to_direct)
                 if journaled() and plan:
+                    if self._sbegin is not None and self._sbegin[1]:
+                        to_direct = set()     # no journal on the PSP: it wrote every file the .part way
                     self._verify(prep, plan, results, to_direct)
                     self._commit()
                 # CRC failures: one more try from scratch. "Already exists": the file was sent as new (PF_NEW, the
@@ -813,8 +818,10 @@ class PspTransfer:
         lab = (label or "").encode("utf-8", "replace")[:63]
         self._w.send(T_SBEGIN, seq, _SBEGIN.pack(len(plan), max(0, nbytes), len(jl)) + lab)
         self._w.send_raw(jl)
-        st, *_ = self._wait_result(seq, timeout=600)   # (an old journal from a crash may be checked first)
-        return direct if st == 0 else set()
+        # the files follow at once (no round trip): the PSP takes PF_DIRECT only while its journal is on the card,
+        # else it writes those the .part way; the answer arrives first in the stream (_stream records it)
+        self._sbegin = [seq, None]
+        return direct
 
     def _verify(self, prep, plan, results, direct: set) -> None:
         """The verify list against the card: every file the PSP reported written must be listed in its folder with
@@ -828,10 +835,17 @@ class PspTransfer:
                 by_dir.setdefault(d, []).append((i, name))
         if not by_dir:
             return
-        listing = self._manifests(list(by_dir))
+        # a folder with few written files: a getstat each (a big game folder's listing costs ~0.6 ms per entry)
+        few = [prep[i][0].dest for lst in by_dir.values() if len(lst) < 4 for i, _n in lst]
+        listing = self._manifests([d for d, lst in by_dir.items() if len(lst) >= 4])
+        if few:
+            for p, e in self.stat(few).items():
+                d, _, name = p.rpartition("/")
+                if e is not None:
+                    listing.setdefault(d, {})[name] = e
         drop = []
         for d, lst in by_dir.items():
-            low = {k.lower(): e for k, e in listing[d].items()}
+            low = {k.lower(): e for k, e in listing.get(d, {}).items()}
             for i, name in lst:
                 e = low.get(name.lower())
                 if e is None or e.is_dir or e.size != prep[i][1]:
@@ -847,8 +861,7 @@ class PspTransfer:
         """SCOMMIT (v4): the batch is checked, its journal goes. A failure only leaves a journal the next batch
         removes."""
         seq = self._next()
-        self._w.send(T_SCOMMIT, seq)
-        self._wait_result(seq, timeout=30)
+        self._w.send(T_SCOMMIT, seq)      # not waited for: its answer is skipped by the next request's reader
 
     def _check_space(self, prep, plan) -> None:
         if not plan or (self.hello.version or 0) < 2:
@@ -985,6 +998,9 @@ class PspTransfer:
                     if progress and time.monotonic() - last_cb > 0.2:
                         progress(done_bytes[0], total, files_done[0], files_total, current[0])
                         last_cb = time.monotonic()
+                    continue
+                if typ == R_RESULT and self._sbegin is not None and seq == self._sbegin[0]:
+                    self._sbegin[1] = _result(pl)[0]
                     continue
                 if typ != R_RESULT or seq not in seqmap:
                     continue
