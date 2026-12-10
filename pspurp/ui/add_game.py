@@ -30,8 +30,8 @@ def describe_result(rec: GameRecord) -> tuple[str, str, str]:
     if st == GameStatus.NEEDS_RTP and rec.system == "rpgmaker":
         return ("warn", f"“{rec.title}” was added, but it needs RTP files",
                 "This game relies on the free RPG Maker “RTP” (shared pictures and music that the game doesn't "
-                "include). Download the standard files in Settings (or choose your own RTP folder there) and RPG "
-                "Pocket adds just the files this game needs.")
+                "include). Download the standard files in Settings (or choose your own RTP folder there) and PSPURP "
+                "adds just the files this game needs.")
     notes = [i.message for i in rec.compat.warnings]
     if rec.audio_failed:
         notes.append(f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted and will stay silent on the PSP.")
