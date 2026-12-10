@@ -7,7 +7,7 @@ from typing import Optional
 
 import shiboken6
 from PIL import Image
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
@@ -231,7 +231,13 @@ class GameDetailDialog(QDialog):
         self.notes = QPlainTextEdit(self.rec.notes)
         self.notes.setPlaceholderText("Anything you want to remember about this game (where you got it, cheats, progress…)")
         self.notes.setMinimumHeight(110)
+        # saved when typing pauses (each save writes the whole library file) and when the dialog closes
+        self._notes_timer = QTimer(self)
+        self._notes_timer.setSingleShot(True)
+        self._notes_timer.setInterval(600)
+        self._notes_timer.timeout.connect(self._save_notes)
         self.notes.textChanged.connect(self._notes_changed)
+        self.finished.connect(lambda *_: self._save_notes())
         rl.addWidget(self.notes)
         rl.addStretch(1)
         right.setWidget(rw)
@@ -740,7 +746,13 @@ class GameDetailDialog(QDialog):
         self.ctx.library_changed.emit()
 
     def _notes_changed(self) -> None:
-        self.lib.set_notes(self.gid, self.notes.toPlainText())
+        self._notes_timer.start()
+
+    def _save_notes(self) -> None:
+        self._notes_timer.stop()
+        text = self.notes.toPlainText()
+        if self.gid in self.lib and self.lib.get(self.gid).notes != text:
+            self.lib.set_notes(self.gid, text)
 
     def _apply_icon(self) -> None:
         if self.current_image is None:

@@ -99,3 +99,30 @@ def test_library_search_ignores_case_accents_width_and_word_order(ctx, qtbot, tm
     assert shown("妹抖") == ["ＭｔＦ 妹抖行动"]
     assert shown("winter zzz") == []
     assert len(shown("")) == 3
+
+
+def test_detail_notes_save_once_typing_pauses_and_on_close(ctx, qtbot, rec, monkeypatch):
+    saves = []
+    real = ctx.library.save
+    monkeypatch.setattr(ctx.library, "save", lambda: (saves.append(1), real()))
+    dlg = GameDetailDialog(ctx, rec.id)
+    qtbot.addWidget(dlg)
+    for ch in "found the door":
+        dlg.notes.insertPlainText(ch)
+    assert saves == []                                  # not one whole-library write per key
+    qtbot.waitUntil(lambda: ctx.library.get(rec.id).notes == "found the door", timeout=3000)
+    assert len(saves) == 1
+    dlg.notes.insertPlainText("!")
+    dlg.reject()                                        # closing doesn't lose the last keys
+    assert ctx.library.get(rec.id).notes == "found the door!" and len(saves) == 2
+    from pspurp.core import Library
+    assert Library(ctx.library.root).get(rec.id).notes == "found the door!"
+
+
+def test_detail_notes_after_remove_dont_raise(ctx, qtbot, rec, monkeypatch):
+    dlg = GameDetailDialog(ctx, rec.id)
+    qtbot.addWidget(dlg)
+    dlg.notes.insertPlainText("bye")
+    monkeypatch.setattr("pspurp.ui.game_detail.confirm", lambda *a, **k: True)
+    dlg._remove()
+    assert rec.id not in ctx.library and dlg.removed
