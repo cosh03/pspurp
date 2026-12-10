@@ -18,7 +18,7 @@ from .systems.base import bundled_runtime, file_sha256
 RUNTIME = "pspurp-link"
 CARD_DIR = ("PSP", "GAME", "PSPURPLINK")
 KEEP_FILES = ("EBOOT.PBP", "pspurp_link.prx", "pspurp_wnet.prx")  # always the bundled version (wnet: WiFi link, WIFI.md)
-SEED_FILES = ("link.ini",)                          # written only when missing
+SEED_FILES = ("link.ini",)                          # written only when missing (or its wifi= switch: wifi_link.py)
 KIND = "pspurp-link"
 LABEL = "pspurp-link (the PC link)"
 
@@ -97,6 +97,17 @@ def plan(card_root: Path) -> LinkPlan:
                 continue
         lp.files[name] = s
         lp.bytes_to_write += size
+    # the WiFi link (wifi_link.py): this PSP's key, and a wifi= switch flipped while the PSP was away
+    from . import wifi_link
+    try:
+        extra = wifi_link.plan_files(card_root, "link.ini" in lp.files)
+    except (OSError, ValueError):
+        extra = {}
+    for name, s in extra.items():
+        if name in lp.files:
+            lp.bytes_to_write -= lp.files[name].stat().st_size
+        lp.files[name] = s
+        lp.bytes_to_write += s.stat().st_size
     return lp
 
 
@@ -108,4 +119,9 @@ def install(lp: LinkPlan) -> None:
     for name, src in lp.files.items():
         on = _ci(d, name) or d / name
         _copy_verified(StagedFile(src, src.stat().st_size, file_sha256(src)), on, None, lambda n: None)
+        if name == "wifi.key":
+            try:
+                on.chmod(0o600)          # a stick ignores it; the shadow's copy stays private
+            except OSError:
+                pass
     write_manifest(d, {"app": "PSPURP", "kind": KIND, "files": dict(sorted(lp.all_files.items()))})

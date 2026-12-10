@@ -192,6 +192,10 @@ class PspPage(QWidget):
         self.offline_timer.setInterval(700)
         self.offline_timer.timeout.connect(self.refresh_offline)
 
+        from .wifi_row import WifiLinkRow
+        self.wifi_row = WifiLinkRow(ctx)      # per-PSP WiFi link switch (link.ini wifi=)
+        lay.addWidget(self.wifi_row)
+
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
         self.empty = EmptyState("card", "No memory stick found",

@@ -170,6 +170,9 @@ class PendingChangesModel(QObject):
     def usb_connected(self, card_root: Path, label: str = "") -> None:
         self.core.usb_connected(card_root, label)
 
+    def live_card(self):
+        return self.core.live_card()
+
     def usb_ejecting(self) -> None:
         self.core.usb_ejecting()
 

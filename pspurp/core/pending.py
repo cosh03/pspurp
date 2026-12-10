@@ -560,6 +560,19 @@ class PendingChanges:
             self._cv.notify_all()
         self.on_change("connection")
 
+    def live_card(self):
+        """(CardFS or None, card id, shadow card root or None): the PSP / stick connected now (or last known)."""
+        from . import wifi_link
+        with self._lock:
+            fs, sh, hello = self._fs, self._shadow, self._conn.hello
+            connected = self._conn.connected
+        root = sh.card_root if sh is not None else None
+        cid = hello.card_id if hello is not None and wifi_link.valid_card_id(hello.card_id or "") else ""
+        if not cid and sh is not None:
+            cid = str(sh.meta.get("card_id") or "")
+            cid = cid if wifi_link.valid_card_id(cid) else wifi_link.card_id_at(sh.card_root)
+        return (fs if connected else None), cid, root
+
     def usb_ejecting(self) -> None:
         """Called before the stick is unmounted: one last read keeps the shadow true (no link verify needed)."""
         with self._lock:
