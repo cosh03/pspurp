@@ -1483,14 +1483,20 @@ class PendingChanges:
             return ""
         kind, need = getattr(self, "_space_why", {}).get(key, ("reserve", 0))
         free = human_size(p.free_bytes)
+        needs = f"it needs {human_size(need)}"
+        it = next((x for x in p.items if x.key == key), None)
+        part = next((x for x in p.runtime_parts if it is not None and it.runtime_need and x.need == it.runtime_need),
+                    None)
+        if part is not None and need > it.space_needed + part.bytes // 2:
+            needs += f" with the {part.label} it brings"      # a 174-byte game that needs a 2 MB player
         if kind == "nofit":
-            return (f" Doesn't fit: it needs {human_size(need)} and the PSP has {free} free. Make room on the PSP "
+            return (f" Doesn't fit: {needs} and the PSP has {free} free. Make room on the PSP "
                     "first (remove something under On your PSP).")
         if kind == "together":
-            return (f" Left out for now: it needs {human_size(need)}, which doesn't fit together with the other "
+            return (f" Left out for now: {needs}, which doesn't fit together with the other "
                     f"ticked games ({free} free). Untick another one to make room.")
         return (f" Left out for now to keep {human_size(ROOM_LEFT)} free on the PSP for saves "
-                f"(it needs {human_size(need)}; tick it to copy anyway).")
+                f"({needs}; tick it to copy anyway).")
 
     def _apply_overrides(self, p: twoway.TwoWayPlan, sel: Selection) -> Selection:
         for k, on in self._overrides.items():

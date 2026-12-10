@@ -375,3 +375,29 @@ def test_live_summary_lists_files_the_psp_refused(tmp_path, lib, card, qapp, qtb
     finally:
         core.close()
         t.close()
+
+
+def test_left_out_note_names_the_player_a_tiny_game_brings(tmp_path, lib, card, launcher):
+    """PSPURP layout: a 174-byte cart "needs 2 MB" because of its player; the note says so."""
+    from pspurp.core.pending import ROOM_LEFT, PendingChanges
+    g = _p8(tmp_path, lib)
+    (card / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+    s = Settings()
+    s.layout = TU
+    s.home_menu = None
+    m = PendingChanges(lib, s)
+    try:
+        connect(m, card)
+        p = m.plan
+        base = sum(x.bytes for x in p.runtime_parts if not x.need)
+        player = next(x for x in p.runtime_parts if x.need.startswith("player:"))
+        free_mb = (ROOM_LEFT + base + player.bytes // 2) // MB + 1       # the launcher fits, the player doesn't
+        assert (ROOM_LEFT + base + player.bytes) // MB + 1 > free_mb
+        m.link_hello(hello(card_free_mb=free_mb))
+        m.library_changed()
+        assert m.wait_idle(60)
+        it = m.item(f"game:{g.id}")
+        assert not it.selected and f"with the {player.label} it brings" in it.detail, it.detail
+        assert m.item("players") is not None and player.label not in m.item("players").detail
+    finally:
+        m.close()
