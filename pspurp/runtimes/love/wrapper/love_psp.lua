@@ -1797,13 +1797,32 @@ function Text:_draw(x, y, r, sx, sy, ox, oy)
         end
     end
 end
+-- LÖVE 11 overloads: print(text, font, x, ...), print(text, transform), print(text, font, transform), the same for
+-- printf (text, [font,] transform, limit, align): resolved here, then drawn through the (possibly wrapped) g.print
+local function text_overload(fn, text, a, ...)
+    if getmetatable(a) == Font then
+        local old = cur_font; cur_font = a
+        local ok, err = pcall(fn, text, ...)
+        cur_font = old
+        if not ok then error(err, 0) end
+        return true
+    elseif type(a) == "table" and a._m then
+        N.push(); g.applyTransform(a)
+        local ok, err = pcall(fn, text, 0, 0, ...)
+        N.pop()
+        if not ok then error(err, 0) end
+        return true
+    end
+end
 function g.print(text, x, y, r, sx, sy, ox, oy)
+    if type(x) == "table" and text_overload(g.print, text, x, y, r, sx, sy, ox, oy) then return end
     local font = g.getFont()
     if type(text) == "table" then g.newText(font, text):_draw(x, y, r, sx, sy, ox, oy)
     elseif font._g then imgdraw(font, tostring(text), x, y, r, sx, sy, ox, oy, 0, 0)
     else fontdraw(font._f, tostring(text), x, y, r, sx, sy, ox, oy, 0, 0) end
 end
 function g.printf(text, x, y, limit, align, r, sx, sy, ox, oy)
+    if type(x) == "table" and text_overload(g.printf, text, x, y, limit, align, r, sx, sy, ox, oy) then return end
     local font = g.getFont()
     local _, lines = font:getWrap(text, limit)
     local lh = font:getHeight() * font.lineheight

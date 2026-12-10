@@ -1103,7 +1103,8 @@ do
         g.newText = newText
         -- the engine's print builds a Text for coloured text: the wrapped one, so its colours convert once
         g.print = function(text, ...)
-            if type(text) == "table" then return newText(g.getFont(), text):_draw(...) end
+            -- (a font / transform argument first: the engine's print resolves it and comes back here)
+            if type(text) == "table" and type((...)) ~= "table" then return newText(g.getFont(), text):_draw(...) end
             return raw.print(text, ...)
         end
         g.printf = function(text, ...) return raw.printf(coloured(text), ...) end
