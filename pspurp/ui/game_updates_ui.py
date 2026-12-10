@@ -12,7 +12,7 @@ from pspurp.core import game_updates as gu
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import confirm, show_error, show_info
+from .widgets import confirm, name_list, show_error, show_info
 
 START_DELAY_MS = 20_000
 TICK_MS = 60 * 60 * 1000        # look once an hour whether a day has passed (the app may stay open for days)
@@ -151,12 +151,12 @@ class GameUpdates(QObject):
                        title="Couldn't check for updates")
             return
         pend = self.pending()
-        failed = "".join(f"\n{t}: {m}" for t, m in list(res.failed.items())[:5])
+        failed = ("\n" + name_list((f"{t}: {m}" for t, m in res.failed.items()), limit=5, sep="\n")) if res.failed else ""
         if not pend:
             show_info(parent, "All up to date", f"Checked {res.checked} itch.io game{'s' if res.checked != 1 else ''}: "
                       "no newer versions." + (f"\n\nSome couldn't be checked:{failed}" if failed else ""))
             return
-        names = ", ".join(f"“{r.title}”" for r in pend[:6]) + (" …" if len(pend) > 6 else "")
+        names = name_list((f"“{r.title}”" for r in pend), limit=6)
         n = len(pend)
         if confirm(parent, "Updates available",
                    f"{n} game{'s have' if n != 1 else ' has'} a newer version on itch.io: {names}.\n\nUpdating keeps "
@@ -200,10 +200,10 @@ class GameUpdates(QObject):
             if done is not None:
                 done(notes, failed)
             if failed:
-                show_error(parent, "\n".join(f"{t}: {m}" for t, m in failed.items()),
+                show_error(parent, name_list((f"{t}: {m}" for t, m in failed.items()), sep="\n"),
                            title="Some games couldn't be updated" if len(failed) > 1 or notes else "Couldn't update")
             elif notes:
-                show_info(parent, "Updated", "\n".join(notes) + "\n\nThe next sync puts the new version"
+                show_info(parent, "Updated", name_list(notes, sep="\n") + "\n\nThe next sync puts the new version"
                           + ("s" if len(notes) > 1 else "") + " on the PSP. Your saves stay where they are.")
 
         def bad(msg, details) -> None:

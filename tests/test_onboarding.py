@@ -92,6 +92,30 @@ def test_main_window_opens_guide_from_settings(ctx, qtbot, monkeypatch):
     assert win.stack.currentIndex() == 1
 
 
+def test_settings_page_follows_choices_made_in_the_guide(ctx, qtbot):
+    """The guide (opened again from Settings) saves its own choices: Settings must show them afterwards, and a later
+    change on Settings must not write the old translation provider back."""
+    from pspurp.core.translate.providers import ProviderConfig
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    page = win.settings
+    assert page.pspurp.isChecked() and page.translation.radios["claude-code"].isChecked()
+    dlg = OnboardingDialog(ctx, win, resume=False)
+    qtbot.addWidget(dlg)
+    dlg.choice_per_game.radio.setChecked(True)
+    dlg.translation.radios["anthropic"].setChecked(True)
+    assert ctx.settings.layout == Layout.PER_GAME
+    assert page.per_game.isChecked() and not page.pspurp.isChecked()
+    assert page.translation.radios["anthropic"].isChecked()
+    assert page.translation.panels["anthropic"].isVisibleTo(page.translation)
+    assert not page.translation.panels["claude-code"].isVisibleTo(page.translation)
+    page.translation._save_custom()          # any later save on Settings keeps the guide's provider
+    assert ProviderConfig.from_settings(Settings.load()).kind == "anthropic"
+    ctx.settings.check_updates, ctx.settings.game_updates = True, False
+    ctx.save_settings()
+    assert page.updates_cb.isChecked() and not page.game_updates_cb.isChecked()
+
+
 def test_settings_rtp_section_shows_packs(ctx, qtbot, tmp_path):
     win = MainWindow(ctx)
     qtbot.addWidget(win)
@@ -133,3 +157,68 @@ def test_guide_steps_have_no_layout_problems_at_minimum_size(ctx, qtbot, qapp, d
         assert dlg.next_btn.mapTo(dlg, dlg.next_btn.rect().bottomLeft()).y() <= dlg.height()
     assert not problems, problems
     theme.apply(qapp, dark=False)
+
+
+def test_guide_opened_from_settings_is_let_go(ctx, qtbot, monkeypatch, tmp_path):
+    """Each "Show the welcome guide again" made a new dialog that stayed alive (a child of the window), still
+    listening to card / RTP signals; after it is deleted, a card change must not reach it."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from pspurp.core import card_from_path
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    monkeypatch.setattr(OnboardingDialog, "exec", lambda self: 0)
+    for _ in range(3):
+        win.show_onboarding()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert win.findChildren(OnboardingDialog) == []
+    root = tmp_path / "card"
+    (root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(root))     # used to raise in a slot of a deleted guide
+    ctx.rtp_changed.emit()
+
+
+def test_check_all_games_message_stays_short_for_a_big_library(ctx, qtbot, monkeypatch):
+    """"Check all games" listed every fixed game in one message box: hundreds of names made it taller than the
+    screen (its OK button out of reach)."""
+    from pspurp.core.importer import FixResult
+    from pspurp.ui import settings_page as SP
+    from pspurp.ui.widgets import name_list
+    res = FixResult(fixed=[f"Game {i}" for i in range(300)], failed={f"Bad {i}": "no RTP" for i in range(40)})
+    monkeypatch.setattr(SP, "fix_all_rtp", lambda *a, **k: res)
+    shown = []
+    monkeypatch.setattr(SP, "show_info", lambda _p, title, text: shown.append(text))
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.settings._fill_rtp_all()
+    qtbot.waitUntil(lambda: bool(shown))
+    text = shown[0]
+    assert "Game 7," not in text and "Game 7 and 292 more" in text and "Bad 7 (no RTP) and 32 more" in text
+    assert text.count("Game ") <= 8
+    assert name_list(["a", "b"]) == "a, b" and name_list(list("abcd"), limit=2, sep="\n") == "a\nb\n…and 2 more"
+
+
+def test_guide_texts_follow_the_library_and_the_engine(ctx, qtbot, tmp_path):
+    from pspurp.core import import_game
+    from pspurp.ui.settings_page import engine_mb
+    from conftest import make_game
+    dlg = OnboardingDialog(ctx, resume=False)
+    qtbot.addWidget(dlg)
+    assert dlg.add_btn.text() == "Add your first game"
+    from PySide6.QtWidgets import QLabel
+    assert any(f"about {engine_mb()} per game" in lb.text() for lb in dlg.choice_per_game.findChildren(QLabel))
+    import_game(make_game(tmp_path / "g", "Tiny Quest"), ctx.library)
+    again = OnboardingDialog(ctx, resume=False)      # opened again from Settings with games in the library
+    qtbot.addWidget(again)
+    assert again.add_btn.text() == "Add a game"
+
+
+def test_claude_code_version_stays_after_a_refresh(ctx, qtbot, monkeypatch):
+    """The version found once was dropped by the next refresh (saving a key, any settings change)."""
+    from pspurp.ui import settings_page as SP
+    monkeypatch.setattr(SP.translate, "find_claude", lambda: "/opt/claude")
+    monkeypatch.setattr(SP, "claude_version", lambda p: "2.1.0 (Claude Code)")
+    ts = SP.TranslationSettings(ctx)
+    qtbot.addWidget(ts)
+    qtbot.waitUntil(lambda: "2.1.0" in ts.claude_state.text())
+    ts._refresh()
+    assert ts.claude_state.text() == "Found at /opt/claude · 2.1.0 (Claude Code)"   # no ((nested)) brackets

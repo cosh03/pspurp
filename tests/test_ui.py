@@ -338,6 +338,57 @@ def test_settings_has_itch_account_card(ctx, qtbot):
     qtbot.addWidget(win)
     assert win.settings.itch_account.sign_in.isVisibleTo(win.settings)
     assert [b.text().strip() for b in win.nav][1] == "Discover"
+def test_check_now_answers_while_the_startup_check_runs_and_never_stacks_dialogs(ctx, qtbot, monkeypatch):
+    import threading
+    from pspurp.core import UpdateCheck
+    from pspurp.ui import main_window as mw
+    from pspurp.ui.updates_dialog import UpdatesDialog
+    gate = threading.Event()
+    monkeypatch.setattr(mw, "check_for_updates", lambda: (gate.wait(10), UpdateCheck())[1])
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    btn = win.settings.check_now_btn
+    win.check_updates()                               # the quiet start-up check
+    win.settings.check_updates_requested.emit()       # Check now while it runs: used to be swallowed
+    assert not btn.isEnabled() and btn.text() == "Checking…"
+    gate.set()
+    qtbot.waitUntil(lambda: win.update_job is None)
+    assert win._updates_dialog is not None and win._updates_dialog.isVisible()
+    assert btn.isEnabled() and btn.text() == "Check now"
+    for _ in range(2):                                # again: the answer replaces the open dialog
+        win.settings.check_updates_requested.emit()
+        qtbot.waitUntil(lambda: win.update_job is None)
+    assert sum(d.isVisible() for d in win.findChildren(UpdatesDialog)) == 1
+    win.check_updates()                               # quiet check, nothing new: no dialog of its own
+    qtbot.waitUntil(lambda: win.update_job is None)
+    assert sum(d.isVisible() for d in win.findChildren(UpdatesDialog)) == 1
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_disabled_danger_button_looks_disabled(qtbot, qapp, dark):
+    """#Danger beat :disabled in the style sheet: a disabled Delete still had its red text, so it looked usable
+    next to greyed-out neighbours (Saves, controls presets, shared presets)."""
+    from PySide6.QtGui import QColor
+    from pspurp.ui.widgets import button
+    theme.apply(qapp, dark=dark)
+    want = QColor(theme.tokens().danger)
+
+    def red_pixels(enabled: bool) -> int:
+        b = button("Delete backup", kind="Danger")
+        qtbot.addWidget(b)
+        b.setEnabled(enabled)
+        b.resize(b.sizeHint())
+        img = b.grab().toImage()
+        near = lambda c: abs(c.red() - want.red()) + abs(c.green() - want.green()) + abs(c.blue() - want.blue()) < 60
+        return sum(near(img.pixelColor(x, y)) for x in range(img.width()) for y in range(img.height()))
+
+    try:
+        assert red_pixels(True) > 20
+        assert red_pixels(False) == 0
+    finally:
+        theme.apply(qapp, dark=False)
+
+
 def test_settings_hides_phoenix_logo_live(ctx, qtbot):
     from pspurp.core.settings import Settings
     win = MainWindow(ctx)

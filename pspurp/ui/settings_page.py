@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import shiboken6
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
@@ -20,11 +21,12 @@ from .context import AppContext
 from .discover_page import ItchAccountBar
 from .jobs import Job
 from .translate_dialog import claude_version, test_provider
-from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, primary_button, section_label,
-                      show_error, show_info, subtitle_label, title_label)
+from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, name_list, primary_button,
+                      section_label, show_error, show_info, subtitle_label, title_label)
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
 REPO_URL = GITHUB_URL
+THIRD_PARTY_URL = f"{GITHUB_URL}/blob/main/THIRD_PARTY.md"
 ENGINE_SRC_URL = "https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp"
 
 
@@ -305,7 +307,7 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.updates_cb)
         card.body.addWidget(muted_label("Nothing is ever installed on its own. When a new version of the app or of the PSP "
                                         "engine is available, you'll see what's new and decide."))
-        chk = button("Check now")
+        self.check_now_btn = chk = button("Check now")
         chk.clicked.connect(self.check_updates_requested)
         card.body.addWidget(chk, 0, Qt.AlignmentFlag.AlignLeft)
         self.game_updates_cb = QCheckBox("Look for new versions of my itch.io games once a day")
@@ -382,8 +384,10 @@ class SettingsPage(QWidget):
         about = QLabel(
             f"PSPURP ({APP_FULL_NAME}) {APP_VERSION} — free software under the GNU GPL version 3.<br>"
             f'<a href="{REPO_URL}">Website and source code</a><br><br>'
-            "The PSP engine is EasyRPG Player (GPLv3) by the EasyRPG team, using the PSP port by xeonliu. "
+            "The RPG Maker engine is EasyRPG Player (GPLv3) by the EasyRPG team, using the PSP port by xeonliu. "
             f'<a href="{ENGINE_SRC_URL}">Source code of the engine used here</a>.<br>'
+            "The other PSP players (FAKE-08, TIC-80, Adventure Game Studio, LÖVE, Bitsy, PSPURP's Ren'Py player and RetroArch) keep "
+            f'their own licences: <a href="{THIRD_PARTY_URL}">every bundled part with its licence and source</a>.<br>'
             "Bundled helpers: FFmpeg (GPL) and 7-Zip (LGPL).")
         about.setWordWrap(True)
         about.setOpenExternalLinks(True)
@@ -421,6 +425,15 @@ class SettingsPage(QWidget):
         self.share_compat_cb.blockSignals(True)
         self.share_compat_cb.setChecked(getattr(s, "share_compat", True))
         self.share_compat_cb.blockSignals(False)
+        # the welcome guide (and other windows) change settings too: show what is saved, not what was on screen
+        for w, on in ((self.per_game, s.layout == Layout.PER_GAME), (self.pspurp, s.layout != Layout.PER_GAME),
+                      (self.updates_cb, s.check_updates), (self.game_updates_cb, s.game_updates)):
+            w.blockSignals(True)
+            w.setChecked(on)
+            w.blockSignals(False)
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(s.extra.get("theme", "dark"))))
+        self.theme_combo.blockSignals(False)
         downloading = self.ctx.rtp_job is not None
         for key, row in self.pack_rows.items():
             row.refresh(rtp_install.installed_pack(key), downloading)
@@ -436,11 +449,17 @@ class SettingsPage(QWidget):
         self.rtp_fill_btn.setEnabled(not busy and bool(games))
         if needing:
             self.rtp_fill_btn.setText(f"Add missing files to {len(needing)} game(s)")
-            self.rtp_fill_note.setText("These games are waiting for RTP files. Every other game is checked too.")
+            self.rtp_fill_note.setText("These games are waiting for RTP files." + (
+                " Every other game is checked too." if len(needing) < len(games) else ""))
         else:
             self.rtp_fill_btn.setText("Check all games")
             self.rtp_fill_note.setText("Looks through every game for RTP files it asks for but doesn't have, and adds them."
                                        if games else "Add a game first.")
+
+    def set_update_check_running(self, running: bool) -> None:
+        """The window's update check runs (Check now pressed): no second click, and show that it is working."""
+        self.check_now_btn.setEnabled(not running)
+        self.check_now_btn.setText("Checking…" if running else "Check now")
 
     # --- layout -------------------------------------------------------------
     def _layout_changed(self, *_: object) -> None:
@@ -560,9 +579,9 @@ class SettingsPage(QWidget):
             finish()
             parts = []
             if res.fixed:
-                parts.append(f"RTP files were added to: {', '.join(res.fixed)}.")
+                parts.append(f"RTP files were added to: {name_list(res.fixed)}.")
             if res.failed:
-                parts.append("Couldn't fix: " + "; ".join(f"{t} ({m})" for t, m in res.failed.items()))
+                parts.append("Couldn't fix: " + name_list((f"{t} ({m})" for t, m in res.failed.items()), sep="; "))
             if not parts:
                 parts.append("Every game already has the RTP files it asks for.")
             show_info(self, "Checked all games", "\n\n".join(parts))
@@ -723,6 +742,9 @@ class TranslationSettings(QWidget):
         lay.setSpacing(8)
         self.radios: dict[str, QRadioButton] = {}
         self.panels: dict[str, QWidget] = {}
+        # "Ready: …" first: under the last option it read as that option's state, whichever one was picked
+        self.status = muted_label("")
+        lay.addWidget(self.status)
         grp = QButtonGroup(self)
         titles = {"anthropic": "Anthropic API key — pay as you go",
                   "claude-code": "Claude Code on this computer — uses your Claude plan",
@@ -737,9 +759,30 @@ class TranslationSettings(QWidget):
             panel.setContentsMargins(24, 0, 0, 6)
             lay.addWidget(panel)
             self.panels[kind] = panel
-        self.status = muted_label("")
-        lay.addWidget(self.status)
         self.radios.get(self.cfg.kind, self.radios["claude-code"]).setChecked(True)
+        self._refresh()
+        ctx.settings_changed.connect(self._settings_changed)
+
+    def _settings_changed(self) -> None:
+        """Another copy of these settings (the welcome guide, the translate window) saved a different choice: show
+        it, so a later change here doesn't write the old one back."""
+        cfg = ProviderConfig.from_settings(self.ctx.settings)
+        if cfg.__dict__ == self.cfg.__dict__:
+            return
+        self.cfg = cfg
+        rb = self.radios.get(cfg.kind, self.radios["claude-code"])
+        rb.blockSignals(True)
+        rb.setChecked(True)
+        rb.blockSignals(False)
+        for k, panel in self.panels.items():
+            panel.setVisible(k == cfg.kind)
+        edits = {"openai-compatible": self.custom_model, "anthropic": self.model_edit_anthropic,
+                 "claude-code": self.model_edit_claude_code}
+        for kind, edit in edits.items():
+            if kind == cfg.kind and not edit.hasFocus():
+                edit.setText(cfg.model)
+        if not self.custom_url.hasFocus():
+            self.custom_url.setText(cfg.base_url)
         self._refresh()
 
     # --- panels ---------------------------------------------------------------
@@ -888,11 +931,12 @@ class TranslationSettings(QWidget):
         self.custom_key_remove.setVisible(bool(hint))
         path = translate.find_claude()
         if path:
-            self.claude_state.setText(f"Found at {path}")
+            known = getattr(self, "claude_found", None)       # (path, version) once asked: keep showing it
+            v = known[1] if known and known[0] == path else ""
+            self.claude_state.setText(f"Found at {path} · {v}" if v else f"Found at {path}")
             if getattr(self, "version_job", None) is None:
                 self.version_job = Job(lambda p=path: claude_version(p), with_progress=False)
-                self.version_job.finished_ok.connect(
-                    lambda v, p=path: v and self.claude_state.setText(f"Found at {p} ({v})"))
+                self.version_job.finished_ok.connect(lambda v, p=path: self._alive() and self._claude_version(p, v))
                 self.version_job.start()
         else:
             self.claude_state.setText("Claude Code isn't installed on this computer. Install it and sign in "
@@ -947,6 +991,15 @@ class TranslationSettings(QWidget):
         btn.setEnabled(False)
         out.setText("Asking Claude a tiny question…" if kind != "openai-compatible" else "Trying the service…")
         self.test_job = Job(test_provider, provider)
-        self.test_job.finished_ok.connect(lambda msg: (out.setText(str(msg)), btn.setEnabled(True)))
-        self.test_job.failed.connect(lambda m, d: (out.setText(m), btn.setEnabled(True)))
+        self.test_job.finished_ok.connect(lambda msg: self._alive() and (out.setText(str(msg)), btn.setEnabled(True)))
+        self.test_job.failed.connect(lambda m, d: self._alive() and (out.setText(m), btn.setEnabled(True)))
         self.test_job.start()
+
+    def _alive(self) -> bool:
+        """Jobs outlive this panel (the welcome guide is deleted when it closes): answer only while it exists."""
+        return shiboken6.isValid(self)
+
+    def _claude_version(self, path: str, version: str) -> None:
+        self.claude_found = (path, version)
+        if version:
+            self.claude_state.setText(f"Found at {path} · {version}")   # the version may have its own brackets

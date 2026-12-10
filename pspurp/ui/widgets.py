@@ -25,6 +25,15 @@ def subtitle_label(text: str) -> QLabel:
     return WrapLabel(text, name="Subtitle")
 
 
+def name_list(names: Iterable[str], limit: int = 8, sep: str = ", ") -> str:
+    """At most ``limit`` names, then "and N more": a big library must not make a message taller than the screen."""
+    names = list(names)
+    if len(names) <= limit:
+        return sep.join(names)
+    rest = len(names) - limit
+    return sep.join(names[:limit]) + (f"\n…and {rest} more" if "\n" in sep else f" and {rest} more")
+
+
 def muted_label(text: str) -> QLabel:
     return WrapLabel(text, name="Muted")
 
