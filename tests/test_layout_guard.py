@@ -159,3 +159,11 @@ def test_translate_dialog_small_size_scrolls_instead_of_squashing(ctx, qtbot):
     assert dlg.estimate.heightForWidth(dlg.estimate.width()) <= dlg.estimate.height() + 1
     # the Start/Cancel row stays pinned inside the dialog
     assert dlg.start_btn.mapTo(dlg, dlg.start_btn.rect().bottomLeft()).y() <= dlg.height()
+
+
+def test_wifi_switch_is_on_the_shown_psp_page(ctx, qtbot):
+    """The WiFi link switch used to sit on the never-drawn memory-stick page: it must live in the PSP hub."""
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    assert win.psp_hub.isAncestorOf(win.psp.wifi_row)
+    assert not win.psp.psp_panel.isVisibleTo(win.psp_hub)    # no PSP known yet: no empty 'Your PSP' card

@@ -247,6 +247,7 @@ class YourPspPanel(Card):
         self.line3 = muted_label("")
         self.line3.setWordWrap(True)
         self.body.addWidget(self.line3)
+        self.setVisible(False)   # until show_info() has a PSP to describe (no empty card with a blank chip)
 
     def show_info(self, card_root: Optional[Path], info: Optional[PspInfo], conn: Connection) -> None:
         self.card_root = Path(card_root) if card_root else None
