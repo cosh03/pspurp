@@ -487,6 +487,7 @@ class TwoWayResult:
     done: list[str] = field(default_factory=list)          # plain-language steps that finished
     failed: dict[str, str] = field(default_factory=dict)   # title -> plain message
     cancelled: bool = False
+    card_lost: str = ""        # the stick stopped taking writes mid-sync (card.CardLost): nothing more was written
     added_ids: list[str] = field(default_factory=list)
     eject_hint: str = sync.SyncResult().eject_hint
 
@@ -601,6 +602,8 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                          ActionKind.REMOVE: tally.removed}[a.kind].append(a.title)
                 if sr.cancelled:
                     raise Cancelled()
+                if sr.card_lost:
+                    raise cardmod.CardLost(sr.card_lost)
         # 4. saves PC -> PSP: back up whatever is on the PSP first, then put the PC backup there
         for it in pushes:
             check(cancel)
@@ -642,6 +645,12 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                                                    "stick. Is it still connected and not write-protected?")
     except Cancelled:
         res.cancelled = True
+    except cardmod.CardLost as e:
+        # the stick went read-only / offline: stop at once, the report says which games go again next time
+        res.card_lost = str(e)
+        res.failed.setdefault("Memory stick", str(e))
+        rep(1.0, "The memory stick stopped taking writes.")
+        return res
     # last step before the flush: PSP/PSPURP/last_sync.json for the launcher's "last sync" panel (not when the
     # sync was cancelled before anything happened; never fails the sync)
     if not (res.cancelled and not res.done and not res.failed):

@@ -486,12 +486,62 @@ class CardStatus:
                 if gs.card_game is not None and not gs.card_game.managed}
 
 
+# ---- games whose last USB-storage sync may not have reached the stick (card.CardLost) ----
+UNFLUSHED_FILE = "usb-unflushed.json"
+
+
+def unflushed_ids() -> set[str]:
+    """Library ids whose copy was cut off when the stick stopped taking writes: copied again in full."""
+    try:
+        data = json.loads((paths.app_data_dir() / UNFLUSHED_FILE).read_text(encoding="utf-8"))
+        return {str(g) for g in data.get("games", {})} if isinstance(data, dict) else set()
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def _write_unflushed(update) -> None:
+    f = paths.app_data_dir() / UNFLUSHED_FILE
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        games = dict(data.get("games", {})) if isinstance(data, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        games = {}
+    update(games)
+    try:
+        if games:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(f.name + ".tmp")
+            tmp.write_text(json.dumps({"games": games}, indent=1), encoding="utf-8")
+            os.replace(tmp, f)
+        else:
+            f.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def mark_unflushed(game_ids: Iterable[str]) -> None:
+    ids = [g for g in game_ids if g]
+    if ids:
+        _write_unflushed(lambda games: games.update({g: now_iso() for g in ids}))
+
+
+def clear_unflushed(game_ids: Iterable[str]) -> None:
+    ids = set(game_ids)
+    if ids:
+        _write_unflushed(lambda games: [games.pop(g, None) for g in ids])
+
+
 def damaged_files(cg: CardGame) -> list[str]:
     """Game files on the card (from its manifest) that are missing or have another size than the copy we
-    made, e.g. emptied to 0 bytes by a file-system repair. Saves don't count. Only a stat per file: fast."""
+    made, e.g. emptied to 0 bytes by a file-system repair. Saves don't count. Only a stat per file: fast.
+    A game whose last copy was cut off (unflushed_ids): all of its files."""
     out = []
+    suspect = cg.game_id in unflushed_ids() if cg.game_id else False
     for rel, v in fold_case(cg.manifest.get("files") or {})[0].items():
         if is_save(rel):
+            continue
+        if suspect:
+            out.append(rel)
             continue
         try:
             st = plancache.stat(cg.path / rel)
@@ -841,6 +891,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
     retro_wanted = False
     orphans = pspurp_orphans(lib, card_root)
     played = _index_ids(card_root)
+    suspects = unflushed_ids()
     keep = {g for g in remove_ids if g in lib and lib.get(g).files_state == "none"}
     remove_ids = [g for g in remove_ids if g not in keep]   # its files are only on the card: never deleted there
     for gid in game_ids:
@@ -908,7 +959,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             on = existing / rel
             prev = old.get(rel)
             on_size = plancache.file_size(on)
-            if prev and prev[0] == sf.size and prev[1] == sf.sha and on_size == sf.size:
+            if prev and prev[0] == sf.size and prev[1] == sf.sha and on_size == sf.size and gid not in suspects:
                 continue
             if prev and prev[0] == sf.size and prev[1] == sf.sha:
                 a.repair += 1              # we copied this exact file before; the card's copy is damaged
@@ -1113,6 +1164,7 @@ class SyncResult:
     done: list[SyncAction] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)   # title -> plain message
     cancelled: bool = False
+    card_lost: str = ""        # the stick stopped taking writes mid-sync (card.CardLost): the message
     eject_hint: str = ("All done. Before unplugging, use “Safely Remove” / “Eject” on your computer "
                        "so nothing gets lost.")
 
@@ -1131,7 +1183,9 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
     current = [""]
     if not plan.fits:
         raise SyncError("There isn't enough free space on the memory stick for this.")
-    for a in plan.actions:
+    import time
+    done_at: list[tuple[SyncAction, float]] = []
+    for i, a in enumerate(plan.actions):
         try:
             check(cancel)
             if a.kind == ActionKind.REMOVE:
@@ -1217,17 +1271,54 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                         write_manifest(od, {"app": "PSPURP", "kind": "game", "game_id": a.game_id,
                                             "title": a.title, "removed": True, "files": {}, "updated": now_iso()})
             res.done.append(a)
+            done_at.append((a, time.monotonic()))
         except Cancelled:
             res.cancelled = True
             break
+        except cardmod.CardLost as e:
+            _card_lost(plan, res, done_at, a, plan.actions[i + 1:], str(e))
+            break
         except (OSError, PSPURPError) as e:
+            if isinstance(e, OSError) and cardmod.card_broken(plan.card_root):
+                _card_lost(plan, res, done_at, a, plan.actions[i + 1:], cardmod.CARD_LOST_MSG)
+                break
             msg = str(e) if isinstance(e, PSPURPError) else (
                 "Writing to the memory stick failed. Is it still connected and not write-protected?")
             res.failed[a.title] = msg
+    if not res.card_lost and not res.cancelled and done_at:
+        try:   # everything of this sync really on the stick before the games count as synced
+            cardmod.flush_now(plan.card_root)
+        except cardmod.CardLost as e:
+            _card_lost(plan, res, done_at, None, [], str(e))
+    if res.card_lost:   # nothing more is written: the game list / controls would only fail or land half
+        rep(1.0, "The memory stick stopped taking writes.")
+        return res
+    clear_unflushed(a.game_id for a, _t in done_at if a.kind in (ActionKind.COPY, ActionKind.UPDATE))
     _after_sync_pspurp(plan, res)
     _after_sync_controls(plan, res)
     rep(1.0, "Sync finished." if not res.cancelled else "Sync cancelled.")
     return res
+
+
+LOST_GAME_MSG = "Didn't fully reach the memory stick. It is copied again at the next sync."
+NOT_SYNCED_MSG = "Not synced: the memory stick stopped taking writes."
+
+
+def _card_lost(plan: SyncPlan, res: SyncResult, done_at: list, current: Optional[SyncAction],
+               rest: list, msg: str) -> None:
+    """The stick went read-only / offline mid-sync (Linux dropped what it had not written yet): games finished
+    after the last flush that worked and the one running are reported and marked to be copied again in full."""
+    good = cardmod.last_good_flush(plan.card_root)
+    suspects = [a for a, t in done_at if good is None or t > good] + ([current] if current is not None else [])
+    for a in suspects:
+        if a in res.done:
+            res.done.remove(a)
+        res.failed[a.title] = LOST_GAME_MSG
+    for a in rest:
+        res.failed.setdefault(a.title, NOT_SYNCED_MSG)
+    res.failed["Memory stick"] = msg
+    res.card_lost = msg
+    mark_unflushed(a.game_id for a in suspects if a.kind in (ActionKind.COPY, ActionKind.UPDATE))
 
 
 def _after_sync_pspurp(plan: SyncPlan, res: SyncResult) -> None:

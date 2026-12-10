@@ -330,6 +330,55 @@ def _sync_card(root: Path, why: str = "") -> None:
 FLUSH_EVERY_S = 1.0
 _flush_last: dict[int, float] = {}
 _fat_dev: dict[int, bool] = {}
+_good_at: dict[int, float] = {}     # last flush that worked, per device (monotonic)
+_rw_seen: set[int] = set()          # devices seen writable (a read-only stick from the start is not a loss)
+
+CARD_LOST_MSG = ("The memory stick stopped taking writes in the middle of the sync (it was reset or went "
+                 "read-only), so the last changes didn't reach it. Eject it, connect again, use Check memory "
+                 "stick, then sync again: the games affected are copied again.")
+
+
+class CardLost(CardError):
+    """The mounted stick went read-only, offline or returns I/O errors mid-sync: stop writing at once."""
+
+
+def _dev_offline(dev: int) -> bool:
+    base = Path(f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}")
+    for p in (base / "device" / "state", base / ".." / "device" / "state"):
+        try:
+            if p.read_text().strip() == "offline":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def card_broken(path: Path) -> str:
+    """"" when the FAT stick under ``path`` still takes writes, else why not: "gone" (I/O error / unmounted),
+    "offline" (the disk was taken offline after a reset), "read-only" (vfat remounted it after an error)."""
+    try:
+        st = os.stat(path)
+        vfs = os.statvfs(path)
+    except OSError:
+        return "gone"
+    if _dev_offline(st.st_dev):
+        return "offline"
+    if vfs.f_flag & os.ST_RDONLY:
+        return "read-only" if st.st_dev in _rw_seen else ""
+    _rw_seen.add(st.st_dev)
+    return ""
+
+
+def last_good_flush(path: Path) -> Optional[float]:
+    try:
+        return _good_at.get(os.stat(path).st_dev)
+    except OSError:
+        return None
+
+
+def flush_now(path: Path) -> None:
+    """Flush the FAT stick under ``path`` now (no pacing); raises CardLost when it can't take the writes."""
+    flush_paced(path, every=0.0)
 
 
 def _is_fat_dev(dev: int, mountinfo: str = "/proc/self/mountinfo") -> bool:
@@ -352,11 +401,14 @@ def _is_fat_dev(dev: int, mountinfo: str = "/proc/self/mountinfo") -> bool:
 
 def flush_paced(path: Path, every: float = FLUSH_EVERY_S, now: Optional[float] = None) -> bool:
     """syncfs the FAT filesystem ``path`` is on when the last flush there is ``every`` s old (or never ran).
-    Returns whether it flushed. Not FAT / gone / not Linux: nothing."""
+    Returns whether it flushed. Not FAT / not Linux: nothing. Raises CardLost when the flush fails (EIO: Linux
+    dropped the writes) or the stick went read-only / offline: the caller stops writing at once."""
     import time
     try:
         dev = os.stat(path).st_dev
-    except OSError:
+    except OSError as e:
+        if e.errno in (5, 19):   # EIO / ENODEV: the stick is gone under us
+            raise CardLost(CARD_LOST_MSG) from e
         return False
     if not _is_fat_dev(dev):
         return False
@@ -365,21 +417,29 @@ def flush_paced(path: Path, every: float = FLUSH_EVERY_S, now: Optional[float] =
     if last is not None and t - last < every:
         return False
     _flush_last[dev] = t
-    _syncfs(Path(path))
+    err = _syncfs(Path(path))
+    why = card_broken(path)
+    if err == 5 or why:
+        raise CardLost(CARD_LOST_MSG)
+    _good_at[dev] = t
     return True
 
 
-def _syncfs(root: Path) -> None:
+def _syncfs(root: Path) -> int:
+    """0, or the errno of syncfs (EIO = 5: written data was lost since the last check, Linux >= 5.8)."""
     try:
         import ctypes
         fd = os.open(str(root), os.O_RDONLY)
         try:
             if ctypes.CDLL(None, use_errno=True).syncfs(fd) == 0:
-                return
+                return 0
+            return ctypes.get_errno()
         finally:
             os.close(fd)
+    except OSError as e:
+        return e.errno or 0
     except Exception:  # noqa: BLE001 - no syncfs here; unmounting still writes everything out
-        return
+        return 0
 
 
 def eject_card(card: Card) -> None:

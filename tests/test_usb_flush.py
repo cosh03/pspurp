@@ -68,3 +68,132 @@ def test_classic_usb_sync_copy_flushes(tmp_path: Path, monkeypatch) -> None:
     (dst.parent / "b.bin").write_bytes(b"x")
     sync._delete_managed(dst.parent, ["b.bin"])
     assert len(calls) == 2
+
+
+# ---- the stick stops taking writes mid-sync (USB reset -> "medium may have changed" -> offline / read-only) ----
+import errno
+
+import pytest
+
+from conftest import make_game
+from pspurp.core.importer import import_game
+from pspurp.core.settings import Layout
+from pspurp.core.sync import ActionKind, SyncState
+
+
+@pytest.fixture
+def two_games(lib, tmp_path):
+    a = import_game(make_game(tmp_path / "s1" / "Alpha", title="Alpha Game", full_package=True), lib)
+    b = import_game(make_game(tmp_path / "s2" / "Beta", title="Beta Game", full_package=True), lib)
+    return a, b
+
+
+class FakeStick:
+    """flush_paced as on a FAT stick that goes away once a path containing ``dies_at`` is flushed."""
+    def __init__(self, dies_at: str) -> None:
+        self.dies_at, self.dead, self.good, self.t = dies_at, False, None, 0.0
+
+    def flush(self, path, *a, **k):
+        import time
+        if self.dead or self.dies_at in str(path):
+            self.dead = True
+            raise cardmod.CardLost(cardmod.CARD_LOST_MSG)
+        self.good = time.monotonic()
+        return True
+
+
+def test_card_lost_mid_sync_stops_reports_and_recopies(lib, card, two_games, monkeypatch):
+    a, b = two_games
+    stick = FakeStick("BetaGame")
+    monkeypatch.setattr(cardmod, "flush_paced", stick.flush)
+    monkeypatch.setattr(cardmod, "last_good_flush", lambda p: stick.good)
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [a.id, b.id])
+    assert [x.kind for x in plan.actions] == [ActionKind.COPY, ActionKind.COPY]
+    res = sync.run_sync(plan)
+    assert res.card_lost == cardmod.CARD_LOST_MSG and res.failed["Memory stick"] == cardmod.CARD_LOST_MSG
+    # Alpha finished after the last flush that worked (its manifest), Beta was running: both go again
+    assert res.failed["Alpha Game"] == sync.LOST_GAME_MSG and res.failed["Beta Game"] == sync.LOST_GAME_MSG
+    assert not res.done
+    assert sync.unflushed_ids() == {a.id, b.id}
+    # back (remounted): the suspects are not "synced" even though sizes match, and are copied again in full
+    monkeypatch.setattr(cardmod, "flush_paced", lambda *x, **k: True)
+    st = sync.card_status(lib, card, Layout.PER_GAME).games
+    assert st[a.id].state == SyncState.OUTDATED and st[a.id].damaged > 0
+    plan2 = sync.plan_sync(lib, card, Layout.PER_GAME, [a.id, b.id])
+    pa = next(x for x in plan2.actions if x.game_id == a.id)
+    assert set(pa.copy) == set(plan.actions[0].copy)
+    res2 = sync.run_sync(plan2)
+    assert not res2.failed and not res2.card_lost and sync.unflushed_ids() == set()
+    assert set(st.state for st in sync.card_status(lib, card, Layout.PER_GAME).games.values()) == {SyncState.SYNCED}
+
+
+def test_flushed_games_are_kept_and_the_rest_not_started(lib, card, two_games, monkeypatch):
+    a, b = two_games
+    stick = FakeStick("BetaGame")
+    monkeypatch.setattr(cardmod, "flush_paced", stick.flush)
+    monkeypatch.setattr(cardmod, "last_good_flush", lambda p: 1e18)   # everything before the loss was flushed
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [a.id, b.id])
+    res = sync.run_sync(plan)
+    assert [x.game_id for x in res.done] == [a.id] and "Alpha Game" not in res.failed
+    assert res.failed["Beta Game"] == sync.LOST_GAME_MSG and sync.unflushed_ids() == {b.id}
+
+
+def test_write_error_on_a_read_only_stick_is_a_card_loss(lib, card, two_games, monkeypatch):
+    a, b = two_games
+    real = sync._copy_verified
+
+    def copy(sf, dst, cancel, on_bytes):
+        if "AlphaGame" in str(dst):
+            raise OSError(errno.EIO, "Input/output error")
+        real(sf, dst, cancel, on_bytes)
+    monkeypatch.setattr(sync, "_copy_verified", copy)
+    monkeypatch.setattr(cardmod, "card_broken", lambda p: "read-only")
+    res = sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [a.id, b.id]))
+    assert res.card_lost and res.failed["Alpha Game"] == sync.LOST_GAME_MSG
+    assert res.failed["Beta Game"] == sync.NOT_SYNCED_MSG          # never started: nothing written after the loss
+    assert not (card / "PSP" / "GAME" / "BetaGame").exists()
+
+
+def test_plain_write_error_on_a_healthy_stick_still_continues(lib, card, two_games, monkeypatch):
+    a, b = two_games
+    real = sync._copy_verified
+
+    def copy(sf, dst, cancel, on_bytes):
+        if "AlphaGame" in str(dst):
+            raise OSError(errno.ENOSPC, "No space")
+        real(sf, dst, cancel, on_bytes)
+    monkeypatch.setattr(sync, "_copy_verified", copy)
+    monkeypatch.setattr(cardmod, "card_broken", lambda p: "")
+    res = sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [a.id, b.id]))
+    assert not res.card_lost and "Alpha Game" in res.failed and [x.game_id for x in res.done] == [b.id]
+
+
+def test_card_broken_read_only_after_writable_offline_gone(tmp_path, monkeypatch):
+    import types
+    flags = {"f": 0}
+    monkeypatch.setattr(cardmod, "_rw_seen", set())
+    monkeypatch.setattr(cardmod.os, "statvfs", lambda p: types.SimpleNamespace(f_flag=flags["f"]))
+    monkeypatch.setattr(cardmod, "_dev_offline", lambda dev: False)
+    flags["f"] = os.ST_RDONLY
+    assert cardmod.card_broken(tmp_path) == ""                 # read-only from the start: a locked stick, not a loss
+    flags["f"] = 0
+    assert cardmod.card_broken(tmp_path) == ""
+    flags["f"] = os.ST_RDONLY
+    assert cardmod.card_broken(tmp_path) == "read-only"        # vfat remounted it after an I/O error
+    monkeypatch.setattr(cardmod, "_dev_offline", lambda dev: True)
+    assert cardmod.card_broken(tmp_path) == "offline"
+    assert cardmod.card_broken(tmp_path / "gone") == "gone"
+
+
+def test_flush_paced_raises_on_eio_or_broken(tmp_path, monkeypatch):
+    monkeypatch.setattr(cardmod, "_flush_last", {})
+    monkeypatch.setattr(cardmod, "_is_fat_dev", lambda dev: True)
+    monkeypatch.setattr(cardmod, "card_broken", lambda p: "")
+    monkeypatch.setattr(cardmod, "_syncfs", lambda p: errno.EIO)    # writeback lost data since the last flush
+    with pytest.raises(cardmod.CardLost):
+        cardmod.flush_paced(tmp_path, now=1.0)
+    monkeypatch.setattr(cardmod, "_syncfs", lambda p: 0)
+    assert cardmod.flush_paced(tmp_path, now=5.0) and cardmod.last_good_flush(tmp_path) == 5.0
+    monkeypatch.setattr(cardmod, "card_broken", lambda p: "offline")
+    with pytest.raises(cardmod.CardLost):
+        cardmod.flush_now(tmp_path)
