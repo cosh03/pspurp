@@ -243,14 +243,15 @@ def _list_game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
     groot = cardmod.game_root(card_root)
     if not groot.is_dir():
         return []
+    from .cardfs import is_staging      # an install's staging / moved-aside folder (a cut-off link install) isn't a game
     try:
-        dirs = [(d, False) for d in groot.iterdir() if d.is_dir()]
+        dirs = [(d, False) for d in groot.iterdir() if d.is_dir() and not is_staging(d.name)]
     except OSError:
         return []
     tgames = pspurp.games_dir(card_root)
     if tgames.is_dir():
         try:
-            dirs += [(d, True) for d in tgames.iterdir() if d.is_dir()]
+            dirs += [(d, True) for d in tgames.iterdir() if d.is_dir() and not is_staging(d.name)]
         except OSError:
             pass
     return sorted(dirs, key=lambda t: (t[1], t[0].name.lower()))

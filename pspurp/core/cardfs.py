@@ -28,13 +28,27 @@ STAGE_TAG = ".pspurp-stage-"
 OLD_TAG = ".pspurp-old-"
 
 
-def staging_name(dest: str, tag: str = STAGE_TAG) -> str:
+def staging_name(dest: str, tag: str = STAGE_TAG, items=None) -> str:
     """A sibling of ``dest`` (same parent folder): the PSP's FAT driver can't rename across folders (sceIoRename
-    then renames in place under the new name and reports success)."""
+    then renames in place under the new name and reports success). With ``items`` (PushItems) the name is the hash
+    of exactly these files (path, size, sha): an install cut off half-way finds its staging folder again next time
+    and sends only what is missing there; any other content gets another name."""
+    import hashlib
     import uuid
     d = card_rel(dest)
     parent, _, name = d.rpartition("/")
-    return f"{parent + '/' if parent else ''}{name}{tag}{uuid.uuid4().hex[:6]}"
+    if items is not None:
+        items = [it.resolved() for it in items]
+        h = hashlib.sha1("\n".join(f"{it.rel}\0{it.size}\0{it.sha}" for it in sorted(items, key=lambda x: x.rel))
+                         .encode("utf-8", "surrogateescape")).hexdigest()[:8]
+    else:
+        h = uuid.uuid4().hex[:6]
+    return f"{parent + '/' if parent else ''}{name}{tag}{h}"
+
+
+def is_staging(name: str) -> bool:
+    """A staging / moved-aside folder of an install (never a game)."""
+    return STAGE_TAG in name or OLD_TAG in name
 
 
 def same_parent(a: str, b: str) -> bool:
@@ -543,7 +557,7 @@ class LinkCardFS:
         if inst is None:
             return self.push_batch(items, on_bytes, cancelled)
         dest = card_rel(dest)
-        stage = staging_name(dest)
+        stage = staging_name(dest, items=items)
         raw = inst(ms0(dest), ms0(stage), [(it.src, ms0(it.rel), ms0(f"{stage}/{it.rel[len(dest) + 1:]}"), it.size,
                                             it.sha, it.mtime) for it in items],
                    replace=replace, on_bytes=on_bytes, cancelled=cancelled)
@@ -561,7 +575,7 @@ class LinkCardFS:
         for dest, items, replace in installs:
             items = [it.resolved() for it in items]
             dest = card_rel(dest)
-            stage = staging_name(dest)
+            stage = staging_name(dest, items=items)
             groups.append((ms0(dest), ms0(stage), [(it.src, ms0(it.rel), ms0(f"{stage}/{it.rel[len(dest) + 1:]}"),
                                                     it.size, it.sha, it.mtime) for it in items], replace))
             rels.append([it.rel for it in items])
@@ -731,18 +745,22 @@ class PspTransferLink:
                 self.t.delete_batch([stage], recursive=True)
             except PSPURPError:
                 pass
+        self._tidy([dest], {stage})
         try:
+            # compare "size": the staging folder is named after exactly these files, so what a cut-off install left
+            # there (complete files only: the PSP deletes the file it was writing) isn't sent again
             r = self.t.push_batch([pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), st)
-                                   for src, _f, st, *_ in items], progress=progress, cancel=ev, compare="none",
+                                   for src, _f, st, *_ in items], progress=progress, cancel=ev, compare="size",
                                   resume=False, set_mtime=False, direct=True, reconnect_wait=self.reconnect_wait)
         except Cancelled:
-            drop_stage()
-            return {"done": [], "failed": {}, "cancelled": True}
+            return {"done": [], "failed": {}, "cancelled": True}     # the staging folder stays: resumed next time
         except pt.TransferError as e:
             drop_stage()
             self._raise_space(e)
             raise
-        if not r.ok or ev.is_set():
+        if ev.is_set():
+            return {"done": [], "failed": {}, "cancelled": True}
+        if not r.ok:
             drop_stage()
             bad = {f.dest: f.message for f in r.errors}
             return {"done": [], "cancelled": ev.is_set(),
@@ -801,20 +819,19 @@ class PspTransferLink:
             return {"done": [], "failed": {fin: msg for _s, fin, *_ in g[2]}}
 
         stages = [g[1] for g in groups]
-        try:
+        self._tidy([g[0] for g in groups], set(stages))
+        try:   # compare "size": see install_folder (a cut-off install resumes in its staging folder)
             r = self.t.push_batch([pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), st)
                                    for g in groups for src, _f, st, *_ in g[2]], progress=progress, cancel=ev,
-                                  compare="none", resume=False, set_mtime=False, direct=True,
+                                  compare="size", resume=False, set_mtime=False, direct=True,
                                   reconnect_wait=self.reconnect_wait)
         except Cancelled:
-            drop(stages)
-            return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]
+            return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]   # staging kept: resumed next time
         except pt.TransferError as e:
             drop(stages)
             self._raise_space(e)
             raise
         if ev.is_set():
-            drop(stages)
             return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]
         bad = {f.dest: f.message for f in r.errors}
         out: list = [None] * len(groups)
@@ -863,6 +880,43 @@ class PspTransferLink:
             if out[i] is None:
                 out[i] = {"done": [fin for _s, fin, *_ in groups[i][2]], "failed": {}}
         return out
+
+    def _tidy(self, dests, keep) -> None:
+        """Leftovers of installs cut off earlier (cancel, unplug, crash) next to the folders about to be installed: a
+        staging folder of other content goes (one of ``keep`` stays: it is resumed); a game folder moved aside whose
+        install never finished goes back in place when the game folder is missing, else it goes. One listing of the
+        parent folders; nothing when the transport can't list."""
+        ls = getattr(self.t, "_manifests", None)
+        if ls is None:
+            return
+        parents = sorted({d.rstrip("/").rpartition("/")[0] for d in dests})
+        keep_l = {k.rstrip("/").lower() for k in keep}
+        try:
+            listing = ls(parents)
+        except PSPURPError:
+            return
+        gone, back = [], []
+        for par in parents:
+            names = [k for k, e in listing.get(par, {}).items() if e.is_dir]
+            low = {k.lower() for k in names}
+            for k in names:
+                p = f"{par}/{k}"
+                if STAGE_TAG in k and p.lower() not in keep_l:
+                    gone.append(p)
+                elif OLD_TAG in k:
+                    base = k.split(OLD_TAG, 1)[0]
+                    if base and base.lower() not in low:
+                        back.append((p, f"{par}/{base}"))
+                        low.add(base.lower())
+                    else:
+                        gone.append(p)
+        try:
+            if back:
+                self._renames(back)
+            if gone:
+                self.t.delete_batch(gone, recursive=True)
+        except PSPURPError:
+            pass
 
     def _renames(self, pairs) -> list:
         """One rename batch; per pair "" (ok) or the error text."""

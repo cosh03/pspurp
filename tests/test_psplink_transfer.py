@@ -868,3 +868,67 @@ def test_a_refused_journal_mid_stream_writes_the_part_way(tmp_path: Path) -> Non
     assert r.ok and all(f.status == "ok" for f in r.files)
     for it in items:
         assert (fake.local(it.dest)).read_bytes() == it.src.read_bytes()
+
+
+# ---- installs (staging folder + one rename): resume after a cut-off, leftovers tidied --------------------------
+
+def _install_items(tmp: Path, n: int = 30, size: int = 5000) -> list:
+    from pspurp.core import cardfs
+    src = tmp / "isrc"
+    src.mkdir(parents=True, exist_ok=True)
+    out = []
+    for i in range(n):
+        f = src / f"f{i:02}.bin"
+        f.write_bytes(os.urandom(size))
+        out.append(cardfs.PushItem(f"PSP/GAME/PSPURP/games/new/d{i % 3}/{f.name}", f))
+    return out
+
+
+def test_a_cut_off_install_resumes_in_its_staging_folder(tmp_path: Path) -> None:
+    """The link goes half-way through a new game: the files done stay in its staging folder (named after exactly these
+    files), the next install sends only the rest, then the folder goes into place; no staging folder is left."""
+    from pspurp.core import cardfs
+    fake = FakePsp(tmp_path / "card")
+    items = _install_items(tmp_path)
+    fake.drop_after = 14 * 5000 + 100
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t, reconnect_wait=0))
+        with pytest.raises(pt.LinkLost):
+            fs.install_folder("PSP/GAME/PSPURP/games/new", items)
+    games = fake.root / "PSP/GAME/PSPURP/games"
+    stage = [d for d in games.iterdir() if ".pspurp-stage-" in d.name]
+    assert len(stage) == 1 and not (games / "new").exists()
+    kept = len([f for f in stage[0].rglob("*") if f.is_file()])
+    assert kept == 14                                  # the cut-off 15th file was deleted by the PSP
+    fake.drop_after = None
+    puts0 = sum(1 for typ, _ in fake.log if typ == pt.T_PUT)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t))
+        r = fs.install_folder("PSP/GAME/PSPURP/games/new", items)
+    assert r.ok and len(r.done) == 30
+    assert sum(1 for typ, _ in fake.log if typ == pt.T_PUT) - puts0 == 30 - kept     # only the missing ones
+    for it in items:
+        assert (fake.root / it.rel).read_bytes() == Path(it.src).read_bytes()
+    assert [d.name for d in games.iterdir()] == ["new"]
+    # other content (one file changed) never reuses that folder
+    assert cardfs.staging_name("PSP/x", items=items) != cardfs.staging_name(
+        "PSP/x", items=items[:-1] + [cardfs.PushItem(items[-1].rel, b"other")])
+
+
+def test_install_leftovers_are_tidied(tmp_path: Path) -> None:
+    """Next to a folder being installed: a staging folder of other content goes, a game folder moved aside whose
+    install never finished comes back (its game folder is missing), one whose game folder is there goes."""
+    from pspurp.core import cardfs, sync
+    fake = FakePsp(tmp_path / "card")
+    games = fake.root / "PSP/GAME/PSPURP/games"
+    for d in ("x.pspurp-stage-1a2b3c", "b.pspurp-old-777777", "c", "c.pspurp-old-888888"):
+        (games / d).mkdir(parents=True)
+        (games / d / "pspurp.json").write_text("{}")
+    (games / "b.pspurp-old-777777" / "RPG_RT.ldb").write_bytes(b"old")
+    assert [d.name for d, inp in sync._list_game_dirs(fake.root) if inp] == ["c"]   # never a game meanwhile
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t))
+        r = fs.install_folder("PSP/GAME/PSPURP/games/new", _install_items(tmp_path, 4))
+    assert r.ok
+    assert sorted(d.name for d in games.iterdir()) == ["b", "c", "new"]
+    assert (games / "b" / "RPG_RT.ldb").read_bytes() == b"old"

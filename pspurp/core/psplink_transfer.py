@@ -703,7 +703,8 @@ class PspTransfer:
                    reconnect_wait: float = 0.0, label: str = "", stream: Optional[bool] = None) -> BatchResult:
         """Send many files in one stream.
 
-        compare: "none" (always send), "mtime" (skip when size + mtime match), "hash" (skip when size + CRC
+        compare: "none" (always send), "size" (skip when the size matches: only for a folder of exactly these files
+        that a cut-off push left, e.g. an install's staging folder), "mtime" (skip when size + mtime match), "hash" (skip when size + CRC
         match; the PSP reads the file), "mtime+hash" (mtime first, CRC for same-size files whose mtime differs).
         resume=False (default): a file cut off mid-way (cancel, link lost, sleep) is deleted by the PSP, and
         stale *.part files in the folders this batch touches are deleted first, so no half file keeps card
@@ -885,6 +886,9 @@ class PspTransfer:
             it, size, mtime, crc, _ = prep[i]
             e = st.get(it.dest)
             if e is not None and not e.is_dir and e.size == size and compare != "none":
+                if compare == "size":
+                    results[i] = FileResult(it.dest, "skipped", bytes=0)
+                    continue
                 if compare in ("mtime", "mtime+hash") and abs(e.mtime - mtime) <= 2:
                     results[i] = FileResult(it.dest, "skipped", bytes=0)
                     continue
