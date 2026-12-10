@@ -348,7 +348,7 @@ def _eboot_info(folder: Path) -> tuple[str, bytes, bytes]:
     if eb is None or not eb.is_file():
         return "", b"", b""
     try:
-        p = pbp.Pbp.read(eb)
+        p = pbp.Pbp.read_head(eb, "PIC1.PNG")     # the engine behind PIC1 (megabytes) is not needed here
         title = str(p.sfo.values.get("TITLE", "")).strip()
         return title, p.sections.get("ICON0.PNG", b""), p.sections.get("PIC1.PNG", b"")
     except (OSError, ValueError, KeyError, IndexError):
