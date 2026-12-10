@@ -360,6 +360,7 @@ class ConnectionCard(Card):
         self.body.addStretch(1)
         dev.link_changed.connect(self.render)
         dev.psp.status_changed.connect(self.render)
+        dev.psp.sync_changed.connect(self.render)
         self.render()
 
     def _toggle_why(self) -> None:
@@ -368,7 +369,8 @@ class ConnectionCard(Card):
     def render(self) -> None:
         L, s = self.dev.link, self.dev.psp.status
         t = L.transport
-        speed = f" · {rate_text(L.rate_bps)}" if L.rate_bps else ""
+        speed = (f" · {rate_text(L.rate_bps)}" if self.dev.psp.syncing else f" · last sync {rate_text(L.rate_bps)}") \
+            if L.rate_bps else ""
         since = f" · since {time.strftime('%H:%M', time.localtime(L.since))}" if L.since and t else ""
         self.usb.set(t == T_USB_LINK, ("Connected" + speed + since) if t == T_USB_LINK else
                      "Plug in the cable with PSPURP open on the PSP", "Default", "accent")
@@ -787,6 +789,7 @@ class DevicePage(QWidget):
                 self.hub.stop_btn.hide()
                 self.hub.lead.hide()
         self.hub._render_lead = lead
+        lead()
         lay.addWidget(self.stack)
         lay.addStretch(1)
         p = dev.psp
