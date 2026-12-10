@@ -189,10 +189,10 @@ def test_journal_save_on_psp_replans_fast_without_full_check(lib, card, world, m
     link.calls.clear()
     j = parse_journal(journal_text(jline(1, "save", game="x", path="ms0:/PSP/GAME/AlphaGame/Save01.lsd",
                                          change="changed", size=12, mtime="20110101120000")))
-    t0 = time.monotonic()
+    c0 = time.process_time()    # CPU, not wall clock: a loaded test host stretches the wall time, not the work
     model.link_connected(fs, hello(journal_seq=1), journal=j)
     assert model.wait_idle()
-    assert time.monotonic() - t0 < 1.0 and model.plan_seconds < 1.0
+    assert time.process_time() - c0 < 1.0 and model.plan_seconds < 1.0
     assert link.calls.get("manifest", 0) == 0                        # no full card read
     it = model.item(f"save:{a.id}")
     assert it is not None and it.group == Group.SAVES_FROM_PSP and it.selected

@@ -109,6 +109,22 @@ class Pbp:
     def read(cls, path: Path) -> "Pbp":
         return cls.parse(Path(path).read_bytes())
 
+    @classmethod
+    def read_head(cls, path: Path, upto: str = "PIC1.PNG") -> "Pbp":
+        """Only the sections up to and including ``upto`` (PARAM.SFO, icons, PIC1): the header says where they end,
+        so the engine (DATA.PSP / DATA.PSAR, megabytes) is never read. Later sections come back empty."""
+        last = PBP_SECTIONS.index(upto)
+        with open(path, "rb") as f:
+            head = f.read(40)
+            if head[:4] != PBP_MAGIC or len(head) < 40:
+                raise ValueError("not an EBOOT.PBP")
+            offs = list(struct.unpack("<8I", head[8:40]))
+            end = offs[last + 1]
+            if any(b < a for a, b in zip(offs, offs[1:last + 2])) or offs[0] < 40:
+                raise ValueError("broken EBOOT.PBP header")
+            data = head + f.read(end - 40)
+        return cls({n: data[offs[i]:offs[i + 1]] for i, n in enumerate(PBP_SECTIONS[:last + 1])})
+
     @property
     def sfo(self) -> Sfo:
         return Sfo.parse(self.sections["PARAM.SFO"])

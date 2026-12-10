@@ -40,7 +40,7 @@ TUNNEL_PORT = 10008          # usbhostfs_pc base port (10000) + 8
 # HELLO must wait longer than that: with 4 s every attempt gave up (and reconnected) just before the probe.
 HELLO_WAIT = 6.5
 MAGIC = 0x31465850           # "PXF1"
-VERSION = 4
+VERSION = 5
 HDR = struct.Struct("<IHHII")  # magic, type, flags, seq, payload length
 MAX_PAYLOAD = 4096
 
@@ -52,6 +52,8 @@ PF_CRC, PF_MTIME, PF_NOPART, PF_READBACK, PF_SYNC, PF_NEW, PF_KEEP, PF_DIRECT = 
 JF_DIRECT, JF_KEEP = 0x01, 0x02     # batch journal entry flags (engine v4)
 HF_LAUNCHER, HF_JOURNAL = 0x01, 0x02  # HELLO flags: in the launcher; a batch journal waits for recovery (v4)
 STREAM_VERSION = 4                  # engine version with streamed batches (SBEGIN / PF_DIRECT / SCOMMIT / RECOVER)
+IFOK_VERSION = 5                    # engine version with PF_IFOK
+PF_IFOK = 0x100                     # v5: write only when no PUT of the batch failed before it (else XE_SKIP)
 DF_RECURSIVE = 0x01
 MF_RECURSIVE, MF_HASH = 0x01, 0x02
 RF_OVERWRITE = 0x01
@@ -73,8 +75,8 @@ CLOCK_KEEP = -100000
 
 # status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
 SCE_EEXIST = 0x80010011     # sceIo "already exists"
-XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF, XE_SPACE, XE_XDIR = (
-    0x8F580001 + i for i in range(12))
+XE_PATH, XE_BUSY, XE_CRC, XE_SIZE, XE_RESUME, XE_PROTO, XE_ABORT, XE_ROOT, XE_RANGE, XE_OFF, XE_SPACE, XE_XDIR, \
+    XE_SKIP = (0x8F580001 + i for i in range(13))
 _MESSAGES = {
     XE_PATH: "path not allowed on the PSP (must be ms0:/..., no '..')",
     XE_BUSY: "that folder belongs to the game running on the PSP right now",
@@ -88,8 +90,11 @@ _MESSAGES = {
     XE_SPACE: "not enough free space on the memory stick",
     XE_XDIR: "the PSP can only rename within one folder (a move needs copy + delete)",
     XE_OFF: "clock sync is turned off on the PSP (launcher setting); use the manual fix",
+    XE_SKIP: "not written: a file before it in the same batch failed",
     0x80010002: "not found", 0x80010011: "already exists", 0x80010014: "not a folder", 0x80010015: "is a folder",
     0x8001001C: "the memory stick is full", 0x8001000D: "permission denied", 0x8001005A: "folder not empty",
+    0x80010010: "the memory stick is busy (a game or the HOME menu is using it): quit the game to sync",
+    0x80020190: "the PSP is low on memory (a game is running): quit the game to sync",
     0x8001005B: "name too long", 0x80010005: "memory stick I/O error",
 }
 
@@ -127,6 +132,14 @@ class TransferError(LinkError):
         self.code, self.path = code, path
 
 
+class GameBusy(TransferError):
+    """A game runs on the PSP and its memory stick writes don't move (card lock / memory held by the game)."""
+
+
+GAME_BUSY_TEXT = ("The PSP isn't writing to its memory stick while the game runs. Quit the game (back to the PSPURP "
+                  "home screen), then sync again.")
+
+
 @dataclass
 class Hello:
     version: int
@@ -162,6 +175,9 @@ class PushItem:
     src: Union[Path, bytes]  # local file, or the bytes themselves
     dest: str                # ms0:/...
     mtime: Optional[int] = None  # default: the local file's mtime (bytes: now)
+    ifok: bool = False       # link v5+: written only when no file before it in this batch failed (else XE_SKIP)
+    remove: bool = False     # not a file: dest is deleted at this point of the stream (src ignored; missing = ok)
+    force: bool = False      # always sent: the caller knows the card holds other content (same size + mtime or not)
 
 
 @dataclass
@@ -346,6 +362,8 @@ class PspTransfer:
         self._missing: set = set()
         self._parts_seen: set = set()
 
+        self._sbegin: Optional[list] = None    # [seq, status or None] of the batch's SBEGIN (answered mid-stream)
+
     # -- connect / close --
     @classmethod
     def connect(cls, connector: Optional[Connector] = None, hello_timeout: float = HELLO_WAIT,
@@ -419,6 +437,24 @@ class PspTransfer:
         raise last
 
     # -- helpers --
+    def _abort_socks(self) -> None:
+        """Cancel: the session ends NOW. A reset (linger 0) instead of an orderly end, so the relay drops what is
+        still in the pipe (MBs: on a slow card many seconds of writing after the click, the next request queued
+        behind it) and the PSP ends at the file it is in (cut off: deleted, or its .part kept with PF_KEEP).
+        shutdown() wakes the sender blocked in a send on a full pipe."""
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        except (OSError, ValueError):
+            pass                       # not TCP (tests: a socket pair)
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._close_socks()
+
     def _close_socks(self) -> None:
         for so in (self._w.wsock, self._sock):
             try:
@@ -580,14 +616,19 @@ class PspTransfer:
         """{folder: {name: Entry}} of several folders (not recursive, no hashes), all asked for in one go: one round
         trip instead of one per folder (the PSP answers them in order). A missing folder -> {}."""
         seqs: dict = {}
-        for d in folders:
-            f = d.rstrip("/")
-            if f.endswith(":"):
-                f += "/"
-            seq = self._next()
-            self._w.send(T_MANIFEST, seq, f.encode(), 0)
-            seqs[seq] = d
+        todo = list(folders)
+
+        def ask() -> None:          # at most WINDOW listings in flight (see _simple_batch)
+            while todo and len(seqs) < self.WINDOW:
+                d = todo.pop(0)
+                f = d.rstrip("/")
+                if f.endswith(":"):
+                    f += "/"
+                seq = self._next()
+                self._w.send(T_MANIFEST, seq, f.encode(), 0)
+                seqs[seq] = d
         out: dict = {d: {} for d in folders}
+        ask()
         while seqs:
             typ, _, s, pl = self._w.recv(120)
             if s not in seqs:
@@ -602,6 +643,7 @@ class PspTransfer:
                 if st and st != 0x80010002:
                     raise TransferError(f"manifest {seqs[s]}: {status_text(st)}", st, seqs[s])
                 del seqs[s]
+                ask()
         return out
 
     def manifest(self, folder: str, recursive: bool = True, hashes: bool = False) -> dict:
@@ -630,16 +672,26 @@ class PspTransfer:
                     raise TransferError(f"manifest {folder}: {status_text(st)}", st, folder)
                 return out
 
+    # requests in flight at most: the replies are read while sending, else thousands of requests fill both sides'
+    # socket buffers (the PC blocked sending, the PSP blocked answering: a hang). Still one stream, no round trips.
+    WINDOW = 64
+
     def _simple_batch(self, typ: int, payloads: Sequence[tuple], timeout: float = 60) -> list:
-        seqs = []
-        for flags, pl, label in payloads:
-            seq = self._next()
-            self._w.send(typ, seq, pl, flags)
-            seqs.append((seq, label))
-        res = []
-        for seq, label in seqs:
+        res: list = []
+        flight: list = []
+
+        def take() -> None:
+            seq, label = flight.pop(0)
             st, _, n, _, _ = self._wait_result(seq, timeout)
             res.append(FileResult(label, "ok" if st == 0 else "error", st, status_text(st), n))
+        for flags, pl, label in payloads:
+            if len(flight) >= self.WINDOW:
+                take()
+            seq = self._next()
+            self._w.send(typ, seq, pl, flags)
+            flight.append((seq, label))
+        while flight:
+            take()
         return res
 
     def delete_batch(self, paths: Sequence[str], recursive: bool = False) -> list:
@@ -685,7 +737,8 @@ class PspTransfer:
                    reconnect_wait: float = 0.0, label: str = "", stream: Optional[bool] = None) -> BatchResult:
         """Send many files in one stream.
 
-        compare: "none" (always send), "mtime" (skip when size + mtime match), "hash" (skip when size + CRC
+        compare: "none" (always send), "size" (skip when the size matches: only for a folder of exactly these files
+        that a cut-off push left, e.g. an install's staging folder), "mtime" (skip when size + mtime match), "hash" (skip when size + CRC
         match; the PSP reads the file), "mtime+hash" (mtime first, CRC for same-size files whose mtime differs).
         resume=False (default): a file cut off mid-way (cancel, link lost, sleep) is deleted by the PSP, and
         stale *.part files in the folders this batch touches are deleted first, so no half file keeps card
@@ -716,9 +769,13 @@ class PspTransfer:
                 stt = os.stat(it.src)
                 prep.append([it, stt.st_size, it.mtime or int(stt.st_mtime), None, None])
         results = {i: None for i in range(len(prep))}
+        bad = False
         for i, (it, *_rest) in enumerate(prep):
             if self.hello.busy_path and under(it.dest, self.hello.busy_path):
                 results[i] = FileResult(it.dest, "error", XE_BUSY, status_text(XE_BUSY))
+                bad = bad or not it.remove
+            elif it.ifok and bad:      # (the PSP never sees this batch's refusals made here)
+                results[i] = FileResult(it.dest, "error", XE_SKIP, status_text(XE_SKIP))
         total = sum(p[1] for i, p in enumerate(prep) if results[i] is None)
         done_bytes = [0]
         attempts = 0
@@ -733,6 +790,7 @@ class PspTransfer:
             try:
                 if journaled() and self.hello.journal_pending:
                     self.recover()          # before the plan: a cut-off file must not look like an old version
+                self._sbegin = None
                 plan = self._plan(prep, todo, results, compare, resume, direct)
                 self._check_space(prep, plan)
                 nbytes = sum(prep[i][1] - off for i, off in plan.items())
@@ -744,12 +802,19 @@ class PspTransfer:
                 self._stream(prep, plan, results, progress, cancel, done_bytes, total, set_mtime, readback, direct,
                              res, resume, to_direct)
                 if journaled() and plan:
+                    if self._sbegin is not None and self._sbegin[1]:
+                        to_direct = set()     # no journal on the PSP: it wrote every file the .part way
                     self._verify(prep, plan, results, to_direct)
                     self._commit()
                 # CRC failures: one more try from scratch. "Already exists": the file was sent as new (PF_NEW, the
                 # PSP skips the remove before the rename) but is there after all (FAT matched another case of the
                 # name, or it appeared meanwhile): the next try looks again and replaces it
-                retry = [i for i in plan if results[i] and results[i].code in (XE_CRC, XE_RESUME, XE_SIZE, SCE_EEXIST)]
+                again = (XE_CRC, XE_RESUME, XE_SIZE, SCE_EEXIST)
+                retry = [i for i in plan if results[i] and results[i].code in again]
+                if retry and all(r.code in again + (XE_SKIP,) for r in results.values()
+                                 if r is not None and r.status == "error"):
+                    # every failure is retried: the files skipped after them (PF_IFOK) go again too, behind them
+                    retry = sorted(retry + [i for i in plan if results[i] and results[i].code == XE_SKIP])
                 if retry and attempts < 2:
                     attempts += 1
                     for i in retry:
@@ -770,6 +835,7 @@ class PspTransfer:
     SPACE_MARGIN = 1 << 20
     STALL_PER_FILE = 0.5      # s of silence allowed per unanswered file in the pipe (FAT work ~0.1-0.3 s per file)
     STALL_RATE = 256 * 1024   # bytes/s: the slowest card write rate assumed for data in the pipe
+    GAME_SILENCE = 8.0        # s without any answer while a game runs (plus data in the pipe): GameBusy
 
     def _announce(self, files: int, nbytes: int, label: str) -> None:
         """BATCH (link version 3+): the totals for the PSP's progress window. Older links would end the session on
@@ -785,37 +851,50 @@ class PspTransfer:
         """SBEGIN (v4): the batch's verify list goes to the PSP's journal before any file. Returns the plan indexes
         that may go straight to their final name (new files with an mtime: the mtime, set last, marks them
         complete for a recovery); empty when the PSP could not keep a journal (it then uses .part for all)."""
-        direct = {i for i, off in plan.items()
-                  if set_mtime and not keep and off == 0 and prep[i][2] > 0 and prep[i][0].dest in self._missing}
+        direct = {i for i, off in plan.items() if set_mtime and not keep and off == 0 and prep[i][2] > 0
+                  and not prep[i][0].remove and prep[i][0].dest in self._missing}
         jl = bytearray()
         for i in plan:
             it, size, mtime, crc, _ = prep[i]
+            if it.remove:
+                continue
             p = it.dest.encode()
             fl = (JF_DIRECT if i in direct else 0) | (JF_KEEP if keep else 0)
             jl += _JENTRY.pack(size, (crc or 0) & 0xFFFFFFFF, mtime & 0xFFFFFFFF, fl, len(p)) + p
         seq = self._next()
         lab = (label or "").encode("utf-8", "replace")[:63]
-        self._w.send(T_SBEGIN, seq, _SBEGIN.pack(len(plan), max(0, nbytes), len(jl)) + lab)
+        nfiles = sum(1 for i in plan if not prep[i][0].remove)
+        self._w.send(T_SBEGIN, seq, _SBEGIN.pack(nfiles, max(0, nbytes), len(jl)) + lab)
         self._w.send_raw(jl)
-        st, *_ = self._wait_result(seq, timeout=600)   # (an old journal from a crash may be checked first)
-        return direct if st == 0 else set()
+        # the files follow at once (no round trip): the PSP takes PF_DIRECT only while its journal is on the card,
+        # else it writes those the .part way; the answer arrives first in the stream (_stream records it)
+        self._sbegin = [seq, None]
+        return direct
 
     def _verify(self, prep, plan, results, direct: set) -> None:
         """The verify list against the card: every file the PSP reported written must be listed in its folder with
         its size (one listing per folder, all asked at once). A miss turns into an error (retried); a missing or
         wrong file that went straight to its final name is removed."""
         by_dir: dict = {}
-        for i in plan:
+        last = {prep[i][0].dest.lower(): i for i in plan}   # a path written twice (provisional, then final manifest):
+        for i in plan:                                       # only its last version is on the card
             r = results.get(i)
-            if r is not None and r.status == "ok":
+            if r is not None and r.status == "ok" and not prep[i][0].remove and last[prep[i][0].dest.lower()] == i:
                 d, _, name = prep[i][0].dest.rpartition("/")
                 by_dir.setdefault(d, []).append((i, name))
         if not by_dir:
             return
-        listing = self._manifests(list(by_dir))
+        # a folder with few written files: a getstat each (a big game folder's listing costs ~0.6 ms per entry)
+        few = [prep[i][0].dest for lst in by_dir.values() if len(lst) < 4 for i, _n in lst]
+        listing = self._manifests([d for d, lst in by_dir.items() if len(lst) >= 4])
+        if few:
+            for p, e in self.stat(few).items():
+                d, _, name = p.rpartition("/")
+                if e is not None:
+                    listing.setdefault(d, {})[name] = e
         drop = []
         for d, lst in by_dir.items():
-            low = {k.lower(): e for k, e in listing[d].items()}
+            low = {k.lower(): e for k, e in listing.get(d, {}).items()}
             for i, name in lst:
                 e = low.get(name.lower())
                 if e is None or e.is_dir or e.size != prep[i][1]:
@@ -831,8 +910,7 @@ class PspTransfer:
         """SCOMMIT (v4): the batch is checked, its journal goes. A failure only leaves a journal the next batch
         removes."""
         seq = self._next()
-        self._w.send(T_SCOMMIT, seq)
-        self._wait_result(seq, timeout=30)
+        self._w.send(T_SCOMMIT, seq)      # not waited for: its answer is skipped by the next request's reader
 
     def _check_space(self, prep, plan) -> None:
         if not plan or (self.hello.version or 0) < 2:
@@ -847,15 +925,30 @@ class PspTransfer:
 
     def _plan(self, prep, todo, results, compare, resume, direct) -> dict:
         """{index: offset} to send; fills results with skips."""
-        dests = [prep[i][0].dest for i in todo]
+        dests = [prep[i][0].dest for i in todo if not prep[i][0].remove]
         st = self._lookup(dests + ([] if direct else [d + ".part" for d in dests]))
-        self._missing = {d for d in dests if st.get(d) is None}
+        gone = {prep[i][0].dest.lower() for i in todo if prep[i][0].remove}   # deleted earlier in this stream
+        self._missing = {d for d in dests if st.get(d) is None or d.lower() in gone}
         need_hash = []
         plan = {}
+        seen: set = set()
         for i in todo:
             it, size, mtime, crc, _ = prep[i]
+            if it.remove:
+                plan[i] = 0
+                continue
+            dup = it.dest.lower() in seen
+            seen.add(it.dest.lower())
+            if it.dest.lower() in gone or dup or it.force:
+                # the file there now is gone by the time this one arrives / an earlier item of this stream writes the
+                # same path (a provisional manifest) / the caller knows it replaces other content: no compare
+                plan[i] = 0
+                continue
             e = st.get(it.dest)
             if e is not None and not e.is_dir and e.size == size and compare != "none":
+                if compare == "size":
+                    results[i] = FileResult(it.dest, "skipped", bytes=0)
+                    continue
                 if compare in ("mtime", "mtime+hash") and abs(e.mtime - mtime) <= 2:
                     results[i] = FileResult(it.dest, "skipped", bytes=0)
                     continue
@@ -902,13 +995,19 @@ class PspTransfer:
                     if cancel is not None and cancel.is_set():
                         break
                     it, size, mtime, crc, data = prep[i]
+                    if it.remove:              # a delete at this point of the stream (answered like a PUT)
+                        seq = self._next()
+                        seqmap[seq] = (i, 0)
+                        self._w.send(T_DELETE, seq, it.dest.encode(), 0)
+                        continue
                     if crc is None:
                         crc = prep[i][3] = file_crc(it.src)
                     seq = self._next()
                     seqmap[seq] = (i, off)
                     current[0] = it.dest
                     self._w.send(T_PUT, seq, _PUT.pack(size, off, crc, mtime) + it.dest.encode(),
-                                 flags | (PF_NEW if it.dest in self._missing else 0) | (PF_DIRECT if i in to_direct else 0))
+                                 flags | (PF_NEW if it.dest in self._missing else 0) | (PF_DIRECT if i in to_direct else 0)
+                                 | (PF_IFOK if it.ifok and (self.hello.version or 0) >= IFOK_VERSION else 0))
                     if data is not None:
                         self._w.send_raw(memoryview(data)[off:])
                         res.bytes_sent += size - off
@@ -933,10 +1032,7 @@ class PspTransfer:
                 err.append(e)
             finally:
                 if cancel is not None and cancel.is_set():
-                    try:
-                        self._sock.shutdown(socket.SHUT_WR)   # PSP: end of stream -> .part kept
-                    except OSError:
-                        pass
+                    self._abort_socks()
                 sent_all.set()
 
         sent_all = threading.Event()
@@ -949,7 +1045,8 @@ class PspTransfer:
         sent0 = done_bytes[0]
         try:
             while pending:
-                if cancel is not None and cancel.is_set() and sent_all.is_set():
+                if cancel is not None and cancel.is_set():
+                    self._abort_socks()       # not after the sender: it may sit in a send on a full pipe
                     break
                 try:
                     typ, _, seq, pl = self._w.recv(0.5)
@@ -964,16 +1061,26 @@ class PspTransfer:
                     # buffers + relay hold MBs: on a slow card that is many seconds of FAT work per batch of answers)
                     in_files = max(0, len(seqmap) - acked[0])
                     in_bytes = max(0, done_bytes[0] - sent0 - acked[1])
+                    if not self.hello.in_launcher and waited > self.GAME_SILENCE + in_bytes / self.STALL_RATE:
+                        # in a game the link may not get the card (the game / its HOME menu hold it, or too little
+                        # memory): say so now instead of a minute of silence and a reconnect
+                        self._abort_socks()
+                        raise GameBusy(GAME_BUSY_TEXT, XE_BUSY)
                     if waited > self._w.timeout + self.STALL_PER_FILE * in_files + in_bytes / self.STALL_RATE:
                         raise
                     if progress and time.monotonic() - last_cb > 0.2:
                         progress(done_bytes[0], total, files_done[0], files_total, current[0])
                         last_cb = time.monotonic()
                     continue
+                if typ == R_RESULT and self._sbegin is not None and seq == self._sbegin[0]:
+                    self._sbegin[1] = _result(pl)[0]
+                    continue
                 if typ != R_RESULT or seq not in seqmap:
                     continue
                 i, off = seqmap[seq]
                 st, crc, n, _ms, _p = _result(pl)
+                if prep[i][0].remove and st == 0x80010002:
+                    st = 0                     # already gone
                 acked[0] += 1
                 acked[1] += prep[i][1] - off
                 it = prep[i][0]
@@ -989,15 +1096,11 @@ class PspTransfer:
             raise
         finally:
             th.join(timeout=30)
+        if cancel is not None and cancel.is_set():
+            self._abort_socks()
+            raise Cancelled("The transfer was cancelled; finished files are kept.")
         if err:
             raise err[0]
-        if cancel is not None and cancel.is_set():
-            self.closed = True
-            try:
-                self._close_socks()
-            except OSError:
-                pass
-            raise Cancelled("The transfer was cancelled; finished files are kept.")
 
     # -- pull --
     def pull(self, pairs: Sequence[tuple], progress: Optional[Progress] = None,
@@ -1005,13 +1108,18 @@ class PspTransfer:
         """[(psp_path, local Path)]: each file lands in <local>.part, is CRC-checked, then renamed over <local>."""
         t0 = time.monotonic()
         res = BatchResult()
-        seqs = []
-        for src, _dst in pairs:
-            seq = self._next()
-            self._w.send(T_GET, seq, _GET.pack(0, 0) + src.encode())
-            seqs.append(seq)
-        done = 0
-        for k, ((src, dst), seq) in enumerate(zip(pairs, seqs)):
+        seqs: list = []
+
+        def ask() -> None:          # at most WINDOW files asked ahead (see _simple_batch): no hang on big pulls
+            while len(seqs) < len(pairs) and len(seqs) - k < self.WINDOW:
+                seq = self._next()
+                self._w.send(T_GET, seq, _GET.pack(0, 0) + pairs[len(seqs)][0].encode())
+                seqs.append(seq)
+        done = k = 0
+        pairs = list(pairs)
+        for k, (src, dst) in enumerate(pairs):
+            ask()
+            seq = seqs[k]
             dst = Path(dst)
             while True:
                 typ, _, s, pl = self._w.recv(-1)

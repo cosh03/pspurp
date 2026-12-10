@@ -28,13 +28,27 @@ STAGE_TAG = ".pspurp-stage-"
 OLD_TAG = ".pspurp-old-"
 
 
-def staging_name(dest: str, tag: str = STAGE_TAG) -> str:
+def staging_name(dest: str, tag: str = STAGE_TAG, items=None) -> str:
     """A sibling of ``dest`` (same parent folder): the PSP's FAT driver can't rename across folders (sceIoRename
-    then renames in place under the new name and reports success)."""
+    then renames in place under the new name and reports success). With ``items`` (PushItems) the name is the hash
+    of exactly these files (path, size, sha): an install cut off half-way finds its staging folder again next time
+    and sends only what is missing there; any other content gets another name."""
+    import hashlib
     import uuid
     d = card_rel(dest)
     parent, _, name = d.rpartition("/")
-    return f"{parent + '/' if parent else ''}{name}{tag}{uuid.uuid4().hex[:6]}"
+    if items is not None:
+        items = [it.resolved() for it in items]
+        h = hashlib.sha1("\n".join(f"{it.rel}\0{it.size}\0{it.sha}" for it in sorted(items, key=lambda x: x.rel))
+                         .encode("utf-8", "surrogateescape")).hexdigest()[:8]
+    else:
+        h = uuid.uuid4().hex[:6]
+    return f"{parent + '/' if parent else ''}{name}{tag}{h}"
+
+
+def is_staging(name: str) -> bool:
+    """A staging / moved-aside folder of an install (never a game)."""
+    return STAGE_TAG in name or OLD_TAG in name
 
 
 def same_parent(a: str, b: str) -> bool:
@@ -130,6 +144,7 @@ class PushItem:
     size: int = -1
     sha: str = ""                            # SHA-256 of the content; checked after writing
     mtime: Optional[float] = None            # set on the card file when the backend can (saves keep their dates)
+    force: bool = False                      # known to replace other content: never skipped as "already there"
 
     def data(self) -> bytes:
         return self.src if isinstance(self.src, (bytes, bytearray)) else Path(self.src).read_bytes()
@@ -139,14 +154,15 @@ class PushItem:
         if self.size >= 0 and self.sha:
             return self
         if isinstance(self.src, (bytes, bytearray)):
-            return PushItem(self.rel, self.src, len(self.src), hashlib.sha256(self.src).hexdigest(), self.mtime)
+            return PushItem(self.rel, self.src, len(self.src), hashlib.sha256(self.src).hexdigest(), self.mtime,
+                            self.force)
         h = hashlib.sha256()
         n = 0
         with open(self.src, "rb") as f:
             for b in iter(lambda: f.read(1 << 20), b""):
                 h.update(b)
                 n += len(b)
-        return PushItem(self.rel, self.src, n, h.hexdigest(), self.mtime)
+        return PushItem(self.rel, self.src, n, h.hexdigest(), self.mtime, self.force)
 
 
 @dataclass
@@ -419,7 +435,18 @@ class LinkTransport(Protocol):
 
 
 _LINK_IO = {"manifest", "stat", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs", "rename",
-            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock", "statfs"}
+            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock", "statfs", "push_stream"}
+
+
+def _force_kw(fn, force) -> dict:
+    """``force=`` only for transports that take it (other / older transports compare as before)."""
+    if not force:
+        return {}
+    import inspect
+    try:
+        return {"force": force} if "force" in inspect.signature(fn).parameters else {}
+    except (TypeError, ValueError):
+        return {}
 
 
 class LinkCardFS:
@@ -523,10 +550,33 @@ class LinkCardFS:
         items = [it.resolved() for it in items]
         if not items:
             return BatchResult()
+        force = {ms0(it.rel) for it in items if it.force}
         raw = self.t.push_batch([(it.src, ms0(it.rel), it.size, it.sha,
                                   None if it.mtime is None else it.mtime + self.clock_corr_s) for it in items],
-                                on_bytes=on_bytes, cancelled=cancelled)
+                                on_bytes=on_bytes, cancelled=cancelled, **_force_kw(self.t.push_batch, force))
         return self._result(raw, [it.rel for it in items])
+
+    def can_stream(self) -> bool:
+        """The transport takes a whole update in one stream (:meth:`push_stream`; pspurp-link v5)."""
+        f = getattr(self.t, "can_stream", None)
+        return bool(f and f())
+
+    def push_stream(self, prov: list[PushItem], removes: list[str], data: list[PushItem], finals: list[PushItem],
+                    on_bytes: Optional[ProgressBytes] = None, cancelled: Optional[CancelCheck] = None) -> list:
+        """An update in ONE stream: provisional manifests, deletes, files, final manifests (a final is written only
+        when no file before it failed). Instead of three batches and a delete round, each with its own lookups,
+        journal and verify. Returns a BatchResult per part (prov, removes, data, finals)."""
+        parts = [[it.resolved() for it in prov], [card_rel(r) for r in removes], [it.resolved() for it in data],
+                 [it.resolved() for it in finals]]
+
+        def tup(it):
+            return (it.src, ms0(it.rel), it.size, it.sha, None if it.mtime is None else it.mtime + self.clock_corr_s)
+        force = {ms0(it.rel) for p in (parts[0], parts[2], parts[3]) for it in p if it.force}
+        raws = self.t.push_stream([("prov", [tup(i) for i in parts[0]]), ("remove", [ms0(r) for r in parts[1]]),
+                                   ("data", [tup(i) for i in parts[2]]), ("final", [tup(i) for i in parts[3]])],
+                                  on_bytes=on_bytes, cancelled=cancelled, **_force_kw(self.t.push_stream, force))
+        return [self._result(raw, [r if isinstance(r, str) else r.rel for r in part])
+                for raw, part in zip(raws, parts)]
 
     def delete_batch(self, rels: Iterable[str]) -> BatchResult:
         rels = [card_rel(r) for r in rels]
@@ -543,7 +593,7 @@ class LinkCardFS:
         if inst is None:
             return self.push_batch(items, on_bytes, cancelled)
         dest = card_rel(dest)
-        stage = staging_name(dest)
+        stage = staging_name(dest, items=items)
         raw = inst(ms0(dest), ms0(stage), [(it.src, ms0(it.rel), ms0(f"{stage}/{it.rel[len(dest) + 1:]}"), it.size,
                                             it.sha, it.mtime) for it in items],
                    replace=replace, on_bytes=on_bytes, cancelled=cancelled)
@@ -561,7 +611,7 @@ class LinkCardFS:
         for dest, items, replace in installs:
             items = [it.resolved() for it in items]
             dest = card_rel(dest)
-            stage = staging_name(dest)
+            stage = staging_name(dest, items=items)
             groups.append((ms0(dest), ms0(stage), [(it.src, ms0(it.rel), ms0(f"{stage}/{it.rel[len(dest) + 1:]}"),
                                                     it.size, it.sha, it.mtime) for it in items], replace))
             rels.append([it.rel for it in items])
@@ -663,7 +713,9 @@ class PspTransferLink:
     """:class:`LinkTransport` over ``psplink_transfer.PspTransfer`` (pspurp-link's batch transfer engine)."""
     ENOENT = 0x80010002
 
-    def __init__(self, transfer, compare: str = "mtime+hash", reconnect_wait: float = 20.0) -> None:
+    # "mtime": a file whose size and time match is there already (a resumed sync skips what it finished). No CRC
+    # compare: what a sync pushes changed by its plan, and a CRC makes the PSP read the whole old file first (~10 MB/s)
+    def __init__(self, transfer, compare: str = "mtime", reconnect_wait: float = 20.0) -> None:
         self.t = transfer
         self.compare = compare
         self.reconnect_wait = reconnect_wait
@@ -678,7 +730,8 @@ class PspTransferLink:
                 out["failed"][f.dest] = f.message or "failed"
         return out
 
-    def push_batch(self, items, on_bytes=None, cancelled=None) -> dict:
+    def push_batch(self, items, on_bytes=None, cancelled=None, force=()) -> dict:
+        """force: dests never skipped by the compare (the caller knows they replace other content)."""
         import threading
         from . import psplink_transfer as pt
         ev = threading.Event()
@@ -692,7 +745,8 @@ class PspTransferLink:
                 ev.set()
 
         batch = [pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), dst,
-                             int(mtime) if mtime is not None else None) for src, dst, _n, _sha, mtime in items]
+                             int(mtime) if mtime is not None else None, force=dst in force)
+                 for src, dst, _n, _sha, mtime in items]
         big = any((n or 0) >= RESUME_MIN for _s, _d, n, _h, _m in items)
         try:
             r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare, resume=big,
@@ -704,6 +758,56 @@ class PspTransferLink:
             raise
         out = self._files(r.files)
         out["cancelled"] = ev.is_set()
+        return out
+
+    def can_stream(self) -> bool:
+        from . import psplink_transfer as pt
+        return (getattr(self.t.hello, "version", 0) or 0) >= pt.IFOK_VERSION
+
+    def push_stream(self, parts, on_bytes=None, cancelled=None, force=()) -> list:
+        """parts = [(kind, items)] in stream order; kind "remove": items are ms0 paths (deleted there, missing = ok),
+        "final": files written only when nothing before them in the stream failed (PF_IFOK), else (src, dest, size,
+        sha, mtime) files. One dict {"done", "failed", "cancelled"} per part."""
+        import threading
+        from . import psplink_transfer as pt
+        ev = threading.Event()
+        last = [0]
+
+        def progress(done, _total, _fd, _ft, _cur) -> None:
+            if on_bytes is not None and done > last[0]:
+                on_bytes(done - last[0])
+                last[0] = done
+            if cancelled is not None and cancelled():
+                ev.set()
+        batch, spans = [], []
+        for kind, items in parts:
+            a = len(batch)
+            for x in items:
+                if kind == "remove":
+                    batch.append(pt.PushItem(b"", x, remove=True))
+                else:
+                    src, dst, _n, _sha, mtime = x
+                    batch.append(pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), dst,
+                                             int(mtime) if mtime is not None else None, ifok=kind == "final",
+                                             force=dst in force))
+            spans.append((a, len(batch)))
+        if not batch:
+            return [{"done": [], "failed": {}, "cancelled": False} for _p in parts]
+        big = any((x[2] or 0) >= RESUME_MIN for kind, items in parts if kind != "remove" for x in items)
+        try:
+            r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare, resume=big,
+                                  reconnect_wait=self.reconnect_wait,
+                                  label=batch_label(b.dest for b in batch if not b.remove))
+        except Cancelled:
+            return [{"done": [], "failed": {}, "cancelled": True} for _p in parts]
+        except pt.TransferError as e:
+            self._raise_space(e)
+            raise
+        out = []
+        for a, b in spans:
+            o = self._files(r.files[a:b])
+            o["cancelled"] = ev.is_set()
+            out.append(o)
         return out
 
     def install_folder(self, dest: str, stage: str, items, replace: bool = False, on_bytes=None,
@@ -729,18 +833,22 @@ class PspTransferLink:
                 self.t.delete_batch([stage], recursive=True)
             except PSPURPError:
                 pass
+        self._tidy([dest], {stage})
         try:
+            # compare "size": the staging folder is named after exactly these files, so what a cut-off install left
+            # there (complete files only: the PSP deletes the file it was writing) isn't sent again
             r = self.t.push_batch([pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), st)
-                                   for src, _f, st, *_ in items], progress=progress, cancel=ev, compare="none",
+                                   for src, _f, st, *_ in items], progress=progress, cancel=ev, compare="size",
                                   resume=False, set_mtime=False, direct=True, reconnect_wait=self.reconnect_wait)
         except Cancelled:
-            drop_stage()
-            return {"done": [], "failed": {}, "cancelled": True}
+            return {"done": [], "failed": {}, "cancelled": True}     # the staging folder stays: resumed next time
         except pt.TransferError as e:
             drop_stage()
             self._raise_space(e)
             raise
-        if not r.ok or ev.is_set():
+        if ev.is_set():
+            return {"done": [], "failed": {}, "cancelled": True}
+        if not r.ok:
             drop_stage()
             bad = {f.dest: f.message for f in r.errors}
             return {"done": [], "cancelled": ev.is_set(),
@@ -799,20 +907,19 @@ class PspTransferLink:
             return {"done": [], "failed": {fin: msg for _s, fin, *_ in g[2]}}
 
         stages = [g[1] for g in groups]
-        try:
+        self._tidy([g[0] for g in groups], set(stages))
+        try:   # compare "size": see install_folder (a cut-off install resumes in its staging folder)
             r = self.t.push_batch([pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), st)
                                    for g in groups for src, _f, st, *_ in g[2]], progress=progress, cancel=ev,
-                                  compare="none", resume=False, set_mtime=False, direct=True,
+                                  compare="size", resume=False, set_mtime=False, direct=True,
                                   reconnect_wait=self.reconnect_wait)
         except Cancelled:
-            drop(stages)
-            return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]
+            return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]   # staging kept: resumed next time
         except pt.TransferError as e:
             drop(stages)
             self._raise_space(e)
             raise
         if ev.is_set():
-            drop(stages)
             return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]
         bad = {f.dest: f.message for f in r.errors}
         out: list = [None] * len(groups)
@@ -861,6 +968,43 @@ class PspTransferLink:
             if out[i] is None:
                 out[i] = {"done": [fin for _s, fin, *_ in groups[i][2]], "failed": {}}
         return out
+
+    def _tidy(self, dests, keep) -> None:
+        """Leftovers of installs cut off earlier (cancel, unplug, crash) next to the folders about to be installed: a
+        staging folder of other content goes (one of ``keep`` stays: it is resumed); a game folder moved aside whose
+        install never finished goes back in place when the game folder is missing, else it goes. One listing of the
+        parent folders; nothing when the transport can't list."""
+        ls = getattr(self.t, "_manifests", None)
+        if ls is None:
+            return
+        parents = sorted({d.rstrip("/").rpartition("/")[0] for d in dests})
+        keep_l = {k.rstrip("/").lower() for k in keep}
+        try:
+            listing = ls(parents)
+        except PSPURPError:
+            return
+        gone, back = [], []
+        for par in parents:
+            names = [k for k, e in listing.get(par, {}).items() if e.is_dir]
+            low = {k.lower() for k in names}
+            for k in names:
+                p = f"{par}/{k}"
+                if STAGE_TAG in k and p.lower() not in keep_l:
+                    gone.append(p)
+                elif OLD_TAG in k:
+                    base = k.split(OLD_TAG, 1)[0]
+                    if base and base.lower() not in low:
+                        back.append((p, f"{par}/{base}"))
+                        low.add(base.lower())
+                    else:
+                        gone.append(p)
+        try:
+            if back:
+                self._renames(back)
+            if gone:
+                self.t.delete_batch(gone, recursive=True)
+        except PSPURPError:
+            pass
 
     def _renames(self, pairs) -> list:
         """One rename batch; per pair "" (ok) or the error text."""
@@ -986,4 +1130,6 @@ LinkCardFS.install_folders = _perf.timed("stream", lambda self, installs, *a, **
 LinkCardFS.install_folder = _perf.timed("install", lambda self, dest, items, *a, **kw: {
     "files": len(items)})(LinkCardFS.install_folder)
 LinkCardFS.push_batch = _perf.timed("push", lambda self, items, *a, **kw: {"files": len(items)})(LinkCardFS.push_batch)
+LinkCardFS.push_stream = _perf.timed("push-stream", lambda self, prov, removes, data, finals, *a, **kw: {
+    "files": len(prov) + len(data) + len(finals), "deletes": len(removes)})(LinkCardFS.push_stream)
 LinkCardFS.pull = _perf.timed("pull", lambda self, rels, *a, **kw: {"files": len(rels)})(LinkCardFS.pull)

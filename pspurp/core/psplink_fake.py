@@ -41,7 +41,10 @@ class FakePsp:
         self.slow = 0.0               # seconds of sleep per 64 KB of PUT data (a slow memory stick)
         self.log: list = []          # (type, path) of every command seen
         self.sessions = 0
-        self.version = 4                      # the link's xfer version (4: streamed batches; 3: BATCH; 2: stops on it)
+        self.version = 5                      # the link's xfer version (5: PF_IFOK; 4: streamed batches; 3: BATCH; 2: stops on it)
+        self.batch_err = False                # v5: a PUT of the batch failed (PF_IFOK files are skipped)
+        self.fail_paths: dict = {}            # ms0 path -> status a PUT of it fails with (e.g. 0x80010005 I/O error)
+        self.stall_puts = 0.0                 # s a PUT waits before anything happens (a game holding the card)
         self.crash_after: Optional[int] = None
         self.ops: Counter = Counter()         # memory stick work: open / close / rename / remove / chstat (PUTs only)
         self.jnl_clean = True                 # False = the engine just "loaded" after a crash: check the journal
@@ -135,6 +138,7 @@ class FakePsp:
     def _serve(self, s: socket.socket) -> None:
         self.sessions += 1
         self.jnl_active = False
+        self.batch_err = False
         self.s = s
         self.rbuf = bytearray()
         self.out = bytearray()
@@ -342,10 +346,12 @@ class FakePsp:
         elif typ == pt.T_BATCH and self.version >= 3:
             files, nbytes = struct.unpack_from("<IQ", pl)
             self.batches.append((files, nbytes, pl[12:].decode(errors="replace")))
+            self.batch_err = False
             self._result(seq, 0)
         elif typ == pt.T_SBEGIN and self.version >= 4:
             files, nbytes, ll = pt._SBEGIN.unpack_from(pl)
             self.batches.append((files, nbytes, pl[pt._SBEGIN.size:].decode(errors="replace")))
+            self.batch_err = False
             st, _n = self._jnl_settle()
             self.jnl_active = False
             jl = self._read(ll) if ll else b""
@@ -382,6 +388,8 @@ class FakePsp:
     def _put(self, flags, seq, pl):
         if self.slow_file:
             time.sleep(self.slow_file)
+        if self.stall_puts:
+            time.sleep(self.stall_puts)
         size, off, want, mtime = pt._PUT.unpack_from(pl)
         p = pl[pt._PUT.size:].decode()
         left = size - off if off <= size else 0
@@ -392,6 +400,10 @@ class FakePsp:
             err = pt.XE_PATH
         elif self._busy(p):
             err = pt.XE_BUSY
+        elif flags & pt.PF_IFOK and self.version >= 5 and self.batch_err:
+            err = pt.XE_SKIP
+        elif p in self.fail_paths:
+            err = self.fail_paths[p]
         lp = self.local(p) if not err or err == pt.XE_BUSY else None
         tmp = None
         crc = 0
@@ -468,6 +480,8 @@ class FakePsp:
         if not err and flags & pt.PF_MTIME and mtime:
             os.utime(lp, (mtime, mtime))
             self.ops["chstat"] += 1
+        if err:
+            self.batch_err = True
         self._result(seq, err, crc, done, p)
         return None
 
@@ -496,3 +510,122 @@ def estimate_ms(ops: Counter) -> float:
     """Memory stick time of the counted operations with the measured per-operation costs (data writes not included)."""
     return sum(HW_OP_MS.get(k, 0.0) * n for k, n in ops.items())
 
+
+
+# per-command PSP time (ms) of the cost model below; HW_OP_MS for PUT steps. getstat / dread / journal from the step
+# tests (HW 2026-12-03/05: 1 x 4 KB new = 0.55 s per batch, 500 x 40 KB new = 10.7 files/s), statfs unmeasured
+CMD_MS = {"stat": 20.0, "dir": 20.0, "entry": 0.6, "statfs": 30.0, "sbegin": 80.0, "scommit": 20.0, "delete": 20.0,
+          "rename": 40.0, "mkdir": 30.0, "sync": 30.0, "get": 47.0, "clock": 5.0}
+WRITE_MB_S = 9.6         # card write rate of big files (HW 2026-12-03: 50 MB in 5.2 s of card writes)
+READ_MB_S = 10.0
+
+
+class CostedFakePsp(FakePsp):
+    """FakePsp that takes the real PSP's time: every command sleeps its modelled memory stick work (serially, like the
+    link's one writer thread) and every answer reaches the PC ``rtt`` seconds later (USB ~0.021 s, WiFi more).
+    ``scale`` shrinks all sleeps for fast tests (times in ``model_ms`` stay unscaled). ``model_ms`` counts the modelled
+    PSP time per command type, ``waits`` the answers the PC got."""
+
+    def __init__(self, root: Path, rtt: float = 0.021, scale: float = 1.0, costs: bool = True, **kw) -> None:
+        super().__init__(root, **kw)
+        self.rtt = rtt
+        self.scale = scale
+        self.costs = costs          # False: only the round trips take time (counting the PC's waits)
+        self.model_ms: Counter = Counter()
+        self._entries = 0
+        self._dq: list = []
+        self._dcv = threading.Condition()
+
+    def _sleep(self, kind: str, ms: float) -> None:
+        self.model_ms[kind] += ms
+        if ms > 0 and self.scale > 0 and self.costs:
+            time.sleep(ms / 1000.0 * self.scale)
+
+    def _entry(self, *a, **kw) -> None:
+        self._entries += 1
+        super()._entry(*a, **kw)
+
+    def _cmd(self, typ, flags, seq, pl):
+        ops0, e0 = Counter(self.ops), self._entries
+        put_bytes = struct.unpack_from("<Q", pl)[0] - struct.unpack_from("<Q", pl, 8)[0] if typ == pt.T_PUT else 0
+        r = super()._cmd(typ, flags, seq, pl)
+        d = Counter(self.ops)
+        d.subtract(ops0)
+        ents = self._entries - e0
+        c = CMD_MS
+        if typ == pt.T_PUT:
+            self._sleep("put", estimate_ms(+d) + 3.0 + put_bytes / (WRITE_MB_S * 1000.0))
+        elif typ == pt.T_STAT:
+            self._sleep("stat", c["stat"] * max(1, pl.count(b"\0") + 1) + (ents * 0 if not flags & pt.MF_HASH else 0))
+        elif typ == pt.T_MANIFEST:
+            self._sleep("manifest", c["dir"] + c["entry"] * ents)
+        elif typ == pt.T_STATFS:
+            self._sleep("statfs", c["statfs"])
+        elif typ == pt.T_SBEGIN:
+            self._sleep("sbegin", c["sbegin"])
+        elif typ == pt.T_SCOMMIT:
+            self._sleep("scommit", c["scommit"])
+        elif typ == pt.T_DELETE:
+            self._sleep("delete", c["delete"])
+        elif typ == pt.T_RENAME:
+            self._sleep("rename", c["rename"])
+        elif typ == pt.T_MKDIR:
+            self._sleep("mkdir", c["mkdir"])
+        elif typ in (pt.T_SYNC, pt.T_RECOVER, pt.T_CLEAN):
+            self._sleep("sync", c["sync"])
+        elif typ == pt.T_GET:
+            self._sleep("get", c["get"])
+        elif typ == pt.T_CLOCK:
+            self._sleep("clock", c["clock"])
+        return r
+
+    def _flush(self) -> None:
+        """Answers leave after ``rtt`` (a delivery thread), the engine goes on at once (it doesn't wait for USB)."""
+        if not self.out:
+            return
+        data, s = bytes(self.out), self.s
+        self.out.clear()
+        if self.rtt <= 0 or self.scale <= 0:
+            s.sendall(data)
+            return
+        with self._dcv:
+            self._dq.append((time.monotonic() + self.rtt * self.scale, s, data))
+            if len(self._dq) == 1 and not getattr(self, "_dth", None):
+                self._dth = threading.Thread(target=self._deliver, daemon=True)
+                self._dth.start()
+            self._dcv.notify()
+
+    def _serve(self, s: socket.socket) -> None:
+        owner = self
+
+        class _Late:            # close() waits until the delayed answers are out
+            def recv(self, n):
+                return s.recv(n)
+
+            def sendall(self, d):
+                s.sendall(d)
+
+            def close(self):
+                with owner._dcv:
+                    while any(x[1] is self for x in owner._dq):
+                        owner._dcv.wait(0.05)
+                time.sleep(owner.rtt * owner.scale)
+                s.close()
+        super()._serve(_Late())
+
+    def _deliver(self) -> None:
+        while True:
+            with self._dcv:
+                while not self._dq:
+                    self._dcv.wait()
+                at, s, data = self._dq[0]
+            dt = at - time.monotonic()
+            if dt > 0:
+                time.sleep(dt)
+            try:
+                s.sendall(data)
+            except OSError:
+                pass
+            with self._dcv:
+                self._dq.pop(0)
+                self._dcv.notify_all()

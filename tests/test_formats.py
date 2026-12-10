@@ -100,6 +100,22 @@ def test_pbp_brand(tmp_path):
     assert struct.unpack("<I", out[4:8])[0] == 0x10000
 
 
+def test_pbp_read_head_skips_the_engine(tmp_path):
+    out = pbp.brand_eboot(make_fake_engine(tmp_path / "EBOOT.PBP"), "Game", "PSPU12345", b"icon", b"pic")
+    (tmp_path / "G.PBP").write_bytes(out)
+    h = pbp.Pbp.read_head(tmp_path / "G.PBP")
+    full = pbp.Pbp.parse(out)
+    assert h.sfo.values["TITLE"] == "Game" and h.sections["ICON0.PNG"] == b"icon" and h.sections["PIC1.PNG"] == b"pic"
+    assert "DATA.PSP" not in h.sections and "SND0.AT3" not in h.sections
+    assert {n: full.sections[n] for n in h.sections} == h.sections
+    assert pbp.Pbp.read_head(tmp_path / "G.PBP", "PARAM.SFO").sections == {"PARAM.SFO": full.sections["PARAM.SFO"]}
+    (tmp_path / "bad.PBP").write_bytes(b"\x00PBX" + out[4:])
+    (tmp_path / "short.PBP").write_bytes(out[:20])
+    for bad in ("bad.PBP", "short.PBP"):
+        with pytest.raises(ValueError):
+            pbp.Pbp.read_head(tmp_path / bad)
+
+
 def test_disc_id_unique_and_valid():
     ids = {pbp.disc_id_for(f"g{i}") for i in range(50)}
     assert len(ids) > 45 and all(len(i) == 9 and i.startswith("PSPU") for i in ids)

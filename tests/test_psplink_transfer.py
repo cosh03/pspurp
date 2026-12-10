@@ -30,7 +30,7 @@ def mk(tmp: Path, n: int = 20, size: int = 3000) -> list:
 def test_hello_and_ping(tmp_path: Path) -> None:
     fake = FakePsp(tmp_path / "card")
     with pt.PspTransfer.connect(fake.connector) as t:
-        assert t.hello.version == 4 and t.hello.in_launcher and t.hello.busy_path == ""
+        assert t.hello.version == 5 and t.hello.in_launcher and t.hello.busy_path == ""
         assert t.ping() < 1
 
 
@@ -795,3 +795,330 @@ def test_a_slow_card_with_batched_answers_is_not_a_lost_link(tmp_path: Path) -> 
         for stream in (False, True):
             r = t.push_batch(items, compare="none", stream=stream)
             assert r.ok and all(f.status == "ok" for f in r.files)
+
+
+def test_thousands_of_simple_requests_never_deadlock(tmp_path: Path) -> None:
+    """pull / delete_batch / mkdirs / folder listings of thousands of items: replies are read while sending
+    (a window), else both sides block on full socket buffers (CRITIC F1: 1000 deletes hung against the fake)."""
+    fake = FakePsp(tmp_path / "card")
+    d = fake.root / "PSP/GAME/many"
+    d.mkdir(parents=True)
+    for i in range(3000):
+        (d / f"f{i:04}.bin").write_bytes(b"x")
+    paths = [f"ms0:/PSP/GAME/many/f{i:04}.bin" for i in range(3000)]
+    out: list = []
+    with pt.PspTransfer.connect(fake.connector) as t:
+        th = threading.Thread(target=lambda: out.append(t.pull([(p, tmp_path / "pulled" / p[-9:]) for p in paths])),
+                              daemon=True)
+        th.start()
+        th.join(30)
+        assert not th.is_alive(), "pull of 3000 files hung"
+        assert [r.status for r in out.pop().files] == ["ok"] * 3000 and len(list((tmp_path / "pulled").iterdir())) == 3000
+        th = threading.Thread(target=lambda: out.append(t.delete_batch(paths)), daemon=True)
+        th.start()
+        th.join(30)
+        assert not th.is_alive(), "delete_batch of 3000 files hung"
+        assert [r.status for r in out[0]] == ["ok"] * 3000 and not any(d.iterdir())
+        dirs = [f"ms0:/PSP/GAME/many/d{i:04}" for i in range(3000)]
+        th = threading.Thread(target=lambda: out.append(t.mkdirs(dirs)), daemon=True)
+        th.start()
+        th.join(30)
+        assert not th.is_alive(), "mkdirs of 3000 folders hung"
+        th = threading.Thread(target=lambda: out.append(t._manifests(dirs)), daemon=True)
+        th.start()
+        th.join(30)
+        assert not th.is_alive(), "3000 folder listings hung"
+        assert out[2] == {x: {} for x in dirs}
+
+
+def test_a_small_push_waits_for_few_round_trips(tmp_path: Path) -> None:
+    """One journaled 1-file push: the PC waits for the lookup, the space check, the stream (SBEGIN is answered in it)
+    and the verify; SCOMMIT is not waited for. 4 round trips (was 6), what WiFi's ~100+ ms round trips multiply."""
+    from pspurp.core.psplink_fake import CostedFakePsp
+    fake = CostedFakePsp(tmp_path / "card", rtt=0.2, costs=False)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        t0 = time.monotonic()
+        r = t.push_batch([pt.PushItem(b"x" * 4096, f"{G}/one/a.bin")])
+        dt = time.monotonic() - t0
+        assert r.ok and r.files[0].status == "ok"
+        assert 0.75 < dt < 1.0, dt
+        assert t.stat([f"{G}/one/a.bin"])[f"{G}/one/a.bin"].size == 4096
+        assert [typ for typ, _ in fake.log[1:]] == [pt.T_STAT, pt.T_STATFS, pt.T_SBEGIN, pt.T_PUT, pt.T_STAT,
+                                                     pt.T_SCOMMIT, pt.T_STAT]
+    assert not fake.journal.exists()          # the unanswered SCOMMIT still removed the journal
+
+
+def test_a_refused_journal_mid_stream_writes_the_part_way(tmp_path: Path) -> None:
+    """SBEGIN isn't waited for: when the PSP can't keep the journal, it writes every file the .part way and the PC's
+    verify still passes (nothing is deleted as a 'wrong direct file')."""
+    fake = FakePsp(tmp_path / "card")
+    real = fake._cmd
+
+    def no_journal(typ, flags, seq, pl):
+        if typ == pt.T_SBEGIN:
+            files, nbytes, ll = pt._SBEGIN.unpack_from(pl)
+            fake._read(ll)
+            fake._result(seq, 0x80010005)      # I/O error writing the journal
+            return None
+        return real(typ, flags, seq, pl)
+    fake._cmd = no_journal
+    items = mk(tmp_path, 6)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(items)
+    assert r.ok and all(f.status == "ok" for f in r.files)
+    for it in items:
+        assert (fake.local(it.dest)).read_bytes() == it.src.read_bytes()
+
+
+# ---- installs (staging folder + one rename): resume after a cut-off, leftovers tidied --------------------------
+
+def _install_items(tmp: Path, n: int = 30, size: int = 5000) -> list:
+    from pspurp.core import cardfs
+    src = tmp / "isrc"
+    src.mkdir(parents=True, exist_ok=True)
+    out = []
+    for i in range(n):
+        f = src / f"f{i:02}.bin"
+        f.write_bytes(os.urandom(size))
+        out.append(cardfs.PushItem(f"PSP/GAME/PSPURP/games/new/d{i % 3}/{f.name}", f))
+    return out
+
+
+def test_a_cut_off_install_resumes_in_its_staging_folder(tmp_path: Path) -> None:
+    """The link goes half-way through a new game: the files done stay in its staging folder (named after exactly these
+    files), the next install sends only the rest, then the folder goes into place; no staging folder is left."""
+    from pspurp.core import cardfs
+    fake = FakePsp(tmp_path / "card")
+    items = _install_items(tmp_path)
+    fake.drop_after = 14 * 5000 + 100
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t, reconnect_wait=0))
+        with pytest.raises(pt.LinkLost):
+            fs.install_folder("PSP/GAME/PSPURP/games/new", items)
+    games = fake.root / "PSP/GAME/PSPURP/games"
+    stage = [d for d in games.iterdir() if ".pspurp-stage-" in d.name]
+    assert len(stage) == 1 and not (games / "new").exists()
+    kept = len([f for f in stage[0].rglob("*") if f.is_file()])
+    assert kept == 14                                  # the cut-off 15th file was deleted by the PSP
+    fake.drop_after = None
+    puts0 = sum(1 for typ, _ in fake.log if typ == pt.T_PUT)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t))
+        r = fs.install_folder("PSP/GAME/PSPURP/games/new", items)
+    assert r.ok and len(r.done) == 30
+    assert sum(1 for typ, _ in fake.log if typ == pt.T_PUT) - puts0 == 30 - kept     # only the missing ones
+    for it in items:
+        assert (fake.root / it.rel).read_bytes() == Path(it.src).read_bytes()
+    assert [d.name for d in games.iterdir()] == ["new"]
+    # other content (one file changed) never reuses that folder
+    assert cardfs.staging_name("PSP/x", items=items) != cardfs.staging_name(
+        "PSP/x", items=items[:-1] + [cardfs.PushItem(items[-1].rel, b"other")])
+
+
+def test_install_leftovers_are_tidied(tmp_path: Path) -> None:
+    """Next to a folder being installed: a staging folder of other content goes, a game folder moved aside whose
+    install never finished comes back (its game folder is missing), one whose game folder is there goes."""
+    from pspurp.core import cardfs, sync
+    fake = FakePsp(tmp_path / "card")
+    games = fake.root / "PSP/GAME/PSPURP/games"
+    for d in ("x.pspurp-stage-1a2b3c", "b.pspurp-old-777777", "c", "c.pspurp-old-888888"):
+        (games / d).mkdir(parents=True)
+        (games / d / "pspurp.json").write_text("{}")
+    (games / "b.pspurp-old-777777" / "RPG_RT.ldb").write_bytes(b"old")
+    assert [d.name for d, inp in sync._list_game_dirs(fake.root) if inp] == ["c"]   # never a game meanwhile
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t))
+        r = fs.install_folder("PSP/GAME/PSPURP/games/new", _install_items(tmp_path, 4))
+    assert r.ok
+    assert sorted(d.name for d in games.iterdir()) == ["b", "c", "new"]
+    assert (games / "b" / "RPG_RT.ldb").read_bytes() == b"old"
+
+
+def test_cancel_returns_at_once_on_a_stalled_card(tmp_path: Path) -> None:
+    """Cancel while the sender sits in a send on a full pipe (slow card): the session ends now, not when the PSP has
+    taken the next MB."""
+    fake = FakePsp(tmp_path / "card")
+    fake.slow = 1.0                       # 1 s per 64 KB: the pipe fills and stays full
+    big = tmp_path / "big.bin"
+    big.write_bytes(os.urandom(24 << 20))
+    ev = threading.Event()
+    t = pt.PspTransfer.connect(fake.connector)
+    threading.Timer(0.5, ev.set).start()
+    t0 = time.monotonic()
+    with pytest.raises(Cancelled):
+        t.push_batch([pt.PushItem(big, f"{G}/big/b.bin")], cancel=ev)
+    assert time.monotonic() - t0 < 2.0
+
+
+# ---- v5: a whole update in one stream (PF_IFOK) --------------------------------------------------------------
+
+def _update_card(fake: FakePsp) -> tuple:
+    g = fake.root / "PSP/GAME/PSPURP/games/g"
+    g.mkdir(parents=True)
+    (g / "pspurp.json").write_bytes(b"OLD-MANIFEST")
+    (g / "a.bin").write_bytes(b"old a")
+    (g / "x.bin").write_bytes(b"to delete")
+    for f in g.iterdir():
+        os.utime(f, (1.6e9, 1.6e9))
+    return g, f"{G}/g/pspurp.json", f"{G}/g/a.bin", f"{G}/g/x.bin"
+
+
+def _update_items(m: str, a: str, x: str) -> list:
+    return [pt.PushItem(b"PROVISIONAL", m), pt.PushItem(b"", x, remove=True), pt.PushItem(b"", a, remove=True),
+            pt.PushItem(b"new a, longer", a), pt.PushItem(b"FINAL-MANIFEST", m, ifok=True)]
+
+
+def test_v5_update_in_one_stream(tmp_path: Path) -> None:
+    """Provisional manifest, deletes, a replaced file (deleted first: written straight to its name) and the final
+    manifest in ONE journaled batch; the final manifest is the one on the card (the provisional one, written to the
+    same path earlier in the stream, is neither verified nor retried)."""
+    fake = FakePsp(tmp_path / "card")
+    g, m, a, x = _update_card(fake)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(_update_items(m, a, x))
+    assert r.ok and [f.status for f in r.files] == ["ok"] * 5
+    assert (g / "pspurp.json").read_bytes() == b"FINAL-MANIFEST" and (g / "a.bin").read_bytes() == b"new a, longer"
+    assert not (g / "x.bin").exists()
+    assert sum(1 for typ, _ in fake.log if typ == pt.T_SBEGIN) == 1
+    assert fake.ops["rename"] == 2               # the two manifests (.part); a.bin went straight to its name
+    _no_leftovers(fake)
+
+
+def test_v5_a_failed_file_keeps_the_provisional_manifest(tmp_path: Path) -> None:
+    fake = FakePsp(tmp_path / "card")
+    g, m, a, x = _update_card(fake)
+    fake.fail_paths = {a: 0x80010005}
+    with pt.PspTransfer.connect(fake.connector) as t:
+        r = t.push_batch(_update_items(m, a, x))
+    st = [(f.status, f.code) for f in r.files]
+    assert st[3] == ("error", 0x80010005) and st[4] == ("error", pt.XE_SKIP)
+    assert (g / "pspurp.json").read_bytes() == b"PROVISIONAL"           # the game shows as Outdated, never complete
+    # refused on the PC (the running game's folder): the PSP never sees it, the final is skipped here
+    fake2 = FakePsp(tmp_path / "card2", busy_path=f"{G}/g/sub")
+    g2, m2, a2, x2 = _update_card(fake2)
+    with pt.PspTransfer.connect(fake2.connector) as t:
+        items = _update_items(m2, a2, x2)
+        items.insert(3, pt.PushItem(b"s", f"{G}/g/sub/s.bin"))
+        r = t.push_batch(items)
+    assert [f.code for f in r.files][3:] == [pt.XE_BUSY, 0, pt.XE_SKIP]
+    assert (g2 / "pspurp.json").read_bytes() == b"PROVISIONAL"
+
+
+def test_v5_stream_only_offered_to_v5_links(tmp_path: Path) -> None:
+    from pspurp.core import cardfs
+    for v, want in ((4, False), (5, True)):
+        fake = FakePsp(tmp_path / f"c{v}")
+        fake.version = v
+        with pt.PspTransfer.connect(fake.connector) as t:
+            assert cardfs.link_cardfs(t).can_stream() is want
+
+
+def test_v5_replay_of_an_update_is_one_stream(tmp_path: Path) -> None:
+    """The app's replay of a changed file in an existing game: one batch (was: provisional manifest, a delete round,
+    the files, the final manifest = 3 batches); a file that fails leaves the provisional manifest."""
+    import json
+    from pspurp.core import cardfs, shadow as shm
+    for fail in (False, True):
+        fake = FakePsp(tmp_path / f"card{fail}")
+        g = fake.root / "PSP/GAME/PSPURP/games/g1"
+        g.mkdir(parents=True)
+        for i in range(6):
+            (g / f"f{i}.dat").write_bytes(b"x" * 100)
+        (g / "pspurp.json").write_text(json.dumps({"game_id": "g1", "system": "rpgmaker", "build_hash": "b0",
+                                                   "files": {f"f{i}.dat": [100, "h"] for i in range(6)}}))
+        for f in g.iterdir():
+            os.utime(f, (1.6e9, 1.6e9))
+        with pt.PspTransfer.connect(fake.connector) as t:
+            fs = cardfs.link_cardfs(t)
+            sh = shm.ShadowCard(tmp_path / f"shadow{fail}")
+            sh.verify(fs)
+            before = sh.walk()
+            rec = shm._Recorder(sh)
+            src = tmp_path / f"new{fail}.dat"
+            src.write_bytes(b"y" * 120)
+
+            class SF:
+                pass
+            sf = SF()
+            sf.src, sf.size, sf.sha = src, 120, "s"
+            rec.copy(sf, sh.path("PSP/GAME/PSPURP/games/g1/f2.dat"), None, None)
+            mp = sh.path("PSP/GAME/PSPURP/games/g1/pspurp.json")
+            m = json.loads(mp.read_text())
+            m["build_hash"] = "b1"
+            m["files"]["f2.dat"] = [120, "s"]
+            mp.write_text(json.dumps(m))
+            ops = sh.diff(before, sh.walk(), rec)
+            if fail:
+                fake.fail_paths = {f"{G}/g1/f2.dat": 0x80010005}
+            n0 = len(fake.log)
+            res = sh.replay(fs, ops)
+        assert sum(1 for typ, _ in fake.log[n0:] if typ in (pt.T_SBEGIN, pt.T_BATCH)) == 1
+        card_m = json.loads((g / "pspurp.json").read_text())
+        if fail:
+            assert card_m["build_hash"] == "" and "PSP/GAME/PSPURP/games/g1/f2.dat" in res.failed
+            assert "PSP/GAME/PSPURP/games/g1/pspurp.json" in res.failed
+        else:
+            assert card_m["build_hash"] == "b1" and not res.failed and (g / "f2.dat").read_bytes() == b"y" * 120
+
+
+def test_replay_sends_changed_content_even_with_same_size_and_mtime(tmp_path: Path) -> None:
+    """CRITIC review of 3047a91: a library file changed with the same size and the same (archive-fixed) date must
+    still reach the card; the size+mtime skip is only for files the shadow doesn't know (a resumed sync)."""
+    import json
+    from pspurp.core import cardfs, shadow as shm
+    for v in (4, 5):
+        fake = FakePsp(tmp_path / f"card{v}")
+        fake.version = v
+        g = fake.root / "PSP/GAME/PSPURP/games/g1"
+        g.mkdir(parents=True)
+        for i in range(6):
+            (g / f"f{i}.dat").write_bytes(b"x" * 100)
+        (g / "pspurp.json").write_text(json.dumps({"game_id": "g1", "system": "rpgmaker", "build_hash": "b0",
+                                                   "files": {f"f{i}.dat": [100, "h"] for i in range(6)}}))
+        for f in g.iterdir():
+            os.utime(f, (1.6e9, 1.6e9))
+        with pt.PspTransfer.connect(fake.connector) as t:
+            fs = cardfs.link_cardfs(t)
+            sh = shm.ShadowCard(tmp_path / f"shadow{v}")
+            sh.verify(fs)
+            before = sh.walk()
+            rec = shm._Recorder(sh)
+            src = tmp_path / f"same{v}.dat"
+            src.write_bytes(b"z" * 100)                      # other content, same size
+            os.utime(src, (1.6e9, 1.6e9))
+
+            class SF:
+                pass
+            sf = SF()
+            sf.src, sf.size, sf.sha = src, 100, "z"
+            rec.copy(sf, sh.path("PSP/GAME/PSPURP/games/g1/f2.dat"), None, None)
+            ops = sh.diff(before, sh.walk(), rec)
+            assert [o.rel for o in ops.pushes] == ["PSP/GAME/PSPURP/games/g1/f2.dat"]
+            ops.pushes[0].mtime = 1.6e9                      # the same (archive-fixed) date as the card's file
+            res = sh.replay(fs, ops)
+        assert not res.failed, res.failed
+        assert (g / "f2.dat").read_bytes() == b"z" * 100, v
+
+
+def test_a_push_that_doesnt_move_in_a_game_says_quit_the_game_at_once(tmp_path: Path, monkeypatch) -> None:
+    """F2 (HW, Winter's Night running): a small push to PSP/PSPURP got no answer for 60 s. While a game runs, a few
+    seconds of silence end the push with 'quit the game' (GameBusy, not a reconnect), and the session is closed."""
+    from pspurp.core import cardfs
+    monkeypatch.setattr(pt.PspTransfer, "GAME_SILENCE", 1.0)
+    fake = FakePsp(tmp_path / "card", in_launcher=False)
+    fake.stall_puts = 30.0
+    t = pt.PspTransfer.connect(fake.connector)
+    assert not t.hello.in_launcher
+    fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t))
+    t0 = time.monotonic()
+    with pytest.raises(pt.GameBusy, match="Quit the game"):
+        fs.push_batch([cardfs.PushItem("PSP/PSPURP/pending/a.txt", b"hello")])
+    assert time.monotonic() - t0 < 4.0 and t.closed
+
+
+def test_in_the_launcher_a_slow_card_is_not_a_game(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(pt.PspTransfer, "GAME_SILENCE", 0.5)
+    fake = FakePsp(tmp_path / "card")
+    fake.stall_puts = 1.5
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.push_batch([pt.PushItem(b"x", "ms0:/PSP/PSPURP/a.txt")]).ok

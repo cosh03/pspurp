@@ -298,14 +298,15 @@ def _list_game_dirs(card_root: Path) -> list[tuple[Path, bool]]:
     groot = cardmod.game_root(card_root)
     if not groot.is_dir():
         return []
+    from .cardfs import is_staging      # an install's staging / moved-aside folder (a cut-off link install) isn't a game
     try:
-        dirs = [(d, False) for d in groot.iterdir() if d.is_dir()]
+        dirs = [(d, False) for d in groot.iterdir() if d.is_dir() and not is_staging(d.name)]
     except OSError:
         return []
     tgames = pspurp.games_dir(card_root)
     if tgames.is_dir():
         try:
-            dirs += [(d, True) for d in tgames.iterdir() if d.is_dir()]
+            dirs += [(d, True) for d in tgames.iterdir() if d.is_dir() and not is_staging(d.name)]
         except OSError:
             pass
     return sorted(dirs, key=lambda t: (t[1], t[0].name.lower()))
@@ -402,7 +403,7 @@ def _eboot_info(folder: Path) -> tuple[str, bytes, bytes]:
     if eb is None or not eb.is_file():
         return "", b"", b""
     try:
-        p = pbp.Pbp.read(eb)
+        p = pbp.Pbp.read_head(eb, "PIC1.PNG")     # the engine behind PIC1 (megabytes) is not needed here
         title = str(p.sfo.values.get("TITLE", "")).strip()
         return title, p.sections.get("ICON0.PNG", b""), p.sections.get("PIC1.PNG", b"")
     except (OSError, ValueError, KeyError, IndexError):
