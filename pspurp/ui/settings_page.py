@@ -26,6 +26,7 @@ from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, mu
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
 REPO_URL = GITHUB_URL
+THIRD_PARTY_URL = f"{GITHUB_URL}/blob/main/THIRD_PARTY.md"
 ENGINE_SRC_URL = "https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp"
 
 
@@ -383,8 +384,10 @@ class SettingsPage(QWidget):
         about = QLabel(
             f"PSPURP ({APP_FULL_NAME}) {APP_VERSION} — free software under the GNU GPL version 3.<br>"
             f'<a href="{REPO_URL}">Website and source code</a><br><br>'
-            "The PSP engine is EasyRPG Player (GPLv3) by the EasyRPG team, using the PSP port by xeonliu. "
+            "The RPG Maker engine is EasyRPG Player (GPLv3) by the EasyRPG team, using the PSP port by xeonliu. "
             f'<a href="{ENGINE_SRC_URL}">Source code of the engine used here</a>.<br>'
+            "The other PSP players (FAKE-08, TIC-80, Adventure Game Studio, LÖVE, Bitsy, PSPURP's Ren'Py player and RetroArch) keep "
+            f'their own licences: <a href="{THIRD_PARTY_URL}">every bundled part with its licence and source</a>.<br>'
             "Bundled helpers: FFmpeg (GPL) and 7-Zip (LGPL).")
         about.setWordWrap(True)
         about.setOpenExternalLinks(True)
@@ -446,7 +449,8 @@ class SettingsPage(QWidget):
         self.rtp_fill_btn.setEnabled(not busy and bool(games))
         if needing:
             self.rtp_fill_btn.setText(f"Add missing files to {len(needing)} game(s)")
-            self.rtp_fill_note.setText("These games are waiting for RTP files. Every other game is checked too.")
+            self.rtp_fill_note.setText("These games are waiting for RTP files." + (
+                " Every other game is checked too." if len(needing) < len(games) else ""))
         else:
             self.rtp_fill_btn.setText("Check all games")
             self.rtp_fill_note.setText("Looks through every game for RTP files it asks for but doesn't have, and adds them."
@@ -738,6 +742,9 @@ class TranslationSettings(QWidget):
         lay.setSpacing(8)
         self.radios: dict[str, QRadioButton] = {}
         self.panels: dict[str, QWidget] = {}
+        # "Ready: …" first: under the last option it read as that option's state, whichever one was picked
+        self.status = muted_label("")
+        lay.addWidget(self.status)
         grp = QButtonGroup(self)
         titles = {"anthropic": "Anthropic API key — pay as you go",
                   "claude-code": "Claude Code on this computer — uses your Claude plan",
@@ -752,8 +759,6 @@ class TranslationSettings(QWidget):
             panel.setContentsMargins(24, 0, 0, 6)
             lay.addWidget(panel)
             self.panels[kind] = panel
-        self.status = muted_label("")
-        lay.addWidget(self.status)
         self.radios.get(self.cfg.kind, self.radios["claude-code"]).setChecked(True)
         self._refresh()
         ctx.settings_changed.connect(self._settings_changed)
