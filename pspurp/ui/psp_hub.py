@@ -660,11 +660,12 @@ class PspHubPage(QWidget):
         self.changes_card.body.addLayout(crow)
         # the running sync (bar, step, numbers, Stop): shows on the click itself, before the model answers
         self.progress = SyncProgressPanel()
-        self.progress.stop_requested.connect(self.model.cancel)
+        self.progress.stop_requested.connect(self._stop_clicked)
         self.progress.hide()
         self.stop_btn = self.progress.stop_btn
         self.changes_card.body.addWidget(self.progress)
         self._starting = False
+        self._start_queued = False
         self._shown_summary = None
         self._start_grace = QTimer(self)
         self._start_grace.setSingleShot(True)
@@ -777,14 +778,29 @@ class PspHubPage(QWidget):
 
     # --- sync start / progress / result ------------------------------------
     def _sync_clicked(self) -> None:
-        """Feedback first, work second: the panel shows (and paints) before the model starts planning."""
+        """Feedback first, work second: the panel shows and paints, then (next event loop turn) the model starts
+        (it may wait for the planner's lock or look at the plan first)."""
         self._starting = True
+        self._start_queued = True
         self.summary_box.hide()
         self.progress.start()
         self.progress.show()
         self.sync_btn.hide()
         self._start_grace.start()
-        self.model.sync()
+        QTimer.singleShot(0, self._start_sync)
+
+    def _start_sync(self) -> None:
+        if self._start_queued:          # not stopped before it began
+            self._start_queued = False
+            self.model.sync()
+
+    def _stop_clicked(self) -> None:
+        if self._start_queued:          # Stop before the sync began: it never starts
+            self._start_queued = False
+            self._starting = False
+            self._render_lead()
+            return
+        self.model.cancel()
 
     def _start_over(self) -> None:
         if self._starting:

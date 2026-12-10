@@ -167,14 +167,18 @@ def make_summary(done: list, failed: list, failed_files: list = (), waiting: lis
             bits.append(f"{stats.files_total} file{'s' if stats.files_total != 1 else ''}")
         if stats.bytes_done:
             bits.append(human_size(stats.bytes_done) + (" sent" if failed_files else ""))
+    took = ""
     if seconds >= 0.05:
-        bits.append(f"{seconds:.1f} s" if seconds < 10 else f"{seconds:.0f} s" if seconds < 90
-                    else f"{seconds / 60:.0f} min")
-    detail = " · ".join(bits)
+        took = (f"{seconds:.1f} s" if seconds < 10 else f"{seconds:.0f} s" if seconds < 90
+                else f"{seconds / 60:.0f} min")
+    detail = " · ".join(bits + ([took] if took else []))
     if stopped:
-        kind, head = "warn", (f"Sync stopped after {n_items(len(done))}" if done else "Sync stopped")
-        detail = "; ".join(x for x in (detail, "the rest goes with the next sync. Nothing half-copied is left "
-                                               "behind as a working game") if x)
+        kind = "warn"
+        head = (f"Sync stopped after {n_items(len(done))}" if done else
+                f"Sync stopped after {took}" if took and not bits else "Sync stopped")
+        nums = detail if bits else ""
+        detail = (f"{nums}. " if nums else "") + ("The rest goes with the next sync. Nothing half-copied is "
+                                                  "left behind as a working game.")
     elif failed or error:
         if done:
             kind, head = "warn", f"Synced {n_items(len(done))}, {len(failed) or 1} didn't"

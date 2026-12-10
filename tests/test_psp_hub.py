@@ -88,7 +88,9 @@ def test_inline_progress_then_history(page_for, qtbot):
     p = page_for(m)
     assert visible(p.folder_btn) and p.eject_btn.text() == "Eject" and not visible(p.usb_btn)
     p.sync_btn.click()
-    assert m.syncing and visible(p.stop_btn) and not visible(p.sync_btn)
+    assert visible(p.progress) and visible(p.stop_btn) and not visible(p.sync_btn)   # at once, before the model
+    qtbot.waitUntil(lambda: m.syncing, timeout=1000)
+    assert visible(p.stop_btn) and not visible(p.sync_btn)
     assert p.lead.text().startswith("Syncing 1 of 5")
     m.step()
     qtbot.waitUntil(lambda: visible(p.rows["g:yume"].bar), timeout=1000)   # row renders are throttled

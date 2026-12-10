@@ -593,7 +593,7 @@ def test_proposal_leaves_room_on_the_stick(lib, card, world, model):
     model.library_changed()
     assert model.wait_idle(60)
     it = model.item(f"game:{b.id}")
-    assert not it.selected and "Left out for now" in it.detail and "free" in it.detail and model.totals().fits
+    assert not it.selected and "Left out" in it.detail and "free" in it.detail and model.totals().fits
     model.set_selected(f"game:{b.id}", True)                  # the owner can still insist
     assert model.item(f"game:{b.id}").selected
 

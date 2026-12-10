@@ -68,6 +68,23 @@ def test_failed_file_reasons_in_plain_words():
     assert failed_file_reason("something new") == "something new" and failed_file_reason("")
 
 
+def test_summary_words():
+    _qt()
+    from pspurp.ui.psp_model import make_summary
+    from pspurp.ui.sync_progress import summary_body
+    s = make_summary([], [], stopped=True, seconds=2.2)
+    assert s.kind == "warn" and s.headline == "Sync stopped after 2.2 s" and s.detail.startswith("The rest goes")
+    st = SyncStats(12, 117, MB, 5 * MB)
+    s = make_summary(["A"], [], stopped=True, stats=st, seconds=3)
+    assert s.headline == "Sync stopped after 1 item" and s.detail.startswith("12 of 117 files copied · 1.0 MB")
+    ff = [("G/x/a.dat", "the memory stick is full")] + [(f"G/x/f{i}", "not written") for i in range(20)]
+    s = make_summary([], [("Big", "21 files weren't written")], ff, stats=SyncStats(21, 21, 10, 10), seconds=1)
+    assert s.kind == "danger" and s.detail.startswith("0 of 21 files written")
+    body = summary_body(s)
+    assert "G/x/a.dat: the memory stick is full" in body and "G/x/f3" not in body
+    assert "and 20 more files left out with it" in body
+
+
 # ---- #83: what the players & launcher item counts -----------------------------------------------------------
 def _p8(tmp_path, lib, name="starhop"):
     d = tmp_path / "p8src"
@@ -130,7 +147,7 @@ def test_small_games_stay_ticked_when_a_big_one_is_left_out(tmp_path, lib, card,
     model.library_changed()
     assert model.wait_idle(60)
     it = model.item(f"game:{big.id}")
-    assert not it.selected and "Left out for now" in it.detail and "Doesn't fit" not in it.detail
+    assert not it.selected and "Left out" in it.detail and "Doesn't fit" not in it.detail
     assert "MB" in it.detail
     for s in small:
         assert model.item(f"game:{s.id}").selected, model.item(f"game:{s.id}").detail
@@ -220,11 +237,12 @@ def test_click_shows_progress_at_once_then_numbers(fake_page, qapp):
     assert not p.progress.isVisible() and p.sync_btn.isVisible()
 
 
-def test_progress_numbers_stop_and_summary(fake_page):
+def test_progress_numbers_stop_and_summary(fake_page, qtbot):
     m, p = fake_page()
     m.fail_keys = {"g:mountain"}
     m.fail_files = [("PSP/GAME/Mountain/DATA/AUX.DAT", "a reserved name the PSP can't store")]
     p.sync_btn.click()
+    qtbot.waitUntil(lambda: m.syncing, timeout=1000)
     m.step()
     m.step()
     assert p.progress.isVisible() and p.progress.updates >= 1
@@ -256,15 +274,41 @@ def test_stop_button_says_stopping_at_once(qapp, qtbot):
     assert p.stop_btn.isEnabled() and p.stop_btn.text() == "Stop"
 
 
-def test_stop_finishes_with_a_stopped_summary(fake_page):
+def test_stop_finishes_with_a_stopped_summary(fake_page, qtbot):
     m, p = fake_page()
     p.sync_btn.click()
+    qtbot.waitUntil(lambda: m.syncing, timeout=1000)
     m.step()
     p.stop_btn.click()
     assert not m.syncing and m.summary.headline.startswith("Sync stopped") and p.summary_box.isVisible()
     assert m.summary.waiting
     p.sync_btn.click()                               # the next sync hides the old result at once
     assert not p.summary_box.isVisible() and p.progress.isVisible()
+
+
+def test_stop_before_the_sync_began_never_starts_it(fake_page, qtbot):
+    m, p = fake_page()
+    p.sync_btn.click()
+    p.stop_btn.click()                               # same event loop turn: the model hasn't been asked yet
+    qtbot.wait(50)
+    assert ("sync",) not in m.calls and not m.syncing
+    assert not p.progress.isVisible() and p.sync_btn.isVisible()
+
+
+def test_panel_paints_before_the_model_starts(fake_page, qtbot):
+    """The click only shows the panel; the model is asked on the next event loop turn, after the paint (a model
+    that waits for the planner's lock can't hold the feedback back)."""
+    m, p = fake_page()
+    seen = []
+    real = m.sync
+    m.sync = lambda: (seen.append(p.progress.isVisible()), time.sleep(0.3), real())
+    t0 = time.perf_counter()
+    p.sync_btn.click()
+    shot = p.progress.grab()                         # what the screen gets: rendered, with the step text
+    dt = time.perf_counter() - t0
+    assert seen == [] and p.progress.isVisible() and not shot.isNull() and dt < 0.1, dt
+    qtbot.waitUntil(lambda: m.syncing, timeout=3000)
+    assert seen == [True]
 
 
 # ---- the page over the live model and the fake link: the S4 acceptance numbers ------------------------------

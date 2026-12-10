@@ -1490,13 +1490,10 @@ class PendingChanges:
         if part is not None and need > it.space_needed + part.bytes // 2:
             needs += f" with the {part.label} it brings"      # a 174-byte game that needs a 2 MB player
         if kind == "nofit":
-            return (f" Doesn't fit: {needs} and the PSP has {free} free. Make room on the PSP "
-                    "first (remove something under On your PSP).")
+            return f" Doesn't fit: {needs}, the PSP has {free} free. Make room under On your PSP first."
         if kind == "together":
-            return (f" Left out for now: {needs}, which doesn't fit together with the other "
-                    f"ticked games ({free} free). Untick another one to make room.")
-        return (f" Left out for now to keep {human_size(ROOM_LEFT)} free on the PSP for saves "
-                f"({needs}; tick it to copy anyway).")
+            return f" Left out: {needs}, too much with the other ticked games ({free} free). Untick one to make room."
+        return f" Left out to keep {human_size(ROOM_LEFT)} free for saves: {needs}. Tick it to copy anyway."
 
     def _apply_overrides(self, p: twoway.TwoWayPlan, sel: Selection) -> Selection:
         for k, on in self._overrides.items():
@@ -1558,7 +1555,10 @@ class PendingChanges:
                     room += f" {R.build_note(old)}. Not ticked: press Rebuild first (or tick it to copy anyway)."
                 elif why:
                     room += f" Not ticked: its check says it {why} (tick it to copy anyway)."
-                out.append(PendingItem(f"game:{it.key}", group, detail=(it.game_detail() or it.game_label) + room,
+                what = it.game_detail() or it.game_label
+                if room and what and not what.endswith((".", "!", "?")):
+                    what += "."            # "Copy whole game · 174 bytes. Left out to keep …"
+                out.append(PendingItem(f"game:{it.key}", group, detail=what + room,
                                        bytes=it.game_bytes, files=it.game_files, selected=on,
                                        net_bytes=it.game_net_bytes, headroom=it.game_headroom,
                                        deferred=bool(blocked) and on, rebuild=old, **base))
