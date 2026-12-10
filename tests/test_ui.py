@@ -364,6 +364,31 @@ def test_check_now_answers_while_the_startup_check_runs_and_never_stacks_dialogs
     assert sum(d.isVisible() for d in win.findChildren(UpdatesDialog)) == 1
 
 
+@pytest.mark.parametrize("dark", [False, True])
+def test_disabled_danger_button_looks_disabled(qtbot, qapp, dark):
+    """#Danger beat :disabled in the style sheet: a disabled Delete still had its red text, so it looked usable
+    next to greyed-out neighbours (Saves, controls presets, shared presets)."""
+    from PySide6.QtGui import QColor
+    from pspurp.ui.widgets import button
+    theme.apply(qapp, dark=dark)
+    want = QColor(theme.tokens().danger)
+
+    def red_pixels(enabled: bool) -> int:
+        b = button("Delete backup", kind="Danger")
+        qtbot.addWidget(b)
+        b.setEnabled(enabled)
+        b.resize(b.sizeHint())
+        img = b.grab().toImage()
+        near = lambda c: abs(c.red() - want.red()) + abs(c.green() - want.green()) + abs(c.blue() - want.blue()) < 60
+        return sum(near(img.pixelColor(x, y)) for x in range(img.width()) for y in range(img.height()))
+
+    try:
+        assert red_pixels(True) > 20
+        assert red_pixels(False) == 0
+    finally:
+        theme.apply(qapp, dark=False)
+
+
 def test_settings_hides_phoenix_logo_live(ctx, qtbot):
     from pspurp.core.settings import Settings
     win = MainWindow(ctx)

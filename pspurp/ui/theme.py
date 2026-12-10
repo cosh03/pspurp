@@ -301,6 +301,7 @@ def stylesheet(t: Tokens) -> str:
     QPushButton#Primary:disabled {{ background: {t.surface_alt}; color: {t.text_muted}; border-color: {t.border}; }}
     QPushButton#Danger {{ color: {t.danger}; }}
     QPushButton#Danger:hover {{ background: {t.danger_soft}; border-top-color: {t.danger}; border-left-color: {t.danger}; }}
+    QPushButton#Danger:disabled {{ color: {t.text_muted}; }}
     QPushButton#Segment {{
         background: transparent; border: {b}px solid transparent; padding: 5px 14px; color: {t.text_muted}; font-weight: 600;
     }}
