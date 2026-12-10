@@ -8,8 +8,8 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, game_updates, human_size, runlog, storage,
-                             systems, translate)
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, game_index, game_updates, human_size, runlog,
+                         storage, systems, translate)
 from pspurp.core.lists import GameRef
 
 from . import icons, theme
@@ -141,15 +141,18 @@ class LibraryModel(QAbstractListModel):
 
 
 class LibraryFilter(QSortFilterProxyModel):
-    """Search text (title) and the chosen system ("" = all systems) together."""
+    """Search text (title) and the chosen system ("" = all systems) together. Like Discover's search: every word
+    must be in the title, case and accents aside ("pokemon" finds "Pokémon", "walk winter" finds "Winter Walk")."""
 
     def __init__(self) -> None:
         super().__init__()
         self.text = ""
+        self.words: list[str] = []
         self.system = ""
 
     def set_text(self, text: str) -> None:
         self.text = (text or "").strip().lower()
+        self.words = game_index.fold(self.text).split()
         self.invalidate()
 
     def set_system(self, system_id: str) -> None:
@@ -162,7 +165,10 @@ class LibraryFilter(QSortFilterProxyModel):
             return False
         if self.system and rec.system != self.system:
             return False
-        return not self.text or self.text in rec.title.lower()
+        if not self.words:
+            return True
+        title = game_index.fold(rec.title)
+        return all(w in title for w in self.words)
 
 
 def system_chip(rec: GameRecord) -> tuple[str, str]:

@@ -78,3 +78,24 @@ def test_list_row_chips_leave_the_title_its_room(ctx):
     assert all(a[1] <= b[0] for a, b in zip(xs, xs[1:]))  # chips don't overlap each other
     placed, _ = GameDelegate.list_chips(chips, 2000, tx + LIST_TITLE_MIN)
     assert len(placed) == len(chips)                      # a wide row shows them all
+
+
+def test_library_search_ignores_case_accents_width_and_word_order(ctx, qtbot, tmp_path):
+    from pspurp.ui.library_page import LibraryPage
+    for i, t in enumerate(("Pokémon Quest", "A Quiet Winter Walk Home", "ＭｔＦ 妹抖行动")):
+        r = import_game(make_game(tmp_path / f"src{i}", f"G{i}"), ctx.library)
+        ctx.library.set_title(r.id, t)
+    ctx.library_changed.emit()
+    page = LibraryPage(ctx)
+    qtbot.addWidget(page)
+
+    def shown(q):
+        page.search.setText(q)
+        return sorted(page.proxy.index(i, 0).data() for i in range(page.proxy.rowCount()))
+    assert shown("pokemon") == ["Pokémon Quest"]
+    assert shown("POKÉ") == ["Pokémon Quest"]
+    assert shown("walk winter") == ["A Quiet Winter Walk Home"]
+    assert shown("mtf") == ["ＭｔＦ 妹抖行动"]
+    assert shown("妹抖") == ["ＭｔＦ 妹抖行动"]
+    assert shown("winter zzz") == []
+    assert len(shown("")) == 3
