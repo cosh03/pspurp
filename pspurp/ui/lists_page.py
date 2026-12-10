@@ -20,7 +20,7 @@ from pspurp.core.lists import LIKED_ID, GameList, GameRef, ListError, norm_url
 from . import icons, theme
 from .context import AppContext
 from .lists_ui import MIME, ask_new_list, mosaic, ref_picture, refs_from_mime
-from .widgets import (ResponsiveRow, button, confirm, muted_label, primary_button, section_label, show_error, subtitle_label,
+from .widgets import (FixedWrapLabel, ResponsiveRow, button, confirm, muted_label, primary_button, section_label, show_error, subtitle_label,
                       title_label)
 
 ROLE_LIST = Qt.ItemDataRole.UserRole + 1
@@ -451,9 +451,8 @@ class GameListsPage(QWidget):
         self.empty_icon = QLabel()
         self.empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         el.addWidget(self.empty_icon)
-        self.empty_text = muted_label(DROP_HINT)
+        self.empty_text = FixedWrapLabel(DROP_HINT, 380, name="Muted")
         self.empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_text.setFixedWidth(380)
         el.addWidget(self.empty_text, 0, Qt.AlignmentFlag.AlignHCenter)
         self.games_stack.addWidget(self.empty)
         rl.addWidget(self.games_stack, 1)
@@ -622,7 +621,6 @@ class GameListsPage(QWidget):
             it.setSelected(ref.key in sel)
         self.empty_icon.setPixmap(icons.pixmap("heart" if gl.is_liked else "lists", 48, t.text_muted))
         self.empty_text.setText(SHARED_HINT if ro else LIKED_HINT if gl.is_liked else DROP_HINT)
-        self.empty_text.setMinimumHeight(max(self.empty_text.heightForWidth(380), 0))
         self.games_stack.setCurrentWidget(self.games_view if gl.games else self.empty)
         self.footer.setText("Get a game to see it in Discover, or copy the list to change it." if ro else
                             "Drag games to change their order. Drop games from the Library or Discover to add them.")
@@ -931,10 +929,8 @@ class ComingSoonPage(QWidget):
         soon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.soon = soon
         mid.addWidget(soon, 0, Qt.AlignmentFlag.AlignHCenter)
-        text = subtitle_label(line)
+        text = FixedWrapLabel(line, 400)
         text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        text.setFixedWidth(400)
-        text.setMinimumHeight(max(text.heightForWidth(400), 0))
         mid.addWidget(text, 0, Qt.AlignmentFlag.AlignHCenter)
         lay.addLayout(mid)
         lay.addStretch(2)

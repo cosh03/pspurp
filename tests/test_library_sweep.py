@@ -154,3 +154,33 @@ def test_detail_opens_quietly_when_the_icon_picture_is_gone(ctx, qtbot, rec, tmp
     assert dlg.current_image is None and not dlg.use_icon.isEnabled()
     dlg.source_combo.setCurrentIndex(dlg.source_combo.count() - 1)   # picking a real one works again
     assert dlg.current_image is not None and dlg.use_icon.isEnabled()
+
+
+def _fits(lb):
+    return lb.heightForWidth(lb.width()) <= lb.height()
+
+
+def test_empty_state_text_is_not_clipped_once_styled(ctx, qtbot):
+    # the style sheet gives the text its real (bigger) font only when shown: the wrapped height must follow
+    from pspurp.ui.discover_page import set_empty_text
+    from pspurp.ui.lists_page import ComingSoonPage
+    from pspurp.ui.main_window import MainWindow
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    win.resize(1100, 760)
+    qtbot.wait(50)
+    from PySide6.QtWidgets import QLabel
+    lb = win.library.empty.findChild(QLabel, "Subtitle")
+    assert lb.isVisible() and _fits(lb), (lb.height(), lb.heightForWidth(lb.width()))
+    # a longer text set later (Discover's error states) refits too
+    err = win.discover.error
+    set_empty_text(err, "Couldn't reach itch.io. " * 8)
+    elb = err.findChild(QLabel, "Subtitle")
+    assert elb.minimumHeight() >= elb.heightForWidth(400)
+    page = ComingSoonPage("Soon", "lists", "One line about a section that isn't built yet, long enough to wrap twice.")
+    qtbot.addWidget(page)
+    page.show()
+    qtbot.wait(20)
+    texts = [w for w in page.findChildren(type(lb)) if w.text().startswith("One line")]
+    assert texts and _fits(texts[0])

@@ -117,10 +117,7 @@ def scale_cropped(pm: QPixmap, size: QSize, dpr: float) -> QPixmap:
 
 
 def set_empty_text(empty: EmptyState, text: str) -> None:
-    lb = empty.findChild(QLabel, "Subtitle")
-    if lb is not None:
-        lb.setText(text)
-        lb.setMinimumHeight(max(lb.heightForWidth(400), 0))
+    empty.text_label.setText(text)  # refits its wrapped height itself
 
 
 # ---------------------------------------------------------------- covers
