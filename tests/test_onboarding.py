@@ -197,6 +197,21 @@ def test_check_all_games_message_stays_short_for_a_big_library(ctx, qtbot, monke
     assert name_list(["a", "b"]) == "a, b" and name_list(list("abcd"), limit=2, sep="\n") == "a\nb\n…and 2 more"
 
 
+def test_guide_texts_follow_the_library_and_the_engine(ctx, qtbot, tmp_path):
+    from pspurp.core import import_game
+    from pspurp.ui.settings_page import engine_mb
+    from conftest import make_game
+    dlg = OnboardingDialog(ctx, resume=False)
+    qtbot.addWidget(dlg)
+    assert dlg.add_btn.text() == "Add your first game"
+    from PySide6.QtWidgets import QLabel
+    assert any(f"about {engine_mb()} per game" in lb.text() for lb in dlg.choice_per_game.findChildren(QLabel))
+    import_game(make_game(tmp_path / "g", "Tiny Quest"), ctx.library)
+    again = OnboardingDialog(ctx, resume=False)      # opened again from Settings with games in the library
+    qtbot.addWidget(again)
+    assert again.add_btn.text() == "Add a game"
+
+
 def test_claude_code_version_stays_after_a_refresh(ctx, qtbot, monkeypatch):
     """The version found once was dropped by the next refresh (saving a key, any settings change)."""
     from pspurp.ui import settings_page as SP

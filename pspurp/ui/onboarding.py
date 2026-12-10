@@ -224,6 +224,7 @@ class OnboardingDialog(QDialog):
         return page
 
     def _layout(self) -> QWidget:
+        from .settings_page import engine_mb
         head = title_label("How games appear on the PSP")
         sub = subtitle_label("Pick a default for new memory sticks. A stick that already has games keeps the way it is "
                              "set up; you can change this later in Settings or on the PSP page.")
@@ -231,7 +232,7 @@ class OnboardingDialog(QDialog):
         row.setSpacing(14)
         self.choice_per_game = LayoutChoice(Layout.PER_GAME, "One icon per game",
                                             "Every game shows up in the PSP menu with its own picture and title. "
-                                            "Each one carries its own copy of the engine (about 9 MB per game).")
+                                            f"Each one carries its own copy of the engine (about {engine_mb()} per game).")
         self.choice_launcher = LayoutChoice(Layout.PSPURP, "One “PSPURP” icon with game covers (recommended)",
                                             "A single entry on the PSP that opens a home screen of game covers for "
                                             "every system, and comes back to it when a game quits.")
@@ -333,7 +334,8 @@ class OnboardingDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(12)
         row.addStretch(1)
-        self.add_btn = primary_button("Add your first game", "plus")
+        # opened again from Settings, the library may already have games
+        self.add_btn = primary_button("Add a game" if self.ctx.library.games() else "Add your first game", "plus")
         self.add_btn.clicked.connect(lambda: self._finish("add"))
         row.addWidget(self.add_btn)
         self.discover_btn = button("Discover games", "compass")
