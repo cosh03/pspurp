@@ -12,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, Signal  # noqa: E402
 
 from pspurp.core.cardfs import BatchResult, FileInfo  # noqa: E402
+from pspurp.core.link_log import LinkLog  # noqa: E402
 from pspurp.core.link_state import Hello  # noqa: E402
 from pspurp.core.pending import Connection, ConnState  # noqa: E402
 from pspurp.ui.device_live import LiveDeviceModel, hello_transport  # noqa: E402
@@ -92,7 +93,7 @@ def live(qapp, tmp_path, monkeypatch):
         hello = hello if hello is not None else Hello(card_id=CID, launcher_version="b9f55aa", link_version="fbc5")
         pend = FakePending(root, hello)
         psp = Psp(conn)
-        return LiveDeviceModel(psp, pend), pend, psp
+        return LiveDeviceModel(psp, pend, link_log=LinkLog(tmp_path / "log")), pend, psp
     return make
 
 
@@ -153,3 +154,17 @@ def test_copy_other_pulls_the_item_files(live, qtbot, tmp_path):
     dev.copy_other(["PSP/GAME/CWCHEAT"], str(tmp_path / "keep"))
     qtbot.waitUntil(lambda: bool(got) and "Copied 1 of 1" in dev.log[-1].text, timeout=3000)
     assert got[0][0] == ["PSP/GAME/CWCHEAT/EBOOT.PBP"] and got[0][1] == tmp_path / "keep"
+
+
+def test_log_persists_per_card_and_records_sync_outcomes(live):
+    from pspurp.ui.psp_model import make_summary
+    dev, pend, psp = live()
+    assert dev.log[-1].text == "Connected over the USB link"
+    psp.summary = make_summary(["Yume Nikki"], [("Ib", "card full")], [("PSP/GAME/PSPURP/games/ib/a.lmu", "EIO")])
+    psp.summary_changed.emit()
+    psp.summary_changed.emit()                       # the same summary again: logged once
+    texts = [e.text for e in dev.log]
+    assert "Ib: card full" in texts and "Couldn't copy a.lmu: EIO" in texts
+    assert sum(1 for t in texts if t == "Ib: card full") == 1
+    dev2, _p, _s = live()                            # a restart: the card's history comes back
+    assert [e.text for e in dev2.log][:len(texts)] == texts

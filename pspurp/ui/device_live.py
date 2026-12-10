@@ -15,6 +15,7 @@ from typing import Optional
 from PySide6.QtCore import QObject, QTimer
 
 from pspurp.core import card_usage, psp_device, wifi_link
+from pspurp.core.link_log import LinkLog
 
 from .device_model import (T_NONE, T_READER, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK, U_GAMES, U_OTHER, U_SAVES,
                            U_SYSTEM, DeviceInfo, DeviceModel, LinkView, LogEntry, OtherItem, UsageSlice)
@@ -85,12 +86,15 @@ def _manifest(fs, prefix: str) -> dict:
 
 
 class LiveDeviceModel(DeviceModel):
-    def __init__(self, psp, pending, parent: QObject | None = None) -> None:
+    def __init__(self, psp, pending, parent: QObject | None = None, link_log: Optional[LinkLog] = None) -> None:
         """``psp``: the app's LivePspModel; ``pending``: ctx.pending (PendingChangesModel; its ``core`` is
-        core/pending.PendingChanges)."""
+        core/pending.PendingChanges); ``link_log``: where the Activity log persists (per card id)."""
         super().__init__(psp, parent)
         self.pending = pending
         self.core = pending.core
+        self.linklog = link_log if link_log is not None else LinkLog()
+        self._log_cid = None                    # the card whose log self.log holds
+        self._logged_summary = None
         self._usage: Optional[card_usage.CardUsage] = None
         self._extra: dict[str, dict] = {}       # card id -> manifest of ISO/ (outside the shadow's prefixes)
         self._job: Optional[Job] = None         # the ISO/ listing
@@ -104,6 +108,8 @@ class LiveDeviceModel(DeviceModel):
         pending.connectionChanged.connect(self.refresh)
         pending.syncFinished.connect(lambda *_: self._usage_timer.start())
         psp.status_changed.connect(self._refresh_link)
+        if hasattr(psp, "summary_changed"):
+            psp.summary_changed.connect(self._log_summary)
         self.refresh()
 
     # --- state ------------------------------------------------------------------------------------------------
@@ -112,6 +118,10 @@ class LiveDeviceModel(DeviceModel):
 
     def refresh(self) -> None:
         _fs, cid, root = self._card()
+        if cid != self._log_cid:                # another PSP / stick: its own history
+            self._log_cid = cid
+            self.log = [LogEntry(e.when, e.level, e.text, e.detail) for e in self.linklog.load(cid)] if cid else []
+            self.log_changed.emit()
         c = self.pending.connection()
         report = psp_device.read_device_report(root) if root is not None else None
         from pspurp.core import pspurp as layout
@@ -153,9 +163,23 @@ class LiveDeviceModel(DeviceModel):
             self.add_log("info", "Disconnected", f"transport {old} -> none")
 
     def add_log(self, level: str, text: str, detail: str = "") -> None:
-        self.log.append(LogEntry(time.time(), level, text, detail))
+        e = self.linklog.add(self._card()[1], level, text, detail)
+        self.log.append(LogEntry(e.when, e.level, e.text, e.detail))
         del self.log[:-500]
         self.log_changed.emit()
+
+    def _log_summary(self) -> None:
+        """A sync ended: its headline, then each item / file the PSP didn't take."""
+        s = getattr(self.psp, "summary", None)
+        if s is None or s is self._logged_summary:
+            return
+        self._logged_summary = s
+        level = {"ok": "ok", "warn": "warn", "danger": "error"}.get(s.kind, "info")
+        self.add_log(level, s.headline or "Sync finished", s.detail)
+        for title, why in list(s.failed)[:20]:
+            self.add_log("warn", f"{title}: {why}", "item failed")
+        for path, why in list(s.failed_files)[:20]:
+            self.add_log("warn", f"Couldn't copy {path.rsplit('/', 1)[-1]}: {why}", f"push {path}: {why}")
 
     # --- usage -----------------------------------------------------------------------------------------------
     def refresh_usage(self) -> None:
