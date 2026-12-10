@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFont, QFontMetri
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMainWindow, QStackedWidget, QStyle, QStyleOptionToolButton,
                                QSizePolicy, QStylePainter, QToolButton, QVBoxLayout, QWidget)
 
-from pspurp.core import APP_NAME, APP_VERSION, check_for_updates
+from pspurp.core import APP_NAME, APP_VERSION, UpdateCheck, check_for_updates
 from pspurp.core.version import APP_FULL_NAME
 
 from . import brand as brandmark, icons, theme
@@ -192,6 +192,8 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(900, 620)
         self.setAcceptDrops(True)
         self.update_job: Job | None = None
+        self._update_manual = False      # "Check now" was pressed: show the answer even when there is nothing new
+        self._updates_dialog: UpdatesDialog | None = None
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -460,20 +462,34 @@ class MainWindow(QMainWindow):
         self._card_copy_job = job
 
     def check_updates(self, manual: bool = False) -> None:
+        if manual:   # also while the quiet start-up check runs: its answer is then shown
+            self._update_manual = True
+            self.settings.set_update_check_running(True)
         if self.update_job is not None:
             return
         self.update_job = Job(check_for_updates, with_progress=False)
-        self.update_job.finished_ok.connect(lambda res: self._updates_checked(res, manual))
-        self.update_job.failed.connect(lambda *_: setattr(self, "update_job", None))
+        self.update_job.finished_ok.connect(self._updates_checked)
+        self.update_job.failed.connect(lambda m, _d: self._updates_checked(UpdateCheck(error=m)))
         self.update_job.start()
 
-    def _updates_checked(self, res, manual: bool) -> None:
+    def _updates_checked(self, res) -> None:
         self.update_job = None
-        if manual or res.app or res.engine:
-            dlg = UpdatesDialog(self.ctx, res, self)
-            dlg.setModal(False)
-            dlg.show()
-            self._updates_dialog = dlg
+        manual, self._update_manual = self._update_manual, False
+        self.settings.set_update_check_running(False)
+        if not (manual or res.app or res.engine):
+            return
+        old = self._updates_dialog
+        if old is not None:
+            if old.job is not None:      # an engine download runs in it: keep that one in front
+                old.raise_()
+                old.activateWindow()
+                return
+            old.close()
+            old.deleteLater()
+        dlg = UpdatesDialog(self.ctx, res, self)
+        dlg.setModal(False)
+        dlg.show()
+        self._updates_dialog = dlg
 
     # --- drops ------------------------------------------------------------
     def dragEnterEvent(self, e: QDragEnterEvent) -> None:  # noqa: N802

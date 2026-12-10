@@ -306,7 +306,7 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.updates_cb)
         card.body.addWidget(muted_label("Nothing is ever installed on its own. When a new version of the app or of the PSP "
                                         "engine is available, you'll see what's new and decide."))
-        chk = button("Check now")
+        self.check_now_btn = chk = button("Check now")
         chk.clicked.connect(self.check_updates_requested)
         card.body.addWidget(chk, 0, Qt.AlignmentFlag.AlignLeft)
         self.game_updates_cb = QCheckBox("Look for new versions of my itch.io games once a day")
@@ -451,6 +451,11 @@ class SettingsPage(QWidget):
             self.rtp_fill_btn.setText("Check all games")
             self.rtp_fill_note.setText("Looks through every game for RTP files it asks for but doesn't have, and adds them."
                                        if games else "Add a game first.")
+
+    def set_update_check_running(self, running: bool) -> None:
+        """The window's update check runs (Check now pressed): no second click, and show that it is working."""
+        self.check_now_btn.setEnabled(not running)
+        self.check_now_btn.setText("Checking…" if running else "Check now")
 
     # --- layout -------------------------------------------------------------
     def _layout_changed(self, *_: object) -> None:

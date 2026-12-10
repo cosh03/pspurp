@@ -338,6 +338,32 @@ def test_settings_has_itch_account_card(ctx, qtbot):
     qtbot.addWidget(win)
     assert win.settings.itch_account.sign_in.isVisibleTo(win.settings)
     assert [b.text().strip() for b in win.nav][1] == "Discover"
+def test_check_now_answers_while_the_startup_check_runs_and_never_stacks_dialogs(ctx, qtbot, monkeypatch):
+    import threading
+    from pspurp.core import UpdateCheck
+    from pspurp.ui import main_window as mw
+    from pspurp.ui.updates_dialog import UpdatesDialog
+    gate = threading.Event()
+    monkeypatch.setattr(mw, "check_for_updates", lambda: (gate.wait(10), UpdateCheck())[1])
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    btn = win.settings.check_now_btn
+    win.check_updates()                               # the quiet start-up check
+    win.settings.check_updates_requested.emit()       # Check now while it runs: used to be swallowed
+    assert not btn.isEnabled() and btn.text() == "Checking…"
+    gate.set()
+    qtbot.waitUntil(lambda: win.update_job is None)
+    assert win._updates_dialog is not None and win._updates_dialog.isVisible()
+    assert btn.isEnabled() and btn.text() == "Check now"
+    for _ in range(2):                                # again: the answer replaces the open dialog
+        win.settings.check_updates_requested.emit()
+        qtbot.waitUntil(lambda: win.update_job is None)
+    assert sum(d.isVisible() for d in win.findChildren(UpdatesDialog)) == 1
+    win.check_updates()                               # quiet check, nothing new: no dialog of its own
+    qtbot.waitUntil(lambda: win.update_job is None)
+    assert sum(d.isVisible() for d in win.findChildren(UpdatesDialog)) == 1
+
+
 def test_settings_hides_phoenix_logo_live(ctx, qtbot):
     from pspurp.core.settings import Settings
     win = MainWindow(ctx)
