@@ -1,6 +1,7 @@
 """Game detail dialog: title, icon & background with crop + PSP preview, compatibility notes, notes, remove."""
 from __future__ import annotations
 
+import html
 from pathlib import Path
 from typing import Optional
 
@@ -264,9 +265,10 @@ class GameDetailDialog(QDialog):
                  GameStatus.WARNINGS: "Ready, with notes"}[self.rec.status]
         self.status_chip.set(label, status_chip_kind(self.rec.status))
         added = self.rec.added[:10] if self.rec.added else ""
-        self.meta.setText(f"{self.rec.kind} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
-                          + (f" · from “{self.rec.source}”" if self.rec.source else "")
-                          + (f' · <a href="{self.rec.itch_url}">Open on itch.io</a>' if self.rec.itch_url
+        esc = html.escape   # a rich-text line: "<", "&" in a file name are text, not markup
+        self.meta.setText(f"{esc(self.rec.kind)} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
+                          + (f" · from “{esc(self.rec.source)}”" if self.rec.source else "")
+                          + (f' · <a href="{esc(self.rec.itch_url)}">Open on itch.io</a>' if self.rec.itch_url
                              else f' · <a href="{LINK_ITCH}">Link to itch.io page…</a>')
                           + (f" · <b>{storage.STATE_CHIP[storage.state_of(self.rec)]}</b>"
                              if storage.state_of(self.rec) in storage.STATE_CHIP else ""))
