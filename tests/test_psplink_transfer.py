@@ -795,3 +795,37 @@ def test_a_slow_card_with_batched_answers_is_not_a_lost_link(tmp_path: Path) -> 
         for stream in (False, True):
             r = t.push_batch(items, compare="none", stream=stream)
             assert r.ok and all(f.status == "ok" for f in r.files)
+
+
+def test_thousands_of_simple_requests_never_deadlock(tmp_path: Path) -> None:
+    """pull / delete_batch / mkdirs / folder listings of thousands of items: replies are read while sending
+    (a window), else both sides block on full socket buffers (CRITIC F1: 1000 deletes hung against the fake)."""
+    fake = FakePsp(tmp_path / "card")
+    d = fake.root / "PSP/GAME/many"
+    d.mkdir(parents=True)
+    for i in range(3000):
+        (d / f"f{i:04}.bin").write_bytes(b"x")
+    paths = [f"ms0:/PSP/GAME/many/f{i:04}.bin" for i in range(3000)]
+    out: list = []
+    with pt.PspTransfer.connect(fake.connector) as t:
+        th = threading.Thread(target=lambda: out.append(t.pull([(p, tmp_path / "pulled" / p[-9:]) for p in paths])),
+                              daemon=True)
+        th.start()
+        th.join(30)
+        assert not th.is_alive(), "pull of 3000 files hung"
+        assert [r.status for r in out.pop().files] == ["ok"] * 3000 and len(list((tmp_path / "pulled").iterdir())) == 3000
+        th = threading.Thread(target=lambda: out.append(t.delete_batch(paths)), daemon=True)
+        th.start()
+        th.join(30)
+        assert not th.is_alive(), "delete_batch of 3000 files hung"
+        assert [r.status for r in out[0]] == ["ok"] * 3000 and not any(d.iterdir())
+        dirs = [f"ms0:/PSP/GAME/many/d{i:04}" for i in range(3000)]
+        th = threading.Thread(target=lambda: out.append(t.mkdirs(dirs)), daemon=True)
+        th.start()
+        th.join(30)
+        assert not th.is_alive(), "mkdirs of 3000 folders hung"
+        th = threading.Thread(target=lambda: out.append(t._manifests(dirs)), daemon=True)
+        th.start()
+        th.join(30)
+        assert not th.is_alive(), "3000 folder listings hung"
+        assert out[2] == {x: {} for x in dirs}

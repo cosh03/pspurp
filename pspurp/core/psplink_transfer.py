@@ -580,14 +580,19 @@ class PspTransfer:
         """{folder: {name: Entry}} of several folders (not recursive, no hashes), all asked for in one go: one round
         trip instead of one per folder (the PSP answers them in order). A missing folder -> {}."""
         seqs: dict = {}
-        for d in folders:
-            f = d.rstrip("/")
-            if f.endswith(":"):
-                f += "/"
-            seq = self._next()
-            self._w.send(T_MANIFEST, seq, f.encode(), 0)
-            seqs[seq] = d
+        todo = list(folders)
+
+        def ask() -> None:          # at most WINDOW listings in flight (see _simple_batch)
+            while todo and len(seqs) < self.WINDOW:
+                d = todo.pop(0)
+                f = d.rstrip("/")
+                if f.endswith(":"):
+                    f += "/"
+                seq = self._next()
+                self._w.send(T_MANIFEST, seq, f.encode(), 0)
+                seqs[seq] = d
         out: dict = {d: {} for d in folders}
+        ask()
         while seqs:
             typ, _, s, pl = self._w.recv(120)
             if s not in seqs:
@@ -602,6 +607,7 @@ class PspTransfer:
                 if st and st != 0x80010002:
                     raise TransferError(f"manifest {seqs[s]}: {status_text(st)}", st, seqs[s])
                 del seqs[s]
+                ask()
         return out
 
     def manifest(self, folder: str, recursive: bool = True, hashes: bool = False) -> dict:
@@ -630,16 +636,26 @@ class PspTransfer:
                     raise TransferError(f"manifest {folder}: {status_text(st)}", st, folder)
                 return out
 
+    # requests in flight at most: the replies are read while sending, else thousands of requests fill both sides'
+    # socket buffers (the PC blocked sending, the PSP blocked answering: a hang). Still one stream, no round trips.
+    WINDOW = 64
+
     def _simple_batch(self, typ: int, payloads: Sequence[tuple], timeout: float = 60) -> list:
-        seqs = []
-        for flags, pl, label in payloads:
-            seq = self._next()
-            self._w.send(typ, seq, pl, flags)
-            seqs.append((seq, label))
-        res = []
-        for seq, label in seqs:
+        res: list = []
+        flight: list = []
+
+        def take() -> None:
+            seq, label = flight.pop(0)
             st, _, n, _, _ = self._wait_result(seq, timeout)
             res.append(FileResult(label, "ok" if st == 0 else "error", st, status_text(st), n))
+        for flags, pl, label in payloads:
+            if len(flight) >= self.WINDOW:
+                take()
+            seq = self._next()
+            self._w.send(typ, seq, pl, flags)
+            flight.append((seq, label))
+        while flight:
+            take()
         return res
 
     def delete_batch(self, paths: Sequence[str], recursive: bool = False) -> list:
@@ -1005,13 +1021,18 @@ class PspTransfer:
         """[(psp_path, local Path)]: each file lands in <local>.part, is CRC-checked, then renamed over <local>."""
         t0 = time.monotonic()
         res = BatchResult()
-        seqs = []
-        for src, _dst in pairs:
-            seq = self._next()
-            self._w.send(T_GET, seq, _GET.pack(0, 0) + src.encode())
-            seqs.append(seq)
-        done = 0
-        for k, ((src, dst), seq) in enumerate(zip(pairs, seqs)):
+        seqs: list = []
+
+        def ask() -> None:          # at most WINDOW files asked ahead (see _simple_batch): no hang on big pulls
+            while len(seqs) < len(pairs) and len(seqs) - k < self.WINDOW:
+                seq = self._next()
+                self._w.send(T_GET, seq, _GET.pack(0, 0) + pairs[len(seqs)][0].encode())
+                seqs.append(seq)
+        done = k = 0
+        pairs = list(pairs)
+        for k, (src, dst) in enumerate(pairs):
+            ask()
+            seq = seqs[k]
             dst = Path(dst)
             while True:
                 typ, _, s, pl = self._w.recv(-1)
