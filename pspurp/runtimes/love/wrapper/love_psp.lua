@@ -2239,20 +2239,31 @@ end
 if PSP_STEP then PSP_STEP("love_psp: joystick + events") end
 -- ----------------------------------------------------------------------- joystick + events
 local J = {}; J.__index = J; PSP_LEAF_CLASS(J)
-local joy = setmetatable({}, J)
-local gp = { name = "PSP", down = {}, axes = { leftx = 0, lefty = 0, rightx = 0, righty = 0, triggerleft = 0, triggerright = 0 } }
+-- Pad 1 is the PSP's buttons and stick. Pad 2 (getJoysticks()[2]) is connected only while the game's controls.cfg
+-- sends it something (pad2:<button> / axis2:<axis> actions): a game that reads player 1 from its second gamepad,
+-- or a second player driven by a few spare buttons, works with the one PSP pad. The stick feeds pad 2 when the UP
+-- input's actions name pad 2 (CTL.stick_pad).
+local function new_pad(id)
+    return { name = id == 1 and "PSP" or "PSP " .. id, down = {}, axes = { leftx = 0, lefty = 0, rightx = 0, righty = 0, triggerleft = 0, triggerright = 0 } }
+end
+local gp = new_pad(1)
+local joy = setmetatable({ _gp = gp, _id = 1 }, J)
+local gp2 = new_pad(2)
+local joy2 = setmetatable({ _gp = gp2, _id = 2 }, J)
+local PADS = { { gp = gp, joy = joy }, { gp = gp2, joy = joy2 } }
 function J:isGamepad() return true end
-function J:getName() return "PSP" end
-function J:getGUID() return "psp" end
-function J:getID() return 1, 1 end
+function J:getName() return self._gp.name end
+function J:getGUID() return self._id == 1 and "psp" or "psp" .. self._id end
+function J:getID() return self._id, self._id end
 function J:isConnected() return true end
 function J:getGamepadMappingString() return "" end
 function J:isGamepadDown(...)
-    for i = 1, select("#", ...) do if gp.down[(select(i, ...))] then return true end end
+    local d = self._gp.down
+    for i = 1, select("#", ...) do if d[(select(i, ...))] then return true end end
     return false
 end
 local axes_read = false   -- the game reads the stick as axes (the virtual mouse then leaves the axes fed)
-function J:getGamepadAxis(a) axes_read = true; return gp.axes[a] or 0 end
+function J:getGamepadAxis(a) axes_read = true; return self._gp.axes[a] or 0 end
 -- the raw joystick view of the pad, in SDL game controller order: axes leftx, lefty, rightx, righty, triggerleft,
 -- triggerright; buttons a, b, x, y, back, guide, start, leftstick, rightstick, leftshoulder, rightshoulder; one hat
 do
@@ -2260,18 +2271,19 @@ local AXES = { "leftx", "lefty", "rightx", "righty", "triggerleft", "triggerrigh
 local RAWBTN = { "a", "b", "x", "y", "back", "guide", "start", "leftstick", "rightstick", "leftshoulder", "rightshoulder" }
 local RAWIDX = {}; for i, n in ipairs(RAWBTN) do RAWIDX[n] = i end
 J._rawidx = RAWIDX
-function J:getAxis(i) axes_read = true; local n = AXES[i]; return n and gp.axes[n] or 0 end
-function J:getAxes() axes_read = true; local a = gp.axes; return a.leftx, a.lefty, a.rightx, a.righty, a.triggerleft, a.triggerright end
+function J:getAxis(i) axes_read = true; local n = AXES[i]; return n and self._gp.axes[n] or 0 end
+function J:getAxes() axes_read = true; local a = self._gp.axes; return a.leftx, a.lefty, a.rightx, a.righty, a.triggerleft, a.triggerright end
 function J:getAxisCount() return 6 end
 function J:getButtonCount() return #RAWBTN end
 function J:getHatCount() return 1 end
 function J:isDown(...)
-    for i = 1, select("#", ...) do local n = RAWBTN[(select(i, ...))]; if n and gp.down[n] then return true end end
+    local d = self._gp.down
+    for i = 1, select("#", ...) do local n = RAWBTN[(select(i, ...))]; if n and d[n] then return true end end
     return false
 end
 function J:getHat(i)
     if i ~= 1 then return "c" end
-    local d = gp.down
+    local d = self._gp.down
     local v = (d.dpup and "u" or d.dpdown and "d" or "") .. (d.dpleft and "l" or d.dpright and "r" or "")
     return v == "" and "c" or v
 end
@@ -2283,7 +2295,7 @@ function J:getGamepadMapping(input)
     return nil
 end
 function J:getDeviceInfo() return 0x054C, 0x0268, 1 end   -- vendor, product, version (a Sony pad)
-function J:getInstanceID() return 1 end
+function J:getInstanceID() return self._id end
 local vib_l, vib_r = 0, 0
 function J:setVibration(l, r) vib_l, vib_r = l or 0, r or l or 0; return false end
 function J:getVibration() return vib_l, vib_r end
@@ -2293,8 +2305,8 @@ function J:typeOf(t) return t == "Joystick" or t == "Object" end
 function J:release() return true end
 end
 love.joystick = {
-    getJoysticks = function() return { joy } end,
-    getJoystickCount = function() return 1 end,
+    getJoysticks = function() if PSP_CONTROLS and PSP_CONTROLS.pad2 then return { joy, joy2 } end return { joy } end,
+    getJoystickCount = function() return PSP_CONTROLS and PSP_CONTROLS.pad2 and 2 or 1 end,
     loadGamepadMappings = noop,
 }
 
@@ -2338,19 +2350,21 @@ do
         else autoplay = r end
     end
 end
-btn_event = function(name, down)
-    gp.down[name] = down or nil
-    event.push(down and "gamepadpressed" or "gamepadreleased", joy, name)
+btn_event = function(name, down, pad)
+    local P = PADS[pad or 1]
+    P.gp.down[name] = down or nil
+    event.push(down and "gamepadpressed" or "gamepadreleased", P.joy, name)
     -- LÖVE sends the raw joystick event for a gamepad button as well (queued only for a game that handles it)
     local raw = J._rawidx[name]
     if raw and (down and rawget(love, "joystickpressed") or not down and rawget(love, "joystickreleased")) then
-        event.push(down and "joystickpressed" or "joystickreleased", joy, raw)
+        event.push(down and "joystickpressed" or "joystickreleased", P.joy, raw)
     end
 end
-local function axis_event(name, v)
+local function axis_event(name, v, pad)
+    local P = PADS[pad or 1]
     v = floor(v * 20 + 0.5) / 20
     if abs(v) < 0.2 then v = 0 end
-    if gp.axes[name] ~= v then gp.axes[name] = v; event.push("gamepadaxis", joy, name, v) end
+    if P.gp.axes[name] ~= v then P.gp.axes[name] = v; event.push("gamepadaxis", P.joy, name, v) end
 end
 
 -- ----------------------------------------------------------------------- per-game controls (PSPURP controls.cfg)
@@ -2358,7 +2372,8 @@ end
 -- inputs it leaves out filled from its preset, or nil: no file = the player's built-in behaviour, unchanged (the
 -- gamepad always, the keyboard of extras.lua when psp_config says keyboard, the mouse as below). With a file every
 -- input runs its actions: pad:<button> (gamepadpressed + isGamepadDown), key:<k> (keypressed + isDown), ~key:<k>
--- (isDown only), mouse:1/2/3 (at the virtual pointer), wheel:up/down, axis:<axis>[+/-], sys:screen, sys:mouse,
+-- (isDown only), mouse:1/2/3 (at the virtual pointer), wheel:up/down, axis:<axis>[+/-], pad2:<button> /
+-- axis2:<axis>[+/-] (a second virtual gamepad, see new_pad above), sys:screen, sys:mouse,
 -- none; mouse.<INPUT> actions are added while the virtual mouse is on. stick = analog (axes) / mouse (the virtual
 -- mouse starts on) / dpad (the stick is the d-pad inputs) / off. The reserved chords (Select+L, Select+R,
 -- L+R+Start, HOME) stay as they are.
@@ -2387,8 +2402,17 @@ local function ctl_build(c, reload)
             CTL.act[m] = parse((c.act or {})[input])
             CTL.mouse_act[m] = parse((c.mouse_act or {})[input])
             for _, l in ipairs({ CTL.act[m], CTL.mouse_act[m] }) do
-                for _, a in ipairs(l) do if a[1] == "key" then CTL.keys = true end end
+                for _, a in ipairs(l) do
+                    if a[1] == "key" then CTL.keys = true
+                    elseif a[1] == "pad2" or a[1] == "axis2" then CTL.pad2 = true end
+                end
             end
+        end
+        -- the stick goes to the pad the UP input feeds
+        CTL.stick_pad = 1
+        for _, a in ipairs(CTL.act[0x10]) do
+            if a[1] == "pad2" or a[1] == "axis2" then CTL.stick_pad = 2; break
+            elseif a[1] == "pad" or a[1] == "axis" then break end
         end
         if PSP_LOG and not reload then PSP_LOG("controls: " .. tostring(c.name) .. " (" .. tostring(c.preset) .. "), stick " .. CTL.stick .. ", mouse " .. CTL.mouse) end
         if native.lastrun then native.lastrun("note", "controls " .. tostring(c.preset) .. " stick=" .. CTL.stick .. " mouse=" .. CTL.mouse) end
@@ -2558,24 +2582,28 @@ do
     end
     local function run(a, down)
         local kind, arg = a[1], a[2]
-        if kind == "pad" then
-            local n = (pads[arg] or 0) + (down and 1 or -1)
-            pads[arg] = n > 0 and n or nil
-            if (down and n == 1) or (not down and n <= 0) then btn_event(arg, down) end
+        if kind == "pad" or kind == "pad2" then
+            local pad = kind == "pad2" and 2 or 1
+            local id = pad .. arg
+            local n = (pads[id] or 0) + (down and 1 or -1)
+            pads[id] = n > 0 and n or nil
+            if (down and n == 1) or (not down and n <= 0) then btn_event(arg, down, pad) end
         elseif kind == "key" then key(arg, down, a[3])
         elseif kind == "mouse" then
             local b = tonumber(arg)
             if b then mouse.down[b] = down or nil; event.push(down and "mousepressed" or "mousereleased", mouse.x, mouse.y, b, false, 1) end
         elseif kind == "wheel" then
             if down then event.push("wheelmoved", 0, arg == "down" and -1 or 1) end
-        elseif kind == "axis" then
+        elseif kind == "axis" or kind == "axis2" then
             local name, sign = arg:match("^(%a+)([+-]?)$")
-            if name and gp.axes[name] then
+            local P = PADS[kind == "axis2" and 2 or 1]
+            local pg = P.gp
+            if name and pg.axes[name] then
                 local v = down and (sign == "-" and -1 or 1) or 0
                 -- held by a button: the stick feed below leaves this axis alone until release
-                gp.axis_held = gp.axis_held or {}
-                gp.axis_held[name] = down and v or nil
-                if gp.axes[name] ~= v then gp.axes[name] = v; event.push("gamepadaxis", joy, name, v) end
+                pg.axis_held = pg.axis_held or {}
+                pg.axis_held[name] = down and v or nil
+                if pg.axes[name] ~= v then pg.axes[name] = v; event.push("gamepadaxis", P.joy, name, v) end
             end
         elseif kind == "sys" and down then
             if arg == "screen" and g._cycleView then g._cycleView() elseif arg == "mouse" then mouse.toggle() end
@@ -2624,21 +2652,27 @@ local function ctl_reload()
         end
     end
     for b in pairs(mouse.down) do mouse.down[b] = nil; event.push("mousereleased", mouse.x, mouse.y, b, false, 1) end
-    gp.axis_held = nil
+    gp.axis_held = nil; gp2.axis_held = nil
     prev_mask, sel_chord, l_eaten, r_eaten = 0, false, false, false
     ctl_block = 0x7fffffff
+    axis_event("leftx", 0, CTL and CTL.stick_pad); axis_event("lefty", 0, CTL and CTL.stick_pad)
+    local had2 = CTL and CTL.pad2
     CTL = ctl_build(N.controls(PSP_GAME_DIR or "."), true)
     PSP_CONTROLS = CTL
     if PSP_CONTROLS_SEEN then PSP_CONTROLS_SEEN(CTL) end
     mouse.apply_ctl()
-    axis_event("leftx", 0); axis_event("lefty", 0)
+    local has2 = CTL and CTL.pad2
+    if has2 and not had2 then event.push("joystickadded", joy2) elseif had2 and not has2 then event.push("joystickremoved", joy2) end
     local line = "controls: reloaded (preset " .. (CTL and tostring(CTL.preset) or "built-in") .. ")"
     PSP_LOG(line)
     if native.lastrun then native.lastrun("note", line) end
 end
 local sent_added = false
 function event.pump()
-    if not sent_added then sent_added = true; event.push("joystickadded", joy) end
+    if not sent_added then
+        sent_added = true; event.push("joystickadded", joy)
+        if CTL and CTL.pad2 then event.push("joystickadded", joy2) end
+    end
     frame_no = frame_no + 1
     local mask, lx, ly = N.pad()
     if N.controls_changed and N.controls_changed() then ctl_reload() end
@@ -2696,9 +2730,10 @@ function event.pump()
     prev_mask = mask
     -- with the mouse on, the stick still feeds the axes of a game that reads them (it moves with the stick there)
     if (not mouse.on or axes_read or love.gamepadaxis or love.joystickaxis) and not (CTL and CTL.stick ~= "analog" and CTL.stick ~= "mouse") then
-        local ah = gp.axis_held
-        if not (ah and ah.leftx) then axis_event("leftx", lx) end
-        if not (ah and ah.lefty) then axis_event("lefty", ly) end
+        local sp = CTL and CTL.stick_pad or 1
+        local ah = PADS[sp].gp.axis_held
+        if not (ah and ah.leftx) then axis_event("leftx", lx, sp) end
+        if not (ah and ah.lefty) then axis_event("lefty", ly, sp) end
     end
     if autoplay_co and coroutine.status(autoplay_co) ~= "dead" then
         local ok, err = coroutine.resume(autoplay_co)

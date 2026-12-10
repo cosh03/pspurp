@@ -248,6 +248,20 @@ class GameDetailDialog(QDialog):
         self.pc_only_check.setChecked(not self.rec.psp_sync)
         self.pc_only_check.toggled.connect(self._pc_only_changed)
         foot.addWidget(self.pc_only_check)
+        self.numbers_combo = None
+        if self.rec.system == "love":
+            # which LÖVE player: single-precision numbers (fast) or double (as on a PC, about half the update speed)
+            self.numbers_combo = QComboBox()
+            for text, value in (("Numbers: automatic", ""), ("Numbers: precise (slower)", "precise"),
+                                ("Numbers: fast", "fast")):
+                self.numbers_combo.addItem(text, value)
+            self.numbers_combo.setToolTip(
+                "The PSP's LÖVE player counts in single precision (fast). A game whose timers or fades wait for an "
+                "exact value can stall that way: the precise player counts as a PC does, at about half the speed. "
+                "Automatic picks it when the game's code looks like it needs it.")
+            self.numbers_combo.setCurrentIndex(max(0, self.numbers_combo.findData(self.rec.numbers or "")))
+            self.numbers_combo.currentIndexChanged.connect(self._numbers_changed)
+            foot.addWidget(self.numbers_combo)
         foot.addStretch(1)
         close = primary_button("Done")
         close.clicked.connect(self.accept)
@@ -731,6 +745,10 @@ class GameDetailDialog(QDialog):
             return
         self.setWindowTitle(t)
         self._refresh()
+        self.ctx.library_changed.emit()
+
+    def _numbers_changed(self, _index: int) -> None:
+        self.lib.set_numbers(self.gid, self.numbers_combo.currentData() or "")
         self.ctx.library_changed.emit()
 
     def _pc_only_changed(self, on: bool) -> None:

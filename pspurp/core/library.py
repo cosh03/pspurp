@@ -73,6 +73,7 @@ class GameRecord:
     love_checked: int = 0       # LÖVE: version of the app's 0.10 check / wrapper refresh last run on this game
     cover_pending: bool = False  # the itch.io cover is still to be fetched (itch.fetch_pending_covers, at the next sync)
     player: str = ""            # the player it needs when not the system's usual one ("love-physics": LÖVE with physics)
+    numbers: str = ""           # LÖVE: "" = automatic, "precise" = double numbers (player love-precise), "fast" = never
     psp_sync: bool = True       # False = "Keep on PC only": unticked in every sync (a one-off tick there doesn't change it)
     controls: dict = field(default_factory=dict)       # controls assignment (core/controls.py): preset + overrides
     controls_card: dict = field(default_factory=dict)  # what the app last wrote to / read from the card (sha)
@@ -303,9 +304,9 @@ class Library:
                             lovemod.write_audio_names(gdir, guessed)
                             lovemod.write_manifest_lua(gdir / "game", gdir / "manifest.lua", guessed)
                             changed = True
-                    if version or rec.love_checked < 3:   # 3: love.physics games get the physics player
+                    if version or rec.love_checked < 4:   # 3: love.physics games get the physics player; 4: precise numbers
                         rec.report = lovemod.LOVE.report(gdir, rec.rom).to_dict()
-                    rec.player = lovemod.LOVE.player_for(gdir)
+                    rec.player = lovemod.LOVE.player_for(gdir, rec)
                     rec.love_checked = lovemod.LOVE_CHECK
                     touched = True
                 if changed:
@@ -521,7 +522,7 @@ class Library:
         rec.content_hash = hash_index(idx)
         rec.size_bytes = sum(v[0] for v in idx.values())
         rec.report = rec.sys.report(self.game_dir(game_id), rec.rom).to_dict()
-        rec.player = rec.sys.player_for(self.game_dir(game_id))
+        rec.player = rec.sys.player_for(self.game_dir(game_id), rec)
         if rtp_configured:
             rec.needs_rtp = False
         self.save()
@@ -544,6 +545,17 @@ class Library:
         """``False`` keeps the game on the PC only: syncs leave it off the PSP unless ticked for that one sync."""
         self.get(game_id).psp_sync = bool(on)
         self.save()
+
+    def set_numbers(self, game_id: str, numbers: str) -> GameRecord:
+        """LÖVE: "" (automatic: the code check decides), "precise" (double numbers, slower) or "fast"; picks the
+        player again (a sync then moves the game to it)."""
+        if numbers not in ("", "precise", "fast"):
+            raise ValueError(numbers)
+        rec = self.get(game_id)
+        rec.numbers = numbers
+        rec.player = rec.sys.player_for(self.game_dir(game_id), rec)
+        self.save()
+        return rec
 
     def set_notes(self, game_id: str, notes: str) -> None:
         self.get(game_id).notes = notes

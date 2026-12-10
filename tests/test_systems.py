@@ -210,26 +210,6 @@ def test_bitsy_music_and_old_version(tmp_path, lib):
     assert "bitsy_old" in [i.code for i in rec.compat.issues]
 
 
-def test_love_fix_registry_matches_by_hash_and_applies(tmp_path, lib, monkeypatch):
-    game = love_folder(tmp_path / "g", with_wav=False)
-    (game / "Textures").mkdir()
-    Image.new("RGBA", (4, 4), (120, 10, 10, 255)).save(game / "Textures" / "tileset.png")
-    (game / "main.lua").write_text('local tilesetImageData = love.image.newImageData("Textures/tileset.png");\n'
-                                   'Texture = {textures = {{}}}\nTexture.textures[1].image = love.graphics.newImage(tilesetImageData)\n')
-    sha = systems.base.file_sha256(game / "main.lua")
-    fix = {"title": "T", "keys": ["sha256:" + sha], "whiten": ["Textures/tileset.png"],
-           "replace": [["main.lua", r'local tilesetImageData = .*?newImage\(tilesetImageData\)',
-                        'Texture.textures[1].image = love.graphics.newImage("Textures/tileset.png") -- PSP: pre-whitened file']],
-           "note": "T fixed"}
-    monkeypatch.setitem(lovemod.FIXES, "t", fix)
-    rec = import_game(game, lib)
-    gd = lib.game_dir(rec.id) / "game"
-    main = (gd / "main.lua").read_text()
-    assert "pre-whitened" in main and main.rstrip().endswith('require("psp_shims_pspurp")')
-    assert Image.open(gd / "Textures" / "tileset.png").convert("RGB").getpixel((0, 0)) == (255, 255, 255)
-    assert any("T fixed" in n for n in rec.import_notes)
-
-
 def test_love_retired_game_shim_becomes_the_general_shim(tmp_path, lib):
     # Spectral Slash's own shim was retired: a copy an older import left behind turns into the general shim
     game = love_folder(tmp_path / "s", with_wav=False)
@@ -242,27 +222,23 @@ def test_love_retired_game_shim_becomes_the_general_shim(tmp_path, lib):
     assert not lovemod.refresh_wrapper(gdir)
 
 
-def test_love_fix_without_shim_keeps_general_shim_and_reaches_prepared_games(tmp_path, lib, monkeypatch):
+def test_love_import_keeps_game_code_and_old_patched_copies_get_a_rebuild(tmp_path, lib):
+    # no per-game patches: the game's own code is kept (only the general shim's require is appended)
     game = love_folder(tmp_path / "dm", with_wav=False)
-    (game / "main.lua").write_text("x = 1\r\nlocal j = getJoysticks()[2]\r\n")   # CRLF like many Windows games
-    sha = systems.base.file_sha256(game / "main.lua")
-    fix = {"title": "T", "keys": ["sha256:" + sha], "replace": [["main.lua", r"\[2\]", "[1]"]], "note": "fixed"}
-    # a game prepared before the fix existed gets it once from the wrapper refresh (key from the trimmed main.lua)
+    (game / "main.lua").write_text("x = 1\r\nlocal j = getJoysticks()[2]\r\n")
     rec = import_game(game, lib)
     gdir = lib.game_dir(rec.id)
-    assert not (gdir / lovemod.FIX_MARK).is_file()
-    monkeypatch.setitem(lovemod.FIXES, "t", fix)
-    assert lovemod.refresh_wrapper(gdir)
     main = (gdir / "game" / "main.lua").read_text()
-    assert "getJoysticks()[1]" in main and main.rstrip().endswith('require("psp_shims_pspurp")')
-    assert (gdir / lovemod.FIX_MARK).read_text().strip() == "t"
-    assert not lovemod.refresh_wrapper(gdir)                      # applied once
-    # a new import applies it and still gets the general shim
-    game2 = love_folder(tmp_path / "dm2", with_wav=False)
-    (game2 / "main.lua").write_bytes((game / "main.lua").read_bytes())
-    rec2 = import_game(game2, lib)
-    g2 = lib.game_dir(rec2.id) / "game"
-    assert "getJoysticks()[1]" in (g2 / "main.lua").read_text() and (g2 / "psp_shims_pspurp.lua").is_file()
+    assert "getJoysticks()[2]" in main and main.rstrip().endswith('require("psp_shims_pspurp")')
+    assert not (gdir / lovemod.FIX_MARK).is_file()
+    assert lovemod.LOVE.build_state(gdir) == ""
+    assert not lovemod.refresh_wrapper(gdir)
+    # a copy an older PSPURP patched for one game is offered a rebuild, and the refresh leaves its files alone
+    (gdir / lovemod.FIX_MARK).write_text("old-fix\n")
+    assert lovemod.LOVE.build_state(gdir) == systems.base.OUTDATED
+    assert "unchanged" in lovemod.LOVE.rebuild_reason(systems.base.OUTDATED)
+    assert not lovemod.refresh_wrapper(gdir)
+    assert (gdir / "game" / "main.lua").read_text() == main
 
 
 def test_love_version_sees_aliased_graphics_colours(tmp_path):
@@ -884,6 +860,27 @@ def test_love_flat_colour_atlas_pages_are_256_colours(tmp_path):
     lovemod.make_card_copy(tmp_path / "w")
     pages = sorted((lovemod.card_dir(tmp_path / "w") / "game" / "img" / "hero.png.pages").glob("*.t8z"))
     assert pages and all(p.read_bytes()[:4] == b"T8Z1" for p in pages)
+
+
+@pytest.mark.parametrize("code,flagged", [
+    ("if self.alpha ~= 2 then self.alpha = self.alpha + 2/255 end\n", True),          # the guard waits for it
+    ("t = t + 0.1\nif t == 1 then done() end\n", True),                              # checked right after
+    ("while x ~= 1 do\n  x = x - .05\nend\n", True),
+    ("if a ~= 2 then a = a + 0.25 end\n", False),                                    # 1/4: exact in binary
+    ("t = t + dt\nif t == 1 then done() end\n", False),                             # not a constant step
+    ("x = x + 0.1\nif x > 1 then x = 0 end\n", False),                              # no equality
+    ("if t == 0 then return b end\nlocal q = 1\nlocal r = 2\nlocal s = 3\nt = t - 2.25/2.75\nreturn t\n", False),
+    ("-- a = a + 2/255 if a ~= 2\nb = 1\n", False),                                 # a comment
+    ("self.y = self.y + 1/3\nif self.y == 2 then end\n", True),
+])
+def test_love_exact_float_waits(tmp_path, code, flagged):
+    game = love_folder(tmp_path / "g", with_wav=False, shader=False)
+    (game / "src").mkdir()
+    (game / "src" / "menu.lua").write_text(code)
+    hits = lovemod.exact_float_waits(game)
+    assert bool(hits) == flagged, hits
+    if flagged:
+        assert hits[0].startswith("src/menu.lua:")
 
 
 def test_love_physics_game_is_accepted(tmp_path, lib):

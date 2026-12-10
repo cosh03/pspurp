@@ -188,8 +188,8 @@
     "a78ee494f3b4b18bf2d821dfed20bd0f14a8f5d24e0dac3192d9f228469e2000"
    ],
    "wrapper/love_psp.lua": [
-    151494,
-    "1b3b7e754e55c7efccca18efd605559df8c4c31b5139bb21781be9807397b096"
+    153565,
+    "29e2470c6704d32d8afbf09f8d636d878b1dcdf26567bce6b567000f142fe5c5"
    ],
    "wrapper/psp_ffi.lua": [
     13010,
@@ -283,5 +283,14 @@
    ]
   },
   "version": "710451a4ac7f"
+ },
+ "love-precise": {
+  "files": {
+   "EBOOT.PBP": [
+    1070010,
+    "d13d438f2ad5824a187d17ffcfb1410874c40a09dc706cb1c79d05b609983877"
+   ]
+  },
+  "version": "c9c7b1691b3f"
  }
 }
