@@ -28,6 +28,7 @@ from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken
 from .link_state import Hello, JournalEntry, Running
 from .settings import Layout
+from .sync_stats import SyncStats
 from .twoway import Direction, Selection
 
 VERIFY_EVERY_S = 7 * 24 * 3600
@@ -185,6 +186,7 @@ class Progress:
     phase: Phase = Phase.IDLE
     fraction: float = 0.0
     message: str = ""
+    stats: Optional[SyncStats] = None   # while a sync copies: files x of y, bytes, rate, time left, current file
 
 
 @dataclass
@@ -195,6 +197,10 @@ class SyncOutcome:
     deferred: list = field(default_factory=list)     # keys waiting for the running game to quit
     written: int = 0                                  # files written / moved / deleted on the card
     finished_at: float = 0.0
+    started_at: float = 0.0
+    failed_files: dict = field(default_factory=dict)  # card path -> why it wasn't written (the done summary lists them)
+    stats: Optional[SyncStats] = None                 # the copy's last numbers: files / bytes written, rate
+    keys: list = field(default_factory=list)          # the pending items this sync ran
 
 
 def _go_storage(card_root: Path, usb_root: Optional[Path] = None) -> tuple[bool, str]:
@@ -1416,12 +1422,16 @@ class PendingChanges:
         return True
 
     def _room_unticks(self, p: twoway.TwoWayPlan, sel: Selection) -> list:
-        """Proposed (not hand-ticked) new games / updates to leave out so the stick keeps ROOM_LEFT free:
-        the biggest first, like the classic dialog's suggestion."""
+        """Proposed (not hand-ticked) new games / updates to leave out so the stick keeps ROOM_LEFT free: the
+        biggest first (the fewest left out), then the ones that still fit go back in, smallest first (a 44 KB
+        game is never left out because a 58 MB one didn't fit). Each comes with why: "nofit" (it doesn't fit
+        even alone), "together" (not with the other ticked games), "reserve" (it fits, but would eat into the
+        room kept free for saves)."""
         if not self._known_free() or not p.free_bytes:
             return []
-        need = twoway.selected_bytes(p, sel)
-        if need + ROOM_LEFT <= p.free_bytes:
+        free = p.free_bytes
+        saves = twoway.saves_to_psp_bytes(p, sel)        # the same for every trial below (only game ticks change)
+        if twoway.selected_bytes(p, sel, saves) + ROOM_LEFT <= free:
             return []
         out = []
         cands = sorted((it for it in p.items if sel.game_on(it) and it.game_action == Direction.TO_PSP
@@ -1429,14 +1439,58 @@ class PendingChanges:
         for it in cands:
             sel.games[it.key] = False
             out.append(it)
-            if twoway.selected_bytes(p, sel) + ROOM_LEFT <= p.free_bytes:
+            if twoway.selected_bytes(p, sel, saves) + ROOM_LEFT <= free:
                 break
+        for it in sorted(out, key=lambda it: it.space_needed):
+            sel.games[it.key] = True
+            if twoway.selected_bytes(p, sel, saves) + ROOM_LEFT <= free:
+                out.remove(it)               # fits after all
+            else:
+                sel.games[it.key] = False
+        from .sync import SPACE_MARGIN
+        cand_keys = {c.key for c in cands}
+
+        def need(on: set) -> int:
+            """What the stick needs with these candidates ticked (the hand-ticked / other items as they are)."""
+            trial = Selection(dict(sel.games), dict(sel.saves), dict(sel.remove))
+            for k in cand_keys:
+                trial.games[k] = k in on
+            return twoway.selected_bytes(p, trial, saves)
+        kept = {k for k in cand_keys if sel.games.get(k)}
+        now, bare = need(kept), need(set())
+        why = {}
+        for it in out:
+            alone, with_it = need({it.key}), need(kept | {it.key})
+            if alone + SPACE_MARGIN > free:
+                why[it.key] = ("nofit", alone - bare)
+            elif with_it + SPACE_MARGIN > free:
+                why[it.key] = ("together", with_it - now)
+            else:
+                why[it.key] = ("reserve", with_it - now)
+        self._space_why = why
         return out
 
     def _selection(self, p: twoway.TwoWayPlan) -> Selection:
         sel = self._base_selection(p)
+        self._space_why = {}
         self._space_unticked = {it.key for it in self._room_unticks(p, self._apply_overrides(p, sel))}
         return sel
+
+    def _space_note(self, p: twoway.TwoWayPlan, key: str) -> str:
+        """Why a proposed game was left out for space, in numbers (the row's detail)."""
+        from .report import human_size
+        if key not in getattr(self, "_space_unticked", ()):
+            return ""
+        kind, need = getattr(self, "_space_why", {}).get(key, ("reserve", 0))
+        free = human_size(p.free_bytes)
+        if kind == "nofit":
+            return (f" Doesn't fit: it needs {human_size(need)} and the PSP has {free} free. Make room on the PSP "
+                    "first (remove something under On your PSP).")
+        if kind == "together":
+            return (f" Left out for now: it needs {human_size(need)}, which doesn't fit together with the other "
+                    f"ticked games ({free} free). Untick another one to make room.")
+        return (f" Left out for now to keep {human_size(ROOM_LEFT)} free on the PSP for saves "
+                f"(it needs {human_size(need)}; tick it to copy anyway).")
 
     def _apply_overrides(self, p: twoway.TwoWayPlan, sel: Selection) -> Selection:
         for k, on in self._overrides.items():
@@ -1490,8 +1544,7 @@ class PendingChanges:
                 cg = it.card_game
                 group = Group.NEW if (cg is None or cg.removed) else Group.UPDATES
                 on = sel.game_on(it)
-                room = " Left out for now: it doesn't fit on the PSP with the rest (tick it to copy anyway)." \
-                    if it.key in getattr(self, "_space_unticked", ()) else ""
+                room = self._space_note(p, it.key)
                 why = self._doubtful(it) if group == Group.NEW else ""
                 old = self._old_build(it)
                 if old:
@@ -1557,14 +1610,18 @@ class PendingChanges:
             out.append(PendingItem(f"remove:{cg.game_id}", Group.REMOVED, cg.title,
                                    detail="Removed from the PSP at this sync (saves stay)", game_id="",
                                    selected=True))
-        if p.runtime_label:
-            out.append(PendingItem("players", Group.PLAYERS, "Players & launcher", detail=p.runtime_label,
-                                   bytes=p.runtime_bytes, selected=True, can_toggle=False))
+        label = twoway.runtime_label_for(p, sel)
+        if label:
+            # only what the ticked games bring: a player for games left out isn't counted (or written)
+            parts = twoway.runtime_parts_for(p, sel)
+            out.append(PendingItem("players", Group.PLAYERS, "Players & launcher", detail=label,
+                                   bytes=twoway.runtime_bytes_for(p, sel),
+                                   files=sum(x.files for x in parts), selected=True, can_toggle=False))
         return out
 
     # ---- running -------------------------------------------------------------------------------------------
     def _run_sync(self, keys: Optional[set], cancel: CancelToken) -> None:
-        out = SyncOutcome()
+        out = SyncOutcome(started_at=time.time())
         fs, running, sh = None, None, None
         try:
             with self._lock:
@@ -1577,7 +1634,12 @@ class PendingChanges:
                 sh.verify(fs)
                 with self._lock:
                     self._want_verify = False
+            if cancel.cancelled:
+                raise Cancelled()
+            self._set_progress(Progress(Phase.SYNCING, 0.0, "Preparing…"))
             self._replan()           # no-op when nothing changed since the last background plan
+            if cancel.cancelled:     # Stop pressed while the plan was brought up to date: nothing was written
+                raise Cancelled()
             p0 = self._plan
             if p0 is not None and self._check_new_targets(sh, p0, self._layout(), fresh=True):
                 self._replan(force=True)     # a "new" game turned out to be on the card already
@@ -1586,7 +1648,9 @@ class PendingChanges:
                 if p is None:
                     raise PSPURPError("Nothing to sync yet.")
                 sel = self._runnable(p, self._selection(p))
-                blocked_keys = {i.key for i in self._items(p, self._selection(p)) if i.deferred}
+                listed = self._items(p, self._selection(p))
+                blocked_keys = {i.key for i in listed if i.deferred}
+                out.keys = [i.key for i in listed if i.selected and not i.blocked and (keys is None or i.key in keys)]
                 if keys is not None:
                     sel = _only(p, sel, keys)
                 removals = {rel: keep for rel, keep in self._removals.items()
@@ -1600,7 +1664,9 @@ class PendingChanges:
             res = sync_core.run(self.lib, sh, fs, p, sel, running, self._progress_fn, cancel,
                                 home_menu=getattr(self.settings, "home_menu", None), layout=self._layout(),
                                 label=fs.label, on_item=self._item_fn,
-                                extra=self._removal_fn(sh, removals) if removals else None)
+                                extra=self._removal_fn(sh, removals) if removals else None,
+                                on_stats=self._stats_fn)
+            out.stats = res.stats
             if removals:
                 self._finish_removals(sh, removals, res.extra or {}, out)
             out.done = list(res.two_way.done)
@@ -1610,9 +1676,18 @@ class PendingChanges:
             out.written = len(res.replay.written)
             for rel, msg in sorted(res.replay.failed.items()):
                 print(f"sync: not written: {rel}: {msg}", file=sys.stderr)
+            out.failed_files = {rel: failed_file_reason(msg) for rel, msg in sorted(res.replay.failed.items())}
             if res.replay.failed and not res.replay.error:
-                names = ", ".join(r.rsplit("/", 1)[-1] for r in sorted(res.replay.failed)[:3])
-                out.failed["PSP"] = out.failed.get("PSP", "") + f" ({names})"
+                titles = {i.key: i.title for i in listed if i.key in out.keys}
+                per = _failed_per_item(sh, out.failed_files, titles, res.file_keys)
+                for t, msg in per.items():
+                    if t is not None:
+                        out.failed.setdefault(t, msg)   # the item that didn't make it, with its own reason
+                if None in per:                         # files of no ticked item (or all of them unknown)
+                    names = ", ".join(r.rsplit("/", 1)[-1] for r in sorted(res.replay.failed)[:3])
+                    out.failed["PSP"] = out.failed.get("PSP", "") + f" ({names})"
+                else:
+                    out.failed.pop("PSP", None)         # each failed file is told on its item's row
             with self._lock:
                 self._deferred = set(blocked_keys)
                 self._overrides = {k: v for k, v in self._overrides.items() if k in blocked_keys}
@@ -1832,7 +1907,65 @@ class PendingChanges:
     def _progress_fn(self, fraction: float, message: str) -> None:
         if fraction < 0:
             fraction = self._progress.fraction
-        self._set_progress(Progress(Phase.SYNCING, max(0.0, min(1.0, fraction)), message or self._progress.message))
+        self._set_progress(Progress(Phase.SYNCING, max(0.0, min(1.0, fraction)), message or self._progress.message,
+                                    self._progress.stats))
+
+    def _stats_fn(self, st: SyncStats) -> None:
+        p = self._progress
+        self._set_progress(Progress(Phase.SYNCING, p.fraction, p.message, st))
+
+
+_REASONS = (   # the transports' short error words → what the done summary says about a file
+    ("already exists", "a file with the same name is in the way (the PSP ignores upper / lower case)"),
+    ("memory stick is full", "the memory stick is full"),
+    ("not enough free space", "the memory stick is full"),
+    ("name too long", "its name is too long for the PSP"),
+    ("i/o error", "the memory stick couldn't write it (I/O error; check the stick)"),
+    ("not found", "its folder wasn't on the PSP any more"),
+    ("permission denied", "the PSP refused to write it (read-only?)"),
+    ("stopped part-way", "the transfer stopped part-way; the next sync finishes it"),
+)
+
+
+def _failed_per_item(shadow, failed_files: dict, titles: dict, file_keys: Optional[dict] = None) -> dict:
+    """{item title: "N files weren't written (name: reason)"} for the ticked items the failed card files belong
+    to (``file_keys``: rel -> item key as the sync planned it; else read from the shadow); files of no ticked
+    item go under None. A file "not written" only because its folder-mate failed (a game folder goes on whole)
+    names the folder-mate's reason."""
+    from .sync_core import item_key
+    by: dict = {}
+    for rel, why in failed_files.items():
+        k = (file_keys or {}).get(rel)
+        if k is None:
+            try:
+                k = item_key(shadow, rel)
+            except Exception:  # noqa: BLE001 - an unreadable shadow entry: report the file under the PSP
+                k = ""
+        by.setdefault(titles.get(k), []).append((rel, why))
+    out = {}
+    for t, files in by.items():
+        if t is None:
+            out[None] = ""
+            continue
+        real = [f for f in files if f[1] != "not written"] or files
+        rel, why = real[0]
+        n = len(files)
+        out[t] = (f"{n} file{'s' if n != 1 else ''} weren't written ({rel.rsplit('/', 1)[-1]}: {why}). "
+                  "Sync again to retry." if n != 1 else f"{rel.rsplit('/', 1)[-1]} wasn't written: {why}. "
+                  "Sync again to retry.")
+    return out
+
+
+def failed_file_reason(msg: str) -> str:
+    """Plain words for why a file wasn't written ("already exists (80010011)" → "a file with the same name …
+    (80010011)"); unknown messages pass through."""
+    m = (msg or "").strip() or "it couldn't be written"
+    low = m.lower()
+    for word, text in _REASONS:
+        if word in low:
+            code = m[m.rfind("("):] if m.endswith(")") and "(" in m else ""
+            return f"{text} {code}".strip()
+    return m
 
 
 def _as_journal(j):

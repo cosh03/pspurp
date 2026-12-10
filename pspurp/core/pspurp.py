@@ -156,6 +156,21 @@ def need_key(system: str, player: str = "") -> str:
     return player if VARIANT_PLAYERS.get(player) == system else system
 
 
+def player_of(need: str) -> str:
+    """The folder under players/ a :func:`need_key` uses ("tic80" → "tic80", "rpgmaker" → "easyrpg"); "" = none."""
+    return need if need in VARIANT_PLAYERS else PLAYERS.get(need, "")
+
+
+def player_label(player: str) -> str:
+    """"TIC-80 player", "LÖVE player (with physics)" for the Players & launcher item."""
+    from . import systems
+    if player in VARIANT_PLAYERS:
+        return f"{systems.get(VARIANT_PLAYERS[player]).label} player (with physics)" if "physics" in player \
+            else f"{systems.get(VARIANT_PLAYERS[player]).label} player ({player})"
+    sid = next((s for s, p in PLAYERS.items() if p == player), "")
+    return f"{systems.get(sid).label} player" if sid else f"{player} player"
+
+
 def card_need(cg, lib=None) -> str:
     """:func:`need_key` of a game on the card: the library record's player when the library has the game (it may
     have changed since the sync), else the one its pspurp.json names."""
