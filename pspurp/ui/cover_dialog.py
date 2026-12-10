@@ -98,8 +98,7 @@ class CoverDialog(QDialog):
             root = gdir / "game" if self.rec.system == "love" else gdir
             self.job = Job(load_choices, self.rec.itch_url, self.rec, ctx.itch_client(), ctx.itch_http, root)
             self.job.finished_ok.connect(self._loaded)
-            self.job.failed.connect(lambda m, _d: self.info.setText(f"The itch.io page couldn't be read ({m}). "
-                                                                     "You can still pick a picture file."))
+            self.job.failed.connect(self._failed)
             self.job.start()
 
     def _loaded(self, ch: CoverChoices) -> None:
@@ -128,6 +127,14 @@ class CoverDialog(QDialog):
                           else (f"{ch.note} {state}" if ch.note else state))
         if self.grid.count():
             self.grid.setCurrentRow(0)
+
+    def _failed(self, message: str, _details: str = "") -> None:
+        # the reason is a sentence of its own ("Couldn't reach itch.io. Check …"), not a bracketed aside
+        reason = message.strip()
+        if reason and reason[-1] not in ".!?…":
+            reason += "."
+        self.info.setText(" ".join(p for p in ("The itch.io page couldn't be read.", reason,
+                                               "You can still pick a picture file.") if p))
 
     def _link_match(self) -> None:
         if self.choices is not None and self.choices.matched is not None and not self.rec.itch_url:

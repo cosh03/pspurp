@@ -52,6 +52,18 @@ def test_page_without_pictures_and_with_pictures(dlg, tmp_path):
     assert dlg.info.text().startswith("Found on itch.io: x") and "Pick the itch.io cover" in dlg.info.text()
 
 
+def test_page_read_failure_reads_as_sentences(dlg):
+    from pspurp.core.itch import OFFLINE_MSG
+    dlg._failed(OFFLINE_MSG, "")
+    t = dlg.info.text()
+    assert t == f"The itch.io page couldn't be read. {OFFLINE_MSG} You can still pick a picture file."
+    assert ".)" not in t and ")." not in t
+    dlg._failed("HTTP 503", "")
+    assert dlg.info.text() == "The itch.io page couldn't be read. HTTP 503. You can still pick a picture file."
+    dlg._failed("", "")
+    assert dlg.info.text() == "The itch.io page couldn't be read. You can still pick a picture file."
+
+
 def test_reason_without_a_page_is_shown_alone(dlg):
     dlg._loaded(CoverChoices(note="Sign in to itch.io (Discover) to look for this game's page, or pick a picture file."))
     assert dlg.info.text().startswith("Sign in to itch.io") and "no pictures" not in dlg.info.text()
