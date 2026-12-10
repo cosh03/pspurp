@@ -21,8 +21,8 @@ from .context import AppContext
 from .discover_page import ItchAccountBar
 from .jobs import Job
 from .translate_dialog import claude_version, test_provider
-from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, primary_button, section_label,
-                      show_error, show_info, subtitle_label, title_label)
+from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, name_list, primary_button,
+                      section_label, show_error, show_info, subtitle_label, title_label)
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
 REPO_URL = GITHUB_URL
@@ -575,9 +575,9 @@ class SettingsPage(QWidget):
             finish()
             parts = []
             if res.fixed:
-                parts.append(f"RTP files were added to: {', '.join(res.fixed)}.")
+                parts.append(f"RTP files were added to: {name_list(res.fixed)}.")
             if res.failed:
-                parts.append("Couldn't fix: " + "; ".join(f"{t} ({m})" for t, m in res.failed.items()))
+                parts.append("Couldn't fix: " + name_list((f"{t} ({m})" for t, m in res.failed.items()), sep="; "))
             if not parts:
                 parts.append("Every game already has the RTP files it asks for.")
             show_info(self, "Checked all games", "\n\n".join(parts))
