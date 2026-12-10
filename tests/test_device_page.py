@@ -154,6 +154,7 @@ def test_never_connected_steps_watch_and_mod(page, monkeypatch):
     dev, p = page("never")
     h = p.hero.howto
     assert visible(h) and len(h.steps) == 2 and h.timer.isActive()
+    assert not visible(p.hero.notes_host)              # no "not using the link" / repair notes before a PSP
     k0 = h.live.kind
     h._blink()
     assert h.live.kind != k0

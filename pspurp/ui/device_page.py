@@ -651,12 +651,13 @@ class DeviceHero(Card):
         self.howto = ConnectSteps(dev, hub)
         self.body.addWidget(self.howto)
         # the hub's notes that need the user (clock, card health, no link yet): right under the facts
-        self.notes = QVBoxLayout()
+        self.notes_host = QWidget()          # hidden before the first connection: the steps say it all then
+        self.notes = QVBoxLayout(self.notes_host)
         self.notes.setSpacing(theme.sp(1))
         self.notes.setContentsMargins(48 + theme.sp(4), 0, 0, 0)
         for w in (hub.no_link_note, hub.health_row, hub.zone_note, hub.clock_notice):
             self.notes.addWidget(w)
-        self.body.addLayout(self.notes)
+        self.body.addWidget(self.notes_host)
         # details on demand
         self.details = QWidget()
         dl = QVBoxLayout(self.details)
@@ -745,6 +746,7 @@ class DeviceHero(Card):
         self.details_btn.setChecked(not self.details.isHidden())
         self.howto.setVisible(never)
         self.howto.watch(never)
+        self.notes_host.setVisible(not never)
         # the one visible action: whatever moves the user on from this state
         if L.transport == T_USB_DRIVE:
             self.primary.setText("Eject")
