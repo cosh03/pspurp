@@ -207,6 +207,26 @@ def test_relays_usb_first_wifi_only_by_card(tmp_path: Path) -> None:
     assert pl.find_relay("nope", proc) is None
 
 
+def test_card_on_two_relays_picks_the_fresh_hello(tmp_path: Path) -> None:
+    """A stale hello naming the card (the PSP left that relay) loses to the relay that heard from it last."""
+    import os
+    proc, usb, slim = tmp_path / "proc", tmp_path / "run", tmp_path / "run-slim"
+    usb.mkdir(); slim.mkdir()
+    _relay_proc(proc, 50, [str(tmp_path / "usbhostfs_pc"), "-c", str(usb)], tmp_path)
+    _relay_proc(proc, 60, [str(tmp_path / "usbhostfs_pc-wifi"), "-W", "10150", "-b", "10100", str(slim)], tmp_path)
+    hello = "pspurp-hello=1\ncard_id=6b0be8a237854ffc\n"
+    (usb / "pspurp-hello").write_text(hello)
+    (slim / "pspurp-hello").write_text(hello)
+    os.utime(usb / "pspurp-hello", (1000, 1000))
+    os.utime(slim / "pspurp-hello", (2000, 2000))
+    assert pl.find_relay("6b0be8a237854ffc", proc).host0 == slim
+    (usb / "pspurp-status").write_text("game=- battery=80\n")   # back on the cable: USB status is newest
+    os.utime(usb / "pspurp-status", (3000, 3000))
+    assert pl.find_relay("6b0be8a237854ffc", proc).host0 == usb
+    os.utime(slim / "pspurp-hello", (3000, 3000))                # tie: USB-first order
+    assert pl.find_relay("6b0be8a237854ffc", proc).host0 == usb
+
+
 def test_wifi_relay_alone_is_not_picked_without_a_card(tmp_path: Path) -> None:
     proc, slim = tmp_path / "proc", tmp_path / "run-slim"
     slim.mkdir()

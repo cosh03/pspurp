@@ -116,6 +116,17 @@ class Relay:
             pass
         return ""
 
+    def last_seen(self) -> float:
+        """Newest mtime of its host0:/pspurp-hello (written at each connect) and pspurp-status (rewritten while the
+        launcher runs); 0 = neither. Both files survive the PSP leaving, so this tells a live relay from a stale one."""
+        t = 0.0
+        for name in ("pspurp-hello", "pspurp-status"):
+            try:
+                t = max(t, (self.host0 / name).stat().st_mtime)
+            except OSError:
+                pass
+        return t
+
 
 def relay_from_cmdline(argv: list[str], cwd: str) -> Relay:
     base, wifi = DEFAULT_BASE, False
@@ -154,7 +165,10 @@ def find_relay(card_id: Optional[str] = None, proc: Path = Path("/proc")) -> Opt
     relay (as before: the window and plain CLI calls never pick a WiFi PSP on their own)."""
     relays = find_relays(proc)
     if card_id:
-        return next((r for r in relays if r.card_id() == card_id), None)
+        # A hello outlives the PSP (e.g. the card moved from the USB relay to the WiFi one, or two relays share a
+        # host0:): the relay that heard from the card last wins; ties keep the USB-first order.
+        hits = [r for r in relays if r.card_id() == card_id]
+        return max(hits, key=lambda r: r.last_seen(), default=None)
     return next((r for r in relays if not r.wifi), None)
 
 
