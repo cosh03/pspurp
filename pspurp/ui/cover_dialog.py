@@ -104,8 +104,6 @@ class CoverDialog(QDialog):
 
     def _loaded(self, ch: CoverChoices) -> None:
         self.choices = ch
-        self.info.setText(ch.note or ("Pick the itch.io cover or a screenshot, or a picture file."
-                                      if ch.files else "This itch.io page has no pictures. Pick a picture file."))
         for i, u in enumerate([ch.cover_url] + ch.screenshots):
             p = ch.files.get(u)
             if not u or p is None:
@@ -118,6 +116,16 @@ class CoverDialog(QDialog):
                                                  Qt.TransformationMode.SmoothTransformation)), label)
             it.setData(Qt.ItemDataRole.UserRole, u)
             self.grid.addItem(it)
+        listed = [u for u in [ch.cover_url] + ch.screenshots if u]
+        if self.grid.count():
+            state = "Pick the itch.io cover or a screenshot, or a picture file."
+        elif listed:   # the page has pictures, but none could be downloaded (offline, blocked) or opened
+            state = "The itch.io page's pictures couldn't be downloaded. Pick a picture file, or try again later."
+        else:
+            state = "This itch.io page has no pictures. Pick a picture file."
+        # the note says why there is no page ("sign in", "no match"); a found page still needs the state
+        self.info.setText(ch.note if ch.note and not listed and ch.matched is None
+                          else (f"{ch.note} {state}" if ch.note else state))
         if self.grid.count():
             self.grid.setCurrentRow(0)
 

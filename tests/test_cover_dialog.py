@@ -1,0 +1,57 @@
+"""Change cover… dialog: what the info line says once the itch.io page has been read."""
+import os
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image  # noqa: E402
+
+from pspurp.core import Library, Settings, import_game  # noqa: E402
+from pspurp.ui.context import AppContext  # noqa: E402
+from pspurp.ui.cover_dialog import CoverChoices, CoverDialog  # noqa: E402
+
+from conftest import make_game  # noqa: E402
+
+
+@pytest.fixture
+def dlg(tmp_path, qapp, monkeypatch, qtbot):
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    s = Settings()
+    s.library_dir = str(tmp_path / "lib")
+    c = AppContext(s, Library(tmp_path / "lib"))
+    rec = import_game(make_game(tmp_path / "src", "Cover Quest"), c.library)
+    d = CoverDialog(c, rec.id)      # no itch page, not signed in: no lookup runs
+    qtbot.addWidget(d)
+    return d
+
+
+def test_pictures_listed_but_not_downloaded_is_not_no_pictures(dlg):
+    dlg._loaded(CoverChoices(cover_url="https://img/c.png", screenshots=["https://img/s1.png"]))
+    assert dlg.grid.count() == 0 and not dlg.use_btn.isEnabled()
+    assert "couldn't be downloaded" in dlg.info.text() and "no pictures" not in dlg.info.text()
+
+
+def test_unreadable_downloads_dont_promise_a_choice(dlg, tmp_path):
+    bad = tmp_path / "c.png"
+    bad.write_bytes(b"not a picture")
+    dlg._loaded(CoverChoices(cover_url="u", files={"u": bad}))
+    assert dlg.grid.count() == 0
+    assert "Pick the itch.io cover" not in dlg.info.text()
+
+
+def test_page_without_pictures_and_with_pictures(dlg, tmp_path):
+    dlg._loaded(CoverChoices())
+    assert "has no pictures" in dlg.info.text()
+    good = tmp_path / "s.png"
+    Image.new("RGB", (40, 30), (1, 2, 3)).save(good)
+    dlg._loaded(CoverChoices(cover_url="c", screenshots=["s"], files={"s": good}, note="Found on itch.io: x"))
+    assert dlg.grid.count() == 1 and dlg.grid.item(0).text() == "Screenshot 1"
+    assert dlg.info.text().startswith("Found on itch.io: x") and "Pick the itch.io cover" in dlg.info.text()
+
+
+def test_reason_without_a_page_is_shown_alone(dlg):
+    dlg._loaded(CoverChoices(note="Sign in to itch.io (Discover) to look for this game's page, or pick a picture file."))
+    assert dlg.info.text().startswith("Sign in to itch.io") and "no pictures" not in dlg.info.text()
