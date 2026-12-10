@@ -185,9 +185,9 @@ def _enc_str(r: _Reader, rnd: _Rand, limit: int) -> bytes:
 
 def read_toc(path: Path, info: Optional[LibInfo] = None, max_header: int = 4 << 20) -> Optional[list[tuple]]:
     """The library's table of contents: [(name, part, offset, size)] (offsets inside the library), or None
-    (older single-file libraries, a part that isn't the first one, a damaged header)."""
+    (a part that isn't the first one, a damaged header)."""
     info = info or lib_info(path)
-    if info is None or not info.is_base or info.version < 10:
+    if info is None or not info.is_base:
         return None
     try:
         with open(path, "rb") as f:
@@ -196,8 +196,25 @@ def read_toc(path: Path, info: Optional[LibInfo] = None, max_header: int = 4 << 
         return None
     r = _Reader(data)
     try:
-        r.take(7)    # signature, version, part number
         v = info.version
+        if v < 10:
+            # version 6 single-file library (AGS 2.x; some newer games still ship their audio.vox in it):
+            # name-shift byte, 13-byte password, 13-byte names shifted by that byte, sizes, then the assets in order
+            r.take(6)
+            shift = r.i8()
+            r.take(1)
+            count = struct.unpack("<H", r.take(2))[0]
+            r.take(13)
+            names = [bytes((b - shift) & 0xFF for b in r.take(13).split(b"\0", 1)[0]).decode("latin-1")
+                     for _ in range(count)]
+            sizes = [r.u32() for _ in range(count)]
+            r.take(2 * count)    # flags, ratio
+            toc, off = [], r.i
+            for name, size in zip(names, sizes):
+                toc.append((name, 0, off, size))
+                off += size
+            return toc
+        r.take(7)    # signature, version, part number
         toc: list[tuple] = []
         if v >= 30:
             r.i32()
