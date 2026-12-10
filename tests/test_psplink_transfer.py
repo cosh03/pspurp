@@ -1098,3 +1098,27 @@ def test_replay_sends_changed_content_even_with_same_size_and_mtime(tmp_path: Pa
             res = sh.replay(fs, ops)
         assert not res.failed, res.failed
         assert (g / "f2.dat").read_bytes() == b"z" * 100, v
+
+
+def test_a_push_that_doesnt_move_in_a_game_says_quit_the_game_at_once(tmp_path: Path, monkeypatch) -> None:
+    """F2 (HW, Winter's Night running): a small push to PSP/PSPURP got no answer for 60 s. While a game runs, a few
+    seconds of silence end the push with 'quit the game' (GameBusy, not a reconnect), and the session is closed."""
+    from pspurp.core import cardfs
+    monkeypatch.setattr(pt.PspTransfer, "GAME_SILENCE", 1.0)
+    fake = FakePsp(tmp_path / "card", in_launcher=False)
+    fake.stall_puts = 30.0
+    t = pt.PspTransfer.connect(fake.connector)
+    assert not t.hello.in_launcher
+    fs = cardfs.LinkCardFS(cardfs.PspTransferLink(t))
+    t0 = time.monotonic()
+    with pytest.raises(pt.GameBusy, match="Quit the game"):
+        fs.push_batch([cardfs.PushItem("PSP/PSPURP/pending/a.txt", b"hello")])
+    assert time.monotonic() - t0 < 4.0 and t.closed
+
+
+def test_in_the_launcher_a_slow_card_is_not_a_game(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(pt.PspTransfer, "GAME_SILENCE", 0.5)
+    fake = FakePsp(tmp_path / "card")
+    fake.stall_puts = 1.5
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.push_batch([pt.PushItem(b"x", "ms0:/PSP/PSPURP/a.txt")]).ok

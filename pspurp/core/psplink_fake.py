@@ -44,6 +44,7 @@ class FakePsp:
         self.version = 5                      # the link's xfer version (5: PF_IFOK; 4: streamed batches; 3: BATCH; 2: stops on it)
         self.batch_err = False                # v5: a PUT of the batch failed (PF_IFOK files are skipped)
         self.fail_paths: dict = {}            # ms0 path -> status a PUT of it fails with (e.g. 0x80010005 I/O error)
+        self.stall_puts = 0.0                 # s a PUT waits before anything happens (a game holding the card)
         self.crash_after: Optional[int] = None
         self.ops: Counter = Counter()         # memory stick work: open / close / rename / remove / chstat (PUTs only)
         self.jnl_clean = True                 # False = the engine just "loaded" after a crash: check the journal
@@ -387,6 +388,8 @@ class FakePsp:
     def _put(self, flags, seq, pl):
         if self.slow_file:
             time.sleep(self.slow_file)
+        if self.stall_puts:
+            time.sleep(self.stall_puts)
         size, off, want, mtime = pt._PUT.unpack_from(pl)
         p = pl[pt._PUT.size:].decode()
         left = size - off if off <= size else 0

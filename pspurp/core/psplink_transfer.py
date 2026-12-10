@@ -93,6 +93,8 @@ _MESSAGES = {
     XE_SKIP: "not written: a file before it in the same batch failed",
     0x80010002: "not found", 0x80010011: "already exists", 0x80010014: "not a folder", 0x80010015: "is a folder",
     0x8001001C: "the memory stick is full", 0x8001000D: "permission denied", 0x8001005A: "folder not empty",
+    0x80010010: "the memory stick is busy (a game or the HOME menu is using it): quit the game to sync",
+    0x80020190: "the PSP is low on memory (a game is running): quit the game to sync",
     0x8001005B: "name too long", 0x80010005: "memory stick I/O error",
 }
 
@@ -128,6 +130,14 @@ class TransferError(LinkError):
     def __init__(self, msg: str, code: int = 0, path: str = "") -> None:
         super().__init__(msg)
         self.code, self.path = code, path
+
+
+class GameBusy(TransferError):
+    """A game runs on the PSP and its memory stick writes don't move (card lock / memory held by the game)."""
+
+
+GAME_BUSY_TEXT = ("The PSP isn't writing to its memory stick while the game runs. Quit the game (back to the PSPURP "
+                  "home screen), then sync again.")
 
 
 @dataclass
@@ -825,6 +835,7 @@ class PspTransfer:
     SPACE_MARGIN = 1 << 20
     STALL_PER_FILE = 0.5      # s of silence allowed per unanswered file in the pipe (FAT work ~0.1-0.3 s per file)
     STALL_RATE = 256 * 1024   # bytes/s: the slowest card write rate assumed for data in the pipe
+    GAME_SILENCE = 8.0        # s without any answer while a game runs (plus data in the pipe): GameBusy
 
     def _announce(self, files: int, nbytes: int, label: str) -> None:
         """BATCH (link version 3+): the totals for the PSP's progress window. Older links would end the session on
@@ -1050,6 +1061,11 @@ class PspTransfer:
                     # buffers + relay hold MBs: on a slow card that is many seconds of FAT work per batch of answers)
                     in_files = max(0, len(seqmap) - acked[0])
                     in_bytes = max(0, done_bytes[0] - sent0 - acked[1])
+                    if not self.hello.in_launcher and waited > self.GAME_SILENCE + in_bytes / self.STALL_RATE:
+                        # in a game the link may not get the card (the game / its HOME menu hold it, or too little
+                        # memory): say so now instead of a minute of silence and a reconnect
+                        self._abort_socks()
+                        raise GameBusy(GAME_BUSY_TEXT, XE_BUSY)
                     if waited > self._w.timeout + self.STALL_PER_FILE * in_files + in_bytes / self.STALL_RATE:
                         raise
                     if progress and time.monotonic() - last_cb > 0.2:
