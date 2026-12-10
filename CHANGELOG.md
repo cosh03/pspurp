@@ -6,6 +6,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.5.9] — 2026-12-10
+
 ### Added
 - **PSP Go: choose where games go.** Beside the install location you can pick the Go's internal storage (ef0:) or
   the Memory Stick (ms0:), and move installed games between them.
@@ -470,7 +472,18 @@ rebuild; the converter's output did not change.
   for the PSP, RTP filling, per-game EBOOTs with icons, memory stick sync, save backups, export for PSP, update
   check, Windows exe and Linux AppImage built by CI.
 
-[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.5.9...HEAD
+[0.5.9]: https://github.com/cosh03/pspurp/compare/v0.5.8...v0.5.9
+[0.5.8]: https://github.com/cosh03/pspurp/compare/v0.5.7...v0.5.8
+[0.5.7]: https://github.com/cosh03/pspurp/compare/v0.5.6...v0.5.7
+[0.5.6]: https://github.com/cosh03/pspurp/compare/v0.5.5...v0.5.6
+[0.5.5]: https://github.com/cosh03/pspurp/compare/v0.5.4...v0.5.5
+[0.5.4]: https://github.com/cosh03/pspurp/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/cosh03/pspurp/compare/v0.5.2...v0.5.3
+[0.5.2]: https://github.com/cosh03/pspurp/compare/v0.5.1...v0.5.2
+[0.5.1]: https://github.com/cosh03/pspurp/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/cosh03/pspurp/compare/v0.4.1...v0.5.0
+[0.4.1]: https://github.com/cosh03/pspurp/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/cosh03/pspurp/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/cosh03/pspurp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/cosh03/pspurp/compare/v0.1.3...v0.2.0
