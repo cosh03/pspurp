@@ -36,6 +36,7 @@ REAL_EXT = {".json", ".txt", ".cfg", ".ini", ".prx", ".rmp", ".opt", ".lsd", ".s
             ".log", ".new"}
 REAL_DIRS = ("psp/game/pspurp/library/",)   # the launcher's covers: index_up_to_date compares their bytes
 SMALL_HAND = 64 << 10                  # hand-copied games: files up to this size are fetched for detection
+REAL_RULES = 1                         # bump when wants_real / _real_wants choose differently (one pass on old shadows)
 PREFIXES = ("PSP", "SEPLUGINS")         # what the sync reads or writes on a stick
 SESSION_MARKER = "PSP/PSPURP/usb_session.txt"
 PENDING_DIR = "PSP/PSPURP/pending"
@@ -338,7 +339,9 @@ class ShadowCard:
         return Path(s).relative_to(self.card_root).as_posix()
 
     def _bump(self) -> None:
+        """The shadow's content changed: plans built on it are stale, the rules pass runs again."""
         self.generation += 1
+        self.meta["content_seq"] = int(self.meta.get("content_seq") or 0) + 1
 
     # ---- hash caches ----------------------------------------------------------------------------------------
     def seed_caches(self) -> None:
@@ -358,53 +361,94 @@ class ShadowCard:
             runtimes._SHA[key] = sha
 
     # ---- building it ----------------------------------------------------------------------------------------
+    def _local_tree(self, scope: list[str]) -> tuple[set, set]:
+        """(files, folders) of the shadow under ``scope``, card-relative: one scandir walk (no stat per file)."""
+        files: set = set()
+        dirs: set = set()
+        for s in scope:
+            top = self.path(s)
+            if top.is_dir():
+                dirs.add(s)
+            elif top.is_file():
+                files.add(s)
+                continue
+            stack = [(str(top), s)]
+            while stack:
+                d, rel = stack.pop()
+                try:
+                    it = list(os.scandir(d))
+                except OSError:
+                    continue
+                for e in it:
+                    r = f"{rel}/{e.name}"
+                    if e.is_dir(follow_symlinks=False):
+                        dirs.add(r)
+                        stack.append((e.path, r))
+                    else:
+                        files.add(r)
+        return files, dirs
+
     def _mirror(self, fs: CardFS, listing: dict[str, FileInfo], scope: Iterable[str], progress=None,
                 cancel: Optional[Callable[[], bool]] = None) -> dict:
-        """Make the shadow under ``scope`` (card folders) equal ``listing``. Returns counts."""
+        """Make the shadow under ``scope`` (card folders) equal ``listing``. Returns counts; ``changed`` is False
+        when the shadow already matched (nothing written, no rule pass, the generation stays: no replan)."""
         scope = [card_rel(s) for s in scope]
+        sset = set(scope)
 
-        def in_scope(rel: str) -> bool:
-            return any(rel == s or rel.startswith(s + "/") for s in scope)
+        def in_scope(rel: str) -> bool:       # (a pending check has a dozen scope paths: no scan of each per entry)
+            if rel in sset:
+                return True
+            i = rel.find("/")
+            while i > 0:
+                if rel[:i] in sset:
+                    return True
+                i = rel.find("/", i + 1)
+            return False
 
-        pulled, placed, dropped = [], 0, 0
+        pulled, placed, dropped, fixed = [], 0, 0, 0
+        touched: set = set()            # card paths whose shadow copy changed (manifests to re-apply below)
         # files / folders gone from the card
         for rel in [r for r in self.entries if in_scope(r) and (r not in listing or listing[r].is_dir)]:
             self.path(rel).unlink(missing_ok=True)
             del self.entries[rel]
             dropped += 1
-        for s in scope:
-            top = self.path(s)
-            if not top.is_dir():
-                continue
-            for p in sorted(top.rglob("*"), key=lambda x: len(x.parts), reverse=True):
-                rel = self.rel_of(p)
-                if p.is_dir():
-                    if rel not in listing:
-                        shutil.rmtree(p, ignore_errors=True)
-                elif rel not in self.entries and not p.name.endswith(cfs.PART_SUFFIX):
-                    p.unlink(missing_ok=True)       # never recorded (an interrupted write): the card decides
+            touched.add(rel)
+        local_files, local_dirs = self._local_tree(scope)
+        for rel in sorted(local_dirs, key=lambda r: r.count("/"), reverse=True):
+            if rel not in listing or not listing[rel].is_dir:
+                shutil.rmtree(self.path(rel), ignore_errors=True)
+                fixed += 1
+        for rel in local_files:
+            if rel not in self.entries and not rel.endswith(cfs.PART_SUFFIX):
+                self.path(rel).unlink(missing_ok=True)      # never recorded (an interrupted write): the card decides
+                fixed += 1
         for rel, fi in sorted(listing.items()):
             if fi.is_dir:
-                self.path(rel).mkdir(parents=True, exist_ok=True)
+                if rel not in local_dirs:
+                    self.path(rel).mkdir(parents=True, exist_ok=True)
+                    fixed += 1
                 continue
             have = self.entries.get(rel)
-            p = self.path(rel)
-            if have is not None and have[0] == fi.size and abs(have[1] - fi.mtime) <= FAT_TIME_S and p.is_file():
+            if have is not None and have[0] == fi.size and abs(have[1] - fi.mtime) <= FAT_TIME_S and \
+                    rel in local_files:
                 if fi.sha and not have[2]:
                     have[2] = fi.sha
                 continue
+            touched.add(rel)
             if wants_real(rel, fi.size):
                 pulled.append(rel)
             else:
-                write_placeholder(p, rel, fi.size, fi.sha, fi.mtime)
+                write_placeholder(self.path(rel), rel, fi.size, fi.sha, fi.mtime)
                 self.entries[rel] = [fi.size, fi.mtime, fi.sha, False]
                 placed += 1
         if pulled:
             self._pull(fs, pulled, listing, cancel)
-        self._shas_from_manifests()
-        self._realize_saves(fs)
-        self._bump()
-        return {"pulled": len(pulled), "placeholders": placed, "dropped": dropped}
+        changed = bool(touched or fixed)
+        if changed:
+            self._bump()
+            self._shas_from_manifests(touched)
+            self._realize_saves(fs)
+        return {"pulled": len(pulled), "placeholders": placed, "dropped": dropped, "changed": changed}
 
     def _pull(self, fs: CardFS, rels: list[str], listing: Optional[dict] = None,
               cancel: Optional[Callable[[], bool]] = None) -> BatchResult:
@@ -416,15 +460,15 @@ class ShadowCard:
             part = fs.pull(rels[i:i + 200], self.card_root)
             res.done += part.done
             res.failed.update(part.failed)
-        if listing is None and res.done and len(res.done) <= 64:
-            listing = {}
-            for rel in res.done:        # the card's own (UTC-corrected) time: a pull stamps "now" locally
-                try:
-                    fi = fs.stat(rel)
-                except (OSError, PSPURPError):
-                    fi = None
-                if fi is not None:
-                    listing[rel] = fi
+        if listing is None and res.done:
+            # the card's own (UTC-corrected) time: a pull stamps "now" locally, which the next check would take for
+            # a change and fetch again (one pipelined request over the link, whatever the count)
+            many = getattr(fs, "stat_many", None)
+            try:
+                got = many(res.done) if many is not None else {r: fs.stat(r) for r in res.done}
+            except (OSError, PSPURPError):
+                got = {}
+            listing = {r: fi for r, fi in got.items() if fi is not None}
         for rel in res.done:
             p = self.path(rel)
             try:
@@ -440,10 +484,20 @@ class ShadowCard:
             self.entries[rel] = [len(data), mt, hashlib.sha256(data).hexdigest(), True]
         return res
 
-    def _shas_from_manifests(self) -> None:
-        """Placeholders named in our manifests (games, launcher, RetroArch) take the SHA-256 written there."""
-        for rel, e in list(self.entries.items()):
-            if not rel.lower().endswith("/pspurp.json") or not e[3]:
+    def _shas_from_manifests(self, touched: Optional[Iterable[str]] = None) -> None:
+        """Placeholders named in our manifests (games, launcher, RetroArch) take the SHA-256 written there.
+        ``touched``: only the manifests of the folders holding these card paths (and touched manifests themselves)."""
+        if touched is None:
+            mans = [r for r in self.entries if r.lower().endswith("/pspurp.json")]
+        else:
+            folders: set = set()
+            for r in touched:
+                parts = r.split("/")
+                folders.update("/".join(parts[:i]) for i in range(1, len(parts)))
+            mans = [r for r in self.entries if r.lower().endswith("/pspurp.json") and r.rsplit("/", 1)[0] in folders]
+        for rel in mans:
+            e = self.entries.get(rel)
+            if e is None or not e[3]:
                 continue
             try:
                 m = json.loads(self.path(rel).read_text(encoding="utf-8"))
@@ -477,8 +531,12 @@ class ShadowCard:
                     continue
         return out
 
-    def _realize_saves(self, fs: CardFS) -> None:
-        """Saves, and what identifies a hand-copied game (its EBOOT's title + icon, its database / ROM): real."""
+    def _rules_key(self) -> list:
+        from .version import APP_VERSION
+        return [REAL_RULES, APP_VERSION, int(self.meta.get("content_seq") or 0)]
+
+    def _real_wants(self) -> list[str]:
+        """Placeholders the rules want real: saves, and what identifies a hand-copied game."""
         from . import plancache, sync
         with plancache.planning_pass():
             want = set(self.save_rels())
@@ -486,14 +544,19 @@ class ShadowCard:
                 games = sync.scan_all_games(self.card_root)
             except OSError:
                 games = []
+            hand: set = set()
+            lower = None
             for cg in games:
                 if cg.managed:
                     continue
-                folder = self.rel_of(cg.path) + "/"
-                # what detection reads (LÖVE conf.lua, a cart's text, ini files): the small files of a hand copy
-                want.update(r for r, e in self.entries.items() if r.startswith(folder) and e[0] <= SMALL_HAND)
+                folder = self.rel_of(cg.path)
+                hand.add(folder)
                 for name in ("EBOOT.PBP", "RPG_RT.ldb"):
-                    hit = next((r for r in self.entries if r.lower() == f"{self.rel_of(cg.path)}/{name}".lower()), None)
+                    if lower is None:
+                        lower = {}
+                        for r in self.entries:
+                            lower.setdefault(r.lower(), r)
+                    hit = lower.get(f"{folder}/{name}".lower())
                     if hit:
                         want.add(hit)
                 if cg.rom_path is not None:
@@ -501,18 +564,46 @@ class ShadowCard:
                         want.add(self.rel_of(cg.rom_path))
                     except ValueError:
                         pass
-        want = [r for r in want if r in self.entries and not self.entries[r][3]]
-        if want:
-            self._pull(fs, want)
+            if hand:
+                # what detection reads (LÖVE conf.lua, a cart's text, ini files): the small files of a hand copy
+                for r, e in self.entries.items():
+                    if e[0] <= SMALL_HAND and not e[3]:
+                        parts = r.split("/")
+                        if any("/".join(parts[:i]) in hand for i in range(1, len(parts))):
+                            want.add(r)
+        return [r for r in want if r in self.entries and not self.entries[r][3]]
+
+    def _realize_saves(self, fs: CardFS, force: bool = False) -> None:
+        """Saves, and what identifies a hand-copied game (its EBOOT's title + icon, its database / ROM): real.
+        Skipped when the shadow is as it was at the last complete pass under the same rules (``content_seq``)."""
+        key = self._rules_key()
+        if not force and self.meta.get("realized") == key:
+            return
+        done = True
+        for _ in range(3):              # a file fetched now may name more saves (a cart's cartdata, a config)
+            want = self._real_wants()
+            if not want:
+                break
+            res = self._pull(fs, want)
+            self.generation += 1        # new real copies: plans built before are stale (the rules key holds)
+            if res.failed:
+                done = False            # (gone meanwhile, a link error): try again next time
+                break
+        else:
+            done = False
+        self.meta["realized"] = key if done else None
 
     def refresh_real(self, fs: CardFS) -> None:
-        """Files that the rules now want real (an older shadow, a new rule) and the saves they reveal: fetched."""
+        """Files that the rules now want real (an older shadow, a new rule) and the saves they reveal: fetched.
+        Nothing to do (no card read, no replan) when the shadow and the rules are as at the last pass."""
         with self.lock:
+            if self.meta.get("realized") == self._rules_key():
+                return
             want = [r for r, e in self.entries.items() if not e[3] and wants_real(r, e[0])]
             if want:
                 self._pull(fs, want)
-            self._realize_saves(fs)
-            self._bump()
+                self._bump()
+            self._realize_saves(fs, force=True)
             self.save()
 
     def check_pending(self, fs: CardFS) -> bool:
@@ -544,23 +635,39 @@ class ShadowCard:
         f = card_rel(folder)
         return self.realize(fs, [r for r in self.entries if r.startswith(f + "/")])
 
+    @staticmethod
+    def _stats(fs: CardFS, rels: list[str]) -> dict:
+        """{rel: FileInfo or None}: one pipelined request when the backend can (the link), else one stat each."""
+        many = getattr(fs, "stat_many", None)
+        if many is not None and len(rels) > 1:
+            return many(rels)
+        return {r: fs.stat(r) for r in rels}
+
     def verify(self, fs: CardFS, scope: Iterable[str] = PREFIXES, progress=None,
-               cancel: Optional[Callable[[], bool]] = None, full: bool = True) -> dict:
+               cancel: Optional[Callable[[], bool]] = None, full: bool = True, keep_missing: bool = False) -> dict:
         """Read the card's listing (the "verification manifest") and bring the shadow in line. ``full``: the whole
-        card (resets the weekly clock); else only the folders in ``scope`` (after an interrupted replay)."""
+        card (resets the weekly clock); else only the folders in ``scope`` (after an interrupted replay).
+        ``keep_missing``: a scope path that isn't on the card is left alone (else the mirror drops it).
+        One stat request for the whole scope, then one listing per folder in it (files need none)."""
         with self.lock:
             self.card_root.mkdir(parents=True, exist_ok=True)
+            scope = list(dict.fromkeys(card_rel(s) for s in scope))
+            stats = self._stats(fs, scope)
             listing: dict[str, FileInfo] = {}
             for s in scope:
-                try:
-                    listing.update(fs.manifest(s))
-                except PSPURPError:
-                    if fs.stat(s) is None:      # gone: the mirror drops it
-                        continue
-                st = fs.stat(s) if card_rel(s) not in listing else None
-                if st is not None:              # a folder itself, or a single file in the scope
-                    listing[card_rel(s)] = st
-            out = self._mirror(fs, listing, scope, progress, cancel)
+                st = stats.get(s)
+                if st is None:                  # gone: the mirror drops it
+                    continue
+                if st.is_dir:
+                    try:
+                        listing.update(fs.manifest(s))
+                    except PSPURPError:
+                        pass
+                listing[s] = st                 # a folder itself, or a single file in the scope
+            if keep_missing:
+                scope = [s for s in scope if stats.get(s) is not None]
+            out = self._mirror(fs, listing, scope, progress, cancel) if scope else \
+                {"pulled": 0, "placeholders": 0, "dropped": 0, "changed": False}
             if full:
                 self.meta.update(verified_ts=time.time(), verified_via=fs.kind, needs_verify=False, label=fs.label)
             self.save()
@@ -594,6 +701,8 @@ class ShadowCard:
             entries = [e for e in journal.entries if e.seq > last]
             replay_dirs: list[str] = []
             pull: list[str] = []
+            placed: list[str] = []
+            touched: set = set()
             for e in entries:
                 if e.src == "link":
                     continue
@@ -603,16 +712,19 @@ class ShadowCard:
                 if e.op == "play":
                     replay_dirs.append(rel)      # a finished session: its run log (and anything else) re-read
                     continue
+                touched.add(rel)
                 if e.op == "write":
                     if e.size <= REAL_MAX or wants_real(rel, e.size):
                         pull.append(rel)
                     else:
                         write_placeholder(self.path(rel), rel, e.size, "", e.t or None)
                         self.entries[rel] = [e.size, e.t, "", False]
+                        placed.append(rel)
                 elif e.op == "delete":
                     self.path(rel).unlink(missing_ok=True)
                     self.entries.pop(rel, None)
                     pull = [r for r in pull if r != rel]
+                    placed = [r for r in placed if r != rel]
                 elif e.op == "mkdir":
                     self.path(rel).mkdir(parents=True, exist_ok=True)
                 elif e.op == "rmdir":
@@ -626,24 +738,44 @@ class ShadowCard:
                         os.replace(src, dst)
                     for r in [r for r in self.entries if r == rel or r.startswith(rel + "/")]:
                         self.entries[e.to + r[len(rel):]] = self.entries.pop(r)
-                    pull = [e.to + r[len(rel):] if (r == rel or r.startswith(rel + "/")) else r for r in pull]
+                    ren = lambda r: e.to + r[len(rel):] if (r == rel or r.startswith(rel + "/")) else r  # noqa: E731
+                    pull, placed = [ren(r) for r in pull], [ren(r) for r in placed]
+                    touched.add(e.to)
             pull = list(dict.fromkeys(pull))
             if pull:
                 res = self._pull(fs, pull)
                 for rel in res.failed:          # gone again before we could read it
                     self.path(rel).unlink(missing_ok=True)
                     self.entries.pop(rel, None)
-            self._shas_from_manifests()
-            self._realize_saves(fs)
-            for d in dict.fromkeys(replay_dirs):
-                if fs.stat(d) is not None:
-                    self.verify(fs, [d], full=False)
+            placed = [r for r in dict.fromkeys(placed) if r in self.entries]
+            if placed:
+                # the card's own size + time (the journal's is the PSP clock when it noticed): else the next read
+                # of that folder takes every such file for a change
+                try:
+                    got = self._stats(fs, placed)
+                except (OSError, PSPURPError):
+                    got = {}
+                for rel in placed:
+                    if rel not in got:
+                        continue
+                    fi = got[rel]
+                    if fi is None or fi.is_dir:
+                        self.path(rel).unlink(missing_ok=True)
+                        self.entries.pop(rel, None)
+                    elif (fi.size, fi.mtime) != tuple(self.entries[rel][:2]):
+                        write_placeholder(self.path(rel), rel, fi.size, "", fi.mtime)
+                        self.entries[rel] = [fi.size, fi.mtime, "", False]
+            if touched:
+                self._bump()
+                self._shas_from_manifests(touched)
+                self._realize_saves(fs)
+            if replay_dirs:     # one stat request for all, a listing per folder still there
+                self.verify(fs, list(dict.fromkeys(replay_dirs)), full=False, keep_missing=True)
             self.meta["journal_seq"] = max(newer)
             if journal.id:
                 self.meta["journal_id"] = journal.id
             if card_id:
                 self.meta["card_id"] = card_id
-            self._bump()
             self.save()
             return True
 
