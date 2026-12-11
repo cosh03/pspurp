@@ -16,7 +16,7 @@ from typing import Iterable, Optional
 from PIL import Image
 
 from ..errors import UnsupportedGameError
-from ..report import CompatReport, Issue, Severity
+from ..report import CompatReport, Issue, Severity, plural
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256,
                    folder_game_size, humanise_name, read_launch_file, resolve_card_path, tidy_title, walk_files,
                    write_launch_file)
@@ -169,7 +169,7 @@ class Tic80System(GameSystem):
         if (path.parent / "tic80.js").is_file() or (path.parent / "tic80.wasm").is_file():
             det.notes.append("The cart was taken out of its TIC-80 browser version.")
         if len(carts) > 1:
-            det.notes.append(f"The download held {len(carts) - 1} more cart(s); add one on its own if you want it "
+            det.notes.append(f"The download held {plural(len(carts) - 1, 'more cart')}; add one on its own if you want it "
                              "as a separate game.")
         return det
 

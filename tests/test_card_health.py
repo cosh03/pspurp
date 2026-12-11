@@ -104,9 +104,21 @@ def test_unclean_flag_alone_is_a_note_not_damage(tmp_path):
     from pspurp.core import card_health as ch
     rep = ch.HealthReport(root=tmp_path, kernel_errors=["FAT-fs (sda1): Volume was not properly unmounted. Some data may be corrupt."])
     assert rep.has_errors and not rep.real_errors
-    assert any("removed cleanly" in r for r in rep.reasons()) and not any("error(s)" in r for r in rep.reasons())
+    assert any("removed cleanly" in r for r in rep.reasons()) and not any("file system error" in r for r in rep.reasons())
     rep.kernel_errors.append("FAT-fs (sda1): error, fat_get_cluster: invalid cluster chain")
-    assert rep.real_errors and any("1 file system error(s)" in r for r in rep.reasons())
+    assert rep.real_errors and any("reported 1 file system error on it" in r for r in rep.reasons())
+
+
+def test_counts_in_messages_say_one_file_or_two_files(tmp_path):
+    """Messages counted with a lazy "(s)": "1 file(s) can't be read". core.report.plural picks the word."""
+    from pspurp.core import plural
+    assert (plural(1, "file"), plural(0, "file"), plural(2, "sprite atlas", "sprite atlases")) == \
+        ("1 file", "0 files", "2 sprite atlases")
+    one = ch.HealthReport(root=tmp_path, missing=["a"], unreadable=["x"], zero_files=["z"])
+    two = ch.HealthReport(root=tmp_path, missing=["a", "b"], unreadable=["x", "y"], zero_files=["z", "w"])
+    assert {"1 game file is missing.", "1 file can't be read.", "1 game file was emptied (0 bytes)."} <= set(one.reasons())
+    assert {"2 game files are missing.", "2 files can't be read.", "2 game files were emptied (0 bytes)."} <= set(two.reasons())
+    assert not any("(s)" in r for r in one.reasons() + two.reasons())
 
 
 def test_volume_not_properly_unmounted_is_only_unclean(tmp_path):

@@ -20,7 +20,7 @@ from pspurp.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_di
 
 from . import theme
 from .context import AppContext
-from pspurp.core import card_health, psp_snapshot, systems
+from pspurp.core import card_health, plural, psp_snapshot, systems
 from .jobs import Job, guarded
 from .manage_dialog import ManageDialog
 from .modding_dialog import YourPspPanel
@@ -842,7 +842,7 @@ class PspPage(QWidget):
         recs = card_health.leftover_recovery_files(root)
         drop = bool(recs) and confirm(
             self, "Delete recovered fragments?",
-            f"{summary.text}\n\nThe repair left {len(recs)} recovered fragment(s) in the top folder of the memory "
+            f"{summary.text}\n\nThe repair left {plural(len(recs), 'recovered fragment')} in the top folder of the memory "
             f"stick ({', '.join(p.name for p in recs[:3])}{' …' if len(recs) > 3 else ''}). They hold pieces of "
             "damaged files that can't be put back together. Delete them?", "Delete them", destructive=True)
         try:
@@ -865,7 +865,8 @@ class PspPage(QWidget):
                 pass
         msg = summary.text
         if res is not None and res.removed_empty:
-            msg += f"\n\n{res.removed_empty} emptied game file(s) were deleted; Sync copies them again."
+            msg += f"\n\n{plural(res.removed_empty, 'emptied game file')} {'was' if res.removed_empty == 1 else 'were'} deleted; "\
+                   f"Sync copies {'it' if res.removed_empty == 1 else 'them'} again."
         if confirm(self, "Repair finished", msg + "\n\nSync now to put back anything that was damaged?", "Sync now"):
             self._sync()
 
@@ -881,7 +882,8 @@ class PspPage(QWidget):
             return
         remove = [gid for gid, cb in self.remove_checks.items() if cb.isChecked()]
         if remove and not confirm(self, "Remove games from the memory stick?",
-                                  f"{len(remove)} game(s) will be removed from the PSP. Their saves stay on the card.",
+                                  f"{plural(len(remove), 'game')} will be removed from the PSP. "
+                                  f"{'Its' if len(remove) == 1 else 'Their'} saves stay on the card.",
                                   "Remove them", destructive=True):
             return
         self.sync_btn.setEnabled(False)

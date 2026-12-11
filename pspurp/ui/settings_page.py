@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
 from PySide6.QtCore import QUrl
 
 from pspurp.core.version import APP_FULL_NAME, APP_VERSION, GITHUB_URL
-from pspurp.core import EngineConfig, Layout, PSPURPError, fix_all_rtp, human_size, rtp_install, systems, translate
+from pspurp.core import EngineConfig, Layout, PSPURPError, fix_all_rtp, human_size, plural, rtp_install, systems, translate
 from pspurp.core.translate.providers import DEFAULT_MODEL, ProviderConfig
 from pspurp.core import rtp as rtpmod
 from pspurp.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
@@ -22,7 +22,7 @@ from .discover_page import ItchAccountBar
 from .jobs import Job, alive, guarded
 from .translate_dialog import claude_version, test_provider
 from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, name_list, primary_button,
-                      section_label, show_error, show_info, subtitle_label, title_label)
+                      section_label, show_error, show_info, subtitle_label, title_label, warn_label)
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
 REPO_URL = GITHUB_URL
@@ -173,6 +173,7 @@ class SettingsPage(QWidget):
         self.lib_size = muted_label("")
         card.body.addWidget(self.lib_size)
         self.move_progress = ProgressPanel(cancellable=True)
+        self.move_progress.cancel_requested.connect(self._cancel_move)    # once: a connection per move piled up
         self.move_progress.setVisible(False)
         card.body.addWidget(self.move_progress)
         lay.addWidget(card)
@@ -207,8 +208,7 @@ class SettingsPage(QWidget):
         self.rtp_dl_progress.setVisible(False)
         self.rtp_dl_progress.cancel_requested.connect(ctx.cancel_rtp_download)
         card.body.addWidget(self.rtp_dl_progress)
-        self.rtp_error = muted_label("")
-        self.rtp_error.setStyleSheet(f"color: {theme.tokens().warn};")
+        self.rtp_error = warn_label("")
         self.rtp_error.setVisible(False)
         card.body.addWidget(self.rtp_error)
         link = QLabel(f'<a href="{RTP_URL}">The packs come from the maker\'s Run Time Package page</a>')
@@ -236,6 +236,7 @@ class SettingsPage(QWidget):
         frow.addWidget(self.rtp_fill_note, 1)
         card.body.addLayout(frow)
         self.rtp_progress = ProgressPanel(cancellable=True)
+        self.rtp_progress.cancel_requested.connect(self._cancel_rtp_fill)
         self.rtp_progress.setVisible(False)
         card.body.addWidget(self.rtp_progress)
         lay.addWidget(card)
@@ -406,7 +407,7 @@ class SettingsPage(QWidget):
         s = self.ctx.settings
         self.lib_path.setText(str(self.ctx.library.root))
         games = self.ctx.library.games()
-        self.lib_size.setText(f"{len(games)} game(s), {human_size(sum(g.size_bytes for g in games))}")
+        self.lib_size.setText(f"{plural(len(games), 'game')}, {human_size(sum(g.size_bytes for g in games))}")
         self.auto_rtp_cb.blockSignals(True)
         self.auto_rtp_cb.setChecked(s.auto_rtp)
         self.auto_rtp_cb.blockSignals(False)
@@ -448,7 +449,7 @@ class SettingsPage(QWidget):
         busy = getattr(self, "rtp_job", None) is not None
         self.rtp_fill_btn.setEnabled(not busy and bool(games))
         if needing:
-            self.rtp_fill_btn.setText(f"Add missing files to {len(needing)} game(s)")
+            self.rtp_fill_btn.setText(f"Add missing files to {plural(len(needing), 'game')}")
             self.rtp_fill_note.setText("These games are waiting for RTP files." + (
                 " Every other game is checked too." if len(needing) < len(games) else ""))
         else:
@@ -499,7 +500,6 @@ class SettingsPage(QWidget):
         self.move_progress.reset()
         self.move_job = Job(self.ctx.library.move_to, Path(d), work="moving the library")
         self.move_job.progress.connect(self.move_progress.update_progress)
-        self.move_progress.cancel_requested.connect(self.move_job.cancel)
         # the library is busy until the move ends, and a finished move is the app's library: both also when this
         # page went meanwhile (a bound slot would be disconnected with it, a lambda would stop at its widgets)
         ctx = self.ctx
@@ -518,7 +518,12 @@ class SettingsPage(QWidget):
         self.move_job.start()
         self._update_move_btn()
 
+    def _cancel_move(self) -> None:
+        if self.move_job is not None:
+            self.move_job.cancel()
+
     def _move_ended(self, then=None) -> None:
+        self.move_job = None
         self.ctx.end_library_move()
         self.move_progress.setVisible(False)
         self._update_move_btn()
@@ -566,6 +571,10 @@ class SettingsPage(QWidget):
             rtp_install.remove_pack(key)
             self.ctx.rtp_changed.emit()
 
+    def _cancel_rtp_fill(self) -> None:
+        if getattr(self, "rtp_job", None) is not None:
+            self.rtp_job.cancel()
+
     def _fill_rtp_all(self) -> None:
         if getattr(self, "rtp_job", None) is not None:
             return
@@ -578,7 +587,6 @@ class SettingsPage(QWidget):
         self.rtp_job = Job(fix_all_rtp, self.ctx.library, self.ctx.settings.rtp_path,
                            auto_download=self.ctx.settings.auto_rtp)
         self.rtp_job.progress.connect(self.rtp_progress.update_progress)
-        self.rtp_progress.cancel_requested.connect(self.rtp_job.cancel)
 
         ctx = self.ctx
 

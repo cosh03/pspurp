@@ -22,7 +22,7 @@ from typing import Iterable, Optional
 
 from .. import renpy_convert as RC
 from ..errors import UnsupportedGameError
-from ..report import CompatReport, Issue, Severity, human_size
+from ..report import CompatReport, Issue, Severity, human_size, plural
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256,
                    folder_game_size, humanise_name, tidy_title)
 
@@ -254,7 +254,7 @@ class RenpySystem(GameSystem):
                                     [d for d in detail if d]))
         if chk.degraded:
             rep.issues.append(Issue(Severity.WARNING, "renpy_degraded",
-                                    f"{len(chk.degraded)} thing(s) this game uses are left out or simplified on "
+                                    f"{plural(len(chk.degraded), 'thing')} this game uses {'is' if len(chk.degraded) == 1 else 'are'} left out or simplified on "
                                     "the PSP.", list(chk.degraded)))
         if conv.statements:
             rep.issues.append(Issue(Severity.INFO, "renpy_coverage",

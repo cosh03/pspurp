@@ -22,7 +22,7 @@ from typing import BinaryIO, Iterable, Optional
 
 from ..errors import UnsupportedGameError
 from ..jobs import check
-from ..report import CompatReport, Issue, Severity, human_size
+from ..report import CompatReport, Issue, Severity, human_size, plural
 from . import ags_audio, ags_repack
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256,
                    folder_game_size, humanise_name, tidy_title, walk_files)
@@ -463,7 +463,7 @@ class AgsSystem(GameSystem):
                        extra={"offset": info.offset, "end": info.end})
         others = {p.parent for p, _ in found[1:]} - {path.parent}
         if others:
-            det.notes.append(f"The download held {len(others)} more AGS game folder(s) (other builds or games); "
+            det.notes.append(f"The download held {plural(len(others), 'more AGS game folder')} (other builds or games); "
                              "only the first was taken.")
         return det
 
@@ -552,10 +552,10 @@ class AgsSystem(GameSystem):
             pass                                    # no ffmpeg: the original audio goes to the card
         missing = plugin_dlls(root)
         if missing:
-            notes.append("The game comes with plugin(s) the PSP player doesn't have: " + ", ".join(missing)
-                         + ". It may stop with an error when it needs them.")
+            notes.append(f"The game comes with {'a plugin' if len(missing) == 1 else 'plugins'} the PSP player doesn't have: "
+                         + ", ".join(missing) + f". It may stop with an error when it needs {'it' if len(missing) == 1 else 'them'}.")
         if dropped:
-            notes.append(f"{dropped} Windows / Linux program file(s) (DLLs, setup, engine) were left out.")
+            notes.append(f"{plural(dropped, 'Windows / Linux program file')} (DLLs, setup, engine) {'was' if dropped == 1 else 'were'} left out.")
         rep(1.0, "Game ready.")
         return Prepared(det.title, name, notes, title_auto=det.title_auto)
 

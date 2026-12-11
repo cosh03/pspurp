@@ -190,7 +190,7 @@ def test_move_to_pc_imports_verifies_then_deletes(lib, card, stick):
     assert rec is not None and rec.title == "Stranger" and rec.id in lib
     assert not sd.exists() and res.freed_bytes == e.size_bytes and prog[-1] == 1.0
     assert saves.list_backups(lib, rec.id)[0].files == ["Save01.lsd", "Save02.lsd"]
-    assert "save file(s) are now a backup" in res.notes[0]
+    assert res.notes[0].startswith("2 save files are now a backup")
     entries = manage.list_card_games(lib, card, PG)
     assert all(e.in_library for e in entries) and len(entries) == 2
     assert sync.card_status(lib, card, PG).games[rec.id].state == SyncState.NOT_ON_PSP

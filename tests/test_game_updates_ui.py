@@ -159,3 +159,55 @@ def test_quiet_daily_check(ctx, qtbot, tmp_path):
     n = len(http.calls)
     upd.auto_check()                                # once a day
     assert upd.check_job is None and len(http.calls) == n
+
+
+def test_check_now_while_the_quiet_check_runs(ctx, qtbot, tmp_path, monkeypatch):
+    """Asking for a check while the quiet daily one runs used to do nothing (and the menu item / Check now button
+    stayed greyed out until it ended): the quiet check now gives way and the player's check runs right after."""
+    import threading
+    import time as _time
+    from pspurp.core.jobs import Cancelled
+    from pspurp.ui.game_updates_ui import GameUpdates
+    import pspurp.ui.game_updates_ui as gui
+    gui.AUTO_DELAY = gui.MANUAL_DELAY = 0.0
+    v1, v2 = _game_zip(tmp_path / "a"), _game_zip(tmp_path / "b", title="Pocket Quest II")
+    ups = [{"id": 2, "filename": "PocketQuest-v1.0-win.zip", "size": len(v1), "p_windows": True,
+            "created_at": "2026-01-01T00:00:00Z"}]
+    http, keyed = _world(tmp_path, ups, (v1, v2))
+    ctx.itch_http, ctx.itch_token = http, "T"
+    c = itch.ItchClient("T", http)
+    g = itch.ItchGame(URL, "Pocket Quest", price_text="$0.00")
+    rec = itch.download_and_import(c, g, itch.prepare_download(c, g).uploads[0], ctx.library)
+    keyed["uploads"] = ups + [{"id": 3, "filename": "PocketQuest-v1.1-win.zip", "size": len(v2), "p_windows": True,
+                               "created_at": "2026-02-01T00:00:00Z"}]
+    real, calls, started = gu.check_games, [], threading.Event()
+
+    def check_games(client, lib, todo, progress=None, cancel=None):
+        calls.append(len(calls))
+        if len(calls) == 1:                         # the quiet check: slow, until it is told to stop
+            started.set()
+            t0 = _time.monotonic()
+            while not cancel.cancelled and _time.monotonic() - t0 < 10:
+                _time.sleep(0.01)
+            raise Cancelled()
+        return real(client, lib, todo, progress, cancel)
+    monkeypatch.setattr(gu, "check_games", check_games)
+    asked = []
+    monkeypatch.setattr(gui, "confirm", lambda *a, **k: asked.append(a[1]) and False)
+    infos = []
+    monkeypatch.setattr(gui, "show_info", lambda *a, **k: infos.append(a[1]))
+    upd = GameUpdates(ctx)
+    ctx.settings.game_updates = True
+    upd.auto_check()
+    assert started.wait(10) and upd.check_job is not None
+    assert not upd.checking and upd.can_check        # the quiet check doesn't block a click
+    upd.check_now(None)
+    assert upd.checking and not upd.can_check
+    upd.check_now(None)                              # a second click while waiting: nothing more
+    qtbot.waitUntil(lambda: bool(asked), timeout=20000)
+    assert calls == [0, 1] and asked == ["Updates available"] and gu.available(ctx.library.get(rec.id))
+    qtbot.waitUntil(lambda: upd.check_job is None and not upd.checking, timeout=5000)
+    upd.update_job = object()                        # games updating: the answer says so instead of nothing
+    upd.check_now(None)
+    assert infos == ["Updating games"] and upd.check_job is None
+    upd.update_job = None

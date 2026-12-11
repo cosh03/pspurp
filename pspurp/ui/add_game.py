@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout,
                                QWidget)
 
-from pspurp.core import GameRecord, GameStatus, import_game
+from pspurp.core import GameRecord, GameStatus, import_game, plural
 from pspurp.core.systems import EXPERIMENTAL_NOTE
 
 from .context import AppContext
@@ -34,12 +34,12 @@ def describe_result(rec: GameRecord) -> tuple[str, str, str]:
                 "Pocket adds just the files this game needs.")
     notes = [i.message for i in rec.compat.warnings]
     if rec.audio_failed:
-        notes.append(f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted and will stay silent on the PSP.")
+        notes.append(f"{plural(len(rec.audio_failed), 'music or sound file')} couldn't be converted and will stay silent on the PSP.")
     if notes:
         return ("warn", f"“{rec.title}” is ready, with a few notes", "\n".join(f"• {n}" for n in notes))
     extra = ""
     if rec.rtp_added and rec.system == "rpgmaker":
-        extra = f" {len(rec.rtp_added)} RTP file(s) were added for it."
+        extra = f" {plural(len(rec.rtp_added), 'RTP file')} {'was' if len(rec.rtp_added) == 1 else 'were'} added for it."
     return ("ok", f"“{rec.title}” is ready for your PSP",
             "Connect your PSP or memory stick and use Sync, or Export for PSP to copy it by hand." + extra)
 

@@ -319,3 +319,25 @@ def test_damaged_card_presets_never_win(lib, card, rm):
     assert C.find_preset("user-keep", lib) is not None
     C.write_to_card(lib, card)
     assert b"\0" not in pp.read_bytes() and "[user-keep]" in pp.read_text()
+
+
+def test_editor_fits_a_small_screen(lib, rm, qtbot, tmp_path, monkeypatch):
+    """The game controls editor opened at 1280x760: on a 1366x768 laptop its OK / Cancel row sat under the panel."""
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QScreen
+    from pspurp.core import Settings
+    from pspurp.ui import controls_editor as CE
+    from pspurp.ui.context import AppContext
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(QScreen, "availableGeometry", lambda self: QRect(0, 0, 1366, 728))   # 768 minus a panel
+    s = Settings()
+    s.library_dir = str(lib.root)
+    dlg = CE.ControlsEditorDialog(AppContext(s, lib), game_id=rm.id)
+    qtbot.addWidget(dlg)
+    assert dlg.width() == 1280 and dlg.height() <= 728 - 40
+    dlg.show()
+    qtbot.waitExposed(dlg)
+    assert dlg.height() <= 728 - 40 and dlg.save_btn.isVisible()
+    assert dlg.save_btn.mapTo(dlg, dlg.save_btn.rect().bottomLeft()).y() < dlg.height()

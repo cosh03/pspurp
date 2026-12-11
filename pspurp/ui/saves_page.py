@@ -9,13 +9,30 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QL
                                QWidget)
 
 from pspurp.core import (PSPURPError, SaveBackup, backup_all, backup_saves, delete_backup, export_backup_zip,
-                             list_backups, restore_backup, restore_conflicts, saves_on_card)
+                             list_backups, plural, restore_backup, restore_conflicts, saves_on_card)
 
 from . import theme
 from .context import AppContext
 from .jobs import Job, guarded
 from .widgets import (fit_control, Card, EmptyState, WrapLabel, button, confirm, muted_label, pixmap_from_file, primary_button, section_label,
                       show_error, show_info, subtitle_label, title_label)
+
+
+class _GameItem(QListWidgetItem):
+    """A game in the list; its "N backups" tooltip is read when shown, not for every game on each reload."""
+
+    def __init__(self, page: "SavesPage", rec) -> None:
+        super().__init__(rec.title)
+        self.page, self.gid, self.title = page, rec.id, rec.title
+
+    def data(self, role: int):
+        if role == Qt.ItemDataRole.ToolTipRole:
+            try:
+                n = len(list_backups(self.page.ctx.library, self.gid))
+            except OSError:
+                return self.title
+            return f"{self.title}\n{plural(n, 'backup') if n else 'No backups yet'}"
+        return super().data(role)
 
 
 class SavesPage(QWidget):
@@ -71,6 +88,9 @@ class SavesPage(QWidget):
         self.backups.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.backups.setTextElideMode(Qt.TextElideMode.ElideRight)
         rl.addWidget(self.backups, 1)
+        self.no_backups = muted_label("")
+        self.no_backups.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        rl.addWidget(self.no_backups, 1)
         brow = QHBoxLayout()
         self.restore_btn = primary_button("Restore to PSP…")
         self.restore_btn.clicked.connect(self._restore)
@@ -103,11 +123,9 @@ class SavesPage(QWidget):
         self.games.clear()
         recs = self.ctx.library.games()
         for rec in recs:
-            it = QListWidgetItem(rec.title)
+            it = _GameItem(self, rec)
             it.setIcon(pixmap_from_file(self.ctx.library.icon0_path(rec.id)))
             it.setData(Qt.ItemDataRole.UserRole, rec.id)
-            n = len(list_backups(self.ctx.library, rec.id))
-            it.setToolTip(f"{rec.title}\n{n} backup(s)")
             self.games.addItem(it)
         self.games.blockSignals(False)
         self.split.setVisible(bool(recs))
@@ -117,6 +135,8 @@ class SavesPage(QWidget):
             idx = next((i for i in range(self.games.count()) if self.games.item(i).data(Qt.ItemDataRole.UserRole) == cur), 0)
             self.games.setCurrentRow(idx)
             self._game_changed(self.games.currentItem(), None)
+        else:
+            self._game_changed(None, None)     # the last game went: nothing may point at it any more
         self._card_changed()
 
     def _card_changed(self) -> None:
@@ -127,17 +147,17 @@ class SavesPage(QWidget):
         self.card_note.setText(f"Memory stick: {card.label}" if has else
                                "No memory stick connected: you can look at and export backups, but not back up or restore.")
         self._refresh_on_card()
+        self._backup_hint()
         self._update_buttons()
 
     def _game_changed(self, item: Optional[QListWidgetItem], _prev) -> None:
         self.current = item.data(Qt.ItemDataRole.UserRole) if item else None
-        if self.current is None:
-            return
-        rec = self.ctx.library.get(self.current)
-        self.game_title.setText(rec.title)
+        if self.current is not None and self.current not in self.ctx.library:
+            self.current = None
+        self.game_title.setText(self.ctx.library.get(self.current).title if self.current is not None else "")
         self._refresh_on_card()
         self._fill_backups()
-        self.backup_btn.setEnabled(self.ctx.card is not None)
+        self.backup_btn.setEnabled(self.ctx.card is not None and self.current is not None)
 
     def _refresh_on_card(self) -> None:
         if self.current is None:
@@ -150,20 +170,29 @@ class SavesPage(QWidget):
             saves = saves_on_card(self.ctx.library, self.current, self.ctx.card.root)
         except PSPURPError:
             saves = []
-        self.on_card.setText(f"{len(saves)} save file(s) on the memory stick right now." if saves
+        self.on_card.setText(f"{plural(len(saves), 'save file')} on the memory stick right now." if saves
                              else "No saves for this game on the memory stick (or the game isn't on it).")
 
     def _fill_backups(self) -> None:
         self.backups.clear()
-        if self.current is None:
-            return
-        for b in list_backups(self.ctx.library, self.current):
-            it = QListWidgetItem(f"{b.label}   ·   {len(b.files)} file(s)")
-            it.setData(Qt.ItemDataRole.UserRole, b.id)
-            self.backups.addItem(it)
+        if self.current is not None:
+            for b in list_backups(self.ctx.library, self.current):
+                it = QListWidgetItem(f"{b.label}   ·   {plural(len(b.files), 'file')}")
+                it.setData(Qt.ItemDataRole.UserRole, b.id)
+                self.backups.addItem(it)
         if self.backups.count():
             self.backups.setCurrentRow(0)
+        # an empty list said nothing: say why it is empty and how a backup is made
+        has = self.backups.count() > 0
+        self.backups.setVisible(has)
+        self.no_backups.setVisible(not has and self.current is not None)
+        self._backup_hint()
         self._update_buttons()
+
+    def _backup_hint(self) -> None:
+        self.no_backups.setText("No backups of this game yet. “Back up this game's saves from PSP” makes one; Sync "
+                                "makes one too before it moves saves." if self.ctx.card is not None else
+                                "No backups of this game yet. Connect the PSP to back up its saves.")
 
     def _selected_backup(self) -> Optional[str]:
         it = self.backups.currentItem()
@@ -204,7 +233,7 @@ class SavesPage(QWidget):
     def _backup_all_done(self, result: dict) -> None:
         self.backup_all_btn.setEnabled(True)
         n = sum(1 for v in result.values() if v is not None)
-        show_info(self, "Backup finished", f"Saves of {n} game(s) were copied into the library." if n
+        show_info(self, "Backup finished", f"Saves of {plural(n, 'game')} were copied into the library." if n
                   else "No saves were found on the memory stick for your games.")
         self.reload()
 
@@ -220,8 +249,10 @@ class SavesPage(QWidget):
             return
         if conflicts:
             if not confirm(self, "Replace the saves on the PSP?",
-                           f"The memory stick already has {len(conflicts)} save file(s) for this game. They will be replaced "
-                           "by this backup. Back them up first if you still want them.", "Replace", destructive=True):
+                           f"The memory stick already has {plural(len(conflicts), 'save file')} for this game. "
+                           f"{'They' if len(conflicts) != 1 else 'It'} will be replaced by this backup. Back "
+                           f"{'them' if len(conflicts) != 1 else 'it'} up first if you still want "
+                           f"{'them' if len(conflicts) != 1 else 'it'}.", "Replace", destructive=True):
                 return
         else:
             if not confirm(self, "Restore this backup?", "The save files will be copied to the game's folder on the memory stick.", "Restore"):
@@ -231,7 +262,8 @@ class SavesPage(QWidget):
         except PSPURPError as e:
             show_error(self, str(e))
             return
-        show_info(self, "Saves restored", f"{len(files)} save file(s) are back on the memory stick.")
+        show_info(self, "Saves restored", f"{plural(len(files), 'save file')} {'is' if len(files) == 1 else 'are'} "
+                                          "back on the memory stick.")
         self.ctx.refresh_card()
 
     def _export(self) -> None:
