@@ -335,7 +335,11 @@ class StorageCard(Card):
         row3.addWidget(self.rp_clear)
         self.body.addLayout(row3)
         self._shown = False
-        ctx.library_changed.connect(lambda: self._shown and self.isVisible() and QTimer.singleShot(0, self.refresh))
+        ctx.library_changed.connect(self._library_changed)   # bound slots on ctx: no lambda keeps this alive
+
+    def _library_changed(self, *_) -> None:
+        if self._shown and self.isVisible():
+            QTimer.singleShot(0, self.refresh)
 
     def showEvent(self, e) -> None:  # noqa: N802
         super().showEvent(e)

@@ -59,3 +59,19 @@ def test_qt_waits_allow_for_a_loaded_machine(qtbot):
     from pytestqt.exceptions import TimeoutError as QtTimeout
     with pytest.raises(QtTimeout):                           # still times out, just later
         qtbot.waitUntil(lambda: False, timeout=20)
+
+
+def test_stuck_jobs_are_named_before_the_hard_exit():
+    """conftest's session end names the jobs that ignored cancel (else a leaking test is invisible)."""
+    from conftest import describe_job
+
+    def fetch_feed(progress=None, cancel=None):
+        return None
+
+    class FakeJob:
+        _fn = fetch_feed
+        work = "a task that uses the library"
+    assert describe_job(FakeJob()) == ("FakeJob: test_harness.test_stuck_jobs_are_named_before_the_hard_exit.<locals>."
+                                       "fetch_feed (a task that uses the library)")
+    FakeJob.work = ""
+    assert describe_job(FakeJob()).endswith(".fetch_feed")

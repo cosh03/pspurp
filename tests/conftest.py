@@ -296,7 +296,21 @@ def pytest_unconfigure(config):
     jobs = sys.modules.get("pspurp.ui.jobs")
     if jobs is None:
         return
-    if jobs.Job.shutdown_all(5000):
+    left = jobs.Job.shutdown_all(5000)
+    if left:
+        # say which ones: a leaking test is invisible otherwise (and later unconfigure hooks, e.g. coverage, skip)
+        print(f"\nconftest: {len(left)} worker job(s) ignored cancel at session end, leaving with os._exit("
+              f"{_exit_status}):", file=sys.stderr)
+        for j in left:
+            print(f"  {describe_job(j)}", file=sys.stderr)
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(_exit_status)
+
+
+def describe_job(job) -> str:
+    """``module.function`` a stuck job runs, plus what it does to the library."""
+    fn = getattr(job, "_fn", None)
+    name = getattr(fn, "__qualname__", None) or repr(fn)
+    out = f"{type(job).__name__}: {getattr(fn, '__module__', '?')}.{name}"
+    return out + (f" ({job.work})" if getattr(job, "work", "") else "")

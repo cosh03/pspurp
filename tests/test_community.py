@@ -288,8 +288,9 @@ def test_like_answer_reaches_rows_rebuilt_meanwhile(ctx, server, qtbot):
     old.heart.click()
     assert not old.heart.isEnabled()                    # in flight
     page._fill()                                         # rebuilt before the answer arrives
-    qtbot.waitUntil(lambda: not shiboken6.isValid(old), timeout=5000)
     new = _live_rows(page)[0]
+    assert not new.heart.isEnabled()                    # still in flight: no second request from the new row
+    qtbot.waitUntil(lambda: not shiboken6.isValid(old), timeout=5000)
     qtbot.waitUntil(lambda: new.heart.text() == "6", timeout=5000)
     assert new.heart.isChecked() and new.heart.isEnabled()
     assert page.items[0].like_count == 6 and page.items[0].liked_by_me

@@ -38,9 +38,12 @@ class LibraryModel(QAbstractListModel):
         self.last_runs: dict[str, str] = {}   # game id → failed last run on the PSP ("Crashed", "Error", …) or ""
         self._ages: Optional[runlog.PlayerAges] = None   # newest player builds, built once per cache reset
         ctx.library_changed.connect(self.reload)
-        ctx.busy_changed.connect(lambda *_: self._refresh_all())
+        ctx.busy_changed.connect(self._busy_changed)   # bound slots on ctx: no lambda keeps the page alive
         ctx.lists_changed.connect(self._refresh_all)
         self.reload()
+
+    def _busy_changed(self, *_) -> None:
+        self._refresh_all()
 
     def reload(self) -> None:
         self.beginResetModel()
@@ -494,7 +497,10 @@ class LibraryPage(QWidget):
         ctx.library_changed.connect(self._update_updates)
         if ctx.game_updates is not None:
             ctx.game_updates.changed.connect(self._update_updates)
-            ctx.game_updates.busy_changed.connect(lambda _b: self._update_updates())
+            ctx.game_updates.busy_changed.connect(self._updates_busy)
+        self._update_updates()
+
+    def _updates_busy(self, *_) -> None:
         self._update_updates()
 
     # --- itch.io updates ----------------------------------------------------

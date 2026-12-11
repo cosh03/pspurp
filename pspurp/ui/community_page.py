@@ -268,6 +268,7 @@ class CommunityPage(QWidget):
         self.more = False
         self.current: Optional[SharedList] = None
         self._load_gen = 0     # bumped by every reset browse; older answers are dropped
+        self._liking: set[str] = set()   # list ids with a like on its way: rebuilt hearts stay disabled
         self._loaded = False
         self._covers = None
         self._page_covers: Optional[_PageCovers] = None
@@ -652,7 +653,10 @@ class CommunityPage(QWidget):
                 heart.toggled.connect(tile.liked)
                 self.tiles.addWidget(tile)
             else:
-                self.rows.addWidget(ListRow(self, sl))
+                row = ListRow(self, sl)
+                heart = row.heart
+                self.rows.addWidget(row)
+            heart.setEnabled(sl.id not in self._liking)
         self.tiles_host.updateGeometry()
 
     # --- actions --------------------------------------------------------------
@@ -718,10 +722,12 @@ class CommunityPage(QWidget):
         def targets() -> list[HeartButton]:
             # the clicked button may be gone (rows rebuilt by a refresh): answer whoever shows this list now
             return _hearts(self, list_id) or ([btn] if shiboken6.isValid(btn) else [])
+        self._liking.add(list_id)
         for h in targets():
             h.setEnabled(False)
 
         def done(count: int) -> None:
+            self._liking.discard(list_id)
             sl.like_count, sl.liked_by_me = count, on
             for x in self._lists_with(list_id):
                 x.like_count, x.liked_by_me = count, on
@@ -731,6 +737,7 @@ class CommunityPage(QWidget):
             self.liked_changed(sl, on)
 
         def fail(msg: str) -> None:
+            self._liking.discard(list_id)
             for h in targets():
                 h.setEnabled(True)
                 h.set_state(h.count, not on)
@@ -762,6 +769,7 @@ class CommunityPage(QWidget):
         self.d_desc.setVisible(bool(sl.description))
         self.d_heart.key = sl.id
         self.d_heart.set_state(sl.like_count, sl.liked_by_me)
+        self.d_heart.setEnabled(sl.id not in self._liking)
         me = getattr(self.ctx, "community_me", None)
         self.remove_btn.setVisible(bool(me and me.admin))
         self._fill_games(sl)
