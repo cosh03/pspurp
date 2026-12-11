@@ -20,7 +20,7 @@ from pspurp.core.translate.providers import (DEFAULT_MODEL, LLMRequest, LLMRespo
                                                  ProviderError, SystemBlock, Usage)
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import (Card, ProgressPanel, ResultBanner, WrapLabel, button, muted_label, primary_button, scrolling_page,
                       subtitle_label, title_label)
 
@@ -349,8 +349,8 @@ class TranslateDialog(QDialog):
         provider = self._make_provider()
         self.est_job = Job(translate.estimate, self.rec, code, provider, self.options, lib=self.ctx.library,
                            with_progress=False)
-        self.est_job.finished_ok.connect(lambda est, c=code: self._estimated(est, c))
-        self.est_job.failed.connect(lambda m, d: self.estimate.setText(m))
+        self.est_job.finished_ok.connect(guarded(self, lambda est, c=code: self._estimated(est, c)))
+        self.est_job.failed.connect(guarded(self, lambda m, d: self.estimate.setText(m)))
         self.est_job.start()
 
     def _estimated(self, est: translate.Estimate, code: str) -> None:
@@ -412,9 +412,14 @@ class TranslateDialog(QDialog):
         self.job = Job(translate.translate_game, self.rec, code, self.meter, lib=self.ctx.library,
                        options=self.options)
         self.job.progress.connect(self._progress)
-        self.job.finished_ok.connect(self._done)
-        self.job.failed.connect(self._failed)
-        self.job.cancelled.connect(self._cancelled)
+        ctx, gid = self.ctx, self.gid
+
+        def gone(*_) -> None:   # the dialog went with its window: the game isn't busy any more
+            ctx.set_busy(gid, False)
+            ctx.library_changed.emit()
+        self.job.finished_ok.connect(guarded(self, self._done, gone=gone))
+        self.job.failed.connect(guarded(self, self._failed, gone=gone))
+        self.job.cancelled.connect(guarded(self, self._cancelled, gone=gone))
         self.job.start()
 
     def _progress(self, fraction: float, message: str) -> None:

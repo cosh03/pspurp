@@ -17,7 +17,7 @@ from .context import AppContext
 from .discover_page import DiscoverPage
 from .export_dialog import ExportDialog
 from .game_detail import GameDetailDialog
-from .jobs import Job
+from .jobs import Job, guarded
 from .library_page import LibraryPage
 from .community_page import CommunityPage, SupportPage
 from .lists_page import GameListsPage
@@ -469,7 +469,7 @@ class MainWindow(QMainWindow):
         if self.update_job is not None:
             return
         self.update_job = Job(check_for_updates, with_progress=False)
-        self.update_job.finished_ok.connect(lambda res: self._updates_checked(res, manual))
+        self.update_job.finished_ok.connect(guarded(self, lambda res: self._updates_checked(res, manual)))
         self.update_job.failed.connect(lambda *_: setattr(self, "update_job", None))
         self.update_job.start()
 

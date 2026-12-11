@@ -9,7 +9,7 @@ from pspurp.core import itch_automatch as am
 from pspurp.core.itch import ItchClient
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, alive
 from .widgets import Card, Chip, button, muted_label, primary_button, show_error
 from .widgets import run_modal
 
@@ -68,10 +68,11 @@ class AutoMatcher(QObject):
         self.job = None
         if lib is not self.ctx.library:
             return
-        linked = am.apply_matches(lib, found)
+        linked = am.apply_matches(lib, found)   # the links are kept even if the window went meanwhile
         if linked:
             self.ctx.library_changed.emit()
-            self.notice.show_linked(len(linked))
+            if alive(self.notice):
+                self.notice.show_linked(len(linked))
 
     def stop(self) -> None:
         if self.job is not None:

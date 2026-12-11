@@ -35,7 +35,7 @@ from .add_game import describe_result
 from .context import AppContext
 from .discover_widgets import MiniCard, ScreenshotViewer, Thumb
 from .download_queue import DONE, FAILED, QUEUED
-from .jobs import Job
+from .jobs import Job, guarded
 from .lists_ui import MIME as LIST_MIME, LikeButton, add_list_actions, fill_add_menu, paint_heart, refs_mime
 from .widgets import (Card, Chip, CoverView, EmptyState, FitGrid, ProgressPanel, ResultBanner, VScrollArea, WrapLabel,
                       button, chip_colors, fit_control, fit_text_width, muted_label, page_layout, primary_button,
@@ -3061,7 +3061,7 @@ class DiscoverPage(QWidget):
         job = Job(self.index.sync if self.index.loaded else self.index.load, *(
             (self.ctx.index_http,) if self.index.loaded else ()), with_progress=False)
         job.finished_ok.connect(self._index_synced)
-        job.failed.connect(lambda *_: self._index_synced(None))
+        job.failed.connect(guarded(self, lambda *_: self._index_synced(None)))
         self._index_job = job
         job.start()
         self._update_index_note()
@@ -3092,7 +3092,7 @@ class DiscoverPage(QWidget):
         engines = {self.index.engine_of(k) for k in self.engine_keys if self.index.serves(k)} - {""}
         job = Job(self.index.catch_up, self.ctx.itch_http, sorted(engines), with_progress=False)
         job.finished_ok.connect(self._index_caught_up)
-        job.failed.connect(lambda *_: self._index_caught_up(0))
+        job.failed.connect(guarded(self, lambda *_: self._index_caught_up(0)))
         self._index_job = job
         job.start()
 

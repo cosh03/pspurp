@@ -21,7 +21,7 @@ from pspurp.core.report import human_size
 
 from . import theme
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import (Card, Chip, ProgressPanel, WrapLabel, button, confirm, muted_label, primary_button,
                       section_label, show_error, subtitle_label, title_label)
 from .widgets import run_modal
@@ -565,9 +565,10 @@ class ModdingDialog(QDialog):
         self.progress.setVisible(True)
         self.job = Job(work)
         self.job.progress.connect(self.progress.update_progress)
-        self.job.finished_ok.connect(self._prepared)
+        ctx = self.ctx   # files written for a closed dialog still change the card's contents
+        self.job.finished_ok.connect(guarded(self, self._prepared, gone=lambda _r: ctx.card_contents_changed.emit()))
         self.job.failed.connect(self._prepare_failed)
-        self.job.cancelled.connect(lambda: self._prepare_failed("Cancelled.", ""))
+        self.job.cancelled.connect(guarded(self, lambda: self._prepare_failed("Cancelled.", "")))
         self.job.start()
         self._update_nav()
 
