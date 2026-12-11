@@ -309,12 +309,20 @@ class FakePsp:
             lp = self.local(p)
             n = 0
             if lp.is_dir():
-                it = lp.rglob("*") if flags & pt.MF_RECURSIVE else lp.iterdir()
-                for f in sorted(it):
-                    st_ = f.stat()
-                    crc = zlib.crc32(f.read_bytes()) if (flags & pt.MF_HASH) and f.is_file() else 0
-                    self._entry(seq, 0, f.is_dir(), 0 if f.is_dir() else st_.st_size, int(st_.st_mtime) & ~1, crc,
-                                f.relative_to(lp).as_posix())
+                found = []          # (rel, DirEntry): one scandir walk (a 16k-file card in well under a second)
+                stack = [(str(lp), "")]
+                while stack:
+                    d, rel = stack.pop()
+                    for e in os.scandir(d):
+                        r = f"{rel}/{e.name}" if rel else e.name
+                        found.append((r, e))
+                        if flags & pt.MF_RECURSIVE and e.is_dir(follow_symlinks=False):
+                            stack.append((e.path, r))
+                for r, e in sorted(found, key=lambda x: x[0]):
+                    st_ = e.stat(follow_symlinks=False)
+                    isdir = e.is_dir(follow_symlinks=False)
+                    crc = zlib.crc32(Path(e.path).read_bytes()) if (flags & pt.MF_HASH) and not isdir else 0
+                    self._entry(seq, 0, isdir, 0 if isdir else st_.st_size, int(st_.st_mtime) & ~1, crc, r)
                     n += 1
                 st = 0
             else:
