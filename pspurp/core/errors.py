@@ -35,5 +35,13 @@ class CardError(PSPURPError):
     pass
 
 
+class PlaceholderError(PSPURPError):
+    """Game files that are only markers of files on the PSP (``shadow.find_placeholders``), not the files."""
+
+    def __init__(self, msg: str, paths=()) -> None:
+        super().__init__(msg)
+        self.paths = list(paths)
+
+
 class SyncError(PSPURPError):
     pass

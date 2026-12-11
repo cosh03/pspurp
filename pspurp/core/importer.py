@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Optional
 
 from . import extensions, archives, audio, detect, names, pbp, rtp, rtp_install, systems
-from .errors import ArchiveError, Cancelled, NoGameFoundError, PSPURPError, UnsupportedGameError
+from .errors import ArchiveError, Cancelled, NoGameFoundError, PlaceholderError, PSPURPError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, now_iso, rmtree_force
+from .shadow import find_placeholders
 
 # Windows-only extras left behind (from tools/stage.sh)
 EXCLUDE_PATTERNS = ("*.exe.old", "playgame_*.exe", "*.r3proj", "*.lzh", "setup.*", "unlha32.*")
@@ -53,6 +54,25 @@ def _copy_game(src: Path, dst: Path, rep: Reporter, cancel: Optional[CancelToken
         t.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, t)
     return saves
+
+
+def refuse_placeholders(root: Path) -> None:
+    """Raise :class:`PlaceholderError` when ``root`` (the source, or the game folder just written) holds shadow
+    placeholders: files whose content is still only on the PSP (``shadow.py``). Every engine's import goes
+    through this, so a game read from the shadow card without its files fetched never lands as markers."""
+    found = find_placeholders(root)
+    if not found:
+        return
+    base = Path(root) if Path(root).is_dir() else Path(root).parent
+    try:
+        example = found[0].relative_to(base).as_posix()
+    except ValueError:
+        example = found[0].name
+    n = len(found)
+    raise PlaceholderError(
+        (f"{n} of this game's files haven't" if n > 1 else "One of this game's files hasn't") +
+        f" been copied from the PSP yet (e.g. “{example}”), so it can't be added like this. Connect the PSP "
+        "and try again: PSPURP fetches the files from the memory stick first.", found)
 
 
 WEB_PLAYER_FILES = ("index.json", "index.html", "index.js", "index.wasm")   # EasyRPG web player (itch HTML5 builds)
@@ -141,6 +161,7 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
     source = Path(source)
     if not source.exists():
         raise PSPURPError("That file or folder doesn't exist any more.")
+    refuse_placeholders(source)     # before anything reads them (ffmpeg on markers, detection)
     rep = Reporter(progress)
     origin = _origin_of(source)
     work = library.tmp_dir / ("import-" + uuid.uuid4().hex[:8])
@@ -164,6 +185,9 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
             return rec
         found: detect.DetectedGame = det.extra["game"]
         saves = _copy_game(found.root, gdir, rep.sub(0.3, 0.45), cancel)
+        refuse_placeholders(gdir)       # e.g. markers packed into an archive
+        for s in saves:
+            refuse_placeholders(s)
         _drop_web_player_files(gdir)
         if saves:  # keep PC saves as a first backup
             sd = library.saves_dir(gid) / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-imported")
@@ -270,6 +294,7 @@ def _import_other(det: systems.Detected, gid: str, gdir: Path, library: Library,
         raise
     except (OSError, ValueError, RuntimeError) as e:
         raise PSPURPError(f"This {sysm.long_label} game couldn't be prepared for the PSP: {e}") from e
+    refuse_placeholders(gdir)
     rmtree_force(work)
     check(cancel)
     rep(0.92, "Checking the game…")
@@ -385,15 +410,20 @@ class FixResult:
     fixed: list[str] = field(default_factory=list)      # titles
     nothing_to_do: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)  # title -> plain message
+    not_on_pc: list[str] = field(default_factory=list)    # titles whose files were PSP placeholders (now "not on PC")
 
 
 def fix_all_rtp(library: Library, rtp_dir: Optional[Path] = None, auto_download: bool = False,
                 progress: Optional[ProgressFn] = None, cancel: Optional[CancelToken] = None) -> FixResult:
-    """Add missing RTP files to every game in the library that needs them."""
+    """"Fix all games": games (any engine) whose files are only shadow placeholders become "not on this PC"
+    (:func:`storage.mark_placeholder_games`), then missing RTP files are added to every game that needs them."""
+    from . import storage
     rep = Reporter(progress)
-    rep(-1, "Checking which games need RPG Maker files…")
-    games = games_needing_rtp(library)
     res = FixResult()
+    res.not_on_pc = storage.mark_placeholder_games(library, rep.sub(0.0, 0.05), cancel)
+    rep = rep.sub(0.05, 1.0)
+    rep(-1, "Checking which games need RPG Maker files…")
+    games = [g for g in games_needing_rtp(library) if storage.state_of(g) != storage.NONE]
     n = max(len(games), 1)
     for i, g in enumerate(games):
         check(cancel)
