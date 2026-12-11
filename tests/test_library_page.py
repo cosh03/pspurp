@@ -8,7 +8,7 @@ pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PSPURP_THEME", "light")
 
-from pspurp.core import Library, Settings, import_game  # noqa: E402
+from pspurp.core import Library, Settings, human_size, import_game  # noqa: E402
 from pspurp.core.sync import SyncState  # noqa: E402
 from pspurp.ui import theme  # noqa: E402
 from pspurp.ui.context import AppContext  # noqa: E402
@@ -205,3 +205,40 @@ def test_game_details_header_says_where_the_game_is(ctx, qtbot, games):
     plain = GameDetailDialog(ctx, games["Bravo"].id)          # no card read yet: no guess
     qtbot.addWidget(plain)
     assert plain.sync_chip.isHidden()
+
+
+def test_list_rows_say_when_the_game_was_added(games):
+    from pspurp.ui.library_page import added_text, row_line
+    assert row_line(games["alpha"]) == "RPG Maker 2000 · 2.0 MB · added 1 Jun 2025"
+    rec = games["Bravo"]
+    rec.added = "2024-12-09T23:10:00+02:00"           # what now_iso() writes
+    assert added_text(rec) == "added 9 Dec 2024"
+    for bad in ("", "yesterday", None):                # older / hand-edited libraries: no date, no error
+        rec.added = bad
+        assert added_text(rec) == "" and row_line(rec) == "RPG Maker 2000 · 300.0 MB"
+
+
+def test_game_details_space_section(ctx, qtbot, games):
+    from pspurp.ui.game_detail import GameDetailDialog
+    rec = games["Bravo"]
+    dlg = GameDetailDialog(ctx, rec.id, sync_state=SyncState.OUTDATED, psp_bytes=5 * MB)
+    qtbot.addWidget(dlg)
+    qtbot.waitUntil(lambda: dlg.space is not None, timeout=10000)
+    total = sum(dlg.space.values())
+    assert dlg.space["game"] > 0 and dlg.space_pc.text() == f"On this PC: {human_size(total)}"
+    assert dlg.space_parts.text().startswith("game files ")
+    assert dlg.space_psp.text() == "On the PSP: 5.0 MB (the next sync updates it)"
+    assert not dlg.free_btn.isHidden()
+    for state, pc_only, want in ((None, False, "On the PSP: known once the PSP was connected"),
+                                 (SyncState.NOT_ON_PSP, False, "On the PSP: not yet (the next sync copies it)"),
+                                 (SyncState.NOT_ON_PSP, True, "On the PSP: no, it is kept on PC only"),
+                                 (SyncState.SYNCED, False, "On the PSP: up to date")):
+        ctx.library.get(rec.id).psp_sync = not pc_only
+        d = GameDetailDialog(ctx, rec.id, sync_state=state)
+        qtbot.addWidget(d)
+        assert d.space_psp.text() == want, state
+    ctx.library.get(rec.id).origin = {"freed_bytes": 7 * MB}
+    d._refresh()
+    qtbot.waitUntil(lambda: d.space is not None, timeout=10000)
+    d._fill_space()
+    assert d.space_parts.text().endswith("· 7.0 MB freed earlier")

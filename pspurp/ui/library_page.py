@@ -8,8 +8,8 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, game_index, game_updates, human_size, runlog,
-                         storage, systems, translate)
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, dates, game_index, game_updates, human_size,
+                         runlog, storage, systems, translate)
 from pspurp.core.lists import GameRef
 
 from . import icons, theme
@@ -51,6 +51,22 @@ def _count(n: int, word: str) -> str:
 def _popup(menu: QMenu, under: QWidget) -> None:
     """Open a toolbar button's menu under it (one place, so tests can pick an entry without a real popup)."""
     menu.exec(under.mapToGlobal(under.rect().bottomLeft()))
+
+
+def added_text(rec: GameRecord) -> str:
+    """"added 11 Jun 2025" ("" when the date is unknown or unreadable); English month whatever the locale."""
+    from datetime import datetime
+    try:
+        d = datetime.fromisoformat(rec.added)
+    except (TypeError, ValueError):
+        return ""
+    return f"added {d.day} {dates.mon(d)} {d.year}"
+
+
+def row_line(rec: GameRecord) -> str:
+    """A list row's second line: "RPG Maker 2000 · 80.0 MB · added 11 Jun 2025"."""
+    added = added_text(rec)
+    return f"{rec.kind} · {human_size(rec.size_bytes)}" + (f" · {added}" if added else "")
 
 
 def _added_ts(rec: GameRecord) -> float:
@@ -462,8 +478,7 @@ class GameDelegate(QStyledItemDelegate):
             p.setFont(sub)
             p.setPen(QColor(t.text_muted))
             p.drawText(QRect(tx, r.y() + 12 + fm.height(), tw, 16), Qt.AlignmentFlag.AlignLeft,
-                       QFontMetrics(sub).elidedText(f"{rec.kind} · {human_size(rec.size_bytes)}",
-                                                    Qt.TextElideMode.ElideRight, tw))
+                       QFontMetrics(sub).elidedText(row_line(rec), Qt.TextElideMode.ElideRight, tw))
             cy = r.y() + (r.height() - (QFontMetrics(theme.pixel_font()).height() + 6)) // 2
             for text, ckind, x in placed:
                 paint_chip(p, x, cy, text, ckind, option.font)

@@ -56,7 +56,9 @@ class GameDetailDialog(QDialog):
         menu.exec(self.add_list_btn.mapToGlobal(self.add_list_btn.rect().bottomLeft()))
 
     def __init__(self, ctx: AppContext, game_id: str, parent: QWidget | None = None,
-                 sync_state: Optional[SyncState] = None) -> None:
+                 sync_state: Optional[SyncState] = None, psp_bytes: Optional[int] = None) -> None:
+        """``sync_state`` / ``psp_bytes``: where the game is and what its copy takes on the PSP, as of the last
+        card read (None = not known)."""
         super().__init__(parent)
         self.ctx = ctx
         self.gid = game_id
@@ -230,6 +232,26 @@ class GameDetailDialog(QDialog):
         rl.addWidget(self.run_card)
         self._fill_last_run()
         # the translator only knows RPG Maker games
+        # where the game's space goes, on this PC (counted off the UI thread) and on the PSP
+        self.sync_state, self.psp_bytes = sync_state, psp_bytes
+        self.space_section = section_label("Space")
+        self.space_card = Card(margin=14, spacing=6)
+        self.space_pc = QLabel("On this PC: counting…")
+        self.space_parts = muted_label("")
+        self.space_psp = QLabel("")
+        self.space_psp.setWordWrap(True)
+        self.free_btn = button("Free up space…", "")
+        self.free_btn.setToolTip("Keep only the PSP version, or remove the game's files from this PC "
+                                 "(you can get them back later)")
+        self.free_btn.clicked.connect(self._free_space)
+        for w in (self.space_pc, self.space_parts, self.space_psp):
+            self.space_card.body.addWidget(w)
+        self.space_card.body.addWidget(self.free_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        rl.addWidget(self.space_section)
+        rl.addWidget(self.space_card)
+        self.space: Optional[dict] = None
+        self._space_job: Optional[Job] = None
+        self._count_space()
         self.lang_section = section_label("Languages")
         self.lang_card = Card(margin=14, spacing=8)
         self.lang_section.setVisible(self.rec.system == "rpgmaker")
@@ -291,6 +313,7 @@ class GameDetailDialog(QDialog):
         self._fill_compat()
         self._fill_update()
         self._fill_languages()
+        self._fill_space()
 
     def _meta_link(self, href: str) -> None:
         if href == LINK_ITCH:
@@ -489,6 +512,9 @@ class GameDetailDialog(QDialog):
             self._fill_update()
             if not busy and gid in self.lib:
                 self._fill_compat()        # a rebuild finished: its note goes
+                self._count_space()        # an update / rebuild / freeing changed the files
+            if gid in self.lib:
+                self._fill_space()
 
     def _fill_update(self) -> None:
         """"Updates": the newer version on itch.io with what changed and an Update button, or when it was checked."""
@@ -823,6 +849,57 @@ class GameDetailDialog(QDialog):
         self.ctx.set_busy(self.gid, False)
         show_error(self, msg, details)
         self._refresh()
+
+    # --- space ------------------------------------------------------------------
+    def _count_space(self) -> None:
+        if self._space_job is not None and self._space_job.isRunning():
+            return
+        self._space_job = job = Job(storage.entry_space, self.lib.entry_dir(self.gid), with_progress=False)
+        job.finished_ok.connect(self._space_counted)
+        job.start()
+
+    def _space_counted(self, parts: dict) -> None:
+        if not shiboken6.isValid(self) or self.removed:
+            return
+        self.space = parts
+        self._fill_space()
+
+    def _fill_space(self) -> None:
+        """“On this PC: 1.2 GB” · its parts · freed earlier; “On the PSP: …”; Free up space… while there are files."""
+        rec = self.rec
+        if self.space is not None:
+            total = sum(self.space.values())
+            self.space_pc.setText(f"On this PC: {human_size(total)}")
+            parts = [f"{label} {human_size(self.space[k])}" for k, label in storage.SPACE_PARTS if self.space.get(k)]
+            freed = int((rec.origin or {}).get("freed_bytes") or 0)
+            if freed:
+                parts.append(f"{human_size(freed)} freed earlier")
+            self.space_parts.setText(" · ".join(parts))
+            self.space_parts.setVisible(bool(parts))
+        if self.psp_bytes is not None:
+            psp = f"On the PSP: {human_size(self.psp_bytes)}" + \
+                  (" (the next sync updates it)" if self.sync_state == SyncState.OUTDATED else "")
+        elif not rec.psp_sync:
+            psp = "On the PSP: no, it is kept on PC only"
+        elif self.sync_state == SyncState.NOT_ON_PSP:
+            psp = "On the PSP: not yet (the next sync copies it)"
+        elif self.sync_state is None:
+            psp = "On the PSP: known once the PSP was connected"
+        else:
+            psp = f"On the PSP: {sync_chip(self.sync_state)[0].removeprefix('On PSP, ')}"
+        self.space_psp.setText(psp)
+        self.free_btn.setVisible(storage.state_of(rec) != storage.NONE)
+        self.free_btn.setEnabled(self.gid not in self.ctx.busy)
+
+    def _free_space(self) -> None:
+        from .storage_ui import FreeSpaceDialog
+        FreeSpaceDialog(self.ctx, self.gid, self).exec()
+        if self.gid not in self.lib:   # "Remove the game" was picked there
+            self.removed = True
+            self.accept()
+            return
+        self._refresh()
+        self._count_space()
 
     def _remove(self) -> None:
         if not confirm(self, f"Remove “{self.rec.title}”?",

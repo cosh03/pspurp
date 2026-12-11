@@ -433,7 +433,9 @@ class MainWindow(QMainWindow):
     def open_game(self, game_id: str) -> None:
         if game_id not in self.ctx.library:
             return
-        dlg = GameDetailDialog(self.ctx, game_id, self, sync_state=self.library.model.sync_states.get(game_id))
+        psp = next((r.size_bytes for r in self.psp_model.on_psp if r.game_id == game_id and r.size_bytes), None)
+        dlg = GameDetailDialog(self.ctx, game_id, self, sync_state=self.library.model.sync_states.get(game_id),
+                               psp_bytes=psp)
         dlg.sync_requested.connect(self._sync_from_detail)
         dlg.settings_requested.connect(lambda: self.show_page(4))
         dlg.exec()
