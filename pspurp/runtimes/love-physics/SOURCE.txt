@@ -5,3 +5,5 @@ wrapper files as players/love/; games whose code uses love.physics start with it
 Update 2026-12-08: rebuilt from pspurp-love commit 3c6b673 (see runtimes/love/SOURCE.txt).
 Update 2026-12-08 (2): rebuilt from pspurp-love commit c78c673 (see runtimes/love/SOURCE.txt).
 Update 2026-12-11: rebuilt from pspurp-love branch love-sweep db33e6a (type() userdata in C, in-memory images, loadfile skips a UTF-8 BOM).
+Update 2026-12-11: rebuilt from pspurp-love commit 644745c (see runtimes/love/SOURCE.txt).
+Unchanged through commit 7fa2b47 (later commits: 95b6643 tests only, 7fa2b47 AGENTS.md).

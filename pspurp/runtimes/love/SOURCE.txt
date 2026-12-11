@@ -11,3 +11,5 @@ Update 2026-12-08: EBOOT.PBP (PHYSICS=0), runtimes/love-physics EBOOT (PHYSICS=1
 Update 2026-12-08 (2): EBOOT.PBP (PHYSICS=0), runtimes/love-physics EBOOT (PHYSICS=1) and wrapper/extras.lua rebuilt from pspurp-love commit c78c673 (main; love-fps: -O3 -flto default, Lua 5.1 VM fast paths, flip wait before screen writes: Whale Lord idle 5.9 -> ~8.5 fps). Build: lua tools/lovepsp.lua build [--physics] with pspdev.
 Update 2026-12-10: wrapper/love_psp.lua from pspurp-love branch love-sweep ff2a470 (controls.cfg pad2:/axis2: actions: a second virtual gamepad, getJoysticks()[2]); EBOOTs unchanged. runtimes/love-precise: the same engine with double-precision Lua numbers.
 Update 2026-12-11: rebuilt from pspurp-love branch love-sweep db33e6a (type() userdata in C, in-memory images, loadfile skips a UTF-8 BOM).
+Update 2026-12-11: EBOOT.PBP (PHYSICS=0), runtimes/love-physics and runtimes/love-precise EBOOTs and wrapper/shared.lua rebuilt from pspurp-love commit 644745c (main 7fa2b47; native love.data compress/decompress for every format/container).
+Unchanged through commit 7fa2b47 (later commits: 95b6643 tests only, 7fa2b47 AGENTS.md).
