@@ -39,8 +39,10 @@ USB mount ──────┘        ▼
   (`REAL_RULES` + app version): a connect with nothing changed costs no card read. Pulls take the card's own file
   times (one pipelined stat), so a check never fetches a file again just because a pull stamped "now".
   What stays: a full check lists every folder on the PSP (HW 2026-12-11, Street: ~20 s for 958 folders / 16.4k
-  files, while one 2768-file folder lists in 0.9 s); folder mtimes can't stand in for that (FAT doesn't touch a
-  folder's time when a file in it is rewritten in place).
+  files, while one 2768-file folder lists in 0.9 s); folder mtimes can't stand in for that (measured: the PSP's FAT
+  never changes a folder's time after it was made, not even for new, renamed or deleted entries;
+  research/synccheck/dir_mtime.py). The same folders listed one by one cost 6.7 s of PSP time: ~13 ms per folder is
+  overhead in the link's streaming path (research/synccheck/manifest_bfs.py), the place to make full checks faster.
 * Running game: items whose card folder is under `hello.running.protected` (game folder + its player folder) are
   `blocked` (+ `deferred` when ticked); the replay skips anything there and re-reads those folders. When the hello
   says the game quit, the deferred items sync by themselves. While the launcher runs, top-level launcher files go
