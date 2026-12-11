@@ -173,6 +173,7 @@ class SettingsPage(QWidget):
         self.lib_size = muted_label("")
         card.body.addWidget(self.lib_size)
         self.move_progress = ProgressPanel(cancellable=True)
+        self.move_progress.cancel_requested.connect(self._cancel_move)    # once: a connection per move piled up
         self.move_progress.setVisible(False)
         card.body.addWidget(self.move_progress)
         lay.addWidget(card)
@@ -235,6 +236,7 @@ class SettingsPage(QWidget):
         frow.addWidget(self.rtp_fill_note, 1)
         card.body.addLayout(frow)
         self.rtp_progress = ProgressPanel(cancellable=True)
+        self.rtp_progress.cancel_requested.connect(self._cancel_rtp_fill)
         self.rtp_progress.setVisible(False)
         card.body.addWidget(self.rtp_progress)
         lay.addWidget(card)
@@ -497,14 +499,18 @@ class SettingsPage(QWidget):
         self.move_progress.reset()
         self.move_job = Job(self.ctx.library.move_to, Path(d), work="moving the library")
         self.move_job.progress.connect(self.move_progress.update_progress)
-        self.move_progress.cancel_requested.connect(self.move_job.cancel)
         self.move_job.finished_ok.connect(self._moved)
         self.move_job.failed.connect(lambda m, dd: self._move_ended(lambda: show_error(self, m, dd)))
         self.move_job.cancelled.connect(lambda: self._move_ended())
         self.move_job.start()
         self._update_move_btn()
 
+    def _cancel_move(self) -> None:
+        if self.move_job is not None:
+            self.move_job.cancel()
+
     def _move_ended(self, then=None) -> None:
+        self.move_job = None
         self.move_progress.setVisible(False)
         self.ctx.end_library_move()
         self._update_move_btn()
@@ -552,6 +558,10 @@ class SettingsPage(QWidget):
             rtp_install.remove_pack(key)
             self.ctx.rtp_changed.emit()
 
+    def _cancel_rtp_fill(self) -> None:
+        if getattr(self, "rtp_job", None) is not None:
+            self.rtp_job.cancel()
+
     def _fill_rtp_all(self) -> None:
         if getattr(self, "rtp_job", None) is not None:
             return
@@ -564,7 +574,6 @@ class SettingsPage(QWidget):
         self.rtp_job = Job(fix_all_rtp, self.ctx.library, self.ctx.settings.rtp_path,
                            auto_download=self.ctx.settings.auto_rtp)
         self.rtp_job.progress.connect(self.rtp_progress.update_progress)
-        self.rtp_progress.cancel_requested.connect(self.rtp_job.cancel)
 
         def finish(*_: object) -> None:
             for gid in ids:
