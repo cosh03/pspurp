@@ -64,13 +64,40 @@ def test_update_from_the_library_and_details(ctx, qtbot, tmp_path):
     dlg = GameDetailDialog(ctx, rec.id, win)
     qtbot.addWidget(dlg)
     assert dlg.update_card.isVisibleTo(dlg) and "PocketQuest-v1.1-win.zip" in _texts(dlg.update_card)
+    asked = []
+    ctx.game_updates.update = lambda ids, parent, **k: asked.append(("update", ids, parent))
+    ctx.game_updates.check_one = lambda gid, parent: asked.append(("check", gid, parent))
+    _button(dlg.update_card, "Update").click()           # the card's buttons act on this game
+    del ctx.game_updates.update
+    assert asked == [("update", [rec.id], dlg)]
     with qtbot.waitSignal(ctx.game_updates.changed, timeout=60000):
         ctx.game_updates.update([rec.id], None, done=lambda *_: None)
     r = ctx.library.get(rec.id)
     assert r.origin["upload_id"] == 3 and r.notes.startswith("my notes") and gu.available(r) is None
     assert not page.update_btn.isVisible() and rec.id not in ctx.busy
     assert "Updated on" in _texts(dlg.update_card)
+    _button(dlg.update_card, "Check now").click()
+    del ctx.game_updates.check_one
+    assert asked[1:] == [("check", rec.id, dlg)]
     dlg.reject()
+
+
+def _button(card, text):
+    """The card's live button (rows it replaced wait for deleteLater, so findChildren still sees them)."""
+    from PySide6.QtWidgets import QPushButton
+    live = []
+
+    def walk(lay):
+        for i in range(lay.count()):
+            it = lay.itemAt(i)
+            if it.widget() is not None:
+                w = it.widget()
+                live.extend([w] if isinstance(w, QPushButton) else w.findChildren(QPushButton))
+            elif it.layout() is not None:
+                walk(it.layout())
+    walk(card.body)
+    (b,) = [b for b in live if b.text() == text]
+    return b
 
 
 def _texts(w):

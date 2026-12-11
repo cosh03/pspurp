@@ -380,14 +380,21 @@ def apply(app: QApplication, dark: bool | None = None) -> Tokens:
         dark = wants_dark()
     changed = _current is not (DARK if dark else LIGHT)
     _current = DARK if dark else LIGHT
-    app.setStyle("Fusion")
+    # setStyle and setStyleSheet each re-polish every live widget, even when nothing changed (a new QStyle; Qt
+    # doesn't compare the sheet): only when needed. Re-applying the same theme was most of the PSP page tests'
+    # time on a loaded machine, and a Settings change with the same theme stays instant.
+    if app.property("pspurpFusion") is not True:
+        app.setStyle("Fusion")
+        app.setProperty("pspurpFusion", True)
     load_pixel_font()
     global _pixel_filter
     if _pixel_filter is None:
         _pixel_filter = _PixelFonts(app)
         app.installEventFilter(_pixel_filter)
     app.setPalette(_palette(_current))
-    app.setStyleSheet(stylesheet(_current))
+    sheet = stylesheet(_current)
+    if app.styleSheet() != sheet:
+        app.setStyleSheet(sheet)
     if changed:
         notifier.changed.emit()
     return _current

@@ -1140,3 +1140,25 @@ def test_sync_dialog_starts_from_the_psp_page_ticks(ctx, qtbot, tmp_path, monkey
     qtbot.addWidget(dlg)
     assert dlg.game_checks[a.id].isChecked() and not dlg.game_checks[b.id].isChecked()
     assert selected_bytes(dlg.plan, dlg.sel) == selected_bytes(plan, page_sel)
+
+
+def test_theme_apply_only_restyles_on_a_change(qapp):
+    """Re-applying the theme in use keeps the style and the style sheet (each re-polishes every widget); a switch
+    still gives the other sheet and tells the widgets."""
+    theme.apply(qapp, dark=False)
+    style, sheet = qapp.style(), qapp.styleSheet()
+    told = []
+
+    def tell():
+        told.append(1)
+    theme.notifier.changed.connect(tell)
+    try:
+        theme.apply(qapp, dark=False)
+        assert qapp.style() is style and qapp.styleSheet() == sheet and not told
+        theme.apply(qapp, dark=True)
+        assert qapp.styleSheet() == theme.stylesheet(theme.DARK) != sheet and len(told) == 1
+        assert qapp.palette().window().color().name() != theme._palette(theme.LIGHT).window().color().name()
+    finally:
+        theme.notifier.changed.disconnect(tell)
+        theme.apply(qapp, dark=False)
+    assert qapp.styleSheet() == sheet

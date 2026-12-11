@@ -108,7 +108,9 @@ def test_translate_dialog_stop_resume_done_and_remove(ctx, qtbot, tmp_path, monk
     d.show()
     assert d.translations and d.lang_card.body.itemAt(0).widget().text() == "Original · Español"
     monkeypatch.setattr("pspurp.ui.game_detail.confirm", lambda *a, **k: True)
-    d._remove_translation(d.translations[0])
+    from PySide6.QtWidgets import QPushButton
+    (rm,) = [b for b in d.lang_card.findChildren(QPushButton) if b.text() == "Remove"]
+    rm.click()                                  # the row's button knows its translation
     assert translate.list_translations(rec, lib=ctx.library) == []
     assert d.lang_card.body.itemAt(0).widget().text() == "Original"
 
