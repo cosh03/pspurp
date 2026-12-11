@@ -97,11 +97,11 @@
   }
  },
  "love": {
-  "version": "10f9578bc5ce",
+  "version": "56a7d58bbd70",
   "files": {
    "EBOOT.PBP": [
-    1062482,
-    "26881923abb2d592b05ce9449be7a114a9ad0cd0639ab1393abc6d0082aee760"
+    1063362,
+    "3a139786d18ecce3aa3bbfd47d81bb1e15b5c5ca5f7b6c1da81c47e8a2843728"
    ],
    "default.ttf": [
     65932,
@@ -196,8 +196,8 @@
     "d6035f6925c5d56a2c734aebf65428389cd51b417807d5fc95a527514189393a"
    ],
    "wrapper/shared.lua": [
-    4853,
-    "82cd1f0b2a741b62f1a983b5eea79badb430641fea8675ada99dd77989400a75"
+    6662,
+    "d76d7245153830ce0f96117173a378932aefcb03ae46bb071fdb6b7b6df27c03"
    ]
   }
  },
@@ -248,11 +248,11 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1591522,
-    "acf64cadbfcafbbda3a58fda2b123f79063dd0edfa1769f0f36365572414c507"
+    1592330,
+    "5b9958cffb3d55b818ca52d4411b0a106ba2dee13e5691bc95cfe13c94a703f0"
    ]
   },
-  "version": "53843c4ecee2"
+  "version": "9e8cef4ebd14"
  },
  "renpy": {
   "files": {
@@ -287,10 +287,10 @@
  "love-precise": {
   "files": {
    "EBOOT.PBP": [
-    1073738,
-    "741869e4974e3e7d5847e350d177625e7dab317cfbbbed6fe5bc3da49167e073"
+    1074770,
+    "df19817ca53f62aee66af14ce9f9cef1e185c7385f115a941aa3d8af13e587c7"
    ]
   },
-  "version": "a2818776e9ae"
+  "version": "a430677b9b76"
  }
 }
