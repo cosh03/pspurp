@@ -268,7 +268,7 @@ class GameDetailDialog(QDialog):
         self._notes_timer.setInterval(600)
         self._notes_timer.timeout.connect(self._save_notes)
         self.notes.textChanged.connect(self._notes_changed)
-        self.finished.connect(lambda *_: self._save_notes())
+        self.finished.connect(self._finished_save_notes)   # bound method: a lambda with self kept the page alive
         rl.addWidget(self.notes)
         rl.addStretch(1)
         right.setWidget(rw)
@@ -826,6 +826,9 @@ class GameDetailDialog(QDialog):
 
     def _notes_changed(self) -> None:
         self._notes_timer.start()
+
+    def _finished_save_notes(self, *_: object) -> None:
+        self._save_notes()
 
     def _save_notes(self) -> None:
         self._notes_timer.stop()
