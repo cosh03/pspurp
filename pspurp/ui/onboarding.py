@@ -302,7 +302,8 @@ class OnboardingDialog(QDialog):
 
     def _connect(self) -> QWidget:
         head = title_label("Connect your PSP")
-        sub = subtitle_label("Two ways, both fine:")
+        sub = subtitle_label("Two ways, both fine. This is needed once: after the first sync the PSP links over the "
+                             "USB cable by itself while it shows PSPURP, no USB Connection mode needed.")
         rows = _page(
             _icon_row("psp", "USB cable", "On the PSP, open Settings → USB Connection. The memory stick then shows up "
                       "on this computer like a USB drive."),
