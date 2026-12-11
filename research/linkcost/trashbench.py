@@ -109,6 +109,7 @@ def main():
     ap.add_argument("--port", type=int, default=pt.TUNNEL_PORT)
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--reps", type=int, default=1, help="trash arm runs (each with its own setup + reclaim)")
     a = ap.parse_args()
     rows: dict = {"n": a.n}
     rnd = random.Random(5)
@@ -117,26 +118,28 @@ def main():
     try:
         fs = cardfs.link_cardfs(t)
         print(f"hello v{t.hello.version}", flush=True)
-        for arm in ("classic", "trash"):
+        for arm in ["classic"] + ["trash" + (str(i + 1) if i else "") for i in range(max(1, a.reps))]:
+            trash = arm.startswith("trash")
             t0 = time.monotonic()
             setup(fs, a.n, rnd)
             rows[f"{arm}_setup_s"] = round(time.monotonic() - t0, 1)
             tl = Timeline()
-            dt, sh, commit_s = remove(fs, tmp / arm, arm == "trash", tl)
+            dt, sh, commit_s = remove(fs, tmp / arm, trash, tl)
             rows[f"{arm}_remove_s"] = round(dt, 2)
             rows[f"{arm}_commit_s"] = round(commit_s, 2)
             rows[f"{arm}_calls"] = tl.report(TIMELINE, f"{a.tag} {arm} n={a.n} {time.strftime('%F %T')}")
             print(f"{arm}: remove {dt:.2f} s (sync-visible), commit {commit_s:.2f} s", flush=True)
             for n, v in list(rows[f"{arm}_calls"].items())[:12]:
                 print(f"  {n:24s} {v['calls']:4d} x  {v['ms']:8.1f} ms", flush=True)
-            if arm == "trash":
-                rows["trash"] = dict(sh.meta.get("trash") or {})
+            if trash:
+                sfx = arm[len("trash"):]
+                rows["trash" + sfx] = dict(sh.meta.get("trash") or {})
                 t0 = time.monotonic()
                 steps = 0
                 while not sh.reclaim(fs):
                     steps += 1
-                rows["reclaim_s"], rows["reclaim_steps"] = round(time.monotonic() - t0, 1), steps + 1
-                print(f"background reclaim {rows['reclaim_s']} s in {steps + 1} steps", flush=True)
+                rows["reclaim_s" + sfx], rows["reclaim_steps" + sfx] = round(time.monotonic() - t0, 1), steps + 1
+                print(f"background reclaim {rows['reclaim_s' + sfx]} s in {steps + 1} steps", flush=True)
             assert fs.stat(F) is None and not [r for r in fs.manifest("PSP/GAME", recursive=False) if "S2TRASHTEST" in r]
         print(json.dumps(rows, indent=1), flush=True)
     finally:
