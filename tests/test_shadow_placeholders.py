@@ -127,11 +127,25 @@ def test_fix_all_games_marks_placeholder_games_not_on_pc(lib, tmp_path):
     rec = lib.get(bad.id)
     assert storage.state_of(rec) == storage.NONE and not lib.game_dir(bad.id).exists()
     assert rec.audio_failed == {} and (sd / "Save01.lsd").read_bytes() == b"keep"
+    # the real files are kept aside (nothing but the markers is deleted)
+    kept = list((lib.entry_dir(bad.id) / storage.KEPT_INCOMPLETE).glob("*/game"))
+    assert len(kept) == 1 and (kept[0] / "RPG_RT.ldb").is_file() and (kept[0] / "Sound" / "Beep.wav").is_file()
+    assert not find_placeholders(kept[0])
     assert storage.state_of(lib.get(good.id)) == storage.FULL and lib.game_dir(good.id).is_dir()
     # persisted, and a second run has nothing to repair
     from pspurp.core.library import Library
     assert storage.state_of(Library(lib.root).get(bad.id)) == storage.NONE
     assert fix_all_rtp(lib).not_on_pc == []
+
+
+def test_repaired_game_copies_back_from_psp_and_drops_the_kept_files(lib, card, world):
+    a = world["a"]
+    _marker(lib.game_dir(a.id) / MOVIE)
+    assert fix_all_rtp(lib).not_on_pc == ["Alpha Game"]
+    assert (lib.entry_dir(a.id) / storage.KEPT_INCOMPLETE).is_dir()
+    assert storage.restore_from_card(lib, a.id, card) == storage.FULL
+    assert (lib.game_dir(a.id) / "RPG_RT.ldb").is_file() and not find_placeholders(lib.game_dir(a.id))
+    assert not (lib.entry_dir(a.id) / storage.KEPT_INCOMPLETE).exists()
 
 
 def test_restore_from_card_refuses_placeholders(lib, card, world):
