@@ -419,3 +419,63 @@ def test_4444_frames_take_the_nearest_level():
     assert list(out) == want
     swz = struct.unpack("<8H", ags_repack.to_abgr4444_swz(struct.pack("<8I", *px), 8, 1)[:16])
     assert list(swz) == [(v & 0xF000) | (v & 0xF) << 8 | (v & 0xF0) | (v >> 8 & 0xF) for v in want]   # ABGR
+
+
+def clib_v6(assets: dict, shift: int = 20) -> bytes:
+    """A version-6 single-file library (AGS 2.x tools; still seen as audio.vox): name-shift byte, 13-byte names."""
+    names = list(assets)
+    hd = b"CLIB\x1a" + bytes([6, shift & 0xFF, 0]) + struct.pack("<H", len(names)) + bytes(13)
+    for n in names:
+        hd += bytes((b + shift) & 0xFF for b in n.encode()).ljust(13, b"\0")[:13]
+    hd += b"".join(struct.pack("<I", len(assets[n])) for n in names) + bytes(2 * len(names))
+    return hd + b"".join(assets[n] for n in names)
+
+
+@pytest.mark.parametrize("shift", [0, 1, 0x7F, 0x80, 0xC8, 0xFF])
+def test_v6_names_and_offsets(tmp_path, shift):
+    files = {"au000001.ogg": b"OggS" + bytes(30), "thirteen_ch.x": b"MThd" + bytes(9), "s.wav": b"RIFF"}
+    p = tmp_path / "audio.vox"
+    p.write_bytes(clib_v6(files, shift))
+    toc = ags.read_toc(p)
+    assert [e[0] for e in toc] == list(files)
+    data = p.read_bytes()
+    assert [data[o:o + s] for _n, _part, o, s in toc] == list(files.values())
+
+
+def test_v6_in_exe_and_damaged_v6(tmp_path):
+    files = {"a.ogg": b"OggS" + bytes(20), "b.ogg": b"OggS" + bytes(8)}
+    exe = tmp_path / "Game.exe"
+    exe.write_bytes(fake_exe(clib_v6(files), ender=4))
+    info = ags.lib_info(exe)
+    toc = ags.read_toc(exe, info)
+    data = exe.read_bytes()
+    assert [data[info.offset + o:info.offset + o + s] for _n, _p, o, s in toc] == list(files.values())
+    trunc = tmp_path / "t.vox"
+    trunc.write_bytes(clib_v6(files)[:12])                      # header cut inside the password
+    assert ags.read_toc(trunc) is None
+    big = bytearray(clib_v6(files))
+    struct.pack_into("<I", big, 10 + 13 + 2 * 13, 10 ** 9)      # first size far past the end of the file
+    (tmp_path / "big.vox").write_bytes(bytes(big))
+    assert ags.read_toc(tmp_path / "big.vox") is None
+    short = clib_v6(files)[:-3]                                  # last asset cut short
+    (tmp_path / "short.vox").write_bytes(short)
+    assert ags.read_toc(tmp_path / "short.vox") is None
+
+
+def test_v30_asset_past_the_end_is_damaged(tmp_path):
+    p = tmp_path / "game.ags"
+    p.write_bytes(LIB[:-5])
+    assert ags.read_toc(p) is None
+
+
+def test_v6_main_library_header(tmp_path):
+    """A game in a v6 library now gets its header read: AGS 2.5+ data versions run, older ones are refused (the
+    engine refuses below 2.5 too: kMGFErr_FormatVersionTooOld)."""
+    ok = tmp_path / "ok.ags"
+    ok.write_bytes(clib_v6({"ac2game.dta": game_dta("Oldie", 320, 200)}))
+    h = ags.read_header(ok)
+    assert h is not None and (h.title, h.width, h.height) == ("Oldie", 320, 200) and ags.unsupported_reason(h) is None
+    old = tmp_path / "old.ags"
+    old.write_bytes(clib_v6({"ac2game.dta": game_dta("Ancient", ver=12)}))
+    h = ags.read_header(old)
+    assert h is not None and h.data_version == 12 and "can't run" in ags.unsupported_reason(h)
