@@ -81,15 +81,25 @@ def safe_file_part(part: str) -> str:
     return part or "_"
 
 
+_NOT_ON_PSP = re.compile("[\u0080-]")
+
+
+def _as_sjis(raw: bytes) -> Optional[str]:
+    """``raw`` read as the PSP's Shift-JIS; None where the PSP refuses it. Python's cp932 also takes 0x80, 0xA0 and
+    0xFD-0xFF (U+0080, U+F8F0-F8F3) and the user-defined rows F0-F9 (U+E000-E757), which the PSP's driver
+    doesn't (HW 2026-12-11: "ゲーム" ends in 0xA0 and can't be opened)."""
+    try:
+        s = raw.decode("cp932")
+    except UnicodeDecodeError:
+        return None
+    return None if _NOT_ON_PSP.search(s) else s
+
+
 def psp_storable(rel: str) -> bool:
     """The PSP's FAT driver reads file names as Shift-JIS bytes while every PSP program (the link, the engines) passes
     UTF-8: a name exists on the PSP only when its UTF-8 bytes also form valid Shift-JIS. Accents and kana pass; most
     kanji and half-width katakana don't (HW 2026-12-10: "f\u6392", "\u65e5\u672c\u8a9e", "\uff90" -> 80010002/80010016)."""
-    try:
-        rel.encode("utf-8").decode("cp932")
-        return True
-    except UnicodeDecodeError:
-        return False
+    return _as_sjis(rel.encode("utf-8")) is not None
 
 
 # ---- names as the PC sees them on the stick ---------------------------------------------------------------------
@@ -104,8 +114,8 @@ def fat_name(name: str) -> Optional[str]:
     if name.isascii():
         return name
     try:
-        return name.encode("utf-8").decode("cp932")
-    except (UnicodeEncodeError, UnicodeDecodeError):
+        return _as_sjis(name.encode("utf-8"))
+    except UnicodeEncodeError:       # lone surrogates (a name that wasn't text)
         return None
 
 
@@ -114,6 +124,8 @@ def psp_name(fat: str) -> Optional[str]:
     computer wrote as itself ("café", "日本語"), which no PSP program can open by that name."""
     if fat.isascii():
         return fat
+    if _NOT_ON_PSP.search(fat):
+        return None
     for enc in ("cp932", "shift_jis"):     # the PSP's table may map a few symbols (〜 ∥ －) the JIS way
         try:
             return fat.encode(enc).decode("utf-8")

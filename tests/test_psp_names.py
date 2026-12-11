@@ -203,3 +203,13 @@ def test_python_m_pspurp_names_runs_the_command_line(tmp_path):
                        capture_output=True, text=True, timeout=60, env=env, cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     assert len(json.loads(r.stdout)["names"]) == 4
+
+
+def test_bytes_python_cp932_takes_but_the_psp_refuses():
+    # HW 2026-12-11: "ゲーム" (UTF-8 ends in 0xA0 -> U+F8F0 in Python's cp932) can't be opened on the PSP
+    for s in ("ゲーム.txt", "x\u0080y", "😀.png"):
+        assert not names.psp_storable(s) and names.fat_name(s) is None, s
+    assert names.psp_name("a") is None and names.repaired_name("ゲーム.txt") is None
+    assert names.fat_name("café") == "cafﾃｩ"                      # unchanged for what the PSP takes
+    from pspurp.core import sync
+    assert sync.drop_unstorable({"Music/ゲーム.wav": 1, "a": 2})[1] == ["Music/ゲーム.wav"]
