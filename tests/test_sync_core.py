@@ -379,3 +379,41 @@ def test_install_folders_puts_every_game_in_one_stream(tmp_path):
         assert not any((card / "PSP/PSPURP/staging").glob("*"))
     finally:
         t.close()
+
+
+def test_non_ascii_names_land_under_the_psp_name_over_usb_and_link(lib, card, tmp_path):
+    # #94: the PSP's FAT driver reads the UTF-8 its programs pass as Shift-JIS, so "café" lives on the stick as
+    # "cafﾃｩ". USB storage must write that name (what the link gets from the PSP itself), and read it back as "café".
+    from test_twoway import game_src
+    from pspurp.core import names
+    from pspurp.core.importer import import_game
+    from pspurp.core.psplink_fake import FakePsp
+    from pspurp.core import psplink_transfer as pt
+    src = game_src(tmp_path / "s" / "Kana", "Kana Game")
+    (src / "Sound" / "café.wav").write_bytes((src / "Sound" / "Beep.wav").read_bytes())
+    (src / "Picture" / "ひらがな.png").write_bytes(b"\x89PNG kana")
+    import_game(src, lib)
+    lib2, card2 = clone(lib, card, tmp_path)
+    sh, out = shadow_sync(lib, card, PG, tmp_path)
+    assert not out.failed, out.failed
+    on_card = {p.relative_to(card).as_posix() for p in card.rglob("*")}
+    assert any(r.endswith("/Sound/" + names.fat_name("café.wav")) for r in on_card)
+    assert any(r.endswith("/Picture/" + names.fat_name("ひらがな.png")) for r in on_card)
+    assert not any(r.endswith("café.wav") or r.endswith("ひらがな.png") for r in on_card)
+    # read back: same names, nothing left to do
+    sh.verify(cardfs.MountedCardFS(card))
+    p2 = sync_core.plan(lib, sh, PG)
+    assert not [it for it in p2.items if it.game_action], [it.title for it in p2.items if it.game_action]
+    # the same sync over the link (a PSP that stores names like the real one) leaves the same stick
+    fake = FakePsp(card2)
+    fake.fat_names = True
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.link_cardfs(t)
+        sh2 = sync_core.shadow_for(lib2, "fake")
+        sh2.verify(fs)
+        p = sync_core.plan(lib2, sh2, PG, free=1 << 30, total=2 << 30)
+        res = sync_core.run(lib2, sh2, fs, p, Selection.proposed(p), layout=PG)
+    assert not res.failed
+    game = lambda root: {p.relative_to(root).as_posix() for p in (root / "PSP/GAME").rglob("*")  # noqa: E731
+                         if "Kana" in p.relative_to(root).as_posix()}
+    assert game(card2) == game(card) and game(card)
