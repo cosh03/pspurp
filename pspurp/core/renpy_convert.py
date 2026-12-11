@@ -87,7 +87,7 @@ def outdated_build(info: dict) -> bool:
     return 0 <= r < (base if base >= 0 else build_rank(converter_version()))
 
 
-PLAYER_FORMATS = (3, 6)              # script.bin formats the bundled player reads (vn.c SCRIPT_FORMAT_MIN..SCRIPT_FORMAT)
+PLAYER_FORMATS = (3, 7)              # script.bin formats the bundled player reads (vn.c SCRIPT_FORMAT_MIN..SCRIPT_FORMAT)
 TOO_OLD, OUTDATED = "too-old", "outdated"
 
 
