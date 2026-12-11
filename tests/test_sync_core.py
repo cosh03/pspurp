@@ -465,7 +465,7 @@ def test_removing_a_game_whose_folder_holds_unopenable_names_says_so(lib, card, 
     a, ad = world["a"], world["ad"]
     (ad / "Save01.lsd").unlink()
     (ad / "naïve.wav").write_bytes(b"n")
-    (ad / "Music").mkdir()
+    (ad / "Music").mkdir(exist_ok=True)
     (ad / "Music" / "日本語.txt").write_bytes(b"j")
     t = None
     if backend == "mounted":
