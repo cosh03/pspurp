@@ -71,14 +71,21 @@ def is_psp_block(device: str, sys_block: Path = Path("/sys/class/block")) -> boo
     return False
 
 
+# usbhostfs_pc options that take a value (getopt "vghndcmb:p:f:t:W:A:K:"; -s: older builds). -W <port> = the WiFi
+# relay (pspurp-link WIFI.md), -A bind address, -K key folder.
+_VALUE_OPTS = ("-b", "-p", "-f", "-t", "-s", "-W", "-A", "-K")
+RELAY_NAMES = ("usbhostfs_pc", "usbhostfs_pc-wifi")   # the USB relay, the developer WiFi relay build
+DEFAULT_BASE = 10000
+
+
 def host0_from_cmdline(argv: list[str], cwd: str) -> Path:
-    """usbhostfs_pc's host0: = its first non-option argument (options -b -p -f -t -s take a value)."""
+    """usbhostfs_pc's host0: = its first non-option argument (options in _VALUE_OPTS take a value)."""
     skip = False
     for a in argv[1:]:
         if skip:
             skip = False
             continue
-        if a in ("-b", "-p", "-f", "-t", "-s"):
+        if a in _VALUE_OPTS:
             skip = True
             continue
         if a.startswith("-"):
@@ -88,25 +95,87 @@ def host0_from_cmdline(argv: list[str], cwd: str) -> Path:
     return Path(cwd)
 
 
-def find_host0(proc: Path = Path("/proc")) -> Optional[Path]:
-    """host0: folder of the running usbhostfs_pc (any tool's), or None."""
+@dataclass(frozen=True)
+class Relay:
+    """One running link relay: host0: folder, TCP base port (shell = base, transfer tunnel = base + 8), WiFi or USB."""
+    host0: Path
+    base: int = DEFAULT_BASE
+    wifi: bool = False
+
+    @property
+    def tunnel_port(self) -> int:
+        return self.base + 8
+
+    def card_id(self) -> str:
+        """card_id= of its host0:/pspurp-hello ('' = no hello yet)."""
+        try:
+            for line in (self.host0 / "pspurp-hello").read_text("utf-8", "replace").splitlines():
+                if line.startswith("card_id="):
+                    return line[8:].strip()
+        except OSError:
+            pass
+        return ""
+
+    def last_seen(self) -> float:
+        """Newest mtime of its host0:/pspurp-hello (written at each connect) and pspurp-status (rewritten while the
+        launcher runs); 0 = neither. Both files survive the PSP leaving, so this tells a live relay from a stale one."""
+        t = 0.0
+        for name in ("pspurp-hello", "pspurp-status"):
+            try:
+                t = max(t, (self.host0 / name).stat().st_mtime)
+            except OSError:
+                pass
+        return t
+
+
+def relay_from_cmdline(argv: list[str], cwd: str) -> Relay:
+    base, wifi = DEFAULT_BASE, False
+    for i, a in enumerate(argv[1:-1], 1):
+        if a == "-b" and argv[i + 1].isdigit():
+            base = int(argv[i + 1])
+        elif a == "-W":
+            wifi = True
+    return Relay(host0_from_cmdline(argv, cwd), base, wifi)
+
+
+def find_relays(proc: Path = Path("/proc")) -> list[Relay]:
+    """Every running link relay (usbhostfs_pc, any tool's; the WiFi relay build too), USB ones first, then by pid."""
     try:
-        pids = [p for p in proc.iterdir() if p.name.isdigit()]
+        pids = sorted((p for p in proc.iterdir() if p.name.isdigit()), key=lambda p: int(p.name))
     except OSError:
-        return None
+        return []
+    out: list[Relay] = []
     for p in pids:
         try:
             argv = (p / "cmdline").read_bytes().split(b"\0")
-            if not argv or Path(argv[0].decode(errors="replace")).name != "usbhostfs_pc":
+            if not argv or Path(argv[0].decode(errors="replace")).name not in RELAY_NAMES:
                 continue
             argv = [a.decode(errors="replace") for a in argv if a]
             cwd = os.readlink(p / "cwd")
         except OSError:
             continue
-        root = host0_from_cmdline(argv, cwd)
-        if root.is_dir():
-            return root
-    return None
+        r = relay_from_cmdline(argv, cwd)
+        if r.host0.is_dir():
+            out.append(r)
+    return sorted(out, key=lambda r: r.wifi)   # stable: pid order within USB / WiFi
+
+
+def find_relay(card_id: Optional[str] = None, proc: Path = Path("/proc")) -> Optional[Relay]:
+    """The relay to talk to: with card_id the one whose hello names that card (USB or WiFi), else the first USB
+    relay (as before: the window and plain CLI calls never pick a WiFi PSP on their own)."""
+    relays = find_relays(proc)
+    if card_id:
+        # A hello outlives the PSP (e.g. the card moved from the USB relay to the WiFi one, or two relays share a
+        # host0:): the relay that heard from the card last wins; ties keep the USB-first order.
+        hits = [r for r in relays if r.card_id() == card_id]
+        return max(hits, key=lambda r: r.last_seen(), default=None)
+    return next((r for r in relays if not r.wifi), None)
+
+
+def find_host0(proc: Path = Path("/proc")) -> Optional[Path]:
+    """host0: folder of the running USB usbhostfs_pc (any tool's), or None."""
+    r = find_relay(proc=proc)
+    return r.host0 if r else None
 
 
 def psplink_host_dir() -> Optional[Path]:

@@ -51,12 +51,21 @@ def _hello_path(host0: Optional[Path]) -> Optional[Path]:
     return (Path(host0) / "pspurp-hello") if host0 else None
 
 
-def open_link(host0: Optional[Path] = None, connect=None) -> Conn:
-    """The PSP over pspurp-link: the hello (host0:/pspurp-hello) says which card and how full; transfers use the tunnel."""
+def open_link(host0: Optional[Path] = None, connect=None, link_card: Optional[str] = None) -> Conn:
+    """The PSP over pspurp-link: the hello (host0:/pspurp-hello) says which card and how full; transfers use the tunnel.
+    link_card: the relay (USB or WiFi, any base port) whose hello names this card id."""
     from . import psp_link, psplink_transfer as pt
     from .cardfs import link_cardfs
     from .link_state import parse_hello
     from .pending import card_id_of
+    if link_card and host0 is None:
+        r = psp_link.find_relay(link_card)
+        if r is None:
+            raise CliError(f"No PSP link names card {link_card}: is that PSP's launcher up and its relay "
+                           "(USB usbhostfs_pc, or the WiFi relay) running?")
+        host0 = r.host0
+        if connect is None:
+            connect = lambda: pt.PspTransfer.connect(pt.tcp_connector(port=r.tunnel_port))  # noqa: E731
     host0 = host0 or psp_link.find_host0() or psp_link.start_host()
     hp = _hello_path(host0)
     if hp is None or not hp.is_file():
@@ -109,9 +118,12 @@ def _read_card_id(fs, root: Path) -> str:
     return "dry-" + hashlib.sha1(str(root.resolve()).encode()).hexdigest()[:12]
 
 
-def open_card(card: Optional[str] = None, link: bool = False, write: bool = True) -> Conn:
+def open_card(card: Optional[str] = None, link: bool = False, write: bool = True,
+              link_card: Optional[str] = None) -> Conn:
     if card:
         return open_mounted(Path(card), write)
+    if link_card:
+        return open_link(link_card=link_card)
     from . import psp_link
     if link or psp_link.usb_mode() == "link":
         return open_link()
@@ -286,6 +298,11 @@ def print_plan(d: dict, out=None) -> None:
 
 # ---------------------------------------------------------------- commands
 def _open(opener, args, write: bool) -> Conn:
+    link_card = getattr(args, "link_card", None)
+    if link_card:
+        if args.card:
+            raise CliError("--card and --link-card exclude each other.")
+        return opener(None, True, write=write, link_card=link_card)
     try:
         return opener(args.card, args.link, write=write)
     except TypeError:            # openers without the write flag (tests)
@@ -455,6 +472,9 @@ def build_parser() -> argparse.ArgumentParser:
     def common(p):
         p.add_argument("--card", metavar="PATH", help="memory stick mounted at PATH (default: auto-detect)")
         p.add_argument("--link", action="store_true", help="use the pspurp-link USB tunnel")
+        p.add_argument("--link-card", metavar="ID",
+                       help="use the link (USB or WiFi relay) of the PSP whose card has this id "
+                            "(PSP/PSPURP/card-id.txt)")
         p.add_argument("--json", action="store_true", help="machine-readable output")
         p.add_argument("--no-verify", action="store_true",
                        help="trust the last reading of the card instead of reading it again")

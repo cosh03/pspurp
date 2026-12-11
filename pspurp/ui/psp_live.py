@@ -40,10 +40,13 @@ class LivePspModel(PspModel):
         if rebuilds is not None:
             rebuilds.changed.connect(self._on_rebuilds)
             rebuilds.progress.connect(self._on_rebuild_progress)
-        core.connectionChanged.connect(lambda: self._on_core("connection"))
-        core.itemsChanged.connect(lambda: self._on_core("items"))
-        core.progressChanged.connect(lambda *_: self._on_core("progress"))
-        core.syncFinished.connect(lambda *_: self._on_core("result"))
+        # bound methods, not lambdas holding self: the core outlives a closed window, and PySide drops a bound
+        # method's connection with its object (a lambda kept calling into the deleted model: "Signal source has
+        # been deleted")
+        core.connectionChanged.connect(self._core_connection)
+        core.itemsChanged.connect(self._core_items)
+        core.progressChanged.connect(self._core_progress)
+        core.syncFinished.connect(self._core_result)
         if hasattr(core, "usbWanted"):
             core.usbWanted.connect(self._on_usb_wanted)
             if "usb_sync_ok" in self.actions:      # a big sync may go to USB drive mode (the app can switch)
@@ -76,7 +79,7 @@ class LivePspModel(PspModel):
         self._usb_asked = False       # the owner pressed Connect as USB drive (a deliberate switch: no hint)
         self._link_timer = QTimer(self)
         self._link_timer.setSingleShot(True)
-        self._link_timer.timeout.connect(lambda: (self._pull_status(), self.status_changed.emit()))
+        self._link_timer.timeout.connect(self._link_timer_fired)   # bound: no lambda keeps the model alive
         self._ever = seen_before     # a card was known before the live model (old snapshot / last card)
         self._pull_status()
         self._pull_changes()
@@ -85,7 +88,23 @@ class LivePspModel(PspModel):
         if hasattr(core, "on_psp"):
             self._pull_on_psp()
 
+    def _link_timer_fired(self) -> None:
+        self._pull_status()
+        self.status_changed.emit()
+
     # --- core -> model --------------------------------------------------------
+    def _core_connection(self, *_) -> None:
+        self._on_core("connection")
+
+    def _core_items(self, *_) -> None:
+        self._on_core("items")
+
+    def _core_progress(self, *_) -> None:
+        self._on_core("progress")
+
+    def _core_result(self, *_) -> None:
+        self._on_core("result")
+
     def _on_core(self, what: str) -> None:
         if what == "connection":
             self._pull_status()

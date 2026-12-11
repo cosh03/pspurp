@@ -21,6 +21,7 @@ from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, title_label)
+from .widgets import run_modal
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
 
@@ -278,7 +279,7 @@ class GameDetailDialog(QDialog):
     def _meta_link(self, href: str) -> None:
         if href == LINK_ITCH:
             from .itch_automatch_ui import LinkItchDialog
-            if LinkItchDialog(self.ctx, self.gid, self).exec():
+            if run_modal(LinkItchDialog(self.ctx, self.gid, self)):
                 self._refresh()
                 self._fill_sources()
             return
@@ -306,7 +307,7 @@ class GameDetailDialog(QDialog):
         except PSPURPError as e:
             show_error(self, str(e))
             return
-        dlg.exec()
+        run_modal(dlg)
         self.rec = self.lib.get(self.gid)
         if self.controls_label is not None:
             self.controls_label.setText(self._controls_line())
@@ -365,8 +366,8 @@ class GameDetailDialog(QDialog):
         tog.setObjectName("Flat")
         tog.setCursor(Qt.CursorShape.PointingHandCursor)
         tog.setStyleSheet("text-align: left; padding: 2px 4px; color: palette(link);")
-        tog.clicked.connect(lambda _=False, b=tog: (self.run_log.setVisible(not self.run_log.isVisible()),
-                                                   b.setText("Hide log" if self.run_log.isVisible() else "Show log")))
+        self._run_log_tog = tog
+        tog.clicked.connect(self._toggle_run_log)   # bound methods only: see _fill_compat
         btns.addWidget(tog)
         copy = button("Copy", kind="Flat")
         copy.setToolTip("Copy the whole log (with the player's own logs) to the clipboard")
@@ -400,7 +401,8 @@ class GameDetailDialog(QDialog):
                 lb.setObjectName("Muted")
                 row.addWidget(lb, 1)
                 rm = button("Remove", kind="Flat")
-                rm.clicked.connect(lambda _=False, tr=t: self._remove_translation(tr))
+                rm.translation = t
+                rm.clicked.connect(self._remove_clicked_translation)
                 row.addWidget(rm)
                 holder = QWidget()
                 holder.setLayout(row)
@@ -420,7 +422,7 @@ class GameDetailDialog(QDialog):
         dlg = TranslateDialog(self.ctx, self.gid, self)
         dlg.sync_requested.connect(self._relay_sync)
         dlg.settings_requested.connect(self._relay_settings)
-        dlg.exec()
+        run_modal(dlg)
         self._refresh()
 
     def _relay_sync(self) -> None:
@@ -505,7 +507,7 @@ class GameDetailDialog(QDialog):
                                       "the new version on the PSP."))
             btn = primary_button("Updating…" if busy else "Update", "download")
             btn.setEnabled(not busy and gu is not None and gu.update_job is None)
-            btn.clicked.connect(lambda: gu.update([self.gid], self) if gu is not None else None)
+            btn.clicked.connect(self._update_game)
             row.addWidget(btn)
         else:
             done = st.get("done") or {}
@@ -522,7 +524,7 @@ class GameDetailDialog(QDialog):
             checking = gu is not None and gu.check_job is not None
             chk = button("Checking…" if checking else "Check now", "sync")
             chk.setEnabled(gu is not None and not gu.busy and not busy)
-            chk.clicked.connect(lambda: gu.check_one(self.gid, self) if gu is not None else None)
+            chk.clicked.connect(self._check_update)
             row.addWidget(chk)
         row.addStretch(1)
         holder = QWidget()
@@ -613,7 +615,11 @@ class GameDetailDialog(QDialog):
         if rb is not None and rb.active:
             # the Rebuild button became the rebuild: Queued / the step and its %, a bar, Cancel
             self.rb_panel = ProgressPanel()
-            self.rb_panel.cancel_requested.connect(lambda: rq.cancel(self.gid))
+            # A bound method, never a lambda that holds self: PySide keeps a lambda alive with the connection, so a
+            # card row deleted later (deleteLater above) could drop the dialog's last reference from inside its own
+            # destructor and the dialog would delete that row a second time (heap corruption, "shared QObject was
+            # deleted directly"). Bound methods are held weakly.
+            self.rb_panel.cancel_requested.connect(self._cancel_rebuild)
             self._show_rebuild(rb)
             lay.addWidget(self.rb_panel)
         elif self._rebuild_hint:
@@ -634,6 +640,28 @@ class GameDetailDialog(QDialog):
                 self.rtp_btn.setEnabled(False)
                 self.rtp_btn.setToolTip(storage.needs_files_tip(rec))
             lay.addWidget(self.rtp_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _cancel_rebuild(self) -> None:
+        rq = getattr(self.ctx, "rebuilds", None)
+        if rq is not None:
+            rq.cancel(self.gid)
+
+    def _toggle_run_log(self) -> None:
+        self.run_log.setVisible(not self.run_log.isVisible())
+        self._run_log_tog.setText("Hide log" if self.run_log.isVisible() else "Show log")
+
+    def _remove_clicked_translation(self) -> None:
+        t = getattr(self.sender(), "translation", None)
+        if t is not None:
+            self._remove_translation(t)
+
+    def _update_game(self) -> None:
+        if self.ctx.game_updates is not None:
+            self.ctx.game_updates.update([self.gid], self)
+
+    def _check_update(self) -> None:
+        if self.ctx.game_updates is not None:
+            self.ctx.game_updates.check_one(self.gid, self)
 
     def _rebuild(self) -> None:
         from .storage_ui import rebuild_games

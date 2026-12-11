@@ -667,8 +667,11 @@ class ControlsEditor(QWidget):
         row.addWidget(self.reset_btn)
         row.addStretch(1)
         lay.addLayout(row)
-        ctx.card_changed.connect(lambda *_: self.reload())
+        ctx.card_changed.connect(self._card_changed)   # bound slots on ctx: no lambda keeps the page alive
         ctx.card_contents_changed.connect(self.reload)
+        self.reload()
+
+    def _card_changed(self, *_) -> None:
         self.reload()
 
     def reload(self) -> None:
@@ -935,14 +938,19 @@ class TranslationSettings(QWidget):
             v = known[1] if known and known[0] == path else ""
             self.claude_state.setText(f"Found at {path} · {v}" if v else f"Found at {path}")
             if getattr(self, "version_job", None) is None:
+                self._claude_path = path
                 self.version_job = Job(lambda p=path: claude_version(p), with_progress=False)
-                self.version_job.finished_ok.connect(lambda v, p=path: self._alive() and self._claude_version(p, v))
+                # bound: the job outlives a closed page, a lambda would write into its deleted label
+                self.version_job.finished_ok.connect(self._claude_version_done)
                 self.version_job.start()
         else:
             self.claude_state.setText("Claude Code isn't installed on this computer. Install it and sign in "
                                       "(run `claude` once in a terminal), then come back.")
         ready, text = provider_status(self.cfg)
         self.status.setText(("Ready: " if ready else "Not ready yet: ") + text)
+
+    def _claude_version_done(self, v) -> None:
+        self._claude_version(self._claude_path, v)
 
     # --- actions ------------------------------------------------------------------
     def _save_key(self) -> None:

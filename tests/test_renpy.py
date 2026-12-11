@@ -507,7 +507,7 @@ def test_build_state_tells_too_old_from_outdated(tmp_path):
     hist = [h[:12] for h in RC.pin()["history"]]
     since = RC.pin()["player_format_since"]
     lo, hi = RC.player_formats()
-    assert (lo, hi) == (3, 6) and since in hist
+    assert (lo, hi) == (3, 7) and since in hist
     owner_game = "82d03e2391f1"                      # the build the owner hit: script.bin format 2
     assert hist.index(owner_game) < hist.index(since)
     out = RC.pin().get("output_since") or RC.converter_version()

@@ -8,6 +8,9 @@ pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
 from pspurp.ui import theme  # noqa: E402
 from pspurp.ui.psp_hub import PspHubPage, ago, duration  # noqa: E402
 from pspurp.ui.psp_model import (DONE, FAILED, LINK, USB, FakePspModel, HistoryEntry, PspStatus,  # noqa: E402
@@ -34,6 +37,9 @@ def page_for(request, qapp, qtbot):
         p.show()
         return p
     yield make
+    # qtbot has closed the pages and asked for their deletion by now: delete them before the theme goes back,
+    # or setStyleSheet re-polishes every widget of a dead page (most of this file's time on a loaded server)
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     theme.apply(qapp, dark=False)   # later test files expect the light theme
 
 

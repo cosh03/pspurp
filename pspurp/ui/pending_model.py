@@ -51,13 +51,22 @@ class PendingChangesModel(QObject):
             self.watcher = LinkWatcher(self.core)       # pspurp-link: hello / journal on host0: → this model
             self.watcher.start()
         if ctx is not None:
-            ctx.library_changed.connect(lambda: self.core.library_changed())
-            ctx.settings_changed.connect(lambda: self.core.settings_changed())
-            ctx.engine_changed.connect(lambda: self.core.library_changed(kind="engine"))
+            ctx.library_changed.connect(self._library_changed)   # bound slots on ctx: no lambda keeps the model alive
+            ctx.settings_changed.connect(self._settings_changed)
+            ctx.engine_changed.connect(self._engine_changed)
             ctx.card_contents_changed.connect(self._card_contents_changed)
             ctx.card_changed.connect(self._card_changed)
             if ctx.card is not None:
                 self._card_changed(ctx.card)
+
+    def _library_changed(self, *_) -> None:
+        self.core.library_changed()
+
+    def _settings_changed(self, *_) -> None:
+        self.core.settings_changed()
+
+    def _engine_changed(self, *_) -> None:
+        self.core.library_changed(kind="engine")
 
     # ---- signals from the worker -------------------------------------------------------------------------
     def _on_relay(self, what: str) -> None:

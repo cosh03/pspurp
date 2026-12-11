@@ -191,11 +191,14 @@ class OnboardingDialog(QDialog):
 
         ctx.rtp_changed.connect(self._refresh_rtp)
         ctx.rtp_progress.connect(self._rtp_progress)
-        ctx.card_changed.connect(self._refresh_card)   # a bound slot: let go when the dialog is deleted
+        ctx.card_changed.connect(self._card_changed)   # bound slots on ctx: no lambda keeps the guide alive
         start = onboarding_state(ctx.settings).get("step", 0) if resume else 0
         if onboarding_state(ctx.settings).get("done"):
             start = 0
         self.go(min(max(int(start or 0), 0), len(STEPS) - 1), persist=False)
+
+    def _card_changed(self, *_) -> None:
+        self._refresh_card()
 
     # --- pages ------------------------------------------------------------------
     def _welcome(self) -> QWidget:

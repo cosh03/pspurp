@@ -40,7 +40,8 @@ EXT_KEYS = dict(bord_l=1, bord_t=2, bord_r=3, bord_b=4, sbg=5, shbg=6, ibg=7, le
                 nat=29, bgw=30, bgh=31, bgx=32, bgy=33, vpid=34, bvp=35, bflags=36, bfg=37, bag=38, bbb=39, tbb=40,
                 tmin=41, bstep=42, bvar=43, pdr=44, pdb=45, bga=46, fgw=47, fgh=48, fgx=49, fgy=50, fga=51, sayw=52, scps=53,
                 vadj=54, onshow=55, onhide=56, dcol=57, trunc=58, gnd=59, dimgh=60, near=61, nside=62, side=63,
-                bfore=64, bforeh=65, baft=66, bafth=67, fbb=68, abb=69)
+                bfore=64, bforeh=65, baft=66, bafth=67, fbb=68, abb=69, ol=70, olc=71)
+# ol / olc: text outline (px at PSP scale, -1 = `outlines []`: none, not even the player's shadow) / its ABGR colour
 # nat: bits of the background / foreground slots holding a plain image (Ren'Py draws an Image at its own size, only
 # Frame() / Solid fill the window): 1 bg 2 hbg 4 sbg 8 shbg 16 ibg 32 fg 64 sfg. bgw/bgh/bgx/bgy: a Frame()
 # background's own xysize / offsets. vpid: a viewport's id (string); bvp: the viewport a bar's X/YScrollValue
@@ -420,6 +421,9 @@ def img_file(src):
             if c.keywords and {k.arg for k in c.keywords} <= {'zoom', 'xzoom', 'yzoom', 'matrixcolor', 'rotate'}:
                 f = cv.disp_file(s)
                 if f is not None: return cv.file_id(*f)
+            if c.keywords and len(c.args) == 1 and {k.arg for k in c.keywords} <= cv.IMG.SIZE_KW | {'fit', 'zoom'}:
+                f = cv.IMG.fit_file(c.args[0], {k.arg: k.value for k in c.keywords}, 0)    # Transform(img, xsize=, fit=)
+                if f: return cv.file_id(*f)
         except SyntaxError: pass
     if re.match(r'(Frame|im\.\w+|Transform|At)\(', s):
         m = re.search(r'(?:Frame|im\.\w+|Transform|At)\(\s*([\'"][^\'"]+[\'"]|[\w.]+)', s)
@@ -505,6 +509,41 @@ def prefixed(v, st):
         if m and exists_img(m.group(2).replace('[prefix_]', p)): return v.replace('[prefix_]', p)
     return v.replace('[prefix_]', st)
 
+def norm_bg(v):
+    """a background source: a define naming a displayable (bubble.frame) -> its source; Transform(Frame(img, borders),
+    xzoom=±1, yzoom=±1) -> Frame(Transform(img, xzoom=, yzoom=), borders mirrored) (a flipped frame = the flipped
+    picture with the opposite borders)"""
+    s = v.strip()
+    for _ in range(4):
+        if re.fullmatch(r'[A-Za-z_][\w.]*', s) and isinstance(cv.G.defines.get(s), str) and re.match(r'\s*(Frame|Transform)\(', cv.G.defines[s]):
+            s = cv.G.defines[s].strip()
+        else: break
+    try: c = ast.parse(s, mode='eval').body
+    except SyntaxError: return s
+    if not (isinstance(c, ast.Call) and ast.unparse(c.func) == 'Transform' and len(c.args) == 1 and c.keywords
+            and {k.arg for k in c.keywords} <= {'xzoom', 'yzoom'}): return s
+    inner = norm_bg(ast.unparse(c.args[0]))
+    zs = {}
+    for k in c.keywords:
+        try: zs[k.arg] = float(ast.literal_eval(k.value))
+        except Exception: return s
+    if any(abs(z) != 1 for z in zs.values()): return s
+    try: fc = ast.parse(inner, mode='eval').body
+    except SyntaxError: return s
+    b = frame_borders(inner)
+    if not (isinstance(fc, ast.Call) and ast.unparse(fc.func) == 'Frame' and fc.args and b): return s
+    l_, t_, r_, b_ = b
+    if zs.get('xzoom', 1) < 0: l_, r_ = r_, l_
+    if zs.get('yzoom', 1) < 0: t_, b_ = b_, t_
+    img = ast.unparse(fc.args[0])
+    if all(z > 0 for z in zs.values()): return 'Frame(%s, %r, %r, %r, %r)' % (img, l_, t_, r_, b_)
+    return 'Frame(Transform(%s, %s), %r, %r, %r, %r)' % (img, ', '.join('%s=%r' % kv for kv in zs.items()), l_, t_, r_, b_)
+
+def pad_extra(n):
+    """_pad4 (left, top, right, bottom game px) -> ext pdr / pdb (right / bottom minus left / top, PSP px)"""
+    l_, t_, r_, b_ = n['_pad4']; sc_ = geom()[0]; x_ = n.setdefault('_x', {})
+    x_['pdr'] = int(round((r_ - l_) * sc_)); x_['pdb'] = int(round((b_ - t_) * sc_))
+
 def apply_prop(n, k, v, ctx, quiet=False):
     """one property onto node n; v = source text"""
     def sv():
@@ -578,14 +617,34 @@ def apply_prop(n, k, v, ctx, quiet=False):
                 x_ = n.setdefault('_x', {}); sc_ = geom()[0]      # (left, top, right, bottom): the extra right / bottom
                 x_['pdr'] = int(round((p[2] - p[0]) * sc_)) if len(p) == 4 else 0
                 x_['pdb'] = int(round((p[3] - p[1]) * sc_)) if len(p) == 4 else 0
-            elif k in ('xpadding', 'left_padding'): n['padx'] = pos_val(int(p))
-            else: n['pady'] = pos_val(int(p))
+                n['_pad4'] = [int(p[0]), int(p[1]), int(p[2 % len(p)]), int(p[3 % len(p)])]
+            elif k in ('xpadding', 'left_padding'):
+                n['padx'] = pos_val(int(p))
+                if '_pad4' in n:
+                    n['_pad4'][0] = int(p)
+                    if k == 'xpadding': n['_pad4'][2] = int(p)
+            else:
+                n['pady'] = pos_val(int(p))
+                if '_pad4' in n:
+                    n['_pad4'][1] = int(p)
+                    if k == 'ypadding': n['_pad4'][3] = int(p)
+            if '_pad4' in n: pad_extra(n)
+        elif k in ('right_padding', 'bottom_padding'):
+            # the player pads left / top on both sides plus an extra right / bottom (pdr / pdb): Ren'Py's own
+            # right / bottom padding is that extra over the left / top one
+            p = int(sv()); sc_ = geom()[0]
+            if '_pad4' not in n:
+                l_, t_ = (int(round(n[a] / sc_)) if isinstance(n.get(a), int) and 0 <= n[a] < FRAC else 0
+                          for a in ('padx', 'pady'))
+                n['_pad4'] = [l_, t_, l_, t_]
+            n['_pad4'][2 if k[0] == 'r' else 3] = p; pad_extra(n)
         elif k in ('background', 'idle_background', 'hover_background', 'selected_background', 'selected_idle_background',
                    'selected_hover_background', 'insensitive_background'):
             slot = {'background': 'bg', 'idle_background': 'bg', 'hover_background': 'hbg', 'selected_background': 'sbg',
                     'selected_idle_background': 'sbg', 'selected_hover_background': 'shbg', 'insensitive_background': 'ibg'}[k]
             if v.strip() == 'None': f = -1
             else:
+                v = norm_bg(v)
                 f = img_file(v); b = frame_borders(v)
                 if b: n.setdefault('_x', {})['bord'] = tuple(int(round(x * geom()[0])) for x in b)
                 frame_geom(n, v)
@@ -716,13 +775,14 @@ def apply_prop(n, k, v, ctx, quiet=False):
                 if n[slot] < 0:
                     es = cv.PY.action_state_src(v, meth)
                     if es is not None: n[slot] = expr(es)
+        elif k in ('outlines', 'text_outlines'): set_outlines(n, v)
         elif k == 'sensitive': n['sensitive'] = expr(v)
         elif k == 'selected': n['selected'] = expr(v)
         elif k == 'cols': n['cols'] = int(sv())
         elif k == 'modal': ctx['flags'] |= F_MODAL if sv() else 0
         elif k in ('repeat', 'value', 'range', 'slow_cps', 'activate_sound', 'hover_sound', 'alt', 'tooltip', 'hovered', 'unhovered', 'focus_mask', 'keysym', 'id',
-                   'variant', 'cache', 'predict', 'mouse', 'outlines', 'bold',
-                   'italic', 'layout', 'justify', 'text_outlines', 'antialias', 'mipmap',
+                   'variant', 'cache', 'predict', 'mouse', 'bold',
+                   'italic', 'layout', 'justify', 'antialias', 'mipmap',
                    'subpixel', 'default_focus', 'alternate', 'emphasize_audio', 'xinitial', 'yinitial', 'mousewheel', 'pagekeys',
                    'draggable', 'scrollbars', 'side_yfill', 'side_xfill', 'arguments', 'properties', 'underline', 'focus',
                    'slow', 'substitute', 'min_width', 'first_indent', 'rest_indent', 'adjust_spacing', 'black_color',
@@ -747,6 +807,7 @@ def apply_prop(n, k, v, ctx, quiet=False):
                     if not rest: return
                     v = ', '.join(rest)
             n['_bake'] = atl_bake_ops(v, kids_); bake_node(n)
+            n['_at'] = (v, n.get('_atl_kids'))           # (zoom_atl: a zoom joins these transforms)
             prog = at_program(v, n.pop('_atl_kids', None))
             if prog is None: U('at transform (ignored)', v)
             else: n.setdefault('_x', {})['atl'] = prog
@@ -770,11 +831,13 @@ def text_style_x(n, kw, sname):
         if s_ in ('default', 'text', 'button_text', 'label_text') or s_ not in STYLES: continue
         for k, v in STYLES[s_].get('props', []):
             k = {'textalign': 'text_align'}.get(k, k)
+            if k in ('outlines', 'text_outlines') and 'outlines' not in got: got['outlines'] = v; continue    # source: parse_outlines
             if k in ('line_leading', 'line_spacing', 'text_align', 'bold', 'italic', 'underline', 'strikethrough', 'font') and k not in got:
                 got[k] = try_sval(v, None)
     for k, v in got.items():
         if k not in t and v is not None: t[k] = v
     sc = geom()[0]; x = n.setdefault('_x', {})
+    if 'ol' not in x and isinstance(got.get('outlines'), str): set_outlines(n, got['outlines'])
     if 'lead' not in x and isinstance(t.get('line_leading'), (int, float)): x['lead'] = int(round(t['line_leading'] * sc))
     if 'lsp' not in x and isinstance(t.get('line_spacing'), (int, float)): x['lsp'] = int(round(t['line_spacing'] * sc))
     if 'text_align' not in x and isinstance(t.get('text_align'), (int, float)) and not isinstance(t.get('text_align'), bool):
@@ -890,7 +953,7 @@ def bake_node(n):
     x = n.get('_x', {})
     if 'dcands' in x and 'dcands' not in done: x['dcands'] = [(a, tr(b)) for a, b in x['dcands']]; done.add('dcands')
 
-def at_program(src, inline=None):
+def at_program(src, inline=None, extra=None):
     """`at t1, t2(args)` / an inline `at transform:` block -> one ATL program (ATL1 id) the player runs for the node
     from the time its screen is shown (alpha, rotate, zoom, offsets); None when a transform is unknown"""
     parts = []
@@ -921,6 +984,7 @@ def at_program(src, inline=None):
                     return out
                 kids = sub(kids)
             parts.append(kids)
+    if extra: parts.append(extra)
     words = []
     for kids in parts:
         body = cv.atl_compile(kids)
@@ -929,6 +993,14 @@ def at_program(src, inline=None):
     key = tuple(words)
     if key not in cv.G.atl_idx: cv.G.atl_idx[key] = len(cv.G.atl_words); cv.G.atl_words.extend(words)
     return cv.G.atl_idx[key]
+
+def set_outlines(n, src):
+    """text / style `outlines [(size, color, xoff, yoff), ...]` -> ext ol (px, -1 for []) / olc (ABGR); the player draws the
+    widest entry around the glyphs (offset outlines = drop shadows: drawn as an outline too)"""
+    ol = cv.parse_outlines(src) if isinstance(src, str) else None
+    if ol is None: U('text outlines (not a literal list)', str(src)); return
+    x = n.setdefault('_x', {}); x['ol'] = ol[0] or -1
+    if ol[0]: x['olc'] = ol[1]
 
 def color(v):
     if isinstance(v, str): return cv.hexcolor(v if v.startswith('#') else '#' + v)
@@ -1017,8 +1089,14 @@ def build_kids(lines, cond, prefix, out, scr):
         if kw == 'default':
             m = re.match(r'default\s+(\w+)\s*=\s*(.+)$', ln.text)
             if m:
-                CUR['locals'][m.group(1)] = mangle(scr, m.group(1))
-                CUR['defaults'].append((m.group(1), m.group(2)))
+                nm, e = m.group(1), m.group(2)
+                CUR['locals'][nm] = mangle(scr, nm)
+                prev = [j_ for j_, (p_, _) in enumerate(CUR['defaults']) if p_ == nm]
+                if cond is not None and prev:
+                    # `if c: default x = a` / `else: default x = b`: Ren'Py runs only the default of the branch taken
+                    # (the player evaluates defaults once at show time: pick by the condition, else the earlier one)
+                    j_ = prev[-1]; CUR['defaults'][j_] = (nm, '(%s) if (%s) else (%s)' % (e, cond, CUR['defaults'][j_][1]))
+                else: CUR['defaults'].append((nm, e))
             continue
         if kw in SCREEN_KW:
             for k2, vt in screen_kw_pairs(toks):
@@ -1090,21 +1168,61 @@ def build_kids(lines, cond, prefix, out, scr):
                 if trunc: n.setdefault('_x', {})['trunc'] = 1
                 out.append(n)
 
-def dyn_image(n, src):
+PIC_EXT = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.svg', '.tga')
+def is_pic(name):
+    """a picture file name (run-time image candidates: not scripts, sounds, fonts that match the same pattern)"""
+    return name.lower().endswith(PIC_EXT)
+
+def br_split(text):
+    """"a_[x]_b[l[0]]" -> ['a_', 'x', '_b', 'l[0]', ''] (like re.split on the [...] holes, nested brackets kept)"""
+    out = ['']; i = 0
+    while i < len(text):
+        if text[i] == '[':
+            d = 0; j = i
+            while j < len(text):
+                d += {'[': 1, ']': -1}.get(text[j], 0)
+                if d == 0: break
+                j += 1
+            if j >= len(text): out[-1] += text[i:]; break
+            out += [text[i + 1:j], '']; i = j + 1; continue
+        out[-1] += text[i]; i += 1
+    return out
+
+def dyn_image(n, src, tfz=None, guard=None, depth=0):
     """an image whose name / path is computed at run time ("icons/{}.png".format(icon), f"...", "a_[var]_b",
-    "x" + y): every image file or image name the pattern can produce is converted, the player picks the one the
-    expression names (EXT dimg + dc/df pairs). False when it isn't such an expression."""
+    "x" + y, a variable holding image names, `"d[x]" if c else None`): every image file or image name the pattern can
+    produce is converted, the player picks the one the expression names (EXT dimg + dc/df pairs). tfz: the add's
+    zoom (each candidate drawn zoomed). False when it isn't such an expression."""
     s = src.strip()
     try: t = ast.parse(s, mode='eval').body
     except SyntaxError: return False
+    if tfz and (set(tfz) - {'zoom'} or not isinstance(tfz.get('zoom'), (int, float))): return False
+    z = tfz['zoom'] if tfz else None
+    def dfile(d): return cv.disp_file('Transform(%s, zoom=%r)' % (d, float(z)) if z else d)
     segs = None; holes = []; code = s
     if isinstance(t, ast.Attribute) and not try_sval(s):
-        return attr_image(n, t, s)
+        return attr_image(n, t, s, dfile) if guard is None else False
     if isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and isinstance(t.slice.value, str):
         # entry["idle_image"] (a `for entry in <define'd list of dicts>`): every value the game's defines give that key
-        return keyed_image(n, t.slice.value, s)
+        return keyed_image(n, t.slice.value, s, dfile=dfile) if guard is None else False
+    if isinstance(t, ast.Name) and guard is None and depth < 4 and try_sval(s) is None:
+        loc = CUR.get('locals') or {}
+        if t.id in loc:
+            # `$ name = <expr>` in this screen (once, no default): the add evaluates that expression itself (the same
+            # values in the same pass; Ren'Py substitutes [..] in the name only when the picture is made)
+            ss = (CUR.get('setsrc') or {}).get(t.id) or []
+            if len(set(ss)) != 1 or t.id in dict(CUR.get('defaults', [])): return False
+            return dyn_image(n, ss[0], tfz, None, depth + 1)
+        return name_image(n, t.id, s, dfile)
+    if isinstance(t, ast.IfExp) and guard is None and depth < 4:
+        # `"d[x]" if c else None`: the picture when c holds, nothing ("" names no candidate) otherwise
+        def nothing(e): return isinstance(e, ast.Constant) and e.value in (None, '')
+        if nothing(t.orelse) != nothing(t.body):
+            keep, test = (t.body, ast.unparse(t.test)) if nothing(t.orelse) else (t.orelse, 'not (%s)' % ast.unparse(t.test))
+            return dyn_image(n, ast.unparse(keep), tfz, test, depth + 1)
+        return False
     def brackets(text, segs, holes):          # "a_[var]_b": Ren'Py substitutes [var] after format()
-        bits = re.split(r'\[([^\]]+)\]', text)
+        bits = br_split(text)
         segs[-1] += bits[0]
         for k in range(1, len(bits), 2):
             try: holes.append(ast.parse(bits[k], mode='eval').body)
@@ -1112,6 +1230,9 @@ def dyn_image(n, src):
             segs.append(bits[k + 1])
     if isinstance(t, ast.Constant) and isinstance(t.value, str) and re.search(r'\[[^\]]+\]', t.value):
         segs = ['']; brackets(t.value, segs, holes); code = None
+    if guard is not None and segs is None and not isinstance(t, (ast.JoinedStr, ast.BinOp)) and not \
+            (isinstance(t, ast.Call) and isinstance(t.func, ast.Attribute) and t.func.attr == 'format'):
+        return False                              # (a guarded name: only the pattern forms below)
     elif isinstance(t, ast.Call) and isinstance(t.func, ast.Attribute) and t.func.attr == 'format' and \
             isinstance(t.func.value, ast.Constant) and isinstance(t.func.value.value, str):
         fmt = t.func.value.value; segs = ['']; auto = 0; plain = True
@@ -1152,7 +1273,8 @@ def dyn_image(n, src):
         if cv.LOG.get('expression', 0) != before: U('image (run-time name expression)', src); return False
         x = n.setdefault('_x', {}); x['dimg'] = e; x['dcands'] = []
         return True
-    if segs is None or not holes or try_sval(s) is not None: return False
+    sv_ = try_sval(s)
+    if segs is None or not holes or (sv_ is not None and not (isinstance(sv_, str) and br_split(sv_)[1:])): return False
     if code is None:          # one f-string for the player: f"a{x}b{v}c"
         vals = []
         for k, sg in enumerate(segs):
@@ -1167,11 +1289,13 @@ def dyn_image(n, src):
             except Exception: dv = None
             if isinstance(dv, str) and re.search(r'\d', dv) and re.fullmatch(r'[A-Za-z_]*\d+', dv):
                 return re.sub(r'\d+', r'\\d+', dv)
+            if isinstance(dv, int) and not isinstance(dv, bool): return r'-?\d+'     # a number: digits only
         return '.+?'
     rx = re.compile('^' + ''.join(re.escape(p) + ('(%s)' % hole_rx(holes[k]) if k < len(holes) else '') for k, p in enumerate(parts)) + '$')
     rx_wide = re.compile('^' + '(.+?)'.join(re.escape(p) for p in parts) + '$')
     cands = []
     for nm in cv.VFSI.names():
+        if not is_pic(nm): continue
         for k in (nm, nm[7:] if nm.startswith('images/') else None):
             if k and rx.match(k): cands.append((k, repr(k))); break
     for words in cv.G.images:
@@ -1180,6 +1304,7 @@ def dyn_image(n, src):
     if not cands and rx.pattern != rx_wide.pattern:
         rx = rx_wide
         for nm in cv.VFSI.names():
+            if not is_pic(nm): continue
             for k in (nm, nm[7:] if nm.startswith('images/') else None):
                 if k and rx.match(k): cands.append((k, repr(k))); break
         for words in cv.G.images:
@@ -1188,9 +1313,10 @@ def dyn_image(n, src):
     if not cands or len(cands) > 96: U('image (run-time name, %d candidates)' % len(cands), src); return False
     pairs = []
     for k, d in cands:
-        f = cv.disp_file(d)
+        f = dfile(d)
         if f: pairs.append((cv.G.s(k), cv.file_id(*f)))
     if not pairs: return False
+    if guard is not None: code = '(%s) if (%s) else ""' % (code, guard)
     before = cv.LOG.get('expression', 0); e = expr(code)
     if cv.LOG.get('expression', 0) != before: U('image (run-time name expression)', src); return False
     x = n.setdefault('_x', {}); x['dimg'] = e; x['dcands'] = pairs
@@ -1220,11 +1346,11 @@ def keyed_src(v):
     except SyntaxError: return None
     return t.slice.value if isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and isinstance(t.slice.value, str) else None
 
-def keyed_image(n, key, src, slot='dimg', fld='idle'):
+def keyed_image(n, key, src, slot='dimg', fld='idle', dfile=None):
     pairs = []
     for v in dict_key_values(key):
         if not v: continue
-        f = cv.disp_file(repr(v))
+        f = (dfile or cv.disp_file)(repr(v))
         if f: pairs.append((cv.G.s(v), cv.file_id(*f)))
     if not pairs or len(pairs) > 96: return False
     before = cv.LOG.get('expression', 0); e = expr(src)
@@ -1282,12 +1408,35 @@ def attr_values(attr, depth=0):
                 for m in re.finditer(r'\b%s\s*=\s*([ru]?)(["\'])((?:(?!\2).)+)\2' % re.escape(v.id), text): out.add(m.group(3))
     return out
 
-def attr_image(n, t, src):
+def name_values(name):
+    """string literals the game assigns to a store variable: `default / define name = "..."`, `$ name = "..."`,
+    SetVariable("name", "...")"""
+    text = getattr(cv.G, 'all_src', '')
+    out = set()
+    for m in re.finditer(r'(?<![\w.])%s\s*=\s*([ru]?)(["\'])((?:(?!\2).)+)\2' % re.escape(name), text): out.add(m.group(3))
+    for m in re.finditer(r'SetVariable\(\s*(["\'])%s\1\s*,\s*([ru]?)(["\'])((?:(?!\3).)+)\3' % re.escape(name), text): out.add(m.group(4))
+    return out
+
+def name_image(n, name, src, dfile=None):
+    """`add eye` (a store variable holding image paths / names): its candidates are the string values the game
+    assigns to it that name an image file or image"""
+    pairs = []
+    for k in sorted(name_values(name)):
+        d = (dfile or cv.disp_file)(repr(k)) if ((cv.VFSI.find(k, ('', 'images/')) and is_pic(k)) or tuple(k.split()) in cv.G.images) else None
+        if d: pairs.append((cv.G.s(k), cv.file_id(*d)))
+    if not pairs or len(pairs) > 96: return False
+    before = cv.LOG.get('expression', 0); e = expr(src)
+    if cv.LOG.get('expression', 0) != before: U('image (variable expression)', src); return False
+    x = n.setdefault('_x', {}); x['dimg'] = e; x['dcands'] = pairs
+    n['idle'] = pairs[0][1]
+    return True
+
+def attr_image(n, t, src, dfile=None):
     """`add chat.sender_avatar`: an image named by an object attribute; its candidates are the string values the
     game ever gives that attribute (attr_values) that name an image file or image"""
     pairs = []
     for k in sorted(attr_values(t.attr)):
-        d = cv.disp_file(repr(k)) if (cv.VFSI.find(k) or tuple(k.split()) in cv.G.images) else None
+        d = (dfile or cv.disp_file)(repr(k)) if (cv.VFSI.find(k) or tuple(k.split()) in cv.G.images) else None
         if d: pairs.append((cv.G.s(k), cv.file_id(*d)))
     if not pairs or len(pairs) > 96: U('image (attribute, %d candidates)' % len(pairs), src); return False
     before = cv.LOG.get('expression', 0); e = expr(src)
@@ -1337,6 +1486,28 @@ def use_args(name, argsrc, cond, out, scr):
         n['text'] = e; n['cols'] = cv.var_id(loc[p]); out.append(n)
     return saved
 
+def zoom_bakes(P, tfz):
+    """`add P zoom z`: True when P's picture can be drawn pre-zoomed (a plain file, solid, group); False for an ATL
+    image (animated `image x:` blocks), which the player zooms instead (zoom_atl)"""
+    zs = set(tfz.values()) if set(tfz) <= {'zoom', 'xzoom', 'yzoom'} else None
+    if not zs or len(zs) != 1 or ('zoom' not in tfz and set(tfz) != {'xzoom', 'yzoom'}): return True
+    v = try_sval(P)
+    log, ex = cv.LOG.copy(), dict(cv.EXAMPLES)          # a probe: what the add reports comes from img_file later
+    try: f = cv.disp_file(repr(v) if isinstance(v, str) else P)
+    except Exception: f = None
+    finally: cv.LOG.clear(); cv.LOG.update(log); cv.EXAMPLES.clear(); cv.EXAMPLES.update(ex)
+    if not f: return True
+    z = tfz.get('zoom', tfz.get('xzoom'))
+    return cv.IMG.zoom_file(f, float(z)) is not None
+
+def zoom_atl(n, tfz):
+    """the node's zoom as an ATL part, in parallel with its `at` transforms (or alone)"""
+    z = next(iter(tfz.values())); x = n.setdefault('_x', {}); at = n.get('_at')
+    zl = [cv.Line(0, 'zoom %r' % float(z), 0, '')]
+    prog = at_program(at[0], at[1], extra=zl) if at else at_program('transform:', zl)
+    if prog is None: U('zoom on an animated image (ignored)', repr(tfz))
+    else: x['atl'] = prog
+
 def screen_set(src, cond, out, scr):
     """screen python `$ name = expr` (one plain name, or a, b = ...): a SET node per name, run in document order before
     layout (player T_SET); the name becomes a screen local. Other statements stay unsupported."""
@@ -1357,6 +1528,7 @@ def screen_set(src, cond, out, scr):
         else: return False
     loc = CUR.setdefault('locals', {})
     for name, value in pairs:
+        CUR.setdefault('setsrc', {}).setdefault(name, []).append(value)     # (dyn_image: `add name` -> its value)
         n = new_node('SET', -1 if cond is None else expr(cond))
         n['text'] = expr(value)            # evaluated before the name becomes local (x = x + 1 reads the old one)
         loc.setdefault(name, mangle(scr, name))
@@ -1673,8 +1845,11 @@ def node_of(ln, toks, kw, cond, prefix, scr):
     elif kw == 'input':
         input_node(n, inp, scr)
     elif kw in ('add', 'image'):
-        if P and n.get('_tfz'): P = 'Transform(%s, %s)' % (P, ', '.join('%s=%r' % kv for kv in n.pop('_tfz').items()))
-        if P and not dyn_image(n, P): n['idle'] = img_file(P); transform_layout(n, P)
+        tfz = n.pop('_tfz', None)
+        if P and not dyn_image(n, P, tfz):
+            if tfz and not zoom_bakes(P, tfz): zoom_atl(n, tfz)       # an ATL picture: zoomed by the player
+            elif tfz: P = 'Transform(%s, %s)' % (P, ', '.join('%s=%r' % kv for kv in tfz.items()))
+            n['idle'] = img_file(P); transform_layout(n, P)
         bake_node(n)
     elif kw == 'hotspot':
         try:
@@ -2046,6 +2221,14 @@ def act_node(n, out):
         e = expr(repr('Link: ' + re.sub(r'^https?://(www[.])?', '', u)) if fn == 'OpenURL' and isinstance(u, str) else src(a[0]))
         if cv.LOG.get('expression', 0) != before: U('action ' + fn, src(n)); out.append((A['NULL'],))
         else: out.append((A['NOTICE'], e))
+    elif fn == 'Confirm' and (a or 'prompt' in kw) and next((s for s in ('confirm', 'yesno_prompt') if s in SCREENS), None):
+        # Confirm(prompt, yes, no) = layout.yesno_screen: the game's confirm screen shown with message / yes_action /
+        # no_action, each action list starting with Hide(that screen)
+        scr = next(s for s in ('confirm', 'yesno_prompt') if s in SCREENS)
+        arg = lambda i, k: a[i] if len(a) > i else kw.get(k)
+        yes, no = arg(1, 'yes'), arg(2, 'no')
+        lst = lambda x: '[Hide(%r)%s]' % (scr, '' if x is None or (isinstance(x, ast.Constant) and x.value is None) else ', ' + src(x))
+        act_node(ast.parse('Show(%r, message=%s, yes_action=%s, no_action=%s)' % (scr, src(arg(0, 'prompt')), lst(yes), lst(no)), mode='eval').body, out)
     elif fn in ('NullAction', 'Notify', 'With', 'Function', 'OpenURL', 'Help', 'Rollback', 'RollForward', 'Skip',
                 'SetMixer', 'Preference', 'Confirm', 'Language', 'FileSave', 'FileLoad', 'FileAction', 'QuickSave',
                 'QuickLoad', 'HideInterface', 'Screenshot', 'SelectedIf', 'SensitiveIf', 'renpy.restart_interaction'):
@@ -2143,6 +2326,7 @@ def compile_screen(name):
     kids = []
     build_kids(rest, None, pref, kids, name)
     root['kids'] = kids; root['xfill'] = root['yfill'] = 1
+    if os.environ.get('DUMP_SCR') == name: print('DUMP_SCR_DEFAULTS', CUR['defaults'], file=sys.stderr)
     dflt = [(cv.var_id(CUR['locals'][p]), act_value(v) if p in CUR.get('aparams', ()) else expr(v, ms=CUR['locals'][p] in CUR['ms']))
             for p, v in CUR['defaults']]
     flags = CUR['flags']
