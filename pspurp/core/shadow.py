@@ -33,6 +33,8 @@ VERSION = 1
 MAGIC = b"\0PSPURP-SHADOW\0"
 TRASH_MIN_FILES = 8                    # a removed folder with at least this many files goes to the trash (link)
 TRASH_ROOM = 8 << 20                   # ... when the replay's own writes fit with this much to spare without it
+TRASH_TRIES = 5                        # reclaim steps of one trashed folder that freed nothing before it's given up
+TRASH_RETRY_S = 60.0                   # ... the wait after such a step (doubles each time; other trash goes meanwhile)
 REAL_MAX = 1 << 20                     # bigger files are always placeholders, whatever their kind
 REAL_EXT = {".json", ".txt", ".cfg", ".ini", ".prx", ".rmp", ".opt", ".lsd", ".srm", ".sav", ".state", ".p8d",
             ".log", ".new"}
@@ -576,14 +578,54 @@ class ShadowCard:
         trash = self.meta.get("trash") or {}
         if not trash:
             return True
-        rel = next(iter(trash))
-        if not stop() and cfs.reclaim_step(fs, rel, max_files):
-            with self.lock:           # (a sync may have trashed more meanwhile)
-                left = {k: v for k, v in (self.meta.get("trash") or {}).items() if k != rel}
-                self.meta["trash"] = left
-                self.save()
-            return not left
-        return False
+        cands = self._reclaimable()
+        if not cands or stop():
+            return False
+        rel = cands[0]
+        try:
+            done = cfs.reclaim_step(fs, rel, max_files)
+        except cfs.ReclaimStuck as e:
+            self._reclaim_failed(rel, str(e))
+            return False
+        with self.lock:               # (a sync may have trashed more meanwhile)
+            fails = self.meta.get("trash_fail") or {}
+            if rel in fails:          # it moved again: a fresh count
+                self.meta["trash_fail"] = {k: v for k, v in fails.items() if k != rel}
+            if not done:
+                return False
+            left = {k: v for k, v in (self.meta.get("trash") or {}).items() if k != rel}
+            self.meta["trash"] = left
+            self.save()
+        return not left
+
+    def _reclaimable(self, now: Optional[float] = None) -> list[str]:
+        """Trashed folders a reclaim step may work on now (not waiting after a step that freed nothing)."""
+        now = time.time() if now is None else now
+        fails = self.meta.get("trash_fail") or {}
+        return [r for r in (self.meta.get("trash") or {}) if float((fails.get(r) or {}).get("after", 0)) <= now]
+
+    def reclaimable(self) -> bool:
+        return bool(self._reclaimable())
+
+    def _reclaim_failed(self, rel: str, why: str) -> None:
+        """A reclaim step of ``rel`` freed nothing: wait before the next try (others go first); after TRASH_TRIES
+        it's given up: out of the trash (its space counts as used again), listed in ``stuck_trash()``."""
+        with self.lock:
+            fails = dict(self.meta.get("trash_fail") or {})
+            n = int((fails.get(rel) or {}).get("n", 0)) + 1
+            trash = dict(self.meta.get("trash") or {})
+            if n >= TRASH_TRIES:
+                fails.pop(rel, None)
+                self.meta["trash_stuck"] = {**(self.meta.get("trash_stuck") or {}), rel: int(trash.pop(rel, 0))}
+                self.meta["trash"] = trash
+            else:
+                fails[rel] = {"n": n, "after": time.time() + TRASH_RETRY_S * (2 ** (n - 1)), "why": why[:200]}
+            self.meta["trash_fail"] = fails
+            self.save()
+
+    def stuck_trash(self) -> dict:
+        """Trashed folders given up on ({rel: bytes}): their files stay on the card (delete them over USB storage)."""
+        return dict(self.meta.get("trash_stuck") or {})
 
     def _reclaim_for(self, fs: CardFS, need: int, stop) -> None:
         """Writes that need the space of trashed folders: those are freed first (the plan counted them as free)."""
@@ -591,7 +633,7 @@ class ShadowCard:
             return
         try:
             for _ in range(100):          # 25600 files at most; a folder that won't go stays for the background
-                if not self.meta.get("trash") or stop():
+                if not self.reclaimable() or stop():
                     return
                 free = fs.free_bytes()
                 if free is not None and need + TRASH_ROOM <= free:
@@ -645,6 +687,15 @@ class ShadowCard:
             with self.lock:
                 self.meta["trash"] = {**(self.meta.get("trash") or {}), t: nbytes}
             done.add(f)
+            # the XMB lists any PSP/GAME folder with an EBOOT.PBP (the trash is a sibling: the PSP can't rename
+            # across folders): that file goes now (~40 ms), the rest later
+            eboots = [t + r[len(f):] for r in self.entries if r.startswith(f + "/") and r.count("/") == f.count("/") + 1
+                      and r.rsplit("/", 1)[1].lower() == "eboot.pbp"]
+            if eboots:
+                try:
+                    fs.delete_batch(eboots)
+                except (OSError, PSPURPError):
+                    pass              # (reclaim takes it)
         if done:
             gone = [o for o in wp.deletes if any(o.rel.startswith(f + "/") for f in done)]
             res.written += [o.rel for o in gone]
@@ -666,9 +717,16 @@ class ShadowCard:
             parts = r.split("/")
             top = "/".join(parts[:next(i for i, p in enumerate(parts) if cfs.TRASH_TAG in p) + 1])
             found[top] = found.get(top, 0) + (0 if fi.is_dir else fi.size)
-        known = self.meta.get("trash") or {}
-        outside = {k: v for k, v in known.items() if not any(k == s or k.startswith(s + "/") for s in scope)}
-        self.meta["trash"] = {**outside, **found}
+        def out_of_scope(d: dict) -> dict:
+            return {k: v for k, v in d.items() if not any(k == s or k.startswith(s + "/") for s in scope)}
+        stuck = self.meta.get("trash_stuck") or {}
+        stuck_found = {k: found.pop(k) for k in list(found) if k in stuck}   # given up: stays out of the trash
+        if stuck or stuck_found:
+            self.meta["trash_stuck"] = {**out_of_scope(stuck), **stuck_found}
+        self.meta["trash"] = {**out_of_scope(self.meta.get("trash") or {}), **found}
+        fails = self.meta.get("trash_fail") or {}
+        if fails:
+            self.meta["trash_fail"] = {k: v for k, v in fails.items() if k in self.meta["trash"]}
 
     # ---- the PSP's change journal ----------------------------------------------------------------------------
     def apply_journal(self, fs: CardFS, journal, card_id: str = "") -> bool:

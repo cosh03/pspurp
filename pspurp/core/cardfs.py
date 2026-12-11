@@ -67,19 +67,28 @@ def trash_folder(fs, rel: str) -> str:
 
 def reclaim_step(fs, rel: str, max_files: int = 64) -> bool:
     """One step of freeing a trashed folder: up to ``max_files`` of its files deleted (one pipelined batch, a few
-    seconds on the PSP), its folders once empty. True once the folder is gone."""
+    seconds on the PSP), its folders once empty. True once the folder is gone, False: more to do. Raises
+    :class:`ReclaimStuck` when the step freed nothing (every file it tried failed, or the empty folder stays)."""
     try:
         listing = fs.manifest(rel)
     except PSPURPError:
         listing = {}
     files = sorted(r for r, fi in listing.items() if not fi.is_dir)
     if files:
-        r = fs.delete_batch(files[:max_files])
+        batch = files[:max_files]
+        r = fs.delete_batch(batch)
+        if r.failed and len(r.failed) >= len(batch):
+            why = next(iter(r.failed.values()), "")
+            raise ReclaimStuck(f"“{card_rel(rel)}”: {len(r.failed)} file(s) can't be deleted ({why})")
         if len(files) > max_files or r.failed:
             return False
     dirs = sorted((r for r, fi in listing.items() if fi.is_dir), key=lambda r: r.count("/"), reverse=True)
     fs.rmdirs(dirs + [card_rel(rel)])
-    return fs.stat(rel) is None
+    if fs.stat(rel) is None:
+        return True
+    if not files:
+        raise ReclaimStuck(f"“{card_rel(rel)}” stays on the PSP after deleting its folders")
+    return False
 
 
 def same_parent(a: str, b: str) -> bool:
@@ -88,6 +97,10 @@ def same_parent(a: str, b: str) -> bool:
 
 class CardFSError(PSPURPError):
     pass
+
+
+class ReclaimStuck(CardFSError):
+    """A trashed folder's reclaim step freed nothing (files the PSP won't delete): retried later, then given up."""
 
 
 def card_rel(path: str) -> str:

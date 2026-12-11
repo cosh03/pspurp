@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import plancache, space_watch, sync_core, twoway
-from .cardfs import CardFS, MountedCardFS, card_rel
+from .cardfs import TRASH_TAG, CardFS, MountedCardFS, card_rel
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken
 from .link_state import Hello, JournalEntry, Running
@@ -227,6 +227,20 @@ def _other_go_drive(root: Path) -> Optional[Path]:
         except OSError:
             continue
     return others[0] if len(others) == 1 else None
+
+
+def _stuck_trash_note(sh) -> str:
+    """The memory stick line's sentence for removed game folders the PSP wouldn't free (shadow.stuck_trash)."""
+    stuck = sh.stuck_trash()
+    if not stuck:
+        return ""
+    mb = max(1, round(sum(stuck.values()) / (1 << 20)))
+    names = sorted(r.rsplit("/", 1)[-1].split(TRASH_TAG)[0] for r in stuck)
+    who = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    one = len(stuck) == 1
+    return (f"{len(stuck)} removed folder{'' if one else 's'} ({who}) couldn't be deleted on the PSP and still "
+            f"use{'s' if one else ''} about {mb} MB: delete {'it' if one else 'them'} in USB drive mode (a file there "
+            f"may be read-only or damaged).")
 
 
 def _lower_priority() -> None:
@@ -864,6 +878,9 @@ class PendingChanges:
             if rep.space_drop:
                 parts.append(f"The free space dropped by {space_watch.mb(rep.space_drop)} MB since the last sync.")
             parts.append(lost + " Getting it back needs the deep repair in USB drive mode.")
+        stuck = _stuck_trash_note(sh) if sh is not None else ""
+        if stuck:
+            parts.append(stuck)
         drop_only = (not usb and not rep.lost and rep.space_drop and rep.lost_bytes is None
                      and getattr(self, "_space_unexplained", False))
         if drop_only:
@@ -883,7 +900,7 @@ class PendingChanges:
         if not usb and not rep.lost:
             parts.append("The deep file-system check and repair need USB drive mode.")
         kind = "danger" if (usb and rep.real_errors) else \
-            ("warn" if n or rep.lost or drop_only or (usb and rep.fs_problems) else "ok")
+            ("warn" if n or rep.lost or drop_only or stuck or (usb and rep.fs_problems) else "ok")
         return Health(kind, " ".join(parts), needs_usb=not usb, can_repair=bool(can), at=time.time())
 
     def _space_drop(self, sh, fs, hello, journal) -> tuple[int, bool]:
@@ -1109,17 +1126,27 @@ class PendingChanges:
         """Trashed folders to free (shadow.meta["trash"]): only over the link, while the launcher runs (never under a
         game), when nothing else is wanted. Under the lock."""
         sh, fs, h = self._shadow, self._fs, self._conn.hello
-        return (sh is not None and bool(sh.meta.get("trash")) and fs is not None and getattr(fs, "kind", "") == "link"
+        return (sh is not None and sh.reclaimable() and fs is not None and getattr(fs, "kind", "") == "link"
                 and h is not None and h.launcher_running and not self.busy and not self._holds
                 and time.time() >= getattr(self, "_reclaim_after", 0.0))
 
     def _reclaim_once(self, sh, fs) -> None:
-        """One step (a few seconds on the PSP); the worker looks for wanted work between steps."""
+        """One step (a few seconds on the PSP); the worker looks for wanted work between steps. A folder given up
+        on (files the PSP won't delete) shows on the PSP page's memory stick line."""
+        stuck = len(sh.stuck_trash())
         try:
             sh.reclaim(fs, lambda: self._stop or self._dirty or bool(self._journal) or self.busy)
         except (OSError, PSPURPError) as e:
             print(f"pending: freeing trashed folders: {e}", file=sys.stderr)
             self._reclaim_after = time.time() + 60.0
+        if len(sh.stuck_trash()) > stuck:
+            note = _stuck_trash_note(sh)
+            print(f"pending: {note}", file=sys.stderr)
+            with self._lock:
+                h = self.health
+                text = h.text if note in h.text else " ".join(p for p in (h.text, note) if p)
+                self.health = replace(h, kind="danger" if h.kind == "danger" else "warn", text=text, at=time.time())
+            self.on_change("health")
 
     def _run_worker(self) -> None:
         _lower_priority()

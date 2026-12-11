@@ -1,4 +1,5 @@
 """Live pending-changes model over a fake pspurp-link (and USB storage): instant plan, journal, running game."""
+import shutil
 import time
 from pathlib import Path
 
@@ -609,6 +610,75 @@ def test_trash_only_when_the_sync_does_not_need_that_space(tmp_path, free, trash
         while not sh.reclaim(fs, max_files=4):
             pass
         assert not _trash_dirs(card) and sh.trash_bytes() == 0
+
+
+def test_trashed_game_loses_its_eboot_right_away(tmp_path):
+    """The XMB lists any PSP/GAME folder with an EBOOT.PBP: the trashed one loses it in the same replay."""
+    from pspurp.core import shadow as shmod
+    card = tmp_path / "card"
+    (card / "PSP/GAME/Gone/data").mkdir(parents=True)
+    (card / "PSP/GAME/Gone/EBOOT.PBP").write_bytes(b"e" * 64)
+    (card / "PSP/GAME/Gone/data/EBOOT.PBP").write_bytes(b"d" * 8)    # not the game's: freed later
+    for i in range(9):
+        (card / f"PSP/GAME/Gone/f{i}.dat").write_bytes(b"y" * 10)
+    fs = cardfs.LinkCardFS(FakeLink(card))
+    sh = shmod.ShadowCard(tmp_path / "shadow")
+    sh.verify(fs)
+    before = sh.walk()
+    shutil.rmtree(sh.path("PSP/GAME/Gone"))
+    res = sh.replay(fs, sh.diff(before, sh.walk(), shmod._Recorder(sh)))
+    assert not res.failed and not (card / "PSP/GAME/Gone").exists()
+    (trash,) = _trash_dirs(card)
+    assert not (trash / "EBOOT.PBP").exists() and (trash / "f3.dat").is_file() and (trash / "data/EBOOT.PBP").is_file()
+    assert sh.trash_bytes() == 64 + 8 + 90
+
+
+class StuckLink(FakeLink):
+    """The PSP won't delete files named bad.dat (read-only / damaged entry)."""
+
+    def delete_batch(self, paths):
+        bad = [p for p in paths if p.endswith("/bad.dat")]
+        r = super().delete_batch([p for p in paths if p not in bad])
+        r["failed"] = {**r["failed"], **{p: "0x80010013" for p in bad}}
+        return r
+
+
+def test_trash_folder_that_wont_go_backs_off_rotates_and_is_given_up(tmp_path, monkeypatch):
+    from pspurp.core import shadow as shmod
+    card = tmp_path / "card"
+    for name, files in (("Stuck", ["bad.dat"] + [f"g{i}.dat" for i in range(5)]), ("Tidy", ["a.dat", "b.dat"])):
+        (card / f"PSP/GAME/{name}{cardfs.TRASH_TAG}x1").mkdir(parents=True)
+        for f in files:
+            (card / f"PSP/GAME/{name}{cardfs.TRASH_TAG}x1" / f).write_bytes(b"q" * 100)
+    stuck, fine = f"PSP/GAME/Stuck{cardfs.TRASH_TAG}x1", f"PSP/GAME/Tidy{cardfs.TRASH_TAG}x1"
+    fs = cardfs.LinkCardFS(StuckLink(card))
+    sh = shmod.ShadowCard(tmp_path / "shadow")
+    sh.verify(fs)
+    assert sh.meta["trash"] == {stuck: 600, fine: 200}
+    sh.meta["trash"] = {stuck: 600, fine: 200}                     # (listing order is the file system's): oldest first
+    assert not sh.reclaim(fs, max_files=4) and not sh.reclaim(fs, max_files=4)   # progress (bad.dat fails): no count
+    assert not sh.meta.get("trash_fail") and len(list((card / stuck).iterdir())) == 1
+    assert not sh.reclaim(fs, max_files=4)                         # only bad.dat left: freed nothing
+    assert sh.meta["trash_fail"][stuck]["n"] == 1 and sh.meta["trash_fail"][stuck]["after"] > time.time() + 30
+    assert sh._reclaimable() == [fine]                             # waits; the other trash goes meanwhile
+    assert sh.reclaim(fs, max_files=4) is False and not (card / fine).exists()
+    assert sh.meta["trash"] == {stuck: 600} and not sh.reclaimable()   # nothing to do now: the worker stays idle
+    assert sh.reclaim(fs) is False                                 # (a call anyway does nothing)
+    assert sh.meta["trash_fail"][stuck]["n"] == 1
+    monkeypatch.setattr(shmod, "TRASH_RETRY_S", 0.0)
+    sh.meta["trash_fail"][stuck]["after"] = 0
+    for _ in range(shmod.TRASH_TRIES - 1):
+        assert sh.reclaimable()
+        sh.reclaim(fs)
+    assert sh.reclaim(fs) is True and sh.trash_bytes() == 0 and not sh.reclaimable()   # given up: counted used
+    assert sh.stuck_trash() == {stuck: 600} and not sh.meta["trash_fail"]
+    sh.verify(fs)                                                  # a card check doesn't bring it back as trash
+    assert sh.stuck_trash() == {stuck: 100} and not sh.meta.get("trash")
+    note = pending._stuck_trash_note(sh)
+    assert "1 removed folder (Stuck)" in note and "USB drive mode" in note
+    shutil.rmtree(card / stuck)                                    # deleted over USB storage
+    sh.verify(fs)
+    assert not sh.stuck_trash() and pending._stuck_trash_note(sh) == ""
 
 
 def test_move_to_pc_adds_then_queues_the_removal(lib, card, world, model):
