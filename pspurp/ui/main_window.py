@@ -299,6 +299,7 @@ class MainWindow(QMainWindow):
         for sig in (self.psp_model.status_changed, self.psp_model.changes_changed, self.psp_model.sync_changed,
                     self.psp_model.error_changed, self.psp_model.item_changed):
             sig.connect(lambda *_: self._psp_nav())
+        self._psp_nav()   # the state line from the start: a late first one grew the entry (34 -> 46 px) after show
         self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
