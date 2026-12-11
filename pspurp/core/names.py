@@ -134,6 +134,13 @@ def psp_name(fat: str) -> Optional[str]:
     return None
 
 
+def link_unopenable(name: str) -> bool:
+    """A name in the PSP's own listing (the link) no program can open by: bytes that aren't UTF-8 (a computer's
+    Shift-JIS name, U+FFFD once decoded) or a character FAT never stores (the PSP's stand-in for one it can't
+    convert). ``name`` may be a path ("/" separates parts)."""
+    return "�" in name or bool(_FAT_BAD.search(name.replace("/", "")))
+
+
 def fat_rel(rel: str) -> Optional[str]:
     """fat_name for each part of a card-relative path."""
     parts = [fat_name(p) for p in rel.split("/")]

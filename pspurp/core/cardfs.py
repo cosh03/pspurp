@@ -318,6 +318,9 @@ class MountedCardFS:
         return res
 
     def _push_one(self, it: PushItem, on_bytes: Optional[ProgressBytes]) -> None:
+        if names.fat_rel(card_rel(it.rel)) is None:
+            raise CardFSError(f"“{Path(it.rel).name}”: the PSP can't store this name (characters its memory stick "
+                              "can't hold).")
         dst = self._path(it.rel, create_parents=True)
         tmp = dst.with_name(dst.name + PART_SUFFIX)
         h = hashlib.sha256()
@@ -459,6 +462,7 @@ class LinkCardFS:
         self._free = free
         self.clock_corr_s = 0          # the PSP's zone: its FAT times are local (set from the hello)
         self._io = threading.RLock()       # one link session: one caller at a time (worker vs. sync thread)
+        self.foreign_names: list[str] = []  # last manifest: names no PSP program opens (names.link_unopenable)
 
     def set_psp_zone(self, psp_zone_s: int) -> None:
         self.clock_corr_s = int(psp_zone_s)
@@ -493,14 +497,19 @@ class LinkCardFS:
     def manifest(self, prefix: str = "PSP", recursive: bool = True) -> dict[str, FileInfo]:
         raw = (self.t.manifest(ms0(prefix)) if recursive else self.t.manifest(ms0(prefix), recursive=False)) or {}
         out = {}
+        foreign = []
         for p, v in raw.items():
             if isinstance(v, (list, tuple)):
                 v = {"size": v[0], "mtime": v[1] if len(v) > 1 else 0, "dir": bool(v[2]) if len(v) > 2 else False}
             rel = card_rel(p)
             if not rel or rel.endswith(PART_SUFFIX):
                 continue
+            if names.link_unopenable(rel):    # a computer's name: it can't be read, written or deleted over the link
+                foreign.append(rel)
+                continue
             out[rel] = FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)) - self.clock_corr_s, bool(v.get("dir")),
                                 str(v.get("sha", "")))
+        self.foreign_names = sorted(foreign)
         return out
 
     def stat(self, rel: str) -> Optional[FileInfo]:

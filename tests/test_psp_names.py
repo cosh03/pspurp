@@ -213,3 +213,12 @@ def test_bytes_python_cp932_takes_but_the_psp_refuses():
     assert names.fat_name("café") == "cafﾃｩ"                      # unchanged for what the PSP takes
     from pspurp.core import sync
     assert sync.drop_unstorable({"Music/ゲーム.wav": 1, "a": 2})[1] == ["Music/ゲーム.wav"]
+
+
+def test_link_unopenable_and_unstorable_pushes_fail(tmp_path):
+    assert names.link_unopenable("PSP/GAME/G/��.txt") and names.link_unopenable("PSP/GAME/G/na?ve.wav")
+    assert not names.link_unopenable("PSP/GAME/G/café.wav")
+    fs = cardfs.MountedCardFS(tmp_path)
+    r = fs.push_batch([cardfs.PushItem(f"{GAME}/日本語.txt", b"j"), cardfs.PushItem(f"{GAME}/ok.txt", b"o")])
+    assert r.done == [f"{GAME}/ok.txt"] and "can't store" in r.failed[f"{GAME}/日本語.txt"]
+    assert not (tmp_path / GAME / "日本語.txt").exists()

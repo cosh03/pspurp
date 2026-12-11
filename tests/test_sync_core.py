@@ -453,3 +453,42 @@ def test_classic_run_plan_without_a_stick_is_run_two_way(lib, card, tmp_path):
     res = sync_core.run_plan(p, Selection.proposed(p), lib=lib)
     assert not res.failed and any(q.name == "café.wav" for q in card.rglob("*"))   # (the old direct write)
     assert g.id
+
+
+@pytest.mark.parametrize("backend", ["mounted", "link"])
+def test_removing_a_game_whose_folder_holds_unopenable_names_says_so(lib, card, world, tmp_path, backend):
+    # REVIEW-N94: a computer copied "naïve.wav" / "日本語.txt" into a game folder as themselves; no PSP program (the
+    # link included) can delete them, so removing the game leaves the folder: the sync reports it, pointing at
+    # USB drive mode / Fix names, instead of saying nothing
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    a, ad = world["a"], world["ad"]
+    (ad / "Save01.lsd").unlink()
+    (ad / "naïve.wav").write_bytes(b"n")
+    (ad / "Music").mkdir()
+    (ad / "Music" / "日本語.txt").write_bytes(b"j")
+    t = None
+    if backend == "mounted":
+        fs = cardfs.MountedCardFS(card)
+    else:
+        fake = FakePsp(card)
+        fake.fat_names = True
+        t = pt.PspTransfer.connect(fake.connector)
+        fs = cardfs.link_cardfs(t)
+    try:
+        sh = sync_core.shadow_for(lib, backend)
+        sh.verify(fs)
+        assert len(fs.foreign_names) == 2 and not any("naïve" in r or "日本語" in r for r in sh.entries)
+        p = sync_core.plan(lib, sh, PG, free=1 << 30, total=2 << 30, remove_ids=[a.id])
+        sel = Selection.proposed(p)
+        sel.games = {k: False for k in sel.games}
+        sel.saves = {k: None for k in sel.saves}
+        sel.remove = {k: k == a.id for k in sel.remove}
+        out = sync_core.run(lib, sh, fs, p, sel)
+    finally:
+        if t is not None:
+            t.close()
+    rel = ad.relative_to(card).as_posix()
+    assert rel in out.failed and "can't open" in out.failed[rel] and "USB drive" in out.failed[rel], out.failed
+    assert "2 files" in out.failed[rel]
+    assert ad.is_dir() and (ad / "naïve.wav").exists() and not (ad / "RPG_RT.ldb").exists()

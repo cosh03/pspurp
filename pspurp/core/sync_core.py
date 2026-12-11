@@ -135,6 +135,7 @@ class CoreResult:
     @property
     def failed(self) -> dict:
         out = dict(self.two_way.failed)
+        out.update(self.replay.left)          # removed, but its folder stays (names the PSP can't open)
         if self.replay.error:
             out["PSP"] = self.replay.error
         elif self.replay.failed:
