@@ -1,3 +1,5 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (PSPNative/boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- love.data.pack / unpack for Lua 5.1 and LuaJIT, which have no string.pack. Same format language as Lua 5.3:
 --   < > =   little, big, native (little) endian        b B   8-bit signed, unsigned
 --   h H     16-bit                                      i[n] I[n]   n-byte integer, default 4
@@ -141,7 +143,7 @@ local function item(fmt, i)
     local c = sub(fmt, i, i)
     local function number(from, default)
         local j = from
-        while sub(fmt, j, j):match("%d") do j = j + 1 end
+        while string.match(sub(fmt, j, j), "%d") do j = j + 1 end
         if j == from then return default, from end
         return tonumber(sub(fmt, from, j - 1)), j
     end
@@ -240,7 +242,7 @@ function M.unpack(fmt, data, pos)
                 local len = readInt(data, pos, size, little, false); pos = pos + size
                 need(len); res[#res + 1] = sub(data, pos, pos + len - 1); pos = pos + len
             elseif kind == "zstring" then
-                local z = data:find("\0", pos, true)
+                local z = string.find(data, "\0", pos, true)
                 if not z then error("unfinished string for format 'z'", 2) end
                 res[#res + 1] = sub(data, pos, z - 1); pos = z + 1
             elseif kind == "fixed" then

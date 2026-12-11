@@ -655,7 +655,8 @@ def actions_for(engine: str) -> list[str]:
     """Every action the editor offers for an engine's buttons ("none" is the empty choice, not listed)."""
     if engine == "love":
         return ([f"key:{k}" for k in LOVE_KEYS] + [f"pad:{b}" for b in LOVE_PAD] + ["mouse:1", "mouse:2", "mouse:3",
-                "wheel:up", "wheel:down"] + [f"axis:{a}" for a in LOVE_AXES] + ["sys:screen", "sys:mouse"])
+                "wheel:up", "wheel:down"] + [f"axis:{a}" for a in LOVE_AXES] + ["sys:screen", "sys:mouse"]
+                + [f"pad2:{b}" for b in LOVE_PAD] + [f"axis2:{a}" for a in LOVE_AXES])
     if engine == "pico8":
         return [f"p8:{b}" for b in ("left", "right", "up", "down", "o", "x", "pause")] + ["sys:stretch"]
     if engine == "tic80":
@@ -686,6 +687,8 @@ def action_label(action: str, short: bool = False) -> str:
         text = nice if short else f"{nice} key"
     elif kind == "pad":
         text = ("Pad " if short else "Gamepad ") + _NICE_PAD.get(arg, arg)
+    elif kind == "pad2":    # LÖVE: the second virtual gamepad (getJoysticks()[2])
+        text = ("Pad2 " if short else "Gamepad 2 ") + _NICE_PAD.get(arg, arg)
     elif kind == "mouse":
         names = {"1": ("LMB", "Left click"), "2": ("RMB", "Right click"), "3": ("MMB", "Middle click")}
         text = names.get(arg, (f"M{arg}", f"Mouse {arg}"))[0 if short else 1]
@@ -693,6 +696,8 @@ def action_label(action: str, short: bool = False) -> str:
         text = ("Wheel " if short else "Mouse wheel ") + arg
     elif kind == "axis":
         text = ("Axis " if short else "Gamepad axis ") + arg
+    elif kind == "axis2":
+        text = ("Axis2 " if short else "Gamepad 2 axis ") + arg
     elif kind == "sys":
         text = {"screen": "Screen mode", "mouse": "Virtual mouse on/off", "stretch": "Stretch screen"}.get(arg, arg)
     elif kind == "p8":

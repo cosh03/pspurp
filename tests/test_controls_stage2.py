@@ -158,6 +158,24 @@ def test_preset_duplicate_rename_edit_delete(lib, rm):
     assert m.preset == "easyrpg-default" and m.inputs["CROSS"] == "rpg:shift" and m.inputs["L"] == "rpg:n7"
 
 
+def test_love_auto_moves_the_pad_to_gamepad_2_when_player_1_reads_it(tmp_path):
+    from pspurp.core import controls_detect as D
+    g = tmp_path / "g"
+    g.mkdir()
+    (g / "main.lua").write_text("function love.draw() end\n")
+    (g / "players.lua").write_text("return { {joystick = love.joystick.getJoysticks()[2]},\n"
+                                   "  {joystick = love.joystick.getJoysticks()[1]} }\n")
+    r = D.detect_love(g)
+    assert r["inputs"]["CROSS"] == "pad2:a" and r["inputs"]["UP"] == "pad2:dpup"
+    assert r["inputs"]["L"] == "pad:a" and r["inputs"]["R"] == "pad:b"
+    assert any("gamepad 2" in n for n in r["notes"])
+    (g / "more.lua").write_text('if j:isGamepadDown("leftshoulder") then end\n')   # shoulders in use: L / R stay pad 2's
+    r = D.detect_love(g)
+    assert r["inputs"]["L"] == "pad2:leftshoulder"
+    (g / "players.lua").write_text("p1 = love.joystick.getJoysticks()[1]\np2 = love.joystick.getJoysticks()[2]\n")
+    assert not any(v.startswith("pad2:") for v in D.detect_love(g)["inputs"].values())
+
+
 def test_vocabulary_and_labels():
     for e in C.ENGINES:
         acts = C.actions_for(e)
@@ -169,6 +187,8 @@ def test_vocabulary_and_labels():
     assert C.action_label("key:space") == "Space key" and C.action_label("~key:return") == "Enter key (held)"
     assert C.value_label("pad:a key:z", {"key:z": "jump"}) == "jump (Pad A · Z)"
     assert ("Select+R", "Virtual mouse on/off") in C.reserved_shortcuts("love")
+    assert C.action_label("pad2:a") == "Gamepad 2 A" and C.action_label("axis2:leftx-", True) == "Axis2 leftx-"
+    assert "pad2:dpup" in C.actions_for("love") and "pad2:a" not in C.actions_for("tic80")
 
 
 # ---- the card: user presets edited on the PSP, keys seen while playing ---------------------------------------------

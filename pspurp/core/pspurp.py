@@ -62,7 +62,8 @@ PLAYERS = {"rpgmaker": "easyrpg", "pico8": "pico8", "tic80": "tic80", "bitsy": "
            "renpy": "renpy"}
 # players a game may need instead of its system's usual one (GameRecord.player) → that system. LÖVE games that use
 # love.physics start with players/love-physics (the engine built with Box2D); the usual players/love has none.
-VARIANT_PLAYERS = {"love-physics": "love"}
+# players/love-precise: the engine with double-precision Lua numbers (games whose code needs them; slower).
+VARIANT_PLAYERS = {"love-physics": "love", "love-precise": "love"}
 INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "tic80", "bitsy", "love", "ags", "renpy")
 _ID_BAD = re.compile(r"[^a-z0-9-]+")
 
@@ -100,7 +101,8 @@ def love_layout(runtime: str = "love") -> tuple[dict[str, Path], Callable[[str],
     LOVE-WrapLua/), utf8.lua, default.ttf and the general shim psp_shims_pspurp.lua.
     games/<id>/: game/ (the game with its fixes, untouched, so its manifest.lua listing stays true),
     psp_config.lua, manifest.lua, save/, psp.ini — i.e. the library folder minus the wrapper files.
-    ``runtime="love-physics"``: the same files with the physics engine's EBOOT (players/love-physics/)."""
+    ``runtime="love-physics"``: the same files with the physics engine's EBOOT (players/love-physics/);
+    ``runtime="love-precise"``: with the double-precision engine's EBOOT (players/love-precise/)."""
     from .systems import love as lovemod
     files: dict[str, Path] = {"EBOOT.PBP": bundled_runtime(runtime, "EBOOT.PBP")}
     wrapper = bundled_runtime("love", "wrapper")
@@ -145,7 +147,7 @@ def player_sources(player: str, engine: Path) -> dict[str, Path]:
                 if p.is_file():
                     out["fonts/" + p.name] = p
         return out
-    if player in ("love", "love-physics"):
+    if player in ("love", "love-physics", "love-precise"):
         return love_layout(player)[0]
     raise ValueError(player)
 

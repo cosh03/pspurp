@@ -1,3 +1,5 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
 --   SpriteBatch, ParticleSystem (with size, colour and spin curves)    shared core/spritebatch.lua, core/particles.lua
@@ -48,6 +50,9 @@ function g.newMesh(a, b, c, d)
         end
         vertices, mode = b, c
     end
+    local texture
+    -- 0.9: newMesh(vertices, texture, mode) (texture may be nil); 0.10's third argument is a usage, never a mode
+    if type(mode) == "table" or (mode == nil and vertices == a and MESH_MODES[c]) then texture, mode = mode, c end
     mode = mode or "fan"
     if not MESH_MODES[mode] then error("Invalid mesh draw mode: " .. tostring(mode), 2) end
     local flat, count = {}, 0
@@ -60,7 +65,7 @@ function g.newMesh(a, b, c, d)
     else
         error("love.graphics.newMesh: expected a vertex table or a vertex count", 2)
     end
-    return lv1lua.util.registerDrawObject(setmetatable({ _flat = flat, _n = count, _mode = mode }, Mesh))
+    return lv1lua.util.registerDrawObject(setmetatable({ _flat = flat, _n = count, _mode = mode, _tex = texture }, Mesh))
 end
 
 function Mesh:type() return "Mesh" end
@@ -250,17 +255,17 @@ function MemFile:read(fmt)
     local d, pos = self.d, self.pos
     if fmt == nil or fmt == "*l" or fmt == "l" then
         if pos > #d then return nil end
-        local e = d:find("\n", pos, true)
-        local line = d:sub(pos, (e or #d + 1) - 1)
+        local e = string.find(d, "\n", pos, true)
+        local line = string.sub(d, pos, (e or #d + 1) - 1)
         self.pos = e and e + 1 or #d + 1
         return line
     elseif fmt == "*a" or fmt == "a" then
         self.pos = #d + 1
-        return d:sub(pos)
+        return string.sub(d, pos)
     elseif type(fmt) == "number" then
         if pos > #d then return nil end
         self.pos = pos + fmt
-        return d:sub(pos, pos + fmt - 1)
+        return string.sub(d, pos, pos + fmt - 1)
     end
     error("bad read format " .. tostring(fmt), 2)
 end
@@ -280,14 +285,14 @@ local function open_path(path, mode)
     if mode == "r" then
         local f = io.open(fs.getSaveDirectory() .. path, "rb")
         if f then return f end
-        local gp = "game/" .. path:gsub("^/", "")
+        local gp = "game/" .. string.gsub(path, "^/", "")
         if fs._pak and fs._pak(gp) then
             local d = native.pak_read(gp)
             if d then return setmetatable({ d = d, pos = 1 }, MemFile) end
         end
         return io.open(gp, "rb")
     end
-    local dir = path:match("^(.*)/[^/]+$")
+    local dir = string.match(path, "^(.*)/[^/]+$")
     if dir then fs.createDirectory(dir) end
     local f = io.open(fs.getSaveDirectory() .. path, mode == "a" and "ab" or "wb")
     if not f and mode == "a" then f = io.open(fs.getSaveDirectory() .. path, "wb") end
@@ -334,7 +339,7 @@ function File:open(mode)
     if mode ~= "r" and mode ~= "w" and mode ~= "a" then error("Invalid file mode: " .. tostring(mode), 2) end
     if mode ~= "r" and love.filesystem._saveChanged then love.filesystem._saveChanged() end   -- cached stats (love_psp.lua)
     if mode ~= "r" and CW then
-        local dir = self._path:match("^(.*)/[^/]+$")
+        local dir = string.match(self._path, "^(.*)/[^/]+$")
         if dir then fs.createDirectory(dir) end
         self._wb, self._wfirst, self._wsize, self._mode = {}, true, 0, mode
         return true
@@ -371,14 +376,14 @@ end
 function File:write(data, size)
     if self._wb then
         if type(data) ~= "string" then data = data:getString() end
-        if size then data = data:sub(1, size) end
+        if size then data = string.sub(data, 1, size) end
         self._wb[#self._wb + 1] = data; self._wsize = self._wsize + #data
         return true
     end
     alive(self)
     if not self._f or self._mode == "r" then return false, "File is not opened for writing" end
     if type(data) ~= "string" then data = data:getString() end
-    if size then data = data:sub(1, size) end
+    if size then data = string.sub(data, 1, size) end
     self._f:write(data)
     mark(self)
     return true
@@ -414,10 +419,10 @@ fs.areSymlinksEnabled = function() return false end
 fs.setSymlinksEnabled = noop
 if not package.searchpath then
     function package.searchpath(name, path, sep, rep)
-        name = name:gsub("%" .. (sep or "."), rep or "/")
+        name = string.gsub(name, "%" .. (sep or "."), rep or "/")
         local tried = {}
-        for t in path:gmatch("[^;]+") do
-            local f = t:gsub("%?", name)
+        for t in string.gmatch(path, "[^;]+") do
+            local f = string.gsub(t, "%?", name)
             local h = io.open(f, "rb")
             if h then h:close(); return f end
             tried[#tried + 1] = "\n\tno file '" .. f .. "'"
@@ -430,8 +435,8 @@ fs.getRequirePath = function() return require_path end
 fs.setRequirePath = function(p)
     require_path = tostring(p)
     local parts = {}
-    for t in require_path:gmatch("[^;]+") do parts[#parts + 1] = "game/" .. t:gsub("^/+", "") end
-    local tail = package.path:match(";%./%?%.lua.*$") or ""
+    for t in string.gmatch(require_path, "[^;]+") do parts[#parts + 1] = "game/" .. string.gsub(t, "^/+", "") end
+    local tail = string.match(package.path, ";%./%?%.lua.*$") or ""
     package.path = table.concat(parts, ";") .. tail
 end
 fs.getCRequirePath = function() return "" end
@@ -500,6 +505,104 @@ a.getVelocity = a.getVelocity or function() return 0, 0, 0 end
 
 love.system.vibrate = love.system.vibrate or noop
 package.loaded.love = package.loaded.love or love   -- require "love" (LÖVE preloads it)
+
+-- ── offline stand-ins for PC-only modules ────────────────────────
+-- LuaSocket (socket, socket.http, socket.url, ltn12), LuaSec / lua-https (ssl.https, https) and LuaFileSystem (lfs)
+-- are C modules on a PC. Many games load them for a clock (socket.gettime), an optional online high-score table or a
+-- branch that never runs in LÖVE. A searcher at the end of the list answers them only when the game ships no file of
+-- that name: the clock and sleep work, every network call returns nil, "no network on the PSP" (as offline), lfs
+-- works on the game folder through love.filesystem.
+do
+    local OFF = "no network on the PSP"
+    local function offline() return nil, OFF end
+    local T, fs = love.timer, love.filesystem
+    local mods = {}
+    mods.socket = function()
+        local s = { _VERSION = "LuaSocket 3.0 (PSP offline)" }
+        s.gettime = function() return T.getTime() end
+        s.sleep = function(t) if t and t > 0 then T.sleep(t) end end
+        s.tcp, s.tcp4, s.tcp6, s.udp, s.udp4, s.udp6 = offline, offline, offline, offline, offline, offline
+        s.connect, s.connect4, s.connect6, s.bind = offline, offline, offline, offline
+        s.select = function() return {}, {}, "timeout" end
+        s.skip = function(n, ...) return select(n + 1, ...) end
+        s.newtry = function(f) return function(...) local ok = ...; if not ok then if f then pcall(f) end; error(select(2, ...), 0) end; return ... end end
+        s.protect = function(f) return function(...) local r = { pcall(f, ...) }; if r[1] then return unpack(r, 2) end; return nil, r[2] end end
+        s.try = s.newtry()
+        s.dns = { toip = offline, tohostname = offline, getaddrinfo = offline, gethostname = function() return "psp" end }
+        s._SETSIZE = 64
+        return s
+    end
+    mods["socket.core"] = mods.socket
+    local function http()
+        return { request = offline, TIMEOUT = 60, USERAGENT = "PSP", PORT = 80 }
+    end
+    mods["socket.http"], mods["ssl.https"], mods.https = http, http, http
+    mods.ssl = function() return { wrap = offline, newcontext = offline } end
+    mods["socket.url"] = function()
+        local u = {}
+        u.escape = function(s) return (string.gsub(tostring(s), "[^%w%-_%.~]", function(c) return string.format("%%%02X", string.byte(c)) end)) end
+        u.unescape = function(s) return (string.gsub(tostring(s), "%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)) end
+        u.parse = function(s, d)
+            local p = {}; for k, v in pairs(d or {}) do p[k] = v end
+            s = tostring(s or "")
+            local scheme, rest = string.match(s, "^([%w][%w%+%-%.]*):(.*)$")
+            if scheme then p.scheme = scheme; s = rest end
+            local auth, path = string.match(s, "^//([^/%?#]*)(.*)$")
+            if auth then p.authority = auth; p.host = string.match(auth, "([^@:]+):?%d*$"); p.port = string.match(auth, ":(%d+)$"); s = path end
+            p.path = string.match(s, "^([^%?#]*)"); p.query = string.match(s, "%?([^#]*)"); p.fragment = string.match(s, "#(.*)$")
+            return p
+        end
+        u.build = function(p)
+            return (p.scheme and p.scheme .. ":" or "") .. (p.host and "//" .. p.host .. (p.port and ":" .. p.port or "") or "")
+                .. (p.path or "") .. (p.query and "?" .. p.query or "") .. (p.fragment and "#" .. p.fragment or "")
+        end
+        return u
+    end
+    mods.ltn12 = function()
+        local l = { source = {}, sink = {}, pump = {}, filter = {} }
+        l.source.string = function(s) local done = false; return function() if done then return nil end; done = true; return s end end
+        l.source.empty = function() return function() return nil end end
+        l.sink.table = function(t) t = t or {}; return function(c) if c then t[#t + 1] = c end; return 1 end, t end
+        l.sink.null = function() return function() return 1 end end
+        l.pump.all = function(src, snk) while true do local c = src(); snk(c); if not c then return 1 end end end
+        l.pump.step = function(src, snk) local c = src(); snk(c); return c ~= nil end
+        return l
+    end
+    mods.lfs = function()
+        local l = { _VERSION = "LuaFileSystem (PSP: the game folder through love.filesystem)" }
+        l.attributes = function(path, what)
+            local i = fs.getInfo(tostring(path))
+            if not i then return nil, tostring(path) .. ": No such file or directory" end
+            local a = { mode = i.type == "directory" and "directory" or "file", size = i.size or 0,
+                        modification = i.modtime or 0, access = i.modtime or 0, change = i.modtime or 0 }
+            if type(what) == "string" then return a[what] end
+            return a
+        end
+        l.symlinkattributes = l.attributes
+        l.dir = function(path)
+            local items, i = fs.getDirectoryItems(tostring(path)), -1
+            local list = { ".", ".." }; for _, n in ipairs(items) do list[#list + 1] = n end
+            return function() i = i + 1; return list[i + 1] end
+        end
+        l.mkdir = function(path) if fs.createDirectory(tostring(path)) then return true end; return nil, "cannot create " .. tostring(path) end
+        l.rmdir = function(path) if fs.remove(tostring(path)) then return true end; return nil, "cannot remove " .. tostring(path) end
+        l.currentdir = function() return "" end
+        l.chdir = function() return nil, "chdir is not available on the PSP" end
+        l.touch = function() return true end
+        l.lock, l.unlock = function() return true end, function() return true end
+        return l
+    end
+    PSP_OFFLINE_MODULES = mods
+    local loaders = package.loaders or package.searchers
+    loaders[#loaders + 1] = function(name)
+        local f = mods[name]
+        if f then
+            if PSP_LOG then PSP_LOG("require " .. name .. ": offline stand-in (PC-only module)") end
+            return function() local m = f(); package.loaded[name] = m; return m end
+        end
+        return "\n\tno PC-only stand-in '" .. name .. "'"
+    end
+end
 love.touch = love.touch or {}
 love.touch.getTouchCount = love.touch.getTouchCount or function() return #(love.touch.getTouches and love.touch.getTouches() or {}) end
 -- LuaJIT (real LÖVE) lets a coroutine yield from inside pcall / xpcall; Lua 5.1 raises "attempt to yield across
@@ -569,10 +672,10 @@ if (PSP_CONFIG or {}).keyboard then
     local used = {}
     do
         local dir = PSP_GAME_DIR or "."
-        local f = io.open(dir .. (dir:sub(-1) == "/" and "" or "/") .. "controls-used.txt", "r")
+        local f = io.open(dir .. (string.sub(dir, -1) == "/" and "" or "/") .. "controls-used.txt", "r")
         if f then
             for line in f:lines() do
-                local k = line:match("^%s*key:([%w_]+)")
+                local k = string.match(line, "^%s*key:([%w_]+)")
                 if k then used[k] = true end
             end
             f:close()
@@ -651,7 +754,7 @@ do
         for _, k in ipairs(PAD_KEYS) do for _, key in ipairs(k[2]) do seen[key] = true end end
     end
     local dir = PSP_GAME_DIR or "."
-    local path = dir .. (dir:sub(-1) == "/" and "" or "/") .. "controls-seen.txt"
+    local path = dir .. (string.sub(dir, -1) == "/" and "" or "/") .. "controls-seen.txt"
     local HEADER = "# PSPURP: keys the game polled that no PSP button sends (love.keyboard.isDown)\n"
     local function note(k)
         if type(k) == "table" then for _, kk in ipairs(k) do if not seen[kk] then note(kk) end end return end
@@ -662,8 +765,8 @@ do
                 local f = io.open(path, "rb")
                 if not f then return end
                 local data = f:read("*a") or ""; f:close()
-                for line in data:gmatch("[^\r\n]+") do
-                    if line:sub(1, 1) ~= "#" then
+                for line in string.gmatch(data, "[^\r\n]+") do
+                    if string.sub(line, 1, 1) ~= "#" then
                         if not seen[line] then count = count + 1 end
                         seen[line] = true
                     end
@@ -718,9 +821,9 @@ do
     function fs.getInfo(path, ...)
         local r = getInfo(path, ...)
         if r == nil and type(path) == "string" then
-            local low = path:lower()
-            if low:sub(-4) == ".ogg" or low:sub(-4) == ".wav" or low:sub(-5) == ".flac" then
-                r = getInfo((path:gsub("%.[^./]+$", ".mp3")), ...)
+            local low = string.lower(path)
+            if string.sub(low, -4) == ".ogg" or string.sub(low, -4) == ".wav" or string.sub(low, -5) == ".flac" then
+                r = getInfo((string.gsub(path, "%.[^./]+$", ".mp3")), ...)
             end
         end
         return r
@@ -744,6 +847,30 @@ do
     end
     fs.mkdir = fs.mkdir or fs.createDirectory          -- 0.8 names
     fs.enumerate = fs.enumerate or fs.getDirectoryItems
+    -- LÖVE 0.8 graphics names (gone in 0.9): drawq, the window calls on love.graphics, setLine, newStencil, quad /
+    -- triangle, colour mode, image filter
+    g.drawq = g.drawq or function(img, quad, ...) return g.draw(img, quad, ...) end
+    g.setMode = g.setMode or function(wd, ht, fullscreen, vsync, fsaa)
+        return love.window.setMode(wd, ht, { fullscreen = fullscreen, vsync = vsync, msaa = fsaa })
+    end
+    g.getMode = g.getMode or function()
+        local wd, ht, f = love.window.getMode(); f = f or {}
+        return wd, ht, f.fullscreen or false, f.vsync ~= false, f.msaa or 0
+    end
+    g.checkMode = g.checkMode or function() return true end
+    g.getModes = g.getModes or function() return love.window.getFullscreenModes() end
+    g.setCaption = g.setCaption or function(t) return love.window.setTitle(t) end
+    g.getCaption = g.getCaption or function() return love.window.getTitle and love.window.getTitle() or "" end
+    g.toggleFullscreen = g.toggleFullscreen or function() return false end
+    g.isCreated = g.isCreated or function() return true end
+    g.setLine = g.setLine or function(width, style) g.setLineWidth(width); if style then g.setLineStyle(style) end end
+    g.setPoint = g.setPoint or function(size) if g.setPointSize then g.setPointSize(size) end end
+    g.newStencil = g.newStencil or function(fn) return fn end   -- setStencil(stencil) takes the function
+    g.quad = g.quad or function(mode, ...) return g.polygon(mode, ...) end
+    g.triangle = g.triangle or function(mode, ...) return g.polygon(mode, ...) end
+    g.setColorMode = g.setColorMode or noop
+    g.getColorMode = g.getColorMode or function() return "modulate" end
+    g.setDefaultImageFilter = g.setDefaultImageFilter or function(mn, mg) return g.setDefaultFilter(mn, mg) end
 
     -- renamed / removed window, mouse, audio and graphics functions
     local w = love.window
@@ -959,7 +1086,7 @@ do
     end
     function PSP_COMPAT(version)
         version = tostring(version or "")
-        local major = tonumber(version:match("^(%d+)"))
+        local major = tonumber(string.match(version, "^(%d+)"))
         if major ~= 0 or COMPAT then return false end
         COMPAT, SCALE = true, 255
         love._compat = version
@@ -1005,7 +1132,8 @@ do
         g.newText = newText
         -- the engine's print builds a Text for coloured text: the wrapped one, so its colours convert once
         g.print = function(text, ...)
-            if type(text) == "table" then return newText(g.getFont(), text):_draw(...) end
+            -- (a font / transform argument first: the engine's print resolves it and comes back here)
+            if type(text) == "table" and type((...)) ~= "table" then return newText(g.getFont(), text):_draw(...) end
             return raw.print(text, ...)
         end
         g.printf = function(text, ...) return raw.printf(coloured(text), ...) end

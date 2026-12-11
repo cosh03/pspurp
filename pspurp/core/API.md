@@ -80,9 +80,9 @@ FAKE-08 port), `bitsy` (our Bitsy player), `love` (LOVE-WrapLua native engine, *
   `is_user_file(rel)` (saves, `psp.ini`, logs: never deleted or overwritten by a sync).
 - LÖVE fixes (`systems/love.py`): `apply_general_fixes` (sounds → MP3 44.1 kHz, `utf8.lua`, default font, the general
   shim `psp_shims_pspurp.lua`: window/mouse stubs, refresh rate, GC kept running, oversized canvases drawn straight to the
-  screen, fitted; view modes are the engine's Select+L); `FIXES` registry keyed by `sha256:<main.lua>` / `itch:<slug>`
-  (Disk Mayhem; Spectral Slash's and Disposable's were retired: the engine runs it unchanged, and an old copy of its shim
-  becomes the general one via `RETIRED_SHIMS`); `compat_issues(game_dir)` (shaders, ImageData,
+  screen, fitted; view modes are the engine's Select+L); no per-game fixes (the old registry is gone: a copy it patched,
+  marked `psp_fix.txt`, gets `build_state` OUTDATED = a rebuild offer; an old per-game shim becomes the general one via
+  `RETIRED_SHIMS`); `compat_issues(game_dir)` (shaders, ImageData,
   physics, threads, canvas, video, mouse) — the first issue is always `love_experimental` (`EXPERIMENTAL_NOTE`).
 
 ## Runtimes — `runtimes.py`

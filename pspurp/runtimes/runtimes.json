@@ -97,107 +97,107 @@
   }
  },
  "love": {
-  "version": "8b7e19feda4d",
+  "version": "56a7d58bbd70",
   "files": {
    "EBOOT.PBP": [
-    1059642,
-    "5f8542dd650b46f8a2b3ba2e3538ff52595e3529aeae303e078d52e27bb313bf"
+    1063362,
+    "3a139786d18ecce3aa3bbfd47d81bb1e15b5c5ca5f7b6c1da81c47e8a2843728"
    ],
    "default.ttf": [
     65932,
     "c4c45690b345435b2cba52ecabe275f05e49b389b39fe68ad03afbb551288d3d"
    ],
    "fixes/psp_shims_pspurp.lua": [
-    6660,
-    "9c8c9d94eac02cfefc455d7be7b502fbcf2efd4c9a8ce34d257c2d367dcda9f1"
+    6878,
+    "3e457f209505a402124ab5a725f4b84af34a6cb049f7a63ad43307faefb4c3e4"
    ],
    "fixes/utf8.lua": [
     1803,
     "5c8074b3cbc0a90bf05ef9c0bfb5885072b53fb97a9d22ece5125e0f241b425d"
    ],
    "wrapper/LOVE-WrapLua/core/drawobject.lua": [
-    807,
-    "f0d54960280f9ff0cdae24cb2ce8227aeaa9c20ad9b3ce73479f83c62dbd1361"
+    914,
+    "0fd5bf185b236219b0f573965710c19f487658f77f329fd8299b0e29f5e59f56"
    ],
    "wrapper/LOVE-WrapLua/core/loader.lua": [
-    843,
-    "74637174dc2a14593d5e9cb83cc6fca99988e4f438b1e5230413d29a1a4f3544"
+    950,
+    "4fbc8875c2cb6180685a59fbfdb11577b7686f6625faa984fb3d2f41634dcbe6"
    ],
    "wrapper/LOVE-WrapLua/core/particles.lua": [
-    8585,
-    "b400a71dcf88ade2faf582fd8eac083cef10949b66594a572fd0e44dbd22f471"
+    8811,
+    "cd9924ff4289de55a03ba9869274ba653ac2d777b1c23c75a66b2182c1016e2e"
    ],
    "wrapper/LOVE-WrapLua/core/spritebatch.lua": [
-    4871,
-    "bc3d6e04f0b2d01a9cbf4f3fb93a654068e06111d9680318dd019d6fd2cf9b29"
+    5097,
+    "e333d88f20993315ff2d38309a52d1c98f13eb26b35586f67b2e14dd31bd40d8"
    ],
    "wrapper/LOVE-WrapLua/core/util.lua": [
-    4294,
-    "751221bcd42c6e04609a82ce8c623685e30c827848de62fb97fe833bbc933c0e"
+    4646,
+    "75b54cb2f842ae6fb688042062523711634efeed9b6cabeb41a1b8f1de7b42d8"
    ],
    "wrapper/LOVE-WrapLua/data/pack.lua": [
-    10195,
-    "c0e79d36e49309fc6f3a4161d9c32abfd047add7a163cc8aafa1c625115c4124"
+    10437,
+    "33d8a453f41e3544dce49489ea6dae0d7ba679d999d84f98e418c154db893ff7"
    ],
    "wrapper/LOVE-WrapLua/data.lua": [
-    7360,
-    "10008fcf1f73170960cff19ecb866a76679c7ac8fdd4b3f41114491f8dd4aea7"
+    7684,
+    "29e64b94afc32190402a5d9057c324fb64691ae845dcc92d4f811b28be9c9eb3"
    ],
    "wrapper/LOVE-WrapLua/math/color.lua": [
-    973,
-    "887111a3eddc20669e511175c8dcd687789964b3aec16120a6e168daa8d7200d"
+    1199,
+    "81f21727632de5648376c00cc45bec8cae82d8dc10bc91fcaa8e6ecae2a50855"
    ],
    "wrapper/LOVE-WrapLua/math/geometry.lua": [
-    7362,
-    "18d8c7d26a2f6fb9e5db6481b118a8e924009eb585e82a422f61a212a5d59cc8"
+    7588,
+    "8c57cf18ca52c773ca8e2c63a73c477d49ca4f8287955d990da157a299fb81a4"
    ],
    "wrapper/LOVE-WrapLua/math/noise.lua": [
-    4531,
-    "8a073be994cb010df45a0917250e83d6632283d82a8da9286618d3eb85125cda"
+    4638,
+    "96476be4468eb25f749f4e35ad7d433b58e514612288c13ceb3b235fa0f614c7"
    ],
    "wrapper/LOVE-WrapLua/math/random.lua": [
-    5775,
-    "7f11a732d208618e7fd3ec42ccbc9e9760c5dbd833a2bacb1befb797a3c693ab"
+    5890,
+    "17c68cbaf9130d6c37cb01a32a30a7f7bc039f31a55df096a27142a66bd2f708"
    ],
    "wrapper/LOVE-WrapLua/math/transform.lua": [
-    3857,
-    "999cde9ba477844b8c0f87ac5d79e70633911cc6de8fc3cca2bcd93bdcaa7712"
+    3964,
+    "2da3ef0fb0d75de603a7c6bf9478c424fc55ec6ea3bae618ad076f3996b92aae"
    ],
    "wrapper/LOVE-WrapLua/math.lua": [
-    420,
-    "7f72c97d85949dd09187fd7258868a01eb1465553fb6fadd4862cdf294012edd"
+    527,
+    "74d8c9b07562bbfe07181ece20ba61c7674d7fc01cc6689ed86077628c8d5d44"
    ],
    "wrapper/LOVE-WrapLua/vendor/LibDeflate.lua": [
-    129887,
-    "880e396fbaac7dcf99d33fc706a7f129147f2910f8414a143f8dea57e327c06b"
+    130272,
+    "bc5b387cf08732ecc196d8059405cf55e259f3fa2989b5feebe24ad7873dbdf7"
    ],
    "wrapper/LOVE-WrapLua/vendor/README.md": [
     1325,
     "d2a9b3d6d99f5a1956587cdf5ec9c6f0aeda311909906c4f9b651716364fee8c"
    ],
    "wrapper/LOVE-WrapLua/vendor/sha2.lua": [
-    277853,
-    "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
+    277960,
+    "9380ec3c1eead3e3d13a1b125da48bcdd585441be69983ca6c1c490fdb51ff89"
    ],
    "wrapper/boot.lua": [
-    29761,
-    "3f5853df689e7bca478c1900fb96a6cc3e1ddadcf1f1f092d07e242400ab8bcc"
+    30924,
+    "cf8e502fc505cdfd6af576d8c29e6cfcb9179920c48a16467e7c2692d9418c8e"
    ],
    "wrapper/extras.lua": [
-    60621,
-    "a78ee494f3b4b18bf2d821dfed20bd0f14a8f5d24e0dac3192d9f228469e2000"
+    69307,
+    "b4f749bd9b8422bf02195608643bdcef11df392647fd4617da7066ff2cae4997"
    ],
    "wrapper/love_psp.lua": [
-    151494,
-    "1b3b7e754e55c7efccca18efd605559df8c4c31b5139bb21781be9807397b096"
+    159352,
+    "5c75433ed235e847e2fec31d9b2be0f2b69e8d173322c2aab7585afd0fc49525"
    ],
    "wrapper/psp_ffi.lua": [
-    13010,
-    "66e3316f4e83e3dc3837afdb93bc95ef403c804e4390fb4c27bbcbdc51acb26a"
+    13394,
+    "d6035f6925c5d56a2c734aebf65428389cd51b417807d5fc95a527514189393a"
    ],
    "wrapper/shared.lua": [
-    4364,
-    "b55de5e1a717d64a713856562be46244ab10bc5161f8469495df6c353f0da9f9"
+    6662,
+    "d76d7245153830ce0f96117173a378932aefcb03ae46bb071fdb6b7b6df27c03"
    ]
   }
  },
@@ -248,11 +248,11 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1589034,
-    "b3b670e7383270446f6edf87d2d7c3fd8b7f4b6981140f281eefdeebd1a2f2da"
+    1592330,
+    "5b9958cffb3d55b818ca52d4411b0a106ba2dee13e5691bc95cfe13c94a703f0"
    ]
   },
-  "version": "e5ca24ee1151"
+  "version": "9e8cef4ebd14"
  },
  "renpy": {
   "files": {
@@ -283,5 +283,14 @@
    ]
   },
   "version": "224b772d717a"
+ },
+ "love-precise": {
+  "files": {
+   "EBOOT.PBP": [
+    1074770,
+    "df19817ca53f62aee66af14ce9f9cef1e185c7385f115a941aa3d8af13e587c7"
+   ]
+  },
+  "version": "a430677b9b76"
  }
 }

@@ -210,26 +210,6 @@ def test_bitsy_music_and_old_version(tmp_path, lib):
     assert "bitsy_old" in [i.code for i in rec.compat.issues]
 
 
-def test_love_fix_registry_matches_by_hash_and_applies(tmp_path, lib, monkeypatch):
-    game = love_folder(tmp_path / "g", with_wav=False)
-    (game / "Textures").mkdir()
-    Image.new("RGBA", (4, 4), (120, 10, 10, 255)).save(game / "Textures" / "tileset.png")
-    (game / "main.lua").write_text('local tilesetImageData = love.image.newImageData("Textures/tileset.png");\n'
-                                   'Texture = {textures = {{}}}\nTexture.textures[1].image = love.graphics.newImage(tilesetImageData)\n')
-    sha = systems.base.file_sha256(game / "main.lua")
-    fix = {"title": "T", "keys": ["sha256:" + sha], "whiten": ["Textures/tileset.png"],
-           "replace": [["main.lua", r'local tilesetImageData = .*?newImage\(tilesetImageData\)',
-                        'Texture.textures[1].image = love.graphics.newImage("Textures/tileset.png") -- PSP: pre-whitened file']],
-           "note": "T fixed"}
-    monkeypatch.setitem(lovemod.FIXES, "t", fix)
-    rec = import_game(game, lib)
-    gd = lib.game_dir(rec.id) / "game"
-    main = (gd / "main.lua").read_text()
-    assert "pre-whitened" in main and main.rstrip().endswith('require("psp_shims_pspurp")')
-    assert Image.open(gd / "Textures" / "tileset.png").convert("RGB").getpixel((0, 0)) == (255, 255, 255)
-    assert any("T fixed" in n for n in rec.import_notes)
-
-
 def test_love_retired_game_shim_becomes_the_general_shim(tmp_path, lib):
     # Spectral Slash's own shim was retired: a copy an older import left behind turns into the general shim
     game = love_folder(tmp_path / "s", with_wav=False)
@@ -242,27 +222,23 @@ def test_love_retired_game_shim_becomes_the_general_shim(tmp_path, lib):
     assert not lovemod.refresh_wrapper(gdir)
 
 
-def test_love_fix_without_shim_keeps_general_shim_and_reaches_prepared_games(tmp_path, lib, monkeypatch):
+def test_love_import_keeps_game_code_and_old_patched_copies_get_a_rebuild(tmp_path, lib):
+    # no per-game patches: the game's own code is kept (only the general shim's require is appended)
     game = love_folder(tmp_path / "dm", with_wav=False)
-    (game / "main.lua").write_text("x = 1\r\nlocal j = getJoysticks()[2]\r\n")   # CRLF like many Windows games
-    sha = systems.base.file_sha256(game / "main.lua")
-    fix = {"title": "T", "keys": ["sha256:" + sha], "replace": [["main.lua", r"\[2\]", "[1]"]], "note": "fixed"}
-    # a game prepared before the fix existed gets it once from the wrapper refresh (key from the trimmed main.lua)
+    (game / "main.lua").write_text("x = 1\r\nlocal j = getJoysticks()[2]\r\n")
     rec = import_game(game, lib)
     gdir = lib.game_dir(rec.id)
-    assert not (gdir / lovemod.FIX_MARK).is_file()
-    monkeypatch.setitem(lovemod.FIXES, "t", fix)
-    assert lovemod.refresh_wrapper(gdir)
     main = (gdir / "game" / "main.lua").read_text()
-    assert "getJoysticks()[1]" in main and main.rstrip().endswith('require("psp_shims_pspurp")')
-    assert (gdir / lovemod.FIX_MARK).read_text().strip() == "t"
-    assert not lovemod.refresh_wrapper(gdir)                      # applied once
-    # a new import applies it and still gets the general shim
-    game2 = love_folder(tmp_path / "dm2", with_wav=False)
-    (game2 / "main.lua").write_bytes((game / "main.lua").read_bytes())
-    rec2 = import_game(game2, lib)
-    g2 = lib.game_dir(rec2.id) / "game"
-    assert "getJoysticks()[1]" in (g2 / "main.lua").read_text() and (g2 / "psp_shims_pspurp.lua").is_file()
+    assert "getJoysticks()[2]" in main and main.rstrip().endswith('require("psp_shims_pspurp")')
+    assert not (gdir / lovemod.FIX_MARK).is_file()
+    assert lovemod.LOVE.build_state(gdir) == ""
+    assert not lovemod.refresh_wrapper(gdir)
+    # a copy an older PSPURP patched for one game is offered a rebuild, and the refresh leaves its files alone
+    (gdir / lovemod.FIX_MARK).write_text("old-fix\n")
+    assert lovemod.LOVE.build_state(gdir) == systems.base.OUTDATED
+    assert "unchanged" in lovemod.LOVE.rebuild_reason(systems.base.OUTDATED)
+    assert not lovemod.refresh_wrapper(gdir)
+    assert (gdir / "game" / "main.lua").read_text() == main
 
 
 def test_love_version_sees_aliased_graphics_colours(tmp_path):
@@ -886,6 +862,51 @@ def test_love_flat_colour_atlas_pages_are_256_colours(tmp_path):
     assert pages and all(p.read_bytes()[:4] == b"T8Z1" for p in pages)
 
 
+@pytest.mark.parametrize("code,flagged", [
+    ("if self.alpha ~= 2 then self.alpha = self.alpha + 2/255 end\n", True),          # the guard waits for it
+    ("t = t + 0.1\nif t == 1 then done() end\n", True),                              # checked right after
+    ("while x ~= 1 do\n  x = x - .05\nend\n", True),
+    ("if a ~= 2 then a = a + 0.25 end\n", False),                                    # 1/4: exact in binary
+    ("t = t + dt\nif t == 1 then done() end\n", False),                             # not a constant step
+    ("x = x + 0.1\nif x > 1 then x = 0 end\n", False),                              # no equality
+    ("if t == 0 then return b end\nlocal q = 1\nlocal r = 2\nlocal s = 3\nt = t - 2.25/2.75\nreturn t\n", False),
+    ("-- a = a + 2/255 if a ~= 2\nb = 1\n", False),                                 # a comment
+    ("self.y = self.y + 1/3\nif self.y == 2 then end\n", True),
+])
+def test_love_exact_float_waits(tmp_path, code, flagged):
+    game = love_folder(tmp_path / "g", with_wav=False, shader=False)
+    (game / "src").mkdir()
+    (game / "src" / "menu.lua").write_text(code)
+    hits = lovemod.exact_float_waits(game)
+    assert bool(hits) == flagged, hits
+    if flagged:
+        assert hits[0].startswith("src/menu.lua:")
+
+
+@pytest.mark.parametrize("expr,exact", [
+    ("0.5", True), ("3/4", True), ("(1+1)/8", True), ("-.125", True), ("2.5e-1", True), ("1/(2*2)", True),
+    ("0.1", False), ("2/255", False), ("1/0", False), ("1/", False), ("(1", False), ("1)", False),
+    ("9**99999999", False), ("2**3", False),                  # no power operator (eval of 9**99999999 never ends)
+    ("1e999999999", False), ("1e-999999999", False),          # huge exponents: not exact, without building the number
+    ("(" * 400 + "1" + ")" * 400, False),                    # too long / too deep
+])
+def test_love_dyadic_is_safe_and_fast(expr, exact):
+    import time
+    t0 = time.monotonic()
+    assert lovemod._dyadic(expr) is exact
+    assert time.monotonic() - t0 < 0.5
+
+
+def test_love_exact_float_waits_huge_power_does_not_stall(tmp_path):
+    import time
+    game = love_folder(tmp_path / "g", with_wav=False, shader=False)
+    (game / "src").mkdir()
+    (game / "src" / "menu.lua").write_text("x = x + 9**99999999\nif x == 1 then end\ny = y + 1e999999999\nif y == 2 then end\n")
+    t0 = time.monotonic()
+    lovemod.exact_float_waits(game)
+    assert time.monotonic() - t0 < 2
+
+
 def test_love_physics_game_is_accepted(tmp_path, lib):
     """love.physics is in the PSP engine (LÖVE 11.5's module over Box2D): a physics game imports with a note only."""
     game = love_folder(tmp_path / "arr", title="Arr", with_wav=False, shader=False)
@@ -901,8 +922,8 @@ def test_love_physics_game_is_accepted(tmp_path, lib):
     {"main.lua": 'local ffi = require("ffi")\nlocal fmod = ffi.load("fmodstudio")\n'},
     {"lib/fmodstudio/readme.txt": "x"},
     {"main.lua": 'package.cpath = package.cpath .. ";./?.dll"\nlocal steam = require("luasteam")\n', "luasteam.dll": "MZ"},
-    {"net.lua": 'local http = require("socket.http")\n'},
     {"audio.lua": 'local fmod = require "fmodlua"\n'},
+    {"db.lua": 'local sqlite = require("lsqlite3")\n'},
 ])
 def test_love_game_needing_a_native_library_is_refused(tmp_path, lib, extra):
     """Ines in: Not enough time (FMOD through FFI) and the like: a clear refusal, the game is not added."""
@@ -946,6 +967,29 @@ def test_love_game_compiled_to_luajit_bytecode_is_refused_with_its_reason(tmp_pa
     assert not lib.games()
     from pspurp.core import detect
     assert "LuaJIT bytecode" in detect.engine_message(lovemod.LUAJIT_ENGINE, "Zenkai")
+
+
+@pytest.mark.parametrize("extra", [
+    {"net.lua": 'local http = require("socket.http")\nlocal t = require "socket".gettime()\n'},
+    {"score.lua": 'local https = require("https")\n'},
+    {"files.lua": 'local lfs = require "lfs"\n'},
+])
+def test_love_game_using_socket_https_or_lfs_is_imported_with_an_offline_note(tmp_path, lib, extra):
+    """Boxlee / flash-blip (socket.http high scores), a-village-in-the-sky (lfs outside LÖVE): the player's offline
+    stand-ins answer these, so the game is added; network use gets an INFO note, lfs nothing."""
+    game = love_folder(tmp_path / "net", title="Net", with_wav=False, shader=False)
+    for rel, text in extra.items():
+        (game / rel).write_text(text)
+    assert lovemod.native_library_needs(game) == []
+    issues = {i.code: i for i in lovemod.compat_issues(game)}
+    assert "love_native_library" not in issues
+    if "files.lua" in extra:
+        assert "love_offline" not in issues and lovemod.network_requires(game) == []
+    else:
+        assert issues["love_offline"].severity == lovemod.Severity.INFO
+        assert issues["love_offline"].files[0].endswith(".lua: require " + ("socket.http" if "net.lua" in extra else "https"))
+    import_game(game, lib)
+    assert len(lib.games()) == 1
 
 
 def test_love_game_without_native_libraries_is_not_flagged(tmp_path):

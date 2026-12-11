@@ -283,8 +283,9 @@ class GameSystem:
         return ("this game was made by an older PSPURP and won't start on the PSP." if state == TOO_OLD else
                 "this game was made by an older PSPURP; this one makes a better version.")
 
-    def player_for(self, gdir: Path) -> str:
-        """The player this game needs when it isn't the system's usual one (GameRecord.player); "" = the usual one."""
+    def player_for(self, gdir: Path, rec=None) -> str:
+        """The player this game needs when it isn't the system's usual one (GameRecord.player); "" = the usual one.
+        ``rec`` = the library record when known (its settings may choose)."""
         return ""
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:

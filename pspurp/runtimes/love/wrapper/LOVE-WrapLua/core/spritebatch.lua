@@ -1,3 +1,5 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (PSPNative/boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- Shared SpriteBatch, pure Lua over love.graphics.draw. Needs lv1lua.util (registerDrawObject) and
 -- lv1lua.core.withDrawTransform (core/drawobject.lua).
 

@@ -1,3 +1,5 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- Minimal pure-Lua shim of LuaJIT's `ffi` for the PSP backend (Lua 5.1 PUC has no FFI).
 -- Covers what LÖVE games commonly use for serialisation and small C structs:
 --   ffi.new("uint8_t[?]", n) / ("int16_t[1]", v) / struct ctype; ffi.cast("uint8_t*", data);
@@ -18,7 +20,7 @@ local scalars = {
     short = { 2, "s" }, ["unsigned short"] = { 2, "u" }, int = { 4, "s" }, ["unsigned int"] = { 4, "u" },
     long = { 4, "s" }, ["unsigned long"] = { 4, "u" }, bool = { 1, "u" },
 }
-local function norm(name) return (name:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")) end
+local function norm(name) return (string.gsub(string.gsub(string.gsub(name, "^%s+", ""), "%s+$", ""), "%s+", " ")) end
 
 local function pow2(n) return 2 ^ n end
 
@@ -94,9 +96,9 @@ local ctypes = {}       -- name -> struct ctype
 local CT = {}; CT.__index = CT
 local function parse(decl)
     decl = norm(decl)
-    local base, n = decl:match("^(.-)%s*%[(%??%d*)%]$")
+    local base, n = string.match(decl, "^(.-)%s*%[(%??%d*)%]$")
     if base then return norm(base), (n == "?" and "?" or tonumber(n)) end
-    local ptr = decl:match("^(.-)%s*%*$")
+    local ptr = string.match(decl, "^(.-)%s*%*$")
     if ptr then return norm(ptr), "*" end
     return decl, nil
 end
@@ -161,13 +163,13 @@ end
 
 local function define_struct(name, body)
     local fields = {}
-    for decl in body:sub(2, -2):gmatch("[^;]+") do
-        decl = decl:gsub("%b[]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    for decl in string.gmatch(string.sub(body, 2, -2), "[^;]+") do
+        decl = string.gsub(string.gsub(string.gsub(decl, "%b[]", ""), "^%s+", ""), "%s+$", "")
         if decl ~= "" then
             local first = true
-            for part in (decl .. ","):gmatch("([^,]*),") do   -- "double x, y, z": every name
-                local fname = part:match("([%w_]+)%s*$")
-                if fname and (not first or part:match("[%w_]+[%s%*]+[%w_]+%s*$")) then fields[#fields + 1] = fname end
+            for part in string.gmatch((decl .. ","), "([^,]*),") do   -- "double x, y, z": every name
+                local fname = string.match(part, "([%w_]+)%s*$")
+                if fname and (not first or string.match(part, "[%w_]+[%s%*]+[%w_]+%s*$")) then fields[#fields + 1] = fname end
                 first = false
             end
         end
@@ -178,9 +180,9 @@ local function define_struct(name, body)
     return ct
 end
 function ffi.cdef(src)
-    src = src:gsub("//[^\n]*", ""):gsub("/%*.-%*/", "")
-    for body, name in src:gmatch("typedef%s+struct%s*[%w_]*%s*(%b{})%s*([%w_]+)%s*;") do define_struct(name, body) end
-    for name, body in src:gmatch("struct%s+([%w_]+)%s*(%b{})%s*;") do   -- struct Name { ... };
+    src = string.gsub(string.gsub(src, "//[^\n]*", ""), "/%*.-%*/", "")
+    for body, name in string.gmatch(src, "typedef%s+struct%s*[%w_]*%s*(%b{})%s*([%w_]+)%s*;") do define_struct(name, body) end
+    for name, body in string.gmatch(src, "struct%s+([%w_]+)%s*(%b{})%s*;") do   -- struct Name { ... };
         define_struct(name, body); ctypes["struct " .. name] = ctypes[name]
     end
 end
@@ -203,7 +205,7 @@ end
 
 function ffi.typeof(name)
     if type(name) ~= "string" then return name end
-    local body = name:match("^%s*struct%s*(%b{})%s*$")   -- an anonymous struct type
+    local body = string.match(name, "^%s*struct%s*(%b{})%s*$")   -- an anonymous struct type
     if body then return ctypes[name] or define_struct(name, body) end
     return ctypes[norm(name)] or setmetatable({ name = name }, CT)
 end
@@ -226,7 +228,7 @@ end
 local function tobytes(src, len)
     if type(src) == "string" then
         local b = {}
-        for i = 1, len do b[i] = src:byte(i) or 0 end
+        for i = 1, len do b[i] = string.byte(src, i) or 0 end
         return b, 0
     end
     return bytes_of(src)
@@ -244,7 +246,7 @@ end
 function ffi.copy(dst, src, len)
     len = len or (type(src) == "string" and #src + 1)
     if type(src) == "string" and len >= LAZY_MIN and dst.o == 0 and getmetatable(dst.b) == zero_mt and next(dst.b) == nil then
-        dst.b = string_backed(len == #src and src or src:sub(1, len))   -- whole-buffer fill: keep the string
+        dst.b = string_backed(len == #src and src or string.sub(src, 1, len))   -- whole-buffer fill: keep the string
         return
     end
     local sb, so = tobytes(src, len)
@@ -258,7 +260,7 @@ function ffi.fill(dst, len, c)
     for i = 1, len do b[o + i] = c end
 end
 function ffi.string(p, len)
-    if type(p) == "string" then return len and p:sub(1, len) or p end
+    if type(p) == "string" then return len and string.sub(p, 1, len) or p end
     len = len or 0
     local parts = {}
     local b, o = bytes_of(p)

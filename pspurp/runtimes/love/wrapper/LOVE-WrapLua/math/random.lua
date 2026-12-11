@@ -1,3 +1,4 @@
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- love.math: randomness.
 --
 -- The generator is L'Ecuyer's combined multiple recursive generator: two
@@ -138,7 +139,7 @@ function love.math.newRandomGenerator(seed1, seed2)
     end
 
     function rng:setState(str)
-        local a, b, c = tostring(str):match("^(%-?%d+),(%-?%d+),?(%-?%d*)$")
+        local a, b, c = string.match(tostring(str), "^(%-?%d+),(%-?%d+),?(%-?%d*)$")
         if a then
             -- Restore verbatim (a saved state is already in range); only guard
             -- against the zero fixed point.

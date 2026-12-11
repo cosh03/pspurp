@@ -17,6 +17,7 @@ def test_actions_files_are_ascii_and_cover_the_vocabulary(lib, card, rm):
         assert [r[0] for r in rows] == C.actions_for(eng) and all(len(r) == 2 and r[1] for r in rows)
     love = (d / "actions-love.txt").read_text()
     assert "pad:dpup\tGamepad D Up\n" in love and "key:space\tSpace key\n" in love
+    assert "pad2:a\tGamepad 2 A\n" in love
 
 
 def test_auto_and_rmp_list_files(lib, card, rm, gba, tmp_path):

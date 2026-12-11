@@ -1,3 +1,4 @@
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- love.math.noise: Perlin gradient noise, pure Lua.
 --
 -- Loads after math/random.lua, whose generator is used to shuffle the
