@@ -13,7 +13,7 @@ and the decompiled text is parsed for a statement subset. Writes:
   report.txt   compatibility report
 Run with python3 -I.
 """
-import sys, os, io, re, ast, zlib, bisect, struct, pickle, pathlib, subprocess, collections, shutil, time
+import sys, os, io, re, ast, math, json, zlib, bisect, struct, pickle, pathlib, subprocess, collections, shutil, time, hashlib
 from PIL import Image, ImageFont, ImageDraw
 import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -109,6 +109,32 @@ def phase(name):
     now = time.time(); PHASE[name] = PHASE.get(name, 0) + now - _T[0]; _T[0] = now
 READ = collections.Counter()     # bytes / reads from the game's files
 AUD_T = collections.Counter()    # sound conversion seconds / count / MB per kind (thread time)
+def png_drop_bad_chunks(data):
+    """PNG bytes without the ancillary chunks (iCCP, zTXt ...: editor metadata) whose CRC is wrong, which libpng
+    (Ren'Py) only warns about and PIL refuses -> (bytes, dropped chunk names); critical chunks are kept as they are"""
+    if not data.startswith(b'\x89PNG\r\n\x1a\n'): return data, []
+    out, drop, i = [data[:8]], [], 8
+    while i + 12 <= len(data):
+        n = int.from_bytes(data[i:i + 4], 'big'); t = data[i + 4:i + 8]; end = i + 12 + n
+        if end > len(data): out.append(data[i:]); break
+        if t[:1].islower() and zlib.crc32(data[i + 4:i + 8 + n]) != int.from_bytes(data[i + 8 + n:end], 'big'): drop.append(t.decode('latin-1'))
+        else: out.append(data[i:end])
+        i = end
+    return b''.join(out), drop
+
+def open_picture(data, src=''):
+    """a loaded PIL picture from file bytes: strict first; a PNG PIL refuses only because of bad ancillary chunk
+    checksums loads without those chunks (reported); anything else unreadable raises"""
+    try:
+        im = Image.open(io.BytesIO(data)); im.load(); return im
+    except (OSError, SyntaxError, ValueError):
+        fixed, drop = png_drop_bad_chunks(data)
+        if not drop: raise
+        im = Image.open(io.BytesIO(fixed)); im.load()
+        with _PIC_LOCK: unsup('image: PNG chunk with a bad checksum dropped', '%s: %s' % (src, ' '.join(drop)))
+        return im
+_PIC_LOCK = __import__('threading').Lock()     # (pictures convert in threads: the report tables)
+
 def unsup(kind, text=''):
     LOG[kind] += 1
     EXAMPLES.setdefault(kind, text.strip()[:100])
@@ -255,6 +281,7 @@ class Game:
         self.chars = []; self.charidx = {}   # Character list: dicts
         self.images = {}            # tuple(name words) -> displayable text
         self.layered = {}           # tag -> [(attr or None, group, disp, default)]
+        self.layered_tf = {}        # tag -> [(property, value source)]: the layeredimage's own transform (zoom, at ...)
         self.transforms = {}        # name -> placement dict
         self.labels = {}            # name -> Line
         self.code = []; self.exprs = []; self.vars = {}; self.var_init = []
@@ -333,8 +360,10 @@ def collect(lines, in_init=False):
                     params = [x.split('=')[0].strip() for x in m.group(2).split(',') if x.strip() and not x.strip().startswith('*')]
                     G.funcs[m.group(1)] = (params, [x.text for x in k.kids])
             for k in walk(ln.kids):
-                m = re.search(r'gui\.init\(\s*(\d+)\s*,\s*(\d+)', k.text)
-                if m: G.screen_w, G.screen_h = int(m.group(1)), int(m.group(2))
+                m = re.search(r'gui\.init\(\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(?:fov\s*=\s*)?(\d+(?:\.\d*)?))?', k.text)
+                if m:
+                    G.screen_w, G.screen_h = int(m.group(1)), int(m.group(2))
+                    G.gui_fov = float(m.group(3) or 75)     # gui.init sets config.perspective's z11 from it
                 if k in in_defs: continue           # inside a def / class: runs later, not a start value
                 if re.match(r'(def|class)\s', k.text): in_defs.update(walk(k.kids))
                 m = re.match(r'\$?\s*([A-Za-z_][\w.]*)\s*=\s*(.+)$', k.text)
@@ -379,6 +408,15 @@ def atl_first_disp(kids):
     unsup('image ATL block (no displayable)', kids[0].text if kids else '')
     return None
 
+def kw_top(toks, word):
+    """word stands as a bare keyword in toks, outside brackets (not an argument name like f(default=1))"""
+    d = 0
+    for t in toks:
+        if t[0] == 'p' and t[1] in '([{': d += 1
+        elif t[0] == 'p' and t[1] in ')]}': d -= 1
+        elif d == 0 and t == ('w', word): return True
+    return False
+
 def parse_layered(tag, kids):
     lay = []
     def disp_of(ln, toks):
@@ -396,7 +434,9 @@ def parse_layered(tag, kids):
             if kw == 'always':
                 d = disp_of(ln, toks[1:]); lay.append((None, -1, d, False))
             elif kw == 'attribute':
-                name = toks[1][1].rstrip(':'); default = any(t[1] == 'default' for t in toks[2:])
+                name = toks[1][1].rstrip(':'); default = kw_top(toks[2:], 'default')
+                # `default` may also stand in the attribute's block, after the displayable: "img.png" default
+                default = default or any(kw_top(lex(k.text), 'default') for k in ln.kids)
                 d = disp_of(ln, toks[2:])
                 m = re.match(r'\s*attribute\s+\w+\s+(?:default\s+)?(\w[\w.]*\(.*\))\s*$', ln.text)
                 if m: d = m.group(1)                  # attribute x ConditionSwitch(...) / Transform(...): the expression
@@ -412,12 +452,34 @@ def parse_layered(tag, kids):
                 else: lay.append((None, -1, ('__cond__', [(cond, disp_of(ln, []))]), False))
             elif kw == 'condition':
                 unsup('layeredimage condition', ln.text)
-            elif kw in ('at', 'xalign', 'yalign', 'zoom', 'image_format', 'format_function', 'offset', 'pos', 'xpos', 'ypos'):
+            elif kw in ('zoom', 'at') and group is None and len(toks) > 1:     # the whole image's transform (layered_zoom)
+                G.layered_tf.setdefault(tag, []).append((kw, ln.text.strip()[len(kw):].strip()))
+            elif kw in ('image_format', 'format_function'):
                 pass
+            elif kw in ('xalign', 'yalign', 'align', 'offset', 'xoffset', 'yoffset', 'pos', 'xpos', 'ypos', 'at', 'zoom'):
+                unsup('layeredimage: ' + kw, ln.text)
             else:
                 unsup('layeredimage: ' + kw, ln.text)
     attrs(kids, None)
     G.layered[tag] = lay
+
+def layered_zoom(tag):
+    """the zoom a layeredimage's own properties give every layer (`zoom 0.47`, `zoom sprite_zoom` = a define,
+    `at half` = a transform with a fixed zoom): Ren'Py zooms the composite, whose layers all sit at (0, 0)"""
+    z = 1.0
+    for kw, v in G.layered_tf.get(tag, []):
+        if kw == 'zoom':
+            e = G.defines.get(v, v) if re.fullmatch(r'[A-Za-z_][\w.]*', v) else v
+            try: zv = ast.literal_eval(e.strip()) if isinstance(e, str) else e
+            except (ValueError, SyntaxError): zv = None
+            if isinstance(zv, (int, float)) and not isinstance(zv, bool) and zv > 0: z *= zv
+            else: unsup('layeredimage: zoom', '%s: zoom %s' % (tag, v))
+        else:
+            for nm in re.findall(r'[A-Za-z_][\w.]*', v):
+                tf = G.transforms.get(nm)
+                if tf is None or nm in G.atl_src or set(tf) - {'zoom'}: unsup('layeredimage: at', '%s: at %s' % (tag, v)); continue
+                z *= tf.get('zoom', 1.0)
+    return z
 
 # ----------------------------------------------------------------------------------------------- placement (ATL subset)
 BUILTIN_POS = {
@@ -436,9 +498,11 @@ def atl_apply(p, text):
     toks = [t[1] for t in lex(text) if t[0] != 'p' or t[1] in '(),']
     i = 0
     if toks and (toks[0] in ('linear', 'ease', 'easein', 'easeout', 'pause') or toks[0] in BUILTIN_POS or toks[0] in G.transforms):
-        if toks[0] in BUILTIN_POS: p.update(BUILTIN_POS[toks[0]]); return True
+        # a game's own transform named like a built-in position (transform center: xalign 0.5) replaces it
         if toks[0] in G.transforms: p.update(G.transforms[toks[0]]); return True
+        if toks[0] in BUILTIN_POS: p.update(BUILTIN_POS[toks[0]]); return True
         i = 2 if toks[0] != 'pause' else 99
+    if toks == ['reset'] and 'reset' not in G.atl_src: p.clear(); p.update(ATL_RESET); return True
     ok = False
     while i < len(toks):
         k = toks[i]
@@ -465,6 +529,14 @@ def atl_apply(p, text):
             if k == 'xzoom': p['xflip'] = v < 0           # mirror (negative xzoom)
             if abs(v) != 1: p['zoom'] = abs(v)
             ok = True
+        elif k == 'zpos' and isinstance(v, (int, float)): p['zpos'] = v; ok = True
+        elif k == 'zzoom': p['zzoom'] = 1.0 if v else 0.0; ok = True
+        elif k == 'perspective': p['perspective'] = perspective_value(v); ok = True
+        elif k in ('matrixtransform', 'matrixanchor'):
+            m, j = (matrix_value if k == 'matrixtransform' else matrix_anchor)(toks, i + 1)
+            if m is None:
+                if not getattr(G, 'quiet_atl', False): unsup('ATL ' + k + ' (ignored)', text)
+            else: p.update(m); ok = True
         elif k in ('repeat', 'block', 'parallel', 'on', 'time', 'contains', 'function', 'choice', 'rotate', 'crop', 'size', 'blur', 'matrixcolor'):
             if not getattr(G, 'quiet_atl', False): unsup('ATL ' + k, text)
             return ok
@@ -485,7 +557,75 @@ def atl_place(kids, base):
 A_END, A_SET, A_INTERP, A_PAUSE, A_REPEAT, A_BLOCK, A_PARALLEL = 0, 1, 2, 3, 4, 5, 6
 APROP = dict(xpos=1, ypos=2, xanchor=3, yanchor=4, xoffset=5, yoffset=6, zoom=7, xzoom=8, yzoom=9, alpha=10, rotate=11,
              cropx=12, cropy=13, cropw=14, croph=15, aroundx=16, aroundy=17, angle=18, radius=19,
-             xsize=20, ysize=21, xtile=22, ytile=23)
+             xsize=20, ysize=21, xtile=22, ytile=23,
+             # 3D stage (player AP_ZPOS ...): matrixtransform as per-axis scale - 1 (ms*) and offset (mo*)
+             zpos=24, zzoom=25, perspective=26, msx=27, msy=28, msz=29, mox=30, moy=31, moz=32, manchorx=33, manchory=34)
+Z3D = ('zpos', 'zzoom', 'perspective', 'msx', 'msy', 'msz', 'mox', 'moy', 'moz', 'manchorx', 'manchory')
+# ATL `reset` (Ren'Py's reset transform = a fresh TransformState): what the player can draw back at its defaults
+ATL_RESET = dict(xpos=0, ypos=0, xanchor=0, yanchor=0, xoffset=0, yoffset=0, zoom=1.0, xzoom=1.0, yzoom=1.0, alpha=1.0,
+                 rotate=0.0, cropw=0, croph=0, xsize=0, ysize=0, zpos=0, zzoom=0.0, perspective=0, msx=0.0, msy=0.0, msz=0.0,
+                 mox=0, moy=0, moz=0)
+
+def z11_default():
+    """config.perspective's 1:1 distance: a define wins, else gui.init(w, h, fov=75) set it to (w / 2) / tan(fov / 2),
+    else Ren'Py's default (100, 1000, 100000)"""
+    try: return float(ast.literal_eval(G.defines.get('config.perspective', ''))[1])
+    except Exception: pass
+    fov = getattr(G, 'gui_fov', None)
+    if fov: return (G.screen_w / 2) / math.tan(math.radians(fov / 2))
+    return 1000.0
+
+def matrix_value(toks, i):
+    """matrixtransform tokens from i (brackets/commas kept, `*` dropped): a product of ScaleMatrix / OffsetMatrix /
+    IdentityMatrix / RotateMatrix(0, 0, 0) calls with literal arguments, or None -> ({msx.., mox..} (game px), next i);
+    dict None when the matrix is something else (rotation, perspective, an expression)"""
+    calls = []; ok = True; i0 = i
+    if i < len(toks) and toks[i] == 'None': return dict(msx=0.0, msy=0.0, msz=0.0, mox=0, moy=0, moz=0), i + 1
+    while i + 1 < len(toks) and re.fullmatch(r'\w*Matrix', toks[i]) and toks[i + 1] == '(':
+        nm = toks[i]; j = i + 2; args = []; d = 1
+        while j < len(toks) and d:
+            if toks[j] == '(': d += 1
+            elif toks[j] == ')': d -= 1
+            elif toks[j] != ',' and d == 1: args.append(num(toks[j]))
+            j += 1
+        i = j
+        if not all(isinstance(a, (int, float)) and not isinstance(a, bool) for a in args): ok = False; continue
+        if nm == 'ScaleMatrix' and len(args) == 3: calls.append((tuple(args), (0, 0, 0)))
+        elif nm == 'OffsetMatrix' and len(args) == 3: calls.append(((1, 1, 1), tuple(args)))
+        elif nm == 'IdentityMatrix' and not args or nm == 'RotateMatrix' and len(args) == 3 and not any(args): pass
+        else: ok = False
+    if not ok or i == i0: return None, i
+    s, o = [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]
+    for cs, co in reversed(calls):          # A * B applies B first
+        s = [cs[k] * s[k] for k in range(3)]; o = [cs[k] * o[k] + co[k] for k in range(3)]
+    return dict(msx=s[0] - 1, msy=s[1] - 1, msz=s[2] - 1, mox=o[0], moy=o[1], moz=o[2]), i
+
+def matrix_anchor(toks, i):
+    """matrixanchor (x, y): floats = fractions, ints = px, position(absolute=, relative=) -> ({manchorx, manchory}, next i)"""
+    if i >= len(toks) or toks[i] != '(': return None, i
+    vals = []; j = i + 1
+    while j < len(toks) and toks[j] != ')':
+        if toks[j] == 'position' and j + 1 < len(toks) and toks[j + 1] == '(':
+            kw = {}; j += 2; pos_args = []
+            while j < len(toks) and toks[j] != ')':
+                if toks[j] in ('absolute', 'relative') and j + 1 < len(toks): kw[toks[j]] = num(toks[j + 1]); j += 2
+                elif toks[j] == ',': j += 1
+                else: pos_args.append(num(toks[j])); j += 1
+            if pos_args: kw.setdefault('absolute', pos_args[0])
+            if len(pos_args) > 1: kw.setdefault('relative', pos_args[1])
+            a, r = kw.get('absolute') or 0, kw.get('relative') or 0
+            vals.append(float(r) if not a else int(round(a)))
+        elif toks[j] != ',': vals.append(num(toks[j]))
+        j += 1
+    if len(vals) != 2 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals): return None, j + 1
+    return dict(manchorx=vals[0], manchory=vals[1]), j + 1
+
+def perspective_value(v):
+    """perspective True / N (z11) / (near, z11, far) / False / None -> z11 in game px (0 = off)"""
+    if v is True: return z11_default()
+    if isinstance(v, (int, float)) and not isinstance(v, bool): return float(v) if v else 0.0
+    if isinstance(v, (list, tuple)) and len(v) == 3 and isinstance(v[1], (int, float)): return float(v[1])
+    return 0.0
 WARPERS = dict(linear=0, ease=1, easein=2, easeout=3)
 ATL_WARPS = re.compile(r'(linear|ease|easein|easeout|ease_\w+|easein_\w+|easeout_\w+|warp)$')
 ATL_DYN_PROPS = ('xpos', 'ypos', 'xanchor', 'yanchor', 'xoffset', 'yoffset', 'zoom', 'xzoom', 'yzoom', 'alpha', 'rotate')
@@ -545,8 +685,9 @@ def atl_props(toks):
         return (num(toks[j]) if j < len(toks) else None), j + 1
     def pos(name, v):
         if not isinstance(v, (int, float)) or isinstance(v, bool): return
-        rel = isinstance(v, float) and name in ('xpos', 'ypos', 'xanchor', 'yanchor', 'aroundx', 'aroundy', 'xsize', 'ysize')
-        out.append((APROP[name] | (256 if rel else 0), float(v) if rel else (v * sc if name in ('xpos', 'ypos', 'xoffset', 'yoffset', 'xanchor', 'yanchor', 'aroundx', 'aroundy', 'radius', 'xsize', 'ysize') else float(v))))
+        rel = isinstance(v, float) and name in ('xpos', 'ypos', 'xanchor', 'yanchor', 'aroundx', 'aroundy', 'xsize', 'ysize', 'manchorx', 'manchory')
+        out.append((APROP[name] | (256 if rel else 0), float(v) if rel else (v * sc if name in ('xpos', 'ypos', 'xoffset', 'yoffset', 'xanchor', 'yanchor', 'aroundx', 'aroundy', 'radius', 'xsize', 'ysize',
+                                                                                              'zpos', 'perspective', 'mox', 'moy', 'moz', 'manchorx', 'manchory') else float(v))))
     while i < len(toks):
         k = toks[i]; v, j = val(i + 1)
         if k in ('xalign', 'yalign'): pos(k[0] + 'pos', float(v) if isinstance(v, (int, float)) else v); pos(k[0] + 'anchor', float(v) if isinstance(v, (int, float)) else v)
@@ -560,6 +701,19 @@ def atl_props(toks):
         elif k == 'around' and isinstance(v, list) and len(v) == 2:      # polar coordinates: centre (player: pos from angle/radius)
             pos('aroundx', v[0]); pos('aroundy', v[1])
         elif k in ('angle', 'radius', 'xtile', 'ytile'): pos(k, v)
+        elif k in ('zpos', 'msx', 'msy', 'msz', 'mox', 'moy', 'moz', 'manchorx', 'manchory'): pos(k, v)
+        elif k == 'zzoom': out.append((APROP['zzoom'], 1.0 if v else 0.0))
+        elif k == 'perspective': pos('perspective', perspective_value(v))
+        elif k == 'matrixtransform':
+            m, j = matrix_value(toks, i + 1)
+            if m is None: unsup('ATL matrixtransform (not a scale/offset matrix, ignored)', ' '.join(toks))
+            else:
+                for nm, x in m.items(): pos(nm, x)
+        elif k == 'matrixanchor':
+            m, j = matrix_anchor(toks, i + 1)
+            if m is None: unsup('ATL matrixanchor (ignored)', ' '.join(toks))
+            else:
+                for nm, x in m.items(): pos(nm, x)
         elif k in ('size', 'xysize') and isinstance(v, list) and len(v) == 2:     # scale the (cropped) child to w x h
             pos('xsize', v[0]); pos('ysize', v[1])
         elif k in ('xsize', 'ysize'): pos(k, v if v is not None else 0)
@@ -570,7 +724,7 @@ def atl_props(toks):
             for nm, x in zip(('cropx', 'cropy', 'cropw', 'croph'), v):     # floats <= 1: fractions of the child's size
                 rel = isinstance(x, float) and abs(x) <= 1.0
                 out.append((APROP[nm] | (256 if rel else 0), float(x) if rel else x * sc))
-        elif k in ('circles', 'knot', 'clockwise', 'counterclockwise', 'crop', 'size', 'xsize', 'ysize', 'blur', 'matrixcolor', 'subpixel', 'transform_anchor', 'rotate_pad', 'additive', 'nearest', 'fit', 'xysize', 'mesh', 'shader', 'events', 'zpos', 'perspective'):
+        elif k in ('circles', 'knot', 'clockwise', 'counterclockwise', 'crop', 'size', 'xsize', 'ysize', 'blur', 'matrixcolor', 'subpixel', 'transform_anchor', 'rotate_pad', 'additive', 'nearest', 'fit', 'xysize', 'mesh', 'shader', 'events'):
             unsup('ATL property ' + k + ' (ignored)', ' '.join(toks))
         i = j if j > i + 1 else i + 1
     return out
@@ -612,8 +766,9 @@ def atl_compile(kids, depth=0):
             out += [A_INTERP, wp, int(d * 1000), len(props)] + [x for p_, v in props for x in (p_, fbits(v))]
         elif w in G.atl_src and depth < 4:
             out += [A_BLOCK, 0]; body = atl_compile(G.atl_src[w], depth + 1); out[-1] = len(body); out += body
-        elif w in G.transforms or w in BUILTIN_POS:
-            props = atl_props([x for k, v in (BUILTIN_POS.get(w) or G.transforms[w]).items() if k in APROP for x in (k, repr(v))])
+        elif w in G.transforms or w in BUILTIN_POS or (w == 'reset' and len(toks) == 1):
+            src = G.transforms[w] if w in G.transforms else BUILTIN_POS.get(w) or ATL_RESET
+            props = atl_props([x for k, v in src.items() if k in APROP for x in (k, repr(v))])
             if props: out += [A_SET, len(props)] + [x for p_, v in props for x in (p_, fbits(v))]
         elif w in ('on', 'time', 'choice', 'function', 'contains', 'event', 'animation'):
             unsup('ATL ' + w + ' (skipped)', ln.text)
@@ -697,7 +852,7 @@ def disp_file(disp, depth=0):
             if r: return r
         unsup('image file missing', d); return None
     m = re.match(r'(Solid|Color)\(\s*([\'"][^\'"]+[\'"])', d)
-    if m: return ('solid', hexcolor(pystr(m.group(2))))
+    if m and not re.search(r'\b(xsize|ysize|xysize)\s*=', d): return ('solid', hexcolor(pystr(m.group(2))))   # sized: IMG.sized_solid
     m = re.match(r'(Image|im\.Image)\(\s*([\'"][^\'"]+[\'"])', d)
     if m: return disp_file(m.group(2), depth + 1)
     try: call = ast.parse(d, mode='eval').body
@@ -978,13 +1133,25 @@ def file_id(kind, src, chan=None):
         G.fidx[key] = len(G.files); G.files.append(dict(kind=kind, src=src, id=len(G.files)))
     return G.fidx[key]
 
+def alias_images(b, a):
+    """`show a as b`: tag b also gets every picture of tag a as variant "a ..." (also when b was built already)"""
+    new = [(name, d) for name, d in list(G.images.items()) if name[0] == a and (b,) + name not in G.images]
+    for name, d in new:
+        G.images[(b,) + name] = d
+        if b in G.tagidx and b not in G.layered:
+            f = disp_file(d)
+            if f is not None: G.tags[G.tagidx[b]]['ent'].append((G.s(' '.join(name)), 0, file_id(*f), 0))
+
 def tag_id(tag):
     if tag in G.tagidx: return G.tagidx[tag]
     tid = len(G.tags); G.tagidx[tag] = tid
     ent = []   # (attr sid or -1, group, file id, default)
     if tag in G.layered:
+        lz = layered_zoom(tag)
         for (a, grp, d, dflt) in G.layered[tag]:
             f = IMG.cond_switch(d[1], 0) if isinstance(d, tuple) else disp_file(repr(d) if d and not d.startswith(('"', "'")) else d)
+            if f is not None and lz != 1.0:     # (a layer kind zoom_file can't scale: drawn unzoomed, reported)
+                f = IMG.zoom_file(f, lz) or (unsup('layeredimage zoom: layer kept unzoomed', '%s %s' % (tag, a or d)) or f)
             if f is None: continue
             ent.append((G.s(a) if a else -1, grp, file_id(*f), int(dflt)))
     else:
@@ -1195,7 +1362,7 @@ def init_value(src):
 # ----------------------------------------------------------------------------------------------- characters, transitions, audio
 def parse_outlines(src):
     """Ren'Py outlines list -> (px at PSP scale, ABGR colour) of its widest entry; (0, 0) for []; None if unknown"""
-    try: lst = ast.literal_eval(re.sub(r'absolute\(([^()]*)\)', r'\1', src.strip()))
+    try: lst = ast.literal_eval(re.sub(r'\babsolute\s*\(([^()]*)\)', r'\1', src.strip()))
     except Exception: return None
     if not isinstance(lst, (list, tuple)): return None
     if not lst: return (0, 0)
@@ -1280,6 +1447,9 @@ def char_id(name):
                 base = ast.unparse(kw['kind'])
                 if base in G.defines and base != name: c = dict(G.chars[char_id(base)], **{k: v for k, v in c.items() if v not in (-1, 0xffffffff, 0)})
                 if base in ('nvl', 'NVL') or 'nvl' in base: c['nvl'] = 1
+                if base == 'bubble' and base not in G.defines and bubble_cfg() and isinstance(kw.get('image'), ast.Constant):
+                    c['screen'] = 'bubble'; c['bubble'] = kw['image'].value      # BubbleCharacter (00speechbubble)
+                    for side in ('what', 'who'): SCR.SAY_STYLES.setdefault(('bubble', side), 'bubble_' + side)
             for k, v in kw.items():
                 if k in ('color', 'who_color') and isinstance(v, ast.Constant): c['color'] = hexcolor(v.value); c['ccol'] = 1
                 elif k == 'image' and isinstance(v, ast.Constant):
@@ -1605,7 +1775,7 @@ def parse_show(toks):
                     unsup('transform arguments (defaults used)', nm)
                 if nm == '(':
                     i += 1; continue
-                if nm in BUILTIN_POS: at.update(BUILTIN_POS[nm])
+                if nm in BUILTIN_POS and nm not in G.atl_src and nm not in G.transforms: at.update(BUILTIN_POS[nm])
                 elif nm in G.atl_src: G.last_anim.append(G.atl_src[nm])      # animated: runs as ATL in the player
                 elif nm in G.transforms: at.update(G.transforms[nm])
                 elif i + 1 < len(toks) and toks[i + 1][1] == '(':
@@ -1660,6 +1830,7 @@ def compile_block(lines, ctx):
                 name = re.match(r'label\s+([\w.]+)', t).group(1)
                 if name.startswith('.'): name = ctx['global'] + name
                 else: ctx['global'] = name
+                if not name.startswith('_') and not re.search(r'\bhide\s*:?\s*$', t): G.tl_label = name   # (Ren'Py tlids)
                 G.label_pc[name] = len(G.code)
                 compile_block(ln.kids, ctx)
             elif kw in ('show', 'scene'):
@@ -1670,16 +1841,19 @@ def compile_block(lines, ctx):
                     if ln.kids and t.rstrip().endswith(':'):
                         if atl_animated(ln.kids): G.last_anim.append(ln.kids)
                         else: at = atl_place(ln.kids, at or {})
-                    if kw == 'scene': emit(OP['SCENE'], lz)
+                    if kw == 'scene':
+                        emit(OP['SCENE'], lz)
+                        if lz == layer_z('master'): bubble_scene()        # (Ren'Py: scene on master resets bubbles)
                     if special and len(toks) > 2 and toks[1][1] == 'text':
                         m = re.match(r'(?:show|scene)\s+text\s+(_\s*\(\s*)?((?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'))', t)
                         if m:
                             special = False; words = ['text', text_variant(pystr(m.group(2)))]
                     if special: unsup(kw + ' expression/string image', t); ok = False
                     elif words:
-                        if G.show_as: words = [G.show_as] + words      # show a as b: tag b, variant "a ..." (alias images)
+                        if G.show_as:      # show a as b: tag b, variant "a ..." (alias images)
+                            alias_images(G.show_as, words[0]); words = [G.show_as] + words
                         tid = tag_id(words[0])
-                        part = bool(at) and any(k not in at for k in ('xpos', 'ypos', 'xanchor', 'yanchor'))
+                        part = bool(at) and (any(k not in at for k in ('xpos', 'ypos', 'xanchor', 'yanchor')) or any(k in at for k in Z3D))
                         if at is None and not G.last_anim:     # Movie(pos=, anchor=, align=): the displayable's own placement (Ren'Py)
                             src = G.images.get(tuple(words))
                             if isinstance(src, str) and re.match(r'\s*Movie\(', src): at = call_place(src) or None
@@ -1769,12 +1943,11 @@ def compile_block(lines, ctx):
                     else: rest = rest[1:]
                 if rest is not None:
                     words, at, wexpr, special, lz = parse_show([('w', '_camera')] + [x for x in rest if x[1] != ':'])
-                    if ln.kids and t.rstrip().endswith(':'):
-                        if atl_animated(ln.kids): G.last_anim.append(ln.kids)
-                        else: at = atl_place(ln.kids, at or {})
+                    # the block always runs as ATL: static camera lines (perspective, matrixtransform, reset) need the
+                    # player's camera state, which starts from the old camera's (Ren'Py: camera statement, reset=False)
+                    if ln.kids and t.rstrip().endswith(':'): G.last_anim.append(ln.kids)
                     if G.last_anim or at:
-                        base = {'xpos': 0, 'ypos': 0, 'xanchor': 0, 'yanchor': 0}; base.update(at or {})
-                        emit(OP['CAMERA'], -2 - atl_program(base, G.last_anim))
+                        emit(OP['CAMERA'], -2 - atl_program(at or {}, G.last_anim))
                     else: emit(OP['CAMERA'], -1)          # plain `camera`: reset
                     if wexpr: emit_with(wexpr)
             elif kw in ('window', 'nvl', 'pass'):
@@ -1904,6 +2077,120 @@ def speaker_call(name, what, argsrc, toks, i, t):
     return False
 
 LAST_SAY = {}
+
+# Ren'Py speech bubbles (renpy/common/00speechbubble.rpy): Character(kind=bubble, image="tag") speaks through the
+# game's `bubble` screen; per image tag a state {area, properties} (default: bubble.default_area on a cols x rows grid
+# and the first of sorted(bubble.properties)), updated by game/bubble.json entries keyed by the line's translation id,
+# reset by `scene`. The window gets bubble.properties[key] (window_*) and area = expand_area[key] around the state's.
+BUB = 'pyc__bub_'
+def bubble_cfg():
+    if 'bubble' in G.__dict__: return G.bubble
+    G.bubble = None
+    if 'bubble' not in SCR.SCREENS: return None
+    def lit(name, dflt):
+        try: return ast.literal_eval(G.defines[name].strip()) if name in G.defines else dflt
+        except Exception: return dflt
+    try: pn = ast.parse(G.defines.get('bubble.properties', '').strip(), mode='eval').body
+    except SyntaxError: return None
+    if not isinstance(pn, ast.Dict): return None
+    props = {}
+    for k, v in zip(pn.keys, pn.values):
+        if isinstance(k, ast.Constant) and isinstance(v, ast.Dict):
+            props[k.value] = {kk.value: ast.unparse(vv) for kk, vv in zip(v.keys, v.values) if isinstance(kk, ast.Constant)}
+    if not props: return None
+    db = {}
+    try:
+        n = VFSI.find('bubble.json', ('',))
+        if n: db = json.loads(VFSI.read(n).decode('utf-8'))
+    except Exception: db = {}
+    cols, rows = lit('bubble.cols', 24), lit('bubble.rows', 24); da = lit('bubble.default_area', (15, 1, 8, 5))
+    xg, yg = G.screen_w / cols, G.screen_h / rows
+    tags = set()
+    for nm, src in G.defines.items():       # the bubble Characters' image tags (their state resets on `scene`)
+        if isinstance(src, str) and re.match(r'\s*Character\(', src) and re.search(r'\bkind\s*=\s*bubble\b', src):
+            m = re.search(r'\bimage\s*=\s*([\'"])(\w+)\1', src)
+            if m: tags.add(m.group(2))
+    G.bubble = dict(props=props, order=sorted(props), expand=lit('bubble.expand_area', {}), db=db if isinstance(db, dict) else {},
+                    area=tuple(int(a * g) for a, g in zip(da, (xg, yg, xg, yg))), tags=sorted(tags), tlids=set())
+    bubble_screen()
+    return G.bubble
+
+def bubble_screen():
+    """the bubble screen's `window: id "window"` -> one window per properties key (if pyc__bub_prop == key), each
+    with that key's window_* properties and the area the say statement computed (pyc__bub_x/y/w/h)"""
+    params, root = SCR.SCREENS['bubble']
+    for i, w in enumerate(root.kids):
+        if re.match(r'window\b', w.text) and any(re.match(r'id\s+([\'"])window\1', k.text.strip()) for k in w.kids):
+            break
+    else: return
+    arms = []
+    for j, key in enumerate(G.bubble['order']):
+        arm = Line(w.ind, ('if' if j == 0 else 'elif') + ' %sprop == %r:' % (BUB, key), w.no, w.file)
+        win = Line(w.ind + 4, w.text, w.no, w.file)
+        extra = ['%s %s%s' % (p, BUB, v) for p, v in (('xpos', 'x'), ('ypos', 'y'), ('xsize', 'w'), ('ysize', 'h'))]
+        extra += ['%s %s' % (p[7:], v) for p, v in G.bubble['props'][key].items() if p.startswith('window_')]
+        win.kids = [Line(w.ind + 8, t, w.no, w.file) for t in extra] + w.kids
+        arm.kids = [win]; arms.append(arm)
+    root.kids[i:i + 1] = arms
+
+def say_tlid(toks, i, rest):
+    """Ren'Py's translation id of a say statement: <label>_<md5 of Say.get_code() + CRLF, 8 hex>[_n]"""
+    def dequote(m):
+        c = m.group(1)
+        if c == '{': return '{{'
+        if c == '[': return '[['
+        if c == '%': return '%%'
+        if c == 'n': return '\n'
+        if c[0] == 'u' and m.group(2): return chr(int(m.group(2), 16))
+        return c
+    raw = toks[i][1]
+    if raw[:1] == 'r' or raw[:3] in ('"""', "'''"): return None
+    what = re.sub(r'\\(u([0-9a-fA-F]{1,4})|.)', dequote, re.sub(r'[ \n]+', ' ', raw[1:-1]))
+    what = re.sub(r'(?<= ) ', '\\\\ ', what.replace('\\', '\\\\').replace('\n', '\\n').replace('"', '\\"'))
+    code = [x[1] for x in toks[:i]] + ['"%s"' % what]
+    if rest:
+        if rest[0][1] != 'with' or len(rest) < 2: return None
+        code += ['with', ' '.join(x[1] for x in rest[1:])]
+    lab = G.__dict__.get('tl_label')
+    base = hashlib.md5((' '.join(code) + '\r\n').encode('utf-8')).hexdigest()[:8]
+    base = (lab.replace('.', '_') + '_' + base) if lab else base
+    tl, n = base, 0
+    while tl in G.bubble['tlids']: n += 1; tl = '%s_%d' % (base, n)
+    G.bubble['tlids'].add(tl)
+    return tl
+
+def bubble_say(tag, tlid):
+    """python source run before a bubble Character's say: the tag's state, this line's bubble.json entry, the area"""
+    B = G.bubble; p, a = BUB + 'p_' + tag, BUB + 'a_' + tag
+    for v in (p, a, BUB + 'prop'): G.vars.setdefault(v, 'None')
+    for v in 'xywh': G.vars.setdefault(BUB + v, '0')
+    src = ['if %s is None:' % p, '    %s = %r' % (p, B['order'][0]), '    %s = %r' % (a, B['area'])]
+    e = B['db'].get(tlid) or {} if tlid else {}
+    if isinstance(e.get('properties'), str) and e['properties'] in B['props']: src.append('%s = %r' % (p, e['properties']))
+    if isinstance(e.get('area'), list) and len(e['area']) == 4: src.append('%s = %r' % (a, tuple(int(x) for x in e['area'])))
+    src.append('%sprop = %s' % (BUB, p))
+    for j, key in enumerate(B['order']):
+        l_, t_, r_, b_ = B['expand'].get(key) or B['expand'].get(None) or (0, 0, 0, 0)
+        src.append('%s %s == %r:' % ('if' if j == 0 else 'elif', p, key))
+        src += ['    %sx = %s[0] - %d' % (BUB, a, l_), '    %sy = %s[1] - %d' % (BUB, a, t_),
+                '    %sw = %s[2] + %d' % (BUB, a, l_ + r_), '    %sh = %s[3] + %d' % (BUB, a, t_ + b_)]
+    return '\n'.join(src)
+
+def bubble_scene():
+    """`scene` on master: every bubble tag's state back to the default (Ren'Py bubble.scene_callback)"""
+    B = bubble_cfg()
+    if not B or not B['tags']: return True
+    for t in B['tags']: G.vars.setdefault(BUB + 'p_' + t, 'None')
+    return run_py('\n'.join('%sp_%s = None' % (BUB, t) for t in B['tags']))
+
+def run_py(src):
+    """converter-made python source -> native code (structured compiler); False (nothing emitted) if it fails"""
+    tree = PY.parse(src)
+    if tree is None: return False
+    with PY.Attempt() as at:
+        if PY.compile_stmts(PY.Py2Names().visit(tree).body, PY.Ctx()): return True
+        at.undo()
+    return False
 def compile_say(toks, t):
     who = None; attrs = []; i = 0
     if toks[0][0] == 's' and len(toks) > 1 and toks[1][0] == 's':
@@ -1931,6 +2218,8 @@ def compile_say(toks, t):
         else: cid = char_id(who[1])
         c = G.chars[cid] if cid >= 0 else {}
         what = text_clean(c.get('what_prefix', '') + what + c.get('what_suffix', ''))
+    if not (who and who[0] == 'char' and who[1] == 'extend') and 0 <= cid < len(G.chars) and G.chars[cid].get('bubble'):
+        if not run_py(bubble_say(G.chars[cid]['bubble'], say_tlid(toks, i, rest))): unsup('speech bubble state', t)
     LAST_SAY.update(c=cid, w=what)
     G.__dict__.setdefault('say_uses', collections.Counter())[cid] += 1      # the game's main dialogue style (fonts)
     ends = []
@@ -2531,7 +2820,7 @@ def atl_disp_image(expr, depth):
         fe = G.files[G.cswitches[f[1]][0][1]]; f = (fe['kind'], fe['src'])
     if f[0] == 'file':
         try:
-            im = Image.open(io.BytesIO(VFSI.read(f[1]))); im.load(); return [(im.convert('RGBA'), 0)]
+            im = open_picture(VFSI.read(f[1]), f[1]); return [(im.convert('RGBA'), 0)]
         except Exception as e:
             unsup('image ATL: picture unreadable', f'{f[1]}: {e}'); return []
     if f[0] == 'atlimg': return atl_render(G.atlimg[f[1]], depth + 1)[0]
@@ -2908,10 +3197,16 @@ def convert_assets(out):
                 stats['img_cached'] += 1
             return
         if isinstance(src, tuple) and src and src[0] == 'grad': im = IMG.grad_image(src[1]); src = None; key = None
+        if isinstance(src, tuple) and src and src[0] == 'box':          # a sized Solid (IMG.sized_solid)
+            c = src[3]; im = Image.new('RGBA', (src[1], src[2]), (c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24 & 255)); src = None; key = None
         if data is None and im is None: data = VFSI.read(src)
         data = data or b''
         if f['kind'] == 'file':
-            if im is None: im = Image.open(io.BytesIO(data)); im.load()
+            if im is None:
+                try: im = open_picture(data, src)
+                except (OSError, SyntaxError, ValueError) as e:     # one unreadable picture: transparent, reported
+                    with _PIC_LOCK: unsup('image file unreadable', '%s: %s' % (src, e))
+                    im = Image.new('RGBA', (1, 1), (0, 0, 0, 0)); key = None     # (not cached)
             im = im.convert('RGBA')
             zx, zy = zoom if isinstance(zoom, tuple) else (zoom, zoom)        # (xzoom, yzoom): negative = mirrored
             nw, nh = max(1, round(im.width * sc * abs(zx))), max(1, round(im.height * sc * abs(zy)))
@@ -3002,7 +3297,7 @@ def inline_pic(name):
         n = VFSI.find(name, ('', 'images/'))
         src = ('file', n) if n else None
     if not src or src[0] != 'file': unsup('text tag {image}: not a plain picture (dropped)', name); return None
-    try: im = Image.open(io.BytesIO(VFSI.read(src[1]))).convert('RGBA')
+    try: im = open_picture(VFSI.read(src[1]), src[1]).convert('RGBA')
     except Exception: unsup('text tag {image}: unreadable picture (dropped)', name); return None
     w, h = im.size; e = expr or ''
     def kw(k):
@@ -3054,6 +3349,13 @@ def font_glyphs(chars, ttf, size, emo=None):
     except Exception: font = ImageFont.truetype(str(fb), size)
     asc, desc = font.getmetrics()
     gl = []
+    SS = int(os.environ.get('FONT_SS', 4))
+    try: big = font.font_variant(size=size * SS) if SS > 1 and size < 40 else None
+    except Exception: big = None
+    if big is not None:            # a pixel font (hinted glyphs already all-or-nothing): kept crisp, no supersampling
+        t_ = Image.new('L', (size * 4, size * 2), 0); ImageDraw.Draw(t_).text((2, 2), 'HAmeo', font=font, fill=255)
+        px_ = [v for v in t_.getdata() if v]
+        if px_ and sum(1 for v in px_ if v > 240) >= 0.9 * len(px_): big = None
     ef = emo[None][0].font_variant(size=size) if emo and emo.get(None) else None
     for ch in chars:
         if ord(ch) in INLINE_ADV:      # {image=} picture: a blank glyph as wide as the picture at this text size
@@ -3062,11 +3364,22 @@ def font_glyphs(chars, ttf, size, emo=None):
         if emo and ch in emo:          # emoji: a blank glyph with the emoji font's advance (the player draws the picture)
             gl.append((ord(ch), Image.new('L', (1, 1), 0), 0, 0, 0 if emo[ch] == 'z' or ef is None else min(255, int(round(ef.getlength(ch))))))
             continue
-        bb = font.getbbox(ch)
-        w, h = max(0, bb[2] - bb[0]), max(0, bb[3] - bb[1])
-        im = Image.new('L', (w + 2, h + 2), 0)
-        if w and h: ImageDraw.Draw(im).text((1 - bb[0], 1 - bb[1]), ch, font=font, fill=255)
-        gl.append((ord(ch), im, bb[0] - 1, bb[1] - 1, int(round(font.getlength(ch)))))
+        if big is not None:        # drawn at SS x the size and box-filtered down: unhinted shapes, like Ren'Py's text
+            bb4 = big.getbbox(ch)  # scaled to the screen (hinting at 10-13 px moved stems: "com e" gaps)
+            x0, y0 = bb4[0] // SS, bb4[1] // SS; x1, y1 = -(-bb4[2] // SS), -(-bb4[3] // SS)
+            w, h = max(0, x1 - x0), max(0, y1 - y0)
+            im = Image.new('L', (w + 2, h + 2), 0)
+            if w and h:
+                im4 = Image.new('L', ((w + 2) * SS, (h + 2) * SS), 0)
+                ImageDraw.Draw(im4).text(((1 - x0) * SS, (1 - y0) * SS), ch, font=big, fill=255)
+                im = im4.resize(im.size, Image.BOX)
+            bb = (x0, y0)
+        else:
+            bb = font.getbbox(ch)
+            w, h = max(0, bb[2] - bb[0]), max(0, bb[3] - bb[1])
+            im = Image.new('L', (w + 2, h + 2), 0)
+            if w and h: ImageDraw.Draw(im).text((1 - bb[0], 1 - bb[1]), ch, font=font, fill=255)
+        gl.append((ord(ch), im, bb[0] - 1, bb[1] - 1, font.getlength(ch)))     # exact advance (font.bin: rounded + ADVF)
     return gl, asc, desc
 
 def build_font(out, fonts):
@@ -3151,9 +3464,14 @@ def build_font(out, fonts):
         # Ren'Py: ascent + descent. The PSP keeps 2 px between lines of dialogue / names / menus / say styles; screen-only
         # texts keep the game's line height (their boxes are sized for it: lists and captions ran into the next rows)
         data += struct.pack("<HHHH", f[1], asc + desc + (0 if NATIVE or k not in keep_all else 2), asc, len(pl))
-        for cp, x, y, w, h, xo, yo, adv, im in pl: data += struct.pack('<IHHBBbbB', cp, x, y, w, h, xo, yo, adv)
+        for cp, x, y, w, h, xo, yo, adv, im in pl: data += struct.pack('<IHHBBbbB', cp, x, y, w, h, xo, yo, min(255, max(0, int(round(adv)))))
     z = zlib.compress(atlas.tobytes(), 9)
     data += struct.pack('<I', len(z)) + z
+    # ADVF (after EMJ1 / IMG1, older players stop before it): per glyph the advance's fraction, (exact - rounded) in
+    # 1/128 px, so the player places glyphs at their true pen positions (rounded advances drifted: "com e" gaps)
+    advf = b'ADVF' + struct.pack('<I', sum(len(pl) for pl, _, _ in placed)) + b''.join(
+        struct.pack('<b', max(-64, min(64, int(round((adv - min(255, max(0, int(round(adv))))) * 128)))))
+        for pl, _, _ in placed for p in pl for adv in (p[7],))
     if emo.get(None) or inl:
         ef, epx, easc = emo[None] if emo.get(None) else (None, 64 if NATIVE else 32, 0)
         tf = font_glyphs([], fonts[0][0] if fonts else None, epx)      # text ascent at epx: an inline picture's top
@@ -3174,6 +3492,7 @@ def build_font(out, fonts):
         G.emoji_count = len(pics)
         names = [(cp, n.encode()) for n, cp in getattr(G, 'inline_imgs', {}).items() if cp in inl]
         data += b'IMG1' + struct.pack('<I', len(names)) + b''.join(struct.pack('<IB', cp, len(b[:255])) + b[:255] for cp, b in names)
+    data += advf
     (out / 'font.bin').write_bytes(data)
     atlas.save(out / 'font_atlas.png')
     G.font_map = fmap
@@ -3594,6 +3913,7 @@ def main():
     cds_memo_apply()
     for k, v in BUILTIN_IMAGES.items(): G.images.setdefault(k, v)
     image_file_index(vfs)
+    bubble_cfg()
     nm = G.defines.get('config.name', '')
     m = re.search(r'[\'"](.+)[\'"]', nm)
     if m: G.name = pystr(m.group(0))
