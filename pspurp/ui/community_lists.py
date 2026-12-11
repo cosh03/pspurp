@@ -196,7 +196,14 @@ class ListTile(_Tile):
         heart.adjustSize()
         r = self.frame_rect()
         heart.move(r.right() - 12 - heart.width(), r.bottom() - 10 - heart.height())
-        self.clicked.connect(lambda: page.open_list(sl.id))
+        self.clicked.connect(self._open)
+
+    def _open(self) -> None:
+        self.page.open_list(self.sl.id)
+
+    def liked(self, on: bool) -> None:
+        """Its ♥ was toggled (bound method: no lambda keeps the tile alive, see the Qt lifetime note)."""
+        self.page.like(self.sl, on, self.heart)
 
     def paintEvent(self, e) -> None:  # noqa: N802
         t = theme.tokens()

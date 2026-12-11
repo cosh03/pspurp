@@ -16,6 +16,7 @@ from .context import AppContext
 from .main_window import MainWindow
 from .onboarding import OnboardingDialog, onboarding_needed
 from .widgets import show_error
+from .widgets import run_modal
 
 
 def create_app(argv: list[str] | None = None) -> QApplication:
@@ -103,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     win.show()
     if onboarding_needed(ctx.settings):
         dlg = OnboardingDialog(ctx, win)
-        dlg.exec()
+        run_modal(dlg)
         if _quit_on_signals.requested:   # SIGTERM while the guide was open: straight to the clean end
             win.close()
             return _finish(app, 0)

@@ -16,6 +16,7 @@ from .context import AppContext
 from .jobs import Job
 from .widgets import (Card, ProgressPanel, ResultBanner, button, confirm, muted_label, primary_button, section_label,
                       show_error, show_info, subtitle_label, title_label)
+from .widgets import run_modal
 
 
 def _card_root(ctx: AppContext) -> Optional[Path]:
@@ -590,7 +591,7 @@ class BackupsCard(Card):
         path, _ = QFileDialog.getOpenFileName(self, "Restore a backup", str(backup.folder_of(self.ctx.settings)),
                                               f"PSPURP backups (*{backup.EXT})")
         if path:
-            RestoreDialog(self.ctx, Path(path), self).exec()
+            run_modal(RestoreDialog(self.ctx, Path(path), self))
             self._refresh_last()
 
 
