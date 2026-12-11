@@ -160,7 +160,8 @@ class MissingRef:
 def missing_rtp_files(game_dir: Path, kind: Optional[str] = None, codepage: Optional[int] = None) -> list[MissingRef]:
     """RTP files the game's data references but the game folder doesn't have, found with the name table
     alone (no RTP install needed). A game that claims FullPackageFlag=1 but still leans on RTP sounds shows
-    up here."""
+    up here. Every referenced name counts on its own: a game using both ChipSet/World and its Don Miguel
+    name Basis needs both files (the PSP engine has no RTP to resolve aliases)."""
     game_dir = Path(game_dir)
     kind = kind or game_kind(game_dir)
     codepage = codepage or game_codepage(game_dir)
@@ -170,17 +171,13 @@ def missing_rtp_files(game_dir: Path, kind: Optional[str] = None, codepage: Opti
     taken: set[tuple[str, str]] = set()
     for entry in rtp_names(kind):
         present = have.get(entry.folder.lower(), set())
-        names = names_to_look_for(entry, codepage)
-        if any(n.lower() in present for n in names):
-            continue
-        for n in names:
+        for n in names_to_look_for(entry, codepage):
             key = (entry.folder.lower(), n.lower())
-            if key in taken:
+            if key in taken or n.lower() in present:
                 continue
             if scanner.references(n):
                 taken.add(key)
                 out.append(MissingRef(entry.folder, n, entry.official))
-                break
     return out
 
 
@@ -203,7 +200,7 @@ class RtpPlan:
 
 def plan_fill(game_dir: Path, rtp: RtpIndex, kind: Optional[str] = None, codepage: Optional[int] = None) -> RtpPlan:
     """Which RTP files to copy: every file the game references (under its official or an alias name)
-    and doesn't have."""
+    and doesn't have; one copy per referenced name (official and alias both referenced = two files)."""
     game_dir = Path(game_dir)
     scanner = lcf.ReferenceScanner.for_game(game_dir)
     have = game_resource_names(game_dir)
@@ -217,18 +214,15 @@ def plan_fill(game_dir: Path, rtp: RtpIndex, kind: Optional[str] = None, codepag
         for base, path in entries.items():
             entry = table.get((folder, base))
             names = names_to_look_for(entry, codepage) if entry else [path.stem]
-            if any(n.lower() in present for n in names):
-                continue
             for n in names:
                 key = (folder, n.lower())
-                if key in taken:
+                if key in taken or n.lower() in present:
                     continue
                 if scanner.references(n):
                     taken.add(key)
                     # the pack's own spelling when the game uses the official name; the alias otherwise
                     name = path.name if n.lower() == path.stem.lower() else n + path.suffix
                     plan.missing.append(RtpItem(path.parent.name, path, name))
-                    break
     return plan
 
 
