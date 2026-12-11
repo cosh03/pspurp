@@ -187,10 +187,43 @@ def _community_offline(monkeypatch):
 def _collect_on_ui_thread():
     """Collect garbage on the UI thread after each test. Left to the cyclic GC, a test's AppContext (and the
     QTimers of its children, e.g. the shared-lists ListSync) can be freed on a worker thread, where Qt cannot
-    stop the timers; the UI thread then fires a timer of a deleted object (segfault in a later test)."""
+    stop the timers; the UI thread then fires a timer of a deleted object (segfault in a later test).
+
+    First stop the Jobs (QThreads) the test left running: deleting one mid-run (the collect below, or a closed
+    parent widget) makes Qt abort the whole run ("QThread: Destroyed while thread is still running"), and a
+    leftover job skews later tests that look at running jobs (Job.shutdown_all, Job.library_work).
+
+    Then delete the widgets pytest-qt closed (``deleteLater``): outside a running event loop Qt never gets to
+    them, so pages of earlier tests piled up, still connected to app-wide signals and re-polished by every
+    theme switch."""
     yield
+    _stop_leftover_jobs()
+    _flush_deferred_deletes()
     import gc
     gc.collect()
+
+
+_stuck_jobs: list = []   # jobs that ignored their cancel: kept referenced so nothing deletes them mid-run
+
+
+def _stop_leftover_jobs(timeout_ms: int = 10000) -> None:
+    import warnings
+    jobs = sys.modules.get("pspurp.ui.jobs")
+    if jobs is None:           # no test so far started a Job
+        return
+    left = jobs.Job.shutdown_all(timeout_ms)   # cancel + wait; detaches the ones still running from their parents
+    if left:
+        _stuck_jobs.extend(left)
+        warnings.warn(f"{len(left)} Job(s) still running {timeout_ms} ms after the test cancelled them: "
+                      + "; ".join(describe_job(j) for j in left), stacklevel=1)
+
+
+def _flush_deferred_deletes() -> None:
+    if "PySide6.QtCore" not in sys.modules:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    if QCoreApplication.instance() is not None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
 
 @pytest.fixture(autouse=True)
