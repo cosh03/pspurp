@@ -550,8 +550,10 @@ class TwoWayResult:
 
 
 def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn] = None,
-                cancel: Optional[CancelToken] = None, lib: Optional[Library] = None) -> TwoWayResult:
-    """Run the user's selection. Order: saves PSP→PC, games PSP→PC, games PC→PSP, saves PC→PSP."""
+                cancel: Optional[CancelToken] = None, lib: Optional[Library] = None,
+                mark_synced: bool = True) -> TwoWayResult:
+    """Run the user's selection. Order: saves PSP→PC, games PSP→PC, games PC→PSP, saves PC→PSP.
+    ``mark_synced=False``: the caller records "last synced" itself (sync_core: once the card has the files)."""
     if lib is None:
         raise ValueError("lib is required")
     rep = Reporter(progress)
@@ -708,7 +710,7 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
     # "finished" means it is really on the card and Eject is quick afterwards (it took 20+ s after a big sync).
     rep(-1, "Finishing writing to the memory stick…")
     cardmod._sync_card(plan.card_root, 'end of sync')
-    if not (res.cancelled and not res.done and not res.failed):
+    if mark_synced and not (res.cancelled and not res.done and not res.failed):
         try:   # "last synced" for the PSP page while the card is away (the card read after this fills in the rest)
             from . import psp_snapshot
             psp_snapshot.mark_synced(lib)

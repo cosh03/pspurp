@@ -163,6 +163,26 @@ class ReplayResult:
     error: str = ""                                   # a stop for the whole replay (no room on the stick, link lost)
 
 
+class _BatchBytes:
+    """``on_bytes`` for one transport call, as the meters (sync_core) read it: never more than the call's own bytes
+    (a file the transport resends in the batch isn't counted twice, so the "current file" doesn't run into the
+    next batch's files) and the rest when the call ends (files it skipped as already there, or resumed half-way,
+    send no bytes)."""
+
+    def __init__(self, on_bytes, size: int) -> None:
+        self.cb = on_bytes
+        self.left = max(0, int(size))
+
+    def call(self, n: int) -> None:
+        n = min(int(n), self.left)
+        if n > 0 and self.cb is not None:
+            self.left -= n
+            self.cb(n)
+
+    def finish(self) -> None:
+        self.call(self.left)
+
+
 FINAL_NAMES = {"pspurp.json", "index.json", "last_sync.json"}
 NO_SWAP = {"psp/game/pspurplink"}      # the loaded link's folder: files replaced in place, the folder never swapped
 STAGE_MIN_FILES = 2         # a folder written whole goes through a staging folder + one rename (fast on FAT)
@@ -563,8 +583,35 @@ class ShadowCard:
             out = self._mirror(fs, listing, scope, progress, cancel)
             if full:
                 self.meta.update(verified_ts=time.time(), verified_via=fs.kind, needs_verify=False, label=fs.label)
+            if self.meta.get("reread"):          # folders this read covered need no deferred re-read
+                done = [card_rel(s).lower() for s in scope]
+                left = [r for r in self.meta["reread"]
+                        if not any(d in ("", ".") or r.lower() == d or r.lower().startswith(d + "/") for d in done)]
+                if left:
+                    self.meta["reread"] = left
+                else:
+                    self.meta.pop("reread", None)
             self.save()
             return out
+
+    def defer_reread(self, folders: Iterable[str]) -> None:
+        """A sync stopped before it wrote anything: what its shadow run changed is read back from the card later
+        (:meth:`reread_deferred`, before the next plan), so Stop doesn't wait for a read over the link. Until
+        then the shadow doesn't know those folders (commit dropped them)."""
+        with self.lock:
+            self.meta["reread"] = sorted(set(self.meta.get("reread") or []) | {f for f in folders if f})
+            self.save()
+
+    def reread_deferred(self, fs: CardFS) -> bool:
+        """Read the folders :meth:`defer_reread` left back from the card. True when there were any."""
+        with self.lock:
+            folders = list(self.meta.get("reread") or [])
+            if not folders:
+                return False
+            self.verify(fs, folders, full=False)
+            self.meta.pop("reread", None)
+            self.save()
+            return True
 
     # ---- the PSP's change journal ----------------------------------------------------------------------------
     def apply_journal(self, fs: CardFS, journal, card_id: str = "") -> bool:
@@ -867,11 +914,12 @@ class ShadowCard:
                 break
             groups = [(folder, [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in items], replace)
                       for folder, items, replace in chunk]
+            cb = _BatchBytes(on_bytes, sum(o.size or 0 for _f, items, _r in chunk for o in items))
             try:
                 if many is not None and len(groups) > 1:   # every game in one stream (pspurp-link)
-                    rs = many(groups, on_bytes=on_bytes, cancelled=cancelled)
+                    rs = many(groups, on_bytes=cb.call, cancelled=cancelled)
                 else:
-                    rs = [fs.install_folder(g[0], g[1], replace=g[2], on_bytes=on_bytes, cancelled=cancelled)
+                    rs = [fs.install_folder(g[0], g[1], replace=g[2], on_bytes=cb.call, cancelled=cancelled)
                           for g in groups]
             except (OSError, PSPURPError) as e:
                 res.error = str(e) or "Writing to the PSP failed."
@@ -883,6 +931,8 @@ class ShadowCard:
                 res.failed.update(r.failed)
                 if r.cancelled:
                     res.cancelled = True
+            if not res.cancelled:
+                cb.finish()
                 if r.ok:
                     if replace:
                         res.written += [o.rel for o in ops.deletes if o.rel.startswith(folder + "/")]
@@ -898,8 +948,9 @@ class ShadowCard:
                 break
             batch = pushes if stage == "data" else finals
             items = [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in batch]
+            cb = _BatchBytes(on_bytes, sum(o.size or 0 for o in batch))
             try:
-                r = fs.push_batch(items, on_bytes=on_bytes, cancelled=cancelled)
+                r = fs.push_batch(items, on_bytes=cb.call, cancelled=cancelled)
             except (OSError, PSPURPError) as e:
                 res.error = str(e) or "Writing to the PSP failed."
                 res.failed.update({o.rel: res.error for o in batch})
@@ -909,6 +960,8 @@ class ShadowCard:
             res.failed.update(r.failed)
             if r.cancelled:
                 res.cancelled = True
+            else:
+                cb.finish()
             if stage == "data" and r.failed:
                 # a game whose data didn't arrive keeps its provisional manifest (Outdated), never the final one
                 finals = [o for o in finals if not any(f.startswith(o.rel.rsplit("/", 1)[0] + "/") for f in r.failed)]

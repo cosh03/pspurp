@@ -1085,7 +1085,7 @@ class PspHubPage(QWidget):
             lead = "Untick anything you'd rather leave for later. PSP saves are backed up before anything replaces them."
         self.lead.setText(lead)
         self.lead.setVisible(bool(lead))
-        if running and not self.progress.isVisible():
+        if running and self.progress.isHidden():     # (own flag: isVisible() is False while the page is hidden)
             self.progress.start("Preparing…")
         self.progress.setVisible(running)
         if m.summary is not None and m.summary is not self._shown_summary:

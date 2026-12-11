@@ -180,7 +180,7 @@ part of a PSPURP game's build hash. PICO-8 saves there: shared `players/pico8/cd
   (free space needed: net growth + one step of headroom, launcher included), `plan_fits(plan, sel)`,
   `suggest_unticks(plan, sel) -> [SyncItem]` (fewest, biggest-first PC → PSP games to untick so it fits; `[]` when
   unticking alone can't). A game added PSP → PC in a run is never copied back in the same run.
-- `run_two_way(plan, sel, progress, cancel, lib=) -> TwoWayResult` (`.done [steps]`, `.failed`, `.cancelled`,
+- `run_two_way(plan, sel, progress, cancel, lib=, mark_synced=True) -> TwoWayResult` (`.done [steps]`, `.failed`, `.cancelled`,
   `.added_ids`, `.eject_hint`). Order: saves PSP→PC (`backup_saves`), games PSP→PC (`import_from_card`), games
   PC→PSP (+ removals, `run_sync`), saves PC→PSP (the PSP saves are backed up first when they differ, then
   `restore_backup`). Saves are never deleted.
