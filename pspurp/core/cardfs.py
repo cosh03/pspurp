@@ -26,6 +26,7 @@ PART_SUFFIX = ".pspurp-part"
 STAGING_DIR = "PSP/PSPURP/staging"      # old (cross-folder) staging place: removed when found
 STAGE_TAG = ".pspurp-stage-"
 OLD_TAG = ".pspurp-old-"
+TRASH_TAG = ".pspurp-trash-"            # a removed folder renamed aside, its files freed later (trash_folder)
 
 
 def staging_name(dest: str, tag: str = STAGE_TAG, items=None) -> str:
@@ -47,8 +48,47 @@ def staging_name(dest: str, tag: str = STAGE_TAG, items=None) -> str:
 
 
 def is_staging(name: str) -> bool:
-    """A staging / moved-aside folder of an install (never a game)."""
-    return STAGE_TAG in name or OLD_TAG in name
+    """A staging / moved-aside / trashed folder of an install or a removal (never a game)."""
+    return STAGE_TAG in name or OLD_TAG in name or TRASH_TAG in name
+
+
+def in_trash(rel: str) -> bool:
+    """``rel`` is a trashed folder or inside one (not part of the card's content: hidden from listings)."""
+    return TRASH_TAG in rel
+
+
+def trash_folder(fs, rel: str) -> str:
+    """Remove a whole folder at the cost of one rename: it becomes a hidden sibling (``<name>.pspurp-trash-<id>``;
+    the PSP can't rename across folders) whose files :func:`reclaim_step` frees later. Returns the trash rel."""
+    t = card_rel(staging_name(rel, TRASH_TAG))
+    fs.rename(card_rel(rel), t)
+    return t
+
+
+def reclaim_step(fs, rel: str, max_files: int = 64) -> bool:
+    """One step of freeing a trashed folder: up to ``max_files`` of its files deleted (one pipelined batch, a few
+    seconds on the PSP), its folders once empty. True once the folder is gone, False: more to do. Raises
+    :class:`ReclaimStuck` when the step freed nothing (every file it tried failed, or the empty folder stays)."""
+    try:
+        listing = fs.manifest(rel)
+    except PSPURPError:
+        listing = {}
+    files = sorted(r for r, fi in listing.items() if not fi.is_dir)
+    if files:
+        batch = files[:max_files]
+        r = fs.delete_batch(batch)
+        if r.failed and len(r.failed) >= len(batch):
+            why = next(iter(r.failed.values()), "")
+            raise ReclaimStuck(f"“{card_rel(rel)}”: {len(r.failed)} file(s) can't be deleted ({why})")
+        if len(files) > max_files or r.failed:
+            return False
+    dirs = sorted((r for r, fi in listing.items() if fi.is_dir), key=lambda r: r.count("/"), reverse=True)
+    fs.rmdirs(dirs + [card_rel(rel)])
+    if fs.stat(rel) is None:
+        return True
+    if not files:
+        raise ReclaimStuck(f"“{card_rel(rel)}” stays on the PSP after deleting its folders")
+    return False
 
 
 def same_parent(a: str, b: str) -> bool:
@@ -57,6 +97,10 @@ def same_parent(a: str, b: str) -> bool:
 
 class CardFSError(PSPURPError):
     pass
+
+
+class ReclaimStuck(CardFSError):
+    """A trashed folder's reclaim step freed nothing (files the PSP won't delete): retried later, then given up."""
 
 
 def card_rel(path: str) -> str:
@@ -434,8 +478,9 @@ class LinkTransport(Protocol):
     def manifest(self, path: str) -> dict: ...
 
 
-_LINK_IO = {"manifest", "stat", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs", "rename",
-            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock", "statfs", "push_stream"}
+_LINK_IO = {"manifest", "stat", "stat_many", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs",
+            "rename", "copy", "free_bytes", "flush", "install_folder", "install_folders", "get_clock", "set_clock",
+            "statfs", "push_stream"}
 
 
 def _force_kw(fn, force) -> dict:
