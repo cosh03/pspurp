@@ -22,7 +22,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import plancache, space_watch, sync_core, twoway
+from . import originals, plancache, space_watch, sync_core, twoway
 from .cardfs import CardFS, MountedCardFS, card_rel
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken
@@ -330,6 +330,7 @@ class PendingChanges:
         self._sync_thread: Optional[threading.Thread] = None
         self._cancel: Optional[CancelToken] = None
         self._last_fp: tuple = ()
+        self._stale_games: set[str] = set()   # games with hand-edited files (originals.scan_some): hashed at the replan
         self._working = False
         self._hello_changed = False
         self._usb_clean = False
@@ -1116,6 +1117,12 @@ class PendingChanges:
                         if fp != self._last_fp:
                             self._last_fp = fp
                             self._dirty = True
+                        if not self._dirty and self._shadow is not None:
+                            # game files edited by hand: a slice of the library per poll (stats only, a few ms)
+                            stale = originals.scan_some(self.lib)
+                            if stale:
+                                self._stale_games.update(stale)
+                                self._dirty = True
                 if self._stop:
                     return
                 if self.busy or self._holds:
@@ -1258,6 +1265,10 @@ class PendingChanges:
             with self._lock:
                 self._dirty = False
             return
+        with self._lock:
+            stale, self._stale_games = self._stale_games, set()
+        if stale and originals.check(self.lib, sorted(stale)):
+            force = True             # their file lists changed (not in the fingerprint): their builds did
         layout = self._layout()
         home = getattr(self.settings, "home_menu", None)
         key = (sh.generation, layout, home, tuple(sorted(self._remove_ids)), self._fingerprint())
@@ -1594,7 +1605,9 @@ class PendingChanges:
                 sh.verify(fs)
                 with self._lock:
                     self._want_verify = False
-            self._replan()           # no-op when nothing changed since the last background plan
+            # every game's files against its list (a hand edit since the worker last looked is sent now), then
+            # the plan: a no-op when nothing changed since the last background plan
+            self._replan(force=bool(originals.check(self.lib, cancel=cancel)))
             p0 = self._plan
             if p0 is not None and self._check_new_targets(sh, p0, self._layout(), fresh=True):
                 self._replan(force=True)     # a "new" game turned out to be on the card already

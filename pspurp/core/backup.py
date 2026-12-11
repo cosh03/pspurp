@@ -497,7 +497,7 @@ def restore(path: Path, places: Optional[Places] = None, safety_folder: Optional
             if (se / "game").is_dir():
                 pass                                     # complete backup: its files
             elif (ce / "game").is_dir():                 # this PC has the game's files: they stay
-                for n in ("game", "card", "EBOOT.PBP", "EBOOT.stamp", "files.json", "origin-files.json"):
+                for n in ("game", "card", "EBOOT.PBP", "EBOOT.stamp", "files.json", "files.stat.json", "origin-files.json"):
                     if (ce / n).exists():
                         if (se / n).exists():
                             (rmtree_force(se / n) if (se / n).is_dir() else (se / n).unlink())

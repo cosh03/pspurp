@@ -326,8 +326,14 @@ def fits(plan: TwoWayPlan, sel: Selection) -> bool:
 
 @plancache.in_pass
 def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list[str] = (),
-                 engine: Optional[Path] = None, home_menu: Optional[bool] = None) -> TwoWayPlan:
-    """Everything that differs between the library and the card, in both directions, with a proposal."""
+                 engine: Optional[Path] = None, home_menu: Optional[bool] = None,
+                 check_originals: bool = False) -> TwoWayPlan:
+    """Everything that differs between the library and the card, in both directions, with a proposal.
+    ``check_originals``: first bring the games' file lists up to date with hand edits (core/originals.py; the
+    pending worker does that on its own, a plan made right before a sync asks for it)."""
+    if check_originals:
+        from . import originals
+        originals.check(lib)
     engine = Path(engine or paths.engine_eboot())
     card_root = Path(card_root)
     if cardmod.find_psp_dir(card_root) is None:

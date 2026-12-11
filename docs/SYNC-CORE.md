@@ -35,6 +35,10 @@ USB mount ──────┘        ▼
   of its library entry (originals in `game/` by their folders only: `files.json` is the trusted list there), record
   and outside inputs, and `sync.read_manifest` keeps card manifests on their stat. Code writing into a library
   entry mid-pass calls `gamecache.touched`. A no-change replan of 90 games takes ~0.25 s (was 2-4 s).
+* Hand edits of a library game's files (`games/<id>/game`, files.json not updated): `core/originals.py` compares
+  each file's size + mtime with `files.stat.json` (written with every files.json), hashes only what differs and
+  updates files.json, so the game shows as an update. The worker looks at a slice of the library each poll (every
+  game ~every 30 s), a sync checks every game first (~0.08 s / 20k files), so do the CLI and the classic sync page.
 * Instant plan on connect: hello + journal → `ShadowCard.apply_journal` (pulls only the changed small files) →
   re-plan. Full verification (`ShadowCard.verify`, a card listing + pulling changed small files) only on first
   contact, a journal gap, weekly, after an unclean USB-storage session, or `verify_now()`.
