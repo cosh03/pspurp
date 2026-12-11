@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
 -- LÖVE 11 backend for the native PSP engine (game-independent).
 PSP_THREAD_COS = PSP_THREAD_COS or setmetatable({}, { __mode = "k" })
 -- Config: global PSP_CONFIG (set by the host script, or psp_config.lua in the game folder = cwd), all optional:
@@ -43,14 +44,33 @@ local getmetatable = debug and debug.getmetatable or getmetatable
 PSP_RAW_GETMETATABLE = getmetatable
 local LEAF_MM = { "__tostring", "__eq", "__lt", "__le", "__len", "__call", "__concat", "__unm", "__add", "__sub", "__mul", "__div", "__mod", "__pow", "__newindex" }
 local LEAF_TAG = {}
+PSP_USERDATA = PSP_USERDATA or setmetatable({}, { __mode = "k" })   -- classes whose objects type() calls "userdata"
 function PSP_LEAF_CLASS(C)
     local ci = rawget(C, "__index")
     local P = { __index = type(ci) == "function" and ci or function(_, k) return C[k] end }
     for _, m in ipairs(LEAF_MM) do P[m] = rawget(C, m) end
     setmetatable(P, { __index = C, __newindex = C, __metatable = LEAF_TAG })
     rawset(C, "__metatable", P)
+    PSP_USERDATA[C] = true; PSP_USERDATA[P] = true
     return C
 end
+-- LÖVE objects are userdata, and games branch on it (a-village-in-the-sky's Sprite: type(quad) == "table" means a
+-- list of quads; TEsound asserts "userdata"). boot.lua installs this as the global type() before conf.lua; every
+-- wrapper file keeps the real one (local type = PSP_RAW_TYPE).
+local raw_type = PSP_RAW_TYPE or type
+PSP_USERDATA_OBJECTS = PSP_USERDATA_OBJECTS or setmetatable({}, { __mode = "k" })   -- metatable-less objects (core/util.lua draw objects: SpriteBatch, ParticleSystem)
+local ud_objects = PSP_USERDATA_OBJECTS
+function PSP_USERDATA_TYPE(v)
+    local t = raw_type(v)
+    if t == "table" then
+        local mt = getmetatable(v)
+        if mt then if PSP_USERDATA[mt] then return "userdata" end
+        elseif ud_objects[v] then return "userdata" end
+    end
+    return t
+end
+-- the same in C (engine.c type_make): a Lua type() costs ~2 µs a call on the PSP, games call it in hot loops
+if native.type_make then PSP_USERDATA_TYPE = native.type_make(PSP_USERDATA, PSP_USERDATA_OBJECTS) end
 
 function PSP_LOG(msg)
     -- through the engine's log writer (one card writer at a time, nothing while asleep / below the memory floor)
@@ -250,6 +270,7 @@ end
 function fs.write(path, data)
     save_changed()
     ensure_dirs(path)
+    if type(data) == "number" then data = tostring(data) end   -- like LÖVE (a number is written as its text)
     if CW then
         if type(data) ~= "string" then data = data:getString() end
         if CW(SAVE .. path, data, false) then return true end
@@ -261,6 +282,7 @@ end
 function fs.append(path, data)
     save_changed()
     ensure_dirs(path)
+    if type(data) == "number" then data = tostring(data) end
     if CW then
         if type(data) ~= "string" then data = data:getString() end
         if CW(SAVE .. path, data, true) then return true end
@@ -710,7 +732,27 @@ local function orig_size(p)
     end
     return imgsizes and imgsizes[p] or nil
 end
+-- An encoded picture held in memory (a FileData / ByteData whose bytes are a PNG or JPEG, e.g. love.data.decode of
+-- base64 text): decoded from the bytes (native.image_decode). A FileData read from a game file keeps the file path.
+local function in_memory_image(src)
+    if type(src) ~= "table" or type(src.getString) ~= "function" or getmetatable(src) == ImageData then return nil end
+    local kind = type(src.type) == "function" and src:type() or "Data"
+    if kind ~= "FileData" and kind ~= "ByteData" and kind ~= "Data" then return nil end
+    local name = src.getFilename and src:getFilename()
+    if type(name) == "string" and resolve(name) then return nil end
+    if not N.image_decode then error("Could not open file " .. tostring(name or src) .. " (in-memory images need a newer player)", 3) end
+    local tex, w, h = N.image_decode(src:getString())
+    if not tex then error("Could not decode image" .. (name and (" " .. name) or "") .. ": " .. tostring(w), 3) end
+    return tex, w, h
+end
 function g.newImage(path)
+    do
+        local tex, w, h = in_memory_image(path)
+        if tex then N.tex_filter(tex, default_linear); return setmetatable({ _tex = tex, w = w, h = h, linear = default_linear }, Image) end
+    end
+    if type(path) == "table" and path.getString and path.getFilename and type(path:getFilename()) == "string" then
+        path = path:getFilename()   -- a FileData of a game file: that file
+    end
     if type(path) == "table" and getmetatable(path) == ImageData then  -- from love.image.newImageData (shares the texture)
         local d = path
         local tex = d._tex
@@ -2840,6 +2882,13 @@ do
         error("Could not parse compressed data: compressed textures are not supported on the PSP", 2)
     end
     love.image.newImageData = function(a, h)
+        do
+            local tex, w, ht = in_memory_image(a)
+            if tex then return setmetatable({ _tex = tex, w = w, h = ht }, love.graphics._ImageData) end
+        end
+        if type(a) == "table" and a.getString and a.getFilename and type(a:getFilename()) == "string" then
+            a = a:getFilename()   -- a FileData of a game file: that file
+        end
         if type(a) == "string" or (type(a) == "table" and a.getString) then   -- path or FileData
             local p = type(a) == "string" and resolve(a) or nil
             if not p then error("Could not open file " .. tostring(a), 2) end

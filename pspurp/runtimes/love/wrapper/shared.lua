@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
 -- Loads the pure-Lua modules the wrapper shares with every backend (love.math, love.data) over the native
 -- backend, and keeps the C engine's fast paths where it has one:
 --   love.math.random / setRandomSeed   the C library's generator (one call), not the Lua L'Ecuyer in math/random.lua

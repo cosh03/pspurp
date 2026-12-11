@@ -97,19 +97,19 @@
   }
  },
  "love": {
-  "version": "8b7e19feda4d",
+  "version": "10f9578bc5ce",
   "files": {
    "EBOOT.PBP": [
-    1059642,
-    "5f8542dd650b46f8a2b3ba2e3538ff52595e3529aeae303e078d52e27bb313bf"
+    1062482,
+    "26881923abb2d592b05ce9449be7a114a9ad0cd0639ab1393abc6d0082aee760"
    ],
    "default.ttf": [
     65932,
     "c4c45690b345435b2cba52ecabe275f05e49b389b39fe68ad03afbb551288d3d"
    ],
    "fixes/psp_shims_pspurp.lua": [
-    6660,
-    "9c8c9d94eac02cfefc455d7be7b502fbcf2efd4c9a8ce34d257c2d367dcda9f1"
+    6771,
+    "802b14e07a6ada0eb3a429c3ccf3ad5616f7392cca483646e6b5936cf8a69c9a"
    ],
    "fixes/utf8.lua": [
     1803,
@@ -124,32 +124,32 @@
     "74637174dc2a14593d5e9cb83cc6fca99988e4f438b1e5230413d29a1a4f3544"
    ],
    "wrapper/LOVE-WrapLua/core/particles.lua": [
-    8585,
-    "b400a71dcf88ade2faf582fd8eac083cef10949b66594a572fd0e44dbd22f471"
+    8704,
+    "45c97560e9b2f69b7e693cfc10147a9669381edcd03647c08dfabaf278581424"
    ],
    "wrapper/LOVE-WrapLua/core/spritebatch.lua": [
-    4871,
-    "bc3d6e04f0b2d01a9cbf4f3fb93a654068e06111d9680318dd019d6fd2cf9b29"
+    4990,
+    "10885cce5ee75828bc41fc3781dc33018873d96e3c0717e56bae59be33290b82"
    ],
    "wrapper/LOVE-WrapLua/core/util.lua": [
-    4294,
-    "751221bcd42c6e04609a82ce8c623685e30c827848de62fb97fe833bbc933c0e"
+    4539,
+    "c5ae617d8168784e42186086ed255560d782d46473795b6f9cd264c110be6fd8"
    ],
    "wrapper/LOVE-WrapLua/data/pack.lua": [
-    10195,
-    "c0e79d36e49309fc6f3a4161d9c32abfd047add7a163cc8aafa1c625115c4124"
+    10314,
+    "b9dd87e6551e70c865fcd42e6d60de70073370070e380d2589d9cd64e849bd86"
    ],
    "wrapper/LOVE-WrapLua/data.lua": [
-    7360,
-    "10008fcf1f73170960cff19ecb866a76679c7ac8fdd4b3f41114491f8dd4aea7"
+    7469,
+    "b7f85617fff7b6234a411796e354e206d17106f4138430f08ae833a4bb34523c"
    ],
    "wrapper/LOVE-WrapLua/math/color.lua": [
-    973,
-    "887111a3eddc20669e511175c8dcd687789964b3aec16120a6e168daa8d7200d"
+    1092,
+    "614a19ffa0b2806d0725aa565f44e8b7e00cf83105b1fb305222bb21515d1a1e"
    ],
    "wrapper/LOVE-WrapLua/math/geometry.lua": [
-    7362,
-    "18d8c7d26a2f6fb9e5db6481b118a8e924009eb585e82a422f61a212a5d59cc8"
+    7481,
+    "3ed1b68be9e7304860821c46585a48927f8ed3716cb342fe6b4936fc8ffa5b83"
    ],
    "wrapper/LOVE-WrapLua/math/noise.lua": [
     4531,
@@ -180,24 +180,24 @@
     "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
    ],
    "wrapper/boot.lua": [
-    29761,
-    "3f5853df689e7bca478c1900fb96a6cc3e1ddadcf1f1f092d07e242400ab8bcc"
+    30045,
+    "205dc2bd0d52db5db3b2a4b4976e7ccf6663544ff78859ab803576de73fb3976"
    ],
    "wrapper/extras.lua": [
-    66753,
-    "6749d2e9e13fabc8e2acd6dbac39fae81ec6e8d9f4a73f203b7c8ac0d2da2e97"
+    68653,
+    "5a9a9096577702e4987b56756fc3c020689d276031eb3f2cbaec801a5565c1fc"
    ],
    "wrapper/love_psp.lua": [
-    154916,
-    "55d53cece655b2ba9a5b2fee302dd86856994fff92422af32ea21e282d3cac29"
+    158158,
+    "f8f0dbbe51f100ab5a2404ac95072a9da34d5dcf73d53df1ad6e03a419888a69"
    ],
    "wrapper/psp_ffi.lua": [
-    13010,
-    "66e3316f4e83e3dc3837afdb93bc95ef403c804e4390fb4c27bbcbdc51acb26a"
+    13119,
+    "ba4d6b05b7e1e5ea196ef470c95ac976a4f64703dda5f2cf77ee5189796d9f2b"
    ],
    "wrapper/shared.lua": [
-    4364,
-    "b55de5e1a717d64a713856562be46244ab10bc5161f8469495df6c353f0da9f9"
+    4473,
+    "d3c9fe0f056f1f7d9933ef850d8cb525a1f1c75de4d3239343a8f599e77222dc"
    ]
   }
  },
@@ -248,11 +248,11 @@
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1589034,
-    "b3b670e7383270446f6edf87d2d7c3fd8b7f4b6981140f281eefdeebd1a2f2da"
+    1591522,
+    "acf64cadbfcafbbda3a58fda2b123f79063dd0edfa1769f0f36365572414c507"
    ]
   },
-  "version": "e5ca24ee1151"
+  "version": "53843c4ecee2"
  },
  "renpy": {
   "files": {
@@ -287,10 +287,10 @@
  "love-precise": {
   "files": {
    "EBOOT.PBP": [
-    1070010,
-    "d13d438f2ad5824a187d17ffcfb1410874c40a09dc706cb1c79d05b609983877"
+    1073738,
+    "741869e4974e3e7d5847e350d177625e7dab317cfbbbed6fe5bc3da49167e073"
    ]
   },
-  "version": "c9c7b1691b3f"
+  "version": "a2818776e9ae"
  }
 }

@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
 love.data = {}
 
 -- Base64 alphabet

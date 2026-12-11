@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the player calls LÖVE objects "userdata" for the game
 -- PSPURP: general PSP shims for LÖVE games on the LOVE-WrapLua native backend.
 -- Appended to the end of the game's main.lua as  require("psp_shims_pspurp")  so the game's own callbacks exist.
 --  1. love.window / love.mouse calls the wrapper lacks, a refresh rate for games that derive their step from it,

@@ -1,3 +1,4 @@
+PSP_RAW_TYPE = PSP_RAW_TYPE or type; local type = PSP_RAW_TYPE   -- before the game: see PSP_USERDATA_TYPE
 -- Generic PSP boot for any LÖVE 11 game placed in game/ (main.lua, conf.lua optional); LÖVE 0.10 / 0.9 games run
 -- in the compatibility mode of extras.lua.
 -- Optional psp_config.lua in the game folder: return { identity=, title=, os=, font= }.
@@ -371,6 +372,8 @@ end
 local conf_version, conf_window
 local ok, err = xpcall(function()
     if PSP_BOOT_ERROR then error(PSP_BOOT_ERROR, 0) end
+    -- from here on the game runs: LÖVE objects answer type() == "userdata" like LÖVE's (love_psp.lua)
+    if PSP_USERDATA_TYPE then rawset(_G, "type", PSP_USERDATA_TYPE) end
     -- LÖVE order: conf.lua (love.conf) first, then main.lua
     STEP("load game/conf.lua")
     local conf = loadfile("game/conf.lua")

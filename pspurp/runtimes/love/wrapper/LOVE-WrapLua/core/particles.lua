@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (PSPNative/boot.lua)
 -- Shared ParticleSystem.
 --
 -- Particles are simulated in Lua and drawn as individual sprites through

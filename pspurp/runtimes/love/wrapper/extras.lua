@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
 -- API the native backend gains from the wrapper's shared modules and from small additions of its own, loaded
 -- after love_psp.lua and shared.lua:
 --   SpriteBatch, ParticleSystem (with size, colour and spin curves)    shared core/spritebatch.lua, core/particles.lua
@@ -842,6 +843,30 @@ do
     end
     fs.mkdir = fs.mkdir or fs.createDirectory          -- 0.8 names
     fs.enumerate = fs.enumerate or fs.getDirectoryItems
+    -- LÖVE 0.8 graphics names (gone in 0.9): drawq, the window calls on love.graphics, setLine, newStencil, quad /
+    -- triangle, colour mode, image filter
+    g.drawq = g.drawq or function(img, quad, ...) return g.draw(img, quad, ...) end
+    g.setMode = g.setMode or function(wd, ht, fullscreen, vsync, fsaa)
+        return love.window.setMode(wd, ht, { fullscreen = fullscreen, vsync = vsync, msaa = fsaa })
+    end
+    g.getMode = g.getMode or function()
+        local wd, ht, f = love.window.getMode(); f = f or {}
+        return wd, ht, f.fullscreen or false, f.vsync ~= false, f.msaa or 0
+    end
+    g.checkMode = g.checkMode or function() return true end
+    g.getModes = g.getModes or function() return love.window.getFullscreenModes() end
+    g.setCaption = g.setCaption or function(t) return love.window.setTitle(t) end
+    g.getCaption = g.getCaption or function() return love.window.getTitle and love.window.getTitle() or "" end
+    g.toggleFullscreen = g.toggleFullscreen or function() return false end
+    g.isCreated = g.isCreated or function() return true end
+    g.setLine = g.setLine or function(width, style) g.setLineWidth(width); if style then g.setLineStyle(style) end end
+    g.setPoint = g.setPoint or function(size) if g.setPointSize then g.setPointSize(size) end end
+    g.newStencil = g.newStencil or function(fn) return fn end   -- setStencil(stencil) takes the function
+    g.quad = g.quad or function(mode, ...) return g.polygon(mode, ...) end
+    g.triangle = g.triangle or function(mode, ...) return g.polygon(mode, ...) end
+    g.setColorMode = g.setColorMode or noop
+    g.getColorMode = g.getColorMode or function() return "modulate" end
+    g.setDefaultImageFilter = g.setDefaultImageFilter or function(mn, mg) return g.setDefaultFilter(mn, mg) end
 
     -- renamed / removed window, mouse, audio and graphics functions
     local w = love.window

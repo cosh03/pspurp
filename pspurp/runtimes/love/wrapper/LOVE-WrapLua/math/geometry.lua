@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (PSPNative/boot.lua)
 -- love.math: polygon and curve helpers.
 
 function love.math.isConvex(vertices)

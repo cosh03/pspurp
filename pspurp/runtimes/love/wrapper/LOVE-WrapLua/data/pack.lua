@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (PSPNative/boot.lua)
 -- love.data.pack / unpack for Lua 5.1 and LuaJIT, which have no string.pack. Same format language as Lua 5.3:
 --   < > =   little, big, native (little) endian        b B   8-bit signed, unsigned
 --   h H     16-bit                                      i[n] I[n]   n-byte integer, default 4

@@ -1,3 +1,4 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
 -- Minimal pure-Lua shim of LuaJIT's `ffi` for the PSP backend (Lua 5.1 PUC has no FFI).
 -- Covers what LÖVE games commonly use for serialisation and small C structs:
 --   ffi.new("uint8_t[?]", n) / ("int16_t[1]", v) / struct ctype; ffi.cast("uint8_t*", data);
