@@ -526,7 +526,13 @@ local ok, err = xpcall(function()
             break
         end
     end
-end, function(e) return debug.traceback(tostring(e), 2) end)
+end, function(e)
+    -- a non-string error value whose tostring fails (error(object)) must still reach the crash screen
+    local okm, msg = pcall(tostring, e)
+    if not okm then msg = "(an error value of type " .. type(e) .. ": " .. tostring(msg) .. ")" end
+    local okt, tb = pcall(debug.traceback, msg, 2)
+    return okt and tb or msg
+end)
 if not ok then pcall(STEP, "FATAL " .. tostring(err):sub(1, 400)); crash(err) end
 -- back to the PSPURP launcher (PSP_RETURN) or the XMB; stops audio first. Reason quit, or home after HOME -> Yes.
 pcall(STEP, "exit" .. (PSP_RETURN and (" -> " .. PSP_RETURN) or ""))

@@ -49,6 +49,9 @@ function g.newMesh(a, b, c, d)
         end
         vertices, mode = b, c
     end
+    local texture
+    -- 0.9: newMesh(vertices, texture, mode) (texture may be nil); 0.10's third argument is a usage, never a mode
+    if type(mode) == "table" or (mode == nil and vertices == a and MESH_MODES[c]) then texture, mode = mode, c end
     mode = mode or "fan"
     if not MESH_MODES[mode] then error("Invalid mesh draw mode: " .. tostring(mode), 2) end
     local flat, count = {}, 0
@@ -61,7 +64,7 @@ function g.newMesh(a, b, c, d)
     else
         error("love.graphics.newMesh: expected a vertex table or a vertex count", 2)
     end
-    return lv1lua.util.registerDrawObject(setmetatable({ _flat = flat, _n = count, _mode = mode }, Mesh))
+    return lv1lua.util.registerDrawObject(setmetatable({ _flat = flat, _n = count, _mode = mode, _tex = texture }, Mesh))
 end
 
 function Mesh:type() return "Mesh" end

@@ -180,12 +180,12 @@
     "0ae9fdd3e22d4ee30eb10506911d45104e9398c04201bf70a764d687887cb9ea"
    ],
    "wrapper/boot.lua": [
-    30118,
-    "bd8a1cdf1baeca0af01e8d29104b53b272aca1b4fc0fbd156ad912a8d9debd38"
+    30402,
+    "8ba189a98ed4c5f9d483771811d0cf45925d2187c3121cc0b91d5440d1e97555"
    ],
    "wrapper/extras.lua": [
-    68653,
-    "5a9a9096577702e4987b56756fc3c020689d276031eb3f2cbaec801a5565c1fc"
+    68916,
+    "bd95c37b127b875423e0084d50325e647b56656fb980aecff400a09e60b7e990"
    ],
    "wrapper/love_psp.lua": [
     158176,
