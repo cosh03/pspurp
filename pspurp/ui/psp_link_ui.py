@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, Signal
 from pspurp.core import psp_link as pl
 
 from .context import AppContext
+from .widgets import run_modal
 
 
 FIND_EVERY_S = 10.0     # rescan /proc for usbhostfs_pc at most this often while a host0: is known
@@ -115,7 +116,7 @@ class PspLinkController(QObject):
                           QMessageBox.Yes | QMessageBox.No, self.page)
         box.button(QMessageBox.Yes).setText("Set up")
         box.button(QMessageBox.No).setText("Not now")
-        if box.exec() != QMessageBox.Yes:
+        if run_modal(box) != QMessageBox.Yes:
             return
         from .jobs import run_job
 

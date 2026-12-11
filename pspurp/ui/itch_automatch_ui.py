@@ -11,6 +11,7 @@ from pspurp.core.itch import ItchClient
 from .context import AppContext
 from .jobs import Job
 from .widgets import Card, Chip, button, muted_label, primary_button, show_error
+from .widgets import run_modal
 
 
 class AutoMatcher(QObject):
@@ -102,7 +103,7 @@ class AutoMatchNotice(QWidget):
         self.show()
 
     def review(self) -> None:
-        ReviewDialog(self.ctx, self.window()).exec()
+        run_modal(ReviewDialog(self.ctx, self.window()))
         if not am.auto_linked(self.ctx.library):
             self.hide()
 

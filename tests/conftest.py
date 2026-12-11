@@ -199,6 +199,54 @@ def _no_game_index(monkeypatch):
     monkeypatch.setenv("PSPURP_INDEX", "off")
 
 
+TMP_ROOT = ROOT / ".pytest-tmp"
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:   # someone else's process
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def prune_tmp_runs(root: Path, keep: Path | None = None) -> None:
+    """Free the temp folders of finished runs (``run-<pid>`` whose process is gone) and the old fixed-folder
+    layout's leftovers; a running run's folder is never touched."""
+    if not root.is_dir():
+        return
+    for p in root.iterdir():
+        if keep is not None and p == keep:
+            continue
+        name = p.name
+        if name.startswith("run-") and name[4:].isdigit() and _pid_alive(int(name[4:])):
+            continue
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """Each run gets its own temp folder, .pytest-tmp/run-<pid>: with one fixed --basetemp, two runs in one
+    checkout (parallel per-file runs) wiped each other's tmp_path at start-up. An explicit --basetemp wins;
+    xdist workers get theirs from the controller."""
+    if config.option.basetemp or hasattr(config, "workerinput"):
+        return
+    run = TMP_ROOT / f"run-{os.getpid()}"
+    TMP_ROOT.mkdir(exist_ok=True)
+    prune_tmp_runs(TMP_ROOT, keep=run)
+    config.option.basetemp = str(run)
+
+
 _exit_status = 0
 
 

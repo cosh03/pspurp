@@ -18,6 +18,7 @@ from ..core import controls as C
 from ..core.errors import PSPURPError
 from . import theme
 from .widgets import button, confirm, muted_label, primary_button, section_label, show_error
+from .widgets import run_modal
 
 ENGINE_NAMES = {"love": "LÖVE", "pico8": "PICO-8", "tic80": "TIC-80", "ags": "AGS", "easyrpg": "EasyRPG (RPG Maker)",
                 "bitsy": "Bitsy", "retro": "RetroArch (GBA / GB / NES)"}
@@ -649,7 +650,7 @@ class ControlsEditorDialog(QDialog):
         seen = C.seen_unmapped(self.m, self.rec) if self.rec is not None else []
         used = C.used_actions(self.rec) if self.rec is not None else []
         dlg = ActionPicker(self.engine, inp, self.m.inputs.get(self._key(inp), ""), self.labels, seen, self, used=used)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if run_modal(dlg) == QDialog.DialogCode.Accepted:
             self.bind(inp, dlg.value())
 
     def bind(self, inp: str, value: str) -> None:
@@ -679,7 +680,7 @@ class ControlsEditorDialog(QDialog):
         if self.read_only:
             return
         dlg = BindGameControlDialog(self.engine, row, self.m, self.labels, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.target is not None:
+        if run_modal(dlg) == QDialog.DialogCode.Accepted and dlg.target is not None:
             self.bind_game_control(row, dlg.target, dlg.keep.isChecked())
 
     def bind_game_control(self, row, target: str, keep: bool = False) -> None:
@@ -746,14 +747,14 @@ class ControlsEditorDialog(QDialog):
     def _share_public(self) -> None:
         from .public_presets import SharePresetDialog
         dlg = SharePresetDialog(self.ctx, self.gid, self.m, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted and self.public_box is not None:
+        if run_modal(dlg) == QDialog.DialogCode.Accepted and self.public_box is not None:
             self.public_box.set_game(self.gid, fresh=True)
 
     def _duplicate(self) -> None:
         p = C.duplicate_preset(self.lib, self.m.id, engine=self.engine)
         self.ctx.library_changed.emit()
         self.accept()
-        ControlsEditorDialog(self.ctx, preset_id=p.id, parent=self.parentWidget()).exec()
+        run_modal(ControlsEditorDialog(self.ctx, preset_id=p.id, parent=self.parentWidget()))
 
     def save(self) -> None:
         if self.rec is not None:
@@ -889,9 +890,9 @@ class PresetsPanel(QWidget):
         kind, ident = self._current()
         try:
             if kind == "preset":
-                ControlsEditorDialog(self.ctx, preset_id=ident, parent=self).exec()
+                run_modal(ControlsEditorDialog(self.ctx, preset_id=ident, parent=self))
             elif kind == "game":
-                ControlsEditorDialog(self.ctx, game_id=ident, parent=self).exec()
+                run_modal(ControlsEditorDialog(self.ctx, game_id=ident, parent=self))
         except PSPURPError as e:
             show_error(self, str(e))
         self.reload()
@@ -909,14 +910,14 @@ class PresetsPanel(QWidget):
             return
         p = C.duplicate_preset(self.ctx.library, C.DEFAULT_PRESET[eng], title.strip(), eng)
         self.ctx.library_changed.emit()
-        ControlsEditorDialog(self.ctx, preset_id=p.id, parent=self).exec()
+        run_modal(ControlsEditorDialog(self.ctx, preset_id=p.id, parent=self))
         self.reload()
 
     def _dup(self) -> None:
         _k, ident = self._current()
         p = C.duplicate_preset(self.ctx.library, ident)
         self.ctx.library_changed.emit()
-        ControlsEditorDialog(self.ctx, preset_id=p.id, parent=self).exec()
+        run_modal(ControlsEditorDialog(self.ctx, preset_id=p.id, parent=self))
         self.reload()
 
     def _rename(self) -> None:
@@ -942,7 +943,7 @@ class PresetsPanel(QWidget):
         if p is None:
             return
         dlg = AssignGamesDialog(self.ctx, p, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if run_modal(dlg) == QDialog.DialogCode.Accepted:
             dlg.apply()
             self.ctx.library_changed.emit()
 

@@ -28,6 +28,7 @@ from .saves_page import SavesPage
 from .settings_page import SettingsPage
 from .updates_dialog import UpdatesDialog
 from .widgets import confirm, local_paths, muted_label, show_error
+from .widgets import run_modal
 
 
 class NavButton(QToolButton):
@@ -397,7 +398,7 @@ class MainWindow(QMainWindow):
     def show_onboarding(self) -> None:
         from .onboarding import OnboardingDialog
         dlg = OnboardingDialog(self.ctx, self, resume=False)
-        dlg.exec()
+        run_modal(dlg)
         self.after_onboarding(dlg.action)
 
     def after_onboarding(self, action: str) -> None:
@@ -428,7 +429,7 @@ class MainWindow(QMainWindow):
     # --- actions ----------------------------------------------------------
     def add_game(self, paths: list[Path] | None = None) -> None:
         dlg = AddGameDialog(self.ctx, self, paths)
-        dlg.exec()
+        run_modal(dlg)
 
     def open_game(self, game_id: str) -> None:
         if game_id not in self.ctx.library:
@@ -436,7 +437,7 @@ class MainWindow(QMainWindow):
         dlg = GameDetailDialog(self.ctx, game_id, self)
         dlg.sync_requested.connect(self._sync_from_detail)
         dlg.settings_requested.connect(lambda: self.show_page(4))
-        dlg.exec()
+        run_modal(dlg)
 
     def _sync_from_detail(self) -> None:
         self.show_page(2)
@@ -446,7 +447,7 @@ class MainWindow(QMainWindow):
     def export(self) -> None:
         if not self.ctx.library.games():
             return
-        ExportDialog(self.ctx, self).exec()
+        run_modal(ExportDialog(self.ctx, self))
 
     def refresh_card_copies(self) -> None:
         """Start-up, in the background: card copies games need and lack (an AGS library after a repack format

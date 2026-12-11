@@ -22,6 +22,7 @@ from .context import AppContext
 from .lists_ui import MIME, ask_new_list, mosaic, ref_picture, refs_from_mime
 from .widgets import (ResponsiveRow, button, confirm, muted_label, primary_button, section_label, show_error, subtitle_label,
                       title_label)
+from .widgets import run_modal
 
 ROLE_LIST = Qt.ItemDataRole.UserRole + 1
 ROLE_KEY = Qt.ItemDataRole.UserRole + 2
@@ -311,7 +312,7 @@ def ask_remove_from_community(parent: QWidget, name: str) -> bool:
     yes = box.addButton("Remove from Community", QMessageBox.ButtonRole.AcceptRole)
     box.addButton("Keep it shared", QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(yes)
-    box.exec()
+    run_modal(box)
     return box.clickedButton() is yes
 
 
@@ -690,7 +691,7 @@ class GameListsPage(QWidget):
     def share_list(self) -> None:
         """Publish / update / unpublish the shown list on the community server (ui/community_page.py)."""
         from .community_page import ShareDialog
-        ShareDialog(self.ctx, self.current(), self).exec()
+        run_modal(ShareDialog(self.ctx, self.current(), self))
 
     def delete_list(self, list_id: str, ask: bool = True) -> None:
         try:

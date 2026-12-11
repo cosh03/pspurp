@@ -27,6 +27,7 @@ from .context import AppContext
 from .jobs import run_job
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       section_label, show_error, subtitle_label, title_label)
+from .widgets import run_modal
 
 VIEW_KEY = "community_lists_view"   # Settings.extra: "grid" (default) or "list", for the lists and inside a list
 
@@ -87,10 +88,13 @@ class NoticeBar(QWidget):
 
 
 class HeartButton(QPushButton):
-    """♥ count toggle (lists and roadmap items)."""
+    """♥ count toggle (lists and roadmap items). ``key`` is the id of the list / roadmap item it stands for: a
+    like's answer goes to the hearts that show that id when it arrives (a refresh may have rebuilt the rows,
+    deleting the clicked button)."""
 
-    def __init__(self, count: int = 0, on: bool = False) -> None:
+    def __init__(self, count: int = 0, on: bool = False, key: object = None) -> None:
         super().__init__()
+        self.key = key
         self.setObjectName("LikeButton")
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -106,6 +110,13 @@ class HeartButton(QPushButton):
         self.setText(str(count))
         self.setIcon(icons.icon("heart-fill" if on else "heart", 16, theme.tokens().accent if on else None))
         self.setToolTip("You like this. Click to take your ♥ back." if on else "Like this")
+
+
+def _hearts(owner: QWidget, key: object) -> list[HeartButton]:
+    """The live hearts under ``owner`` showing ``key`` (none without a key)."""
+    if key is None or key == "" or not shiboken6.isValid(owner):
+        return []
+    return [h for h in owner.findChildren(HeartButton) if h.key == key and shiboken6.isValid(h)]
 
 
 # ---------------------------------------------------------------- Community page
@@ -131,13 +142,20 @@ class ListRow(Card):
             col.addWidget(subtitle_label(d))
         col.addStretch(1)
         row.addLayout(col, 1)
-        self.heart = HeartButton(sl.like_count, sl.liked_by_me)
-        self.heart.toggled.connect(lambda on: page.like(self.sl, on, self.heart))
+        self.page = page
+        self.heart = HeartButton(sl.like_count, sl.liked_by_me, sl.id)
+        self.heart.toggled.connect(self._liked)       # bound methods: no lambda keeps the row alive (Qt lifetime)
         row.addWidget(self.heart, 0, Qt.AlignmentFlag.AlignVCenter)
         view = button("View", "list")
-        view.clicked.connect(lambda: page.open_list(sl.id))
+        view.clicked.connect(self._view)
         row.addWidget(view, 0, Qt.AlignmentFlag.AlignVCenter)
         self.body.addLayout(row)
+
+    def _liked(self, on: bool) -> None:
+        self.page.like(self.sl, on, self.heart)
+
+    def _view(self) -> None:
+        self.page.open_list(self.sl.id)
 
 
 class _GameRow(QWidget):
@@ -249,6 +267,7 @@ class CommunityPage(QWidget):
         self.items: list[SharedList] = []
         self.more = False
         self.current: Optional[SharedList] = None
+        self._load_gen = 0     # bumped by every reset browse; older answers are dropped
         self._loaded = False
         self._covers = None
         self._page_covers: Optional[_PageCovers] = None
@@ -398,7 +417,7 @@ class CommunityPage(QWidget):
         db = QHBoxLayout()
         db.setSpacing(8)
         self.d_heart = HeartButton()
-        self.d_heart.toggled.connect(lambda on: self.current and self.like(self.current, on, self.d_heart))
+        self.d_heart.toggled.connect(self._detail_liked)
         db.addWidget(self.d_heart)
         self.add_all_btn = primary_button("Add all to my lists", "plus")
         self.add_all_btn.clicked.connect(self.add_all)
@@ -588,11 +607,23 @@ class CommunityPage(QWidget):
         self._load(reset=True)
 
     def _load(self, reset: bool) -> None:
+        """Only the latest browse counts: a reset (join, leave, reload, another sort) drops every answer still on
+        its way, so an older page can't replace newer rows (or rebuild them under a click)."""
+        if reset:
+            self._load_gen += 1
+        gen = self._load_gen
         offset = 0 if reset else len(self.items)
         sort = self.sort
         self.status.setText("Loading…")
-        _bg(self, lambda: _api(self.ctx).browse(sort, offset),
-            lambda res: self._loaded_page(sort, reset, res), self._failed)
+
+        def done(res) -> None:
+            if gen == self._load_gen:
+                self._loaded_page(sort, reset, res)
+
+        def fail(msg: str) -> None:
+            if gen == self._load_gen:
+                self._failed(msg)
+        _bg(self, lambda: _api(self.ctx).browse(sort, offset), done, fail)
 
     def _failed(self, msg: str) -> None:
         self.status.setText("")
@@ -616,9 +647,9 @@ class CommunityPage(QWidget):
         self.tiles_host.setVisible(self.grid)
         for sl in self.items:
             if self.grid:
-                heart = HeartButton(sl.like_count, sl.liked_by_me)
+                heart = HeartButton(sl.like_count, sl.liked_by_me, sl.id)
                 tile = ListTile(self, sl, heart)
-                heart.toggled.connect(lambda on, x=sl, h=heart: self.like(x, on, h))
+                heart.toggled.connect(tile.liked)
                 self.tiles.addWidget(tile)
             else:
                 self.rows.addWidget(ListRow(self, sl))
@@ -665,25 +696,46 @@ class CommunityPage(QWidget):
             self._load(reset=True)
         _bg(self, lambda: _api(self.ctx).leave(), done, lambda m: self.notice.show_msg(m, "warn"))
 
+    def _detail_liked(self, on: bool) -> None:
+        if self.current is not None:
+            self.like(self.current, on, self.d_heart)
+
+    def _lists_with(self, list_id: str) -> list[SharedList]:
+        """Every copy of that list the page holds now (browse items, the open list)."""
+        out = [x for x in self.items if x.id == list_id]
+        if self.current is not None and self.current.id == list_id:
+            out.append(self.current)
+        return out
+
     def like(self, sl: SharedList, on: bool, btn: HeartButton) -> None:
         me = getattr(self.ctx, "community_me", None)
         if not (me and me.joined):
             btn.set_state(btn.count, not on)
             self.notice.show_msg("Join the community to like lists (the Join button is just above).", "info")
             return
-        btn.setEnabled(False)
+        list_id = sl.id
+
+        def targets() -> list[HeartButton]:
+            # the clicked button may be gone (rows rebuilt by a refresh): answer whoever shows this list now
+            return _hearts(self, list_id) or ([btn] if shiboken6.isValid(btn) else [])
+        for h in targets():
+            h.setEnabled(False)
 
         def done(count: int) -> None:
-            btn.setEnabled(True)
             sl.like_count, sl.liked_by_me = count, on
-            btn.set_state(count, on)
+            for x in self._lists_with(list_id):
+                x.like_count, x.liked_by_me = count, on
+            for h in targets():
+                h.setEnabled(True)
+                h.set_state(count, on)
             self.liked_changed(sl, on)
 
         def fail(msg: str) -> None:
-            btn.setEnabled(True)
-            btn.set_state(btn.count, not on)
+            for h in targets():
+                h.setEnabled(True)
+                h.set_state(h.count, not on)
             self.notice.show_msg(msg, "warn")
-        _bg(self, lambda: _api(self.ctx).like_list(sl.id, on), done, fail)
+        _bg(self, lambda: _api(self.ctx).like_list(list_id, on), done, fail)
 
     def liked_changed(self, sl: SharedList, on: bool) -> None:
         """Keep the Game lists page's Liked lists in step (the full list with games comes from the server)."""
@@ -708,6 +760,7 @@ class CommunityPage(QWidget):
         self.d_meta.setText(f"by {sl.owner_name} · {len(sl.games)} game" + ("" if len(sl.games) == 1 else "s"))
         self.d_desc.setText(sl.description)
         self.d_desc.setVisible(bool(sl.description))
+        self.d_heart.key = sl.id
         self.d_heart.set_state(sl.like_count, sl.liked_by_me)
         me = getattr(self.ctx, "community_me", None)
         self.remove_btn.setVisible(bool(me and me.admin))
@@ -982,9 +1035,13 @@ class RoadmapRow(QWidget):
             rm.setToolTip("Delete this roadmap item")
             rm.clicked.connect(lambda: page.admin_delete(it))
             lay.addWidget(rm, 0, Qt.AlignmentFlag.AlignTop)
-        self.heart = HeartButton(it.like_count, it.liked_by_me)
-        self.heart.toggled.connect(lambda on: page.heart(it, on, self.heart))
+        self.page = page
+        self.heart = HeartButton(it.like_count, it.liked_by_me, it.id)
+        self.heart.toggled.connect(self._hearted)     # bound method: no lambda keeps the row alive (Qt lifetime)
         lay.addWidget(self.heart, 0, Qt.AlignmentFlag.AlignTop)
+
+    def _hearted(self, on: bool) -> None:
+        self.page.heart(self.it, on, self.heart)
 
 
 class ReportPreview(QDialog):
@@ -1062,8 +1119,7 @@ class SupportPage(QWidget):
         self.attach.toggled.connect(self._update_report_ui)
         att.addWidget(self.attach, 1)
         self.preview_btn = button("Preview…", "file")
-        self.preview_btn.clicked.connect(lambda: ReportPreview(self.bundle if self.attach.isChecked() else ReportBundle(),
-                                                               self.msg.toPlainText(), self).exec())
+        self.preview_btn.clicked.connect(self._preview_report)
         att.addWidget(self.preview_btn)
         rep.body.addLayout(att)
         self.attach_info = muted_label("")
@@ -1129,6 +1185,7 @@ class SupportPage(QWidget):
     def reload(self) -> None:
         self.notice.hide()
         api = _api(self.ctx)
+        self._load_gen = gen = getattr(self, "_load_gen", 0) + 1   # a newer reload's answer wins
 
         def work():
             me = None
@@ -1139,7 +1196,8 @@ class SupportPage(QWidget):
                     if e.code == "offline":
                         raise
             return me, api.roadmap(), api.support()
-        _bg(self, work, self._loaded_data, lambda m: self.notice.show_msg(m, "warn", retry=True))
+        _bg(self, work, lambda res: gen == self._load_gen and self._loaded_data(res),
+            lambda m: gen == self._load_gen and self.notice.show_msg(m, "warn", retry=True))
 
     def _loaded_data(self, res) -> None:
         me, items, sup = res
@@ -1181,6 +1239,10 @@ class SupportPage(QWidget):
     def _gathered(self, bundle: ReportBundle) -> None:
         self.bundle = bundle
         self._update_report_ui()
+
+    def _preview_report(self) -> None:
+        run_modal(ReportPreview(self.bundle if self.attach.isChecked() else ReportBundle(), self.msg.toPlainText(),
+                                self))
 
     def _update_report_ui(self) -> None:
         b = self.bundle
@@ -1228,20 +1290,29 @@ class SupportPage(QWidget):
             btn.set_state(btn.count, not on)
             self.notice.show_msg("Sign in to itch.io (Discover page) to give the roadmap a ♥.", "info")
             return
-        btn.setEnabled(False)
+        key = it.id
+
+        def targets() -> list[HeartButton]:
+            # the roadmap may have been reloaded meanwhile: answer the row that shows this item now
+            return _hearts(self, key) or ([btn] if shiboken6.isValid(btn) else [])
+        for h in targets():
+            h.setEnabled(False)
 
         def work():
             if getattr(self.ctx, "community_me", None) is None:
                 _ensure_me(self.ctx)
-            return _api(self.ctx).like_roadmap(it.id, on)
+            return _api(self.ctx).like_roadmap(key, on)
 
         def done(n: int) -> None:
-            btn.setEnabled(True)
-            btn.set_state(n, on)
+            it.like_count, it.liked_by_me = n, on
+            for h in targets():
+                h.setEnabled(True)
+                h.set_state(n, on)
 
         def fail(m: str) -> None:
-            btn.setEnabled(True)
-            btn.set_state(btn.count, not on)
+            for h in targets():
+                h.setEnabled(True)
+                h.set_state(h.count, not on)
             self.notice.show_msg(m, "warn")
         _bg(self, work, done, fail)
 

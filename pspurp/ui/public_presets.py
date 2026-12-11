@@ -20,6 +20,7 @@ from ..core import controls as C
 from ..core.community import PublicPreset
 from .community_page import _api, _bg, _ensure_me
 from .widgets import button, confirm, muted_label, primary_button, section_label, show_error
+from .widgets import run_modal
 
 
 def _engine_names() -> dict:
@@ -165,7 +166,7 @@ class PublicPresetsBox(QWidget):
     def preview(self, p: PublicPreset) -> None:
         rec = self.ctx.library.get(self.gid)
         dlg = PresetPreviewDialog(p, C.labels_for(rec), self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if run_modal(dlg) == QDialog.DialogCode.Accepted:
             self.use(p)
 
     def use(self, p: PublicPreset) -> None:

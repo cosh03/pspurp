@@ -27,6 +27,7 @@ from .modding_dialog import YourPspPanel
 from .sync_dialog import SyncDialog
 from .widgets import (edge_note, fit_control, Card as CardFrame, Chip, EmptyState, SpaceBar, VScrollArea, WrapLabel, button, confirm, muted_label, pixmap_from_file,
                       primary_button, section_label, show_error, show_info, subtitle_label, sync_chip, title_label)
+from .widgets import run_modal
 
 POLL_MS = 3000
 STATUS_MS = 30000   # periodic full re-read of the card's games
@@ -895,7 +896,7 @@ class PspPage(QWidget):
             show_info(self, "Nothing to do", "Your library and the memory stick already match, saves included.")
             return
         dlg = SyncDialog(self.ctx, plan, self, selection=self._page_selection(plan))
-        dlg.exec()
+        run_modal(dlg)
         self.ctx.refresh_card()
         if dlg.wants_manage:
             self.manage()
@@ -914,7 +915,7 @@ class PspPage(QWidget):
         if self.ctx.card is None:
             return
         dlg = ManageDialog(self.ctx, self)
-        dlg.exec()
+        run_modal(dlg)
         self.ctx.refresh_card()
 
     def _plan_failed(self, msg: str, details: str) -> None:
