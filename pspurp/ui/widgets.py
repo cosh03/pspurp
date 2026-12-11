@@ -728,6 +728,61 @@ class ResultBanner(QWidget):
 
 
 # ---------------------------------------------------------------- dialogs
+class _Reaper(QObject):
+    """Frees a closed dialog once the last of its still-running jobs has finished (so their slots, e.g. clearing
+    a game's busy flag, still run on it). A QObject in the UI thread: the jobs' ``finished`` reaches it queued."""
+
+    def __init__(self, dlg: QWidget, jobs: list) -> None:
+        super().__init__(dlg)
+        self.dlg, self.jobs = dlg, list(jobs)
+        for j in self.jobs:
+            j.finished.connect(self.check)
+
+    def check(self) -> None:
+        self.jobs = [j for j in self.jobs if _job_running(j)]
+        if not self.jobs:
+            _delete_later(self.dlg)
+
+
+def _job_running(job) -> bool:
+    try:
+        return job.isRunning()
+    except RuntimeError:   # its C++ object is gone
+        return False
+
+
+def _delete_later(w: QWidget) -> None:
+    import shiboken6
+    if shiboken6.isValid(w):
+        w.deleteLater()
+
+
+def run_modal(dlg: QDialog) -> int:
+    """``dlg.exec()``, then free the dialog: a dialog parented to the window lives as long as the window, so every
+    one opened and closed would stay in memory (and keep getting the app's signals). Deleted later (the caller can
+    still read it right after); jobs it holds that still run (attributes, or in a list/set/dict attribute) keep it
+    until they finish."""
+    try:
+        return dlg.exec()
+    finally:
+        import shiboken6
+        if isinstance(dlg, QObject) and shiboken6.isValid(dlg):   # (tests pass stand-in dialogs)
+            from .jobs import Job
+            held = []
+            for v in vars(dlg).values():   # jobs as attributes, or in a list / set / dict attribute
+                if isinstance(v, (list, tuple, set, frozenset)):
+                    held.extend(v)
+                elif isinstance(v, dict):
+                    held.extend(v.values())
+                else:
+                    held.append(v)
+            running = [j for j in held if isinstance(j, Job) and _job_running(j)]
+            if running:
+                _Reaper(dlg, running)
+            else:
+                dlg.deleteLater()
+
+
 def show_error(parent: QWidget | None, message: str, details: str = "", title: str = "That didn't work") -> None:
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Icon.Warning)
@@ -737,7 +792,7 @@ def show_error(parent: QWidget | None, message: str, details: str = "", title: s
     if details:
         box.setDetailedText(details)
     box.setStandardButtons(QMessageBox.StandardButton.Ok)
-    box.exec()
+    run_modal(box)
 
 
 def show_info(parent: QWidget | None, title: str, message: str) -> None:
@@ -746,7 +801,7 @@ def show_info(parent: QWidget | None, title: str, message: str) -> None:
     box.setWindowTitle(title)
     box.setText(title)
     box.setInformativeText(message)
-    box.exec()
+    run_modal(box)
 
 
 def confirm(parent: QWidget | None, title: str, message: str, yes: str = "Continue", destructive: bool = False) -> bool:
@@ -758,7 +813,7 @@ def confirm(parent: QWidget | None, title: str, message: str, yes: str = "Contin
     ok = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole if not destructive else QMessageBox.ButtonRole.DestructiveRole)
     box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(ok)
-    box.exec()
+    run_modal(box)
     return box.clickedButton() is ok
 
 

@@ -526,6 +526,86 @@ def ops_file(f, ops):
     if isinstance(src, tuple) and src[0] == 'img' and src[2] < 0: return ('file', src[:4] + (tuple(src[4]) + ops if len(src) > 4 else ops,))
     return None
 
+SIZE_KW = {'xsize', 'ysize', 'xysize', 'size'}
+_PIC_SIZE = {}
+def pic_size(f):
+    """(w, h) a plain picture file tuple is drawn at (game pixels, before the screen scale), else None"""
+    if not f or f[0] != 'file': return None
+    src = f[1]; q = 1.0
+    if isinstance(src, tuple) and src[0] == 'img' and isinstance(src[1], str) and isinstance(src[3], (int, float)) and src[2] == -1 \
+            and len(src) == 4: src, q = src[1], float(src[3])
+    if not isinstance(src, str): return None
+    if src not in _PIC_SIZE:
+        try:
+            import io
+            from PIL import Image
+            _PIC_SIZE[src] = cv.open_picture(cv.VFSI.read(src), src).size
+        except Exception: _PIC_SIZE[src] = None
+    s = _PIC_SIZE[src]
+    return (s[0] * q, s[1] * q) if s else None
+
+def fit_file(child, kw, depth):
+    """Transform(img, xsize= / ysize= / xysize=, fit=, zoom=) -> the picture zoomed to that box (Ren'Py fit: contain,
+    scale-down, cover, scale-up keep the aspect ratio; fill / None stretch to both sizes). False when not decidable
+    (unknown values, a one-sided fill, a picture of unknown size)."""
+    log, ex = cv.LOG.copy(), dict(cv.EXAMPLES)
+    try: r = _fit_file(child, kw, depth)
+    except (ValueError, ZeroDivisionError): r = False
+    if not r:           # undecided: the caller converts it its own way (and reports what it drops), so no double count
+        cv.LOG.clear(); cv.LOG.update(log); cv.EXAMPLES.clear(); cv.EXAMPLES.update(ex)
+    return r
+
+def _fit_file(child, kw, depth):
+    def num(e):
+        v = e.value if isinstance(e, ast.Constant) else None
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0: raise ValueError
+        return v
+    w = h = None
+    for k_ in ('xysize', 'size'):
+        if k_ in kw:
+            e = kw[k_]
+            if not (isinstance(e, (ast.Tuple, ast.List)) and len(e.elts) == 2): return False
+            w, h = (None if isinstance(x, ast.Constant) and x.value is None else num(x) for x in e.elts)
+    if 'xsize' in kw: w = num(kw['xsize'])
+    if 'ysize' in kw: h = num(kw['ysize'])
+    fe = kw.get('fit'); fit = fe.value if isinstance(fe, ast.Constant) else (None if fe is None else False)
+    if fit is False or fit not in (None, 'fill', 'contain', 'cover', 'scale-down', 'scale-up'): return False
+    ze = kw.get('zoom'); z = 1.0 if ze is None else float(num(ze))
+    f = cv.disp_file(ast.unparse(child), depth + 1)
+    sz = pic_size(f)
+    if not sz or not sz[0] or not sz[1]: return False
+    W, H = cv.G.screen_w, cv.G.screen_h            # a float size = a fraction of the area (the screen here)
+    if isinstance(w, float) and w <= 1.0: w *= W
+    if isinstance(h, float) and h <= 1.0: h *= H
+    kx = w / sz[0] if w else None; ky = h / sz[1] if h else None
+    if fit in (None, 'fill'):
+        if kx is None or ky is None: return False
+        if abs(kx - ky) > 1e-6:
+            src, q = (f[1], 1.0) if isinstance(f[1], str) else (f[1][1], float(f[1][3]))     # (pic_size: plain or scalar img)
+            return ('file', ('img', src, -1, (kx * q * z, ky * q * z)))
+        k = kx
+    else:
+        ks = [k_ for k_ in (kx, ky) if k_ is not None]
+        k = min(ks) if fit in ('contain', 'scale-down') else max(ks)
+        if fit == 'scale-down': k = min(k, 1.0)
+        if fit == 'scale-up': k = max(k, 1.0)
+    return zoom_file(f, k * z) or False
+
+def zoom_layer(f, z):
+    """a layeredimage layer drawn at zoom z: zoom_file, plus image ATL blocks (a copy whose first line sets the
+    zoom; atl_compute bakes static zoom in). Only for layers: screens keep an `at` zoom as an ATL part"""
+    if f is not None and f[0] == 'atlimg' and abs(z - 1) > 1e-6:
+        kids = cv.G.atlimg[f[1]]; z0 = 1.0
+        for k in kids:
+            t = cv.lex(k.text)
+            if not k.kids and t and t[0][0] != 's' and t[0][1] not in ('linear', 'ease', 'easein', 'easeout', 'pause'):
+                m = re.search(r'\bzoom\s+([\d.]+)', k.text)
+                if m: z0 = float(m.group(1)); break
+        cv.G.atlimg.append([cv.Line(0, 'zoom %r' % (z0 * z), 0, 'layer zoom')] + list(kids))
+        return ('atlimg', len(cv.G.atlimg) - 1)
+    return zoom_file(f, z)
+
+
 def zoom_file(f, z):
     """a file tuple drawn at zoom z"""
     if f is None or abs(z - 1) < 1e-6: return f
@@ -541,7 +621,7 @@ def zoom_file(f, z):
         return _cswitch_rows(rows)
     if kind == 'group':
         w, h, kids = cv.G.groups[src]
-        return group(None if w is None else w * z, None if h is None else h * z,
+        return group(w if w in (None, 'kid') else w * z, h if h in (None, 'kid') else h * z,
                      [(x * z, y * z, cv.file_id(*(zoom_file(_fid_src(fid), z) or null_file()))) for x, y, fid in kids])
     return None
 
@@ -569,6 +649,12 @@ def cond_switch(pairs, depth):
     return _cswitch_rows(rows) if rows else None
 
 
+def shift_file(f, dx, dy):
+    """f drawn dx, dy screen pixels off (an offset): a group as big as f, f inside at (dx, dy), so the
+    placement (anchors) still uses f's size, as Ren'Py applies offsets after placing"""
+    return group('kid', 'kid', [(float(dx), float(dy), cv.file_id(*f))])
+
+
 def group(w, h, kids):
     """children (x, y, file id) drawn in order inside a w x h box (None: the children's size)"""
     gs = cv.G.__dict__.setdefault('groups', []); idx = cv.G.__dict__.setdefault('group_idx', {})
@@ -577,14 +663,20 @@ def group(w, h, kids):
     return ('group', idx[key])
 
 
-def var_rx(name):
-    """the values a variable may take, as a regex: start value "body1" -> "body<digits>" (one family), else any"""
+def var_start(name):
+    """a variable's start value (default / define literal), else None"""
     G = cv.G
     dv = G.vars.get(name, G.defines.get(name))
-    try: dv = ast.literal_eval(dv.strip()) if isinstance(dv, str) else None
-    except Exception: dv = None
+    try: return ast.literal_eval(dv.strip()) if isinstance(dv, str) else None
+    except Exception: return None
+
+
+def var_rx(name):
+    """the values a variable may take, as a regex: start value "body1" -> "body<digits>" (one family), else any
+    (also none when it starts empty: "face[persistent.legacy_version]" names "face" while it is "")"""
+    dv = var_start(name)
     if isinstance(dv, str) and re.fullmatch(r'[A-Za-z_]*\d+', dv): return re.sub(r'\d+', r'\\d+', dv)
-    return '[^/]+?'
+    return '[^/]*?' if dv == '' else '[^/]+?'
 
 
 def pattern_files(path, depth):
@@ -670,6 +762,41 @@ def gradient(call):
     return ('file', ('grad', tuple(cols)))
 
 
+def sized_solid(call, kw):
+    """Solid(colour, xsize=, ysize= / xysize=) -> a w x h picture ('file', ('box', w, h, ABGR)) at source size; a
+    side not given fills the screen (Ren'Py: the space offered, e.g. an HBox's height); fully transparent ->
+    ('clear', (w, h)): only a gap in an HBox/VBox. None when the colour / sizes are not constants."""
+    G = cv.G
+    def const(n, depth=0):           # literal, or a define / default constant (gui.black = "#000"), else None
+        try: return ast.literal_eval(n)
+        except (ValueError, TypeError, SyntaxError): pass
+        if isinstance(n, (ast.Name, ast.Attribute)) and depth < 4:
+            src = G.defines.get(ast.unparse(n), G.vars.get(ast.unparse(n)))
+            if isinstance(src, str):
+                try: return const(ast.parse(src.strip(), mode='eval').body, depth + 1)
+                except SyntaxError: return None
+            return src if isinstance(src, (int, float, str, tuple)) else None
+        if isinstance(n, ast.Tuple): 
+            v = tuple(const(e, depth) for e in n.elts)
+            return None if None in v else v
+        return None
+    col = const(call.args[0])
+    if not isinstance(col, str): return None
+    w, h = G.screen_w, G.screen_h
+    if 'xysize' in kw:
+        v = const(kw['xysize'])
+        if not (isinstance(v, (tuple, list)) and len(v) == 2): return None
+        w, h = v
+    if 'xsize' in kw: w = const(kw['xsize'])
+    if 'ysize' in kw: h = const(kw['ysize'])
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x <= 8192 for x in (w, h)): return None
+    if isinstance(w, float) and w <= 1: w = w * G.screen_w        # fractions of the screen
+    if isinstance(h, float) and h <= 1: h = h * G.screen_h
+    c = cv.hexcolor(col); w, h = int(round(w)), int(round(h))
+    if c >> 24 == 0: return ('clear', (w, h))
+    return ('file', ('box', w, h, c))
+
+
 def grad_image(cols):
     import numpy as np
     from PIL import Image
@@ -719,16 +846,29 @@ def disp_extra(call, depth):
         if fname == 'At' and len(call.args) == 2 and isinstance(call.args[1], ast.Call) and isinstance(call.args[1].func, ast.Name):
             g = gradient(call.args[1])           # At(x, multicolor_image(*colours)): the plugin's gradient shader
             if g: return g
+        if fname == 'Solid' and call.args and ({'xsize', 'ysize', 'xysize'} & set(kw)):
+            r = sized_solid(call, kw)
+            if r and r[0] == 'clear': return ('solid', 0)      # alone (not in a box): nothing to draw
+            if r is None and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+                return ('solid', cv.hexcolor(call.args[0].value))     # sizes unknown: fills the screen (as before)
+            return r
         if fname in ('VBox', 'HBox') and call.args and not kw:     # stacked children (Null(width/height) = a gap)
             kids = []; off = 0.0; vert = fname == 'VBox'
             for a in call.args:
                 an = ast.unparse(a)
                 m = re.fullmatch(r'Null\((?:width|height)\s*=\s*(\d+)\)', an.replace(' ', ''))
                 if m: off += float(m.group(1)); continue
-                f = cv.disp_file(an, depth + 1)
+                f = None
+                if isinstance(a, ast.Call) and ast.unparse(a.func) == 'Solid' and a.args and \
+                        {'xsize', 'ysize', 'xysize'} & {k.arg for k in a.keywords}:
+                    f = sized_solid(a, {k.arg: k.value for k in a.keywords if k.arg})   # (a transparent one = a gap)
+                if f is None: f = cv.disp_file(an, depth + 1)
                 if f is None: return False
+                if f[0] == 'clear':          # a fully transparent sized Solid: only its size counts
+                    off += f[1][1] if vert else f[1][0]; continue
                 kids.append((0.0 if vert else off, off if vert else 0.0, cv.file_id(*f)))
-                off += GRAD_H if vert else GRAD_W        # (sizes known after the images: fills only)
+                if f[0] == 'file' and isinstance(f[1], tuple) and f[1][0] == 'box': off += f[1][2] if vert else f[1][1]
+                else: off += GRAD_H if vert else GRAD_W        # (sizes known after the images: fills only)
             return group(None, None, kids) if kids else None
         if fname in ('Composite', 'LiveComposite') and call.args:
             sz = call.args[0]
@@ -753,6 +893,9 @@ def disp_extra(call, depth):
                 if not (isinstance(z, ast.Constant) and isinstance(z.value, (int, float))): return False
                 f = zoom_file(f, float(z.value))
             return ops_file(f, ops) or False
+        if fname == 'Transform' and len(call.args) == 1 and kw and set(kw) <= SIZE_KW | {'fit', 'zoom'} and set(kw) & SIZE_KW:
+            r = fit_file(call.args[0], kw, depth)        # Transform(img, xsize=100, fit="contain"): a zoomed picture
+            if r: return r
         if fname in ('Transform', 'At') and call.args and set(kw) <= {'zoom'} and (fname == 'Transform' or len(call.args) == 1):
             z = kw.get('zoom')
             if z is not None and not (isinstance(z, ast.Constant) and isinstance(z.value, (int, float))): return False
@@ -786,17 +929,26 @@ def layered_file(ref, depth):
     named attributes else each group's default"""
     lay = cv.G.layered[ref[0]]
     want = set(ref[1:]); kids = []
-    for attr, grp, d, dflt in lay:
+    shown = set(want)                   # the attributes the layers' conditions see: named + unbanned defaults
+    for attr, grp, d, dflt, props in lay:
+        if attr and dflt and not any(a2 in want for a2, g2, *_ in lay if grp != -1 and g2 == grp and a2 != attr): shown.add(attr)
+    for attr, grp, d, dflt, props in lay:
+        if not cv.layer_cond_ok(props, shown): continue
         if isinstance(d, tuple) and d and d[0] == '__cond__':
             f = cond_switch(d[1], depth)
         elif attr is None:
             f = cv.disp_file(d if d.startswith(('"', "'")) else repr(d), depth + 1) if d else None
         else:
-            same = [a2 for a2, g2, _, _ in lay if grp != -1 and g2 == grp]
-            if not (attr in want or (dflt and not any(a2 in want for a2 in same))): continue
+            if attr not in shown: continue
             f = cv.disp_file(d if d.startswith(('"', "'")) or '(' in d else repr(d), depth + 1) if d else None
+        if f and abs(props.get('zoom', 1.0) - 1.0) > 1e-6: f = zoom_layer(f, props['zoom']) or f
+        if f and (props.get('xoffset') or props.get('yoffset')): f = shift_file(f, props.get('xoffset', 0.0), props.get('yoffset', 0.0))
         if f: kids.append((0.0, 0.0, cv.file_id(*f)))
-    return group(None, None, kids) if kids else None
+    if not kids: return None
+    lz = cv.layered_zoom(ref[0]); lo = cv.layered_offset(ref[0])
+    g = group(None, None, kids)
+    g = (zoom_file(g, lz) or g) if lz != 1.0 else g
+    return shift_file(g, *lo) if lo[0] or lo[1] else g
 
 
 def write_tex_t8(img, path, extra_scale, crop=True):
@@ -886,6 +1038,7 @@ def group_sizes(sc):
             return max([s[0] for s in ss] + [0]), max([s[1] for s in ss] + [0])
         if f['kind'] == 'group':
             w, h, kids = G.groups[f['src']]
+            if w == 'kid': return size(kids[0][2], d + 1) if kids else (0, 0)
             if w is not None: return round(w * sc), round(h * sc)
             ss = [(x * sc + size(k, d + 1)[0], y * sc + size(k, d + 1)[1]) for x, y, k in kids]
             return max([s[0] for s in ss] + [0]), max([s[1] for s in ss] + [0])
@@ -905,12 +1058,29 @@ def pattern_images(s, depth):
     vars_ = bits[1::2]
     if not vars_ or not all(re.fullmatch(r'[A-Za-z_][\w.]*', v) for v in vars_): return None
     rx = re.compile('^' + ''.join(re.escape(b) if i % 2 == 0 else '(%s)' % var_rx(b) for i, b in enumerate(bits)) + '$')
-    path = '/' in s or '.' in s.rsplit('/', 1)[-1]
+    plain = re.sub(r'\[[^\]]*\]', '', s)     # (a dotted [persistent.x] part doesn't make it a file name)
+    path = '/' in plain or '.' in plain.rsplit('/', 1)[-1]
     names = [n for n in cv.VFSI.names()] if path else [' '.join(w) for w in G.images]
+    sv = {v: var_start(v) for v in vars_}
+    def eq(v, g):
+        """Ren'Py substitutes str(value): a number / bool variable equals the part's number / bool, not its text"""
+        x = sv[v]
+        if isinstance(x, bool): return '%s == %s' % (v, g) if g in ('True', 'False') else None
+        if isinstance(x, int): return '%s == %d' % (v, int(g)) if re.fullmatch(r'-?\d+', g) else None
+        return '%s == %r' % (v, g)
     pairs = []
     for nm in names:
         m = rx.match(nm[7:] if path and nm.startswith('images/') and not s.startswith('images/') else nm)
-        if m: pairs.append((' and '.join('%s == %r' % (v, g) for v, g in zip(vars_, m.groups())), repr(nm)))
+        if m:
+            cs = [eq(v, g) for v, g in zip(vars_, m.groups())]
+            if None not in cs: pairs.append((' and '.join(cs), repr(nm)))
     if not pairs: return None
-    if len(pairs) > 64: cv.unsup('image name with [var] (%d candidates)' % len(pairs), s); return None
+    if len(pairs) > 64:
+        # too many pictures to switch between at run time: the ones the variables' start values name (a character
+        # creator shows its default look instead of nothing)
+        cv.unsup('image name with [var] (%d candidates, start values only)' % len(pairs), s)
+        if any(x is None for x in sv.values()): return None
+        want = ' and '.join(eq(v, str(sv[v])) or 'False' for v in vars_)
+        pairs = [('True', p[1]) for p in pairs if p[0] == want][:1]     # (shown whatever the values become)
+        if not pairs: return None
     return cond_switch(pairs, depth)

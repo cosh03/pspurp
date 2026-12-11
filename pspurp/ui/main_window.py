@@ -28,6 +28,7 @@ from .saves_page import SavesPage
 from .settings_page import SettingsPage
 from .updates_dialog import UpdatesDialog
 from .widgets import confirm, local_paths, muted_label, show_error
+from .widgets import run_modal
 
 
 class NavButton(QToolButton):
@@ -214,7 +215,7 @@ class MainWindow(QMainWindow):
         brand.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
         self.brand_logo = logo   # Settings › Theme › "Show the phoenix logo"; hidden = wordmark alone at the same left edge
         logo.setVisible(ctx.settings.show_logo)
-        ctx.settings_changed.connect(lambda: self.brand_logo.setVisible(self.ctx.settings.show_logo))
+        ctx.settings_changed.connect(self._show_logo)   # bound slots on ctx: no lambda keeps the window alive
         name = QLabel()
         name.setObjectName("AppTitle")
         name.setPixmap(brandmark.wordmark(1))   # brand pixel wordmark (own colours + outline: reads in both themes)
@@ -300,7 +301,7 @@ class MainWindow(QMainWindow):
         self.psp.offline_changed.connect(lambda _p: self._psp_nav())
         for sig in (self.psp_model.status_changed, self.psp_model.changes_changed, self.psp_model.sync_changed,
                     self.psp_model.error_changed, self.psp_model.item_changed):
-            sig.connect(lambda *_: self._psp_nav())
+            sig.connect(self._psp_nav_soon)
         self._psp_nav()   # the state line from the start: a late first one grew the entry (34 -> 46 px) after show
         self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
@@ -309,6 +310,12 @@ class MainWindow(QMainWindow):
         self._downloads_badge()
         ctx.rebuilds.drained.connect(self._rebuilds_drained)
         self.show_page(0)
+
+    def _psp_nav_soon(self, *_) -> None:
+        self._psp_nav()
+
+    def _show_logo(self, *_) -> None:
+        self.brand_logo.setVisible(self.ctx.settings.show_logo)
 
     def _link_changed(self, state: str, label: str, icon: str) -> None:
         from pspurp.core import psp_link
@@ -400,10 +407,8 @@ class MainWindow(QMainWindow):
     def show_onboarding(self) -> None:
         from .onboarding import OnboardingDialog
         dlg = OnboardingDialog(self.ctx, self, resume=False)
-        dlg.exec()
-        action = dlg.action
-        dlg.deleteLater()   # a child of the window: kept, it would keep listening to the app's signals
-        self.after_onboarding(action)
+        run_modal(dlg)
+        self.after_onboarding(dlg.action)
 
     def after_onboarding(self, action: str) -> None:
         if action == "add":
@@ -433,7 +438,7 @@ class MainWindow(QMainWindow):
     # --- actions ----------------------------------------------------------
     def add_game(self, paths: list[Path] | None = None) -> None:
         dlg = AddGameDialog(self.ctx, self, paths)
-        dlg.exec()
+        run_modal(dlg)
 
     def open_game(self, game_id: str) -> None:
         if game_id not in self.ctx.library:
@@ -441,7 +446,7 @@ class MainWindow(QMainWindow):
         dlg = GameDetailDialog(self.ctx, game_id, self)
         dlg.sync_requested.connect(self._sync_from_detail)
         dlg.settings_requested.connect(lambda: self.show_page(4))
-        dlg.exec()
+        run_modal(dlg)
 
     def _sync_from_detail(self) -> None:
         self.show_page(2)
@@ -451,7 +456,7 @@ class MainWindow(QMainWindow):
     def export(self) -> None:
         if not self.ctx.library.games():
             return
-        ExportDialog(self.ctx, self).exec()
+        run_modal(ExportDialog(self.ctx, self))
 
     def refresh_card_copies(self) -> None:
         """Start-up, in the background: card copies games need and lack (an AGS library after a repack format

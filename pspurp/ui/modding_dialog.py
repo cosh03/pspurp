@@ -24,6 +24,7 @@ from .context import AppContext
 from .jobs import Job
 from .widgets import (Card, Chip, ProgressPanel, WrapLabel, button, confirm, muted_label, primary_button,
                       section_label, show_error, subtitle_label, title_label)
+from .widgets import run_modal
 
 
 def open_url(url: str) -> None:
@@ -295,14 +296,14 @@ class YourPspPanel(Card):
             return
         info = self.info
         dlg = ModelDialog(self.card_root, info.model if info else None, info.firmware if info else "", self)
-        if dlg.exec():
+        if run_modal(dlg):
             self.changed.emit()
 
     def _open_wizard(self) -> None:
         if self.card_root is None or self.info is None:
             return
         dlg = ModdingDialog(self.ctx, self.card_root, self.info, self.conn, self)
-        dlg.exec()
+        run_modal(dlg)
         self.changed.emit()
 
 

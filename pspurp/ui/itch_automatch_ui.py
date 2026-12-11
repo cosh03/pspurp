@@ -11,6 +11,7 @@ from pspurp.core.itch import ItchClient
 from .context import AppContext
 from .jobs import Job
 from .widgets import Card, Chip, button, muted_label, primary_button, show_error
+from .widgets import run_modal
 
 
 class AutoMatcher(QObject):
@@ -29,7 +30,10 @@ class AutoMatcher(QObject):
         self._again.setInterval(60_000)
         self._again.timeout.connect(self.start)
         ctx.library_changed.connect(self._maybe_later)
-        ctx.itch_changed.connect(lambda: self._again.start(5000))
+        ctx.itch_changed.connect(self._itch_changed)   # bound slots on ctx: no lambda keeps this alive
+
+    def _itch_changed(self, *_) -> None:
+        self._again.start(5000)
 
     def schedule(self) -> None:
         QTimer.singleShot(self.START_DELAY_MS, self.start)
@@ -102,7 +106,7 @@ class AutoMatchNotice(QWidget):
         self.show()
 
     def review(self) -> None:
-        ReviewDialog(self.ctx, self.window()).exec()
+        run_modal(ReviewDialog(self.ctx, self.window()))
         if not am.auto_linked(self.ctx.library):
             self.hide()
 

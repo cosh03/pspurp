@@ -24,6 +24,7 @@ from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING
 from .sync_progress import SyncProgressPanel, SyncSummaryBox
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
+from .widgets import run_modal
 
 COVER = QSize(54, 30)   # the PSP's ICON0 is 144x80
 ITEM_RENDER_MS = 100     # row progress renders at most this often (ms)
@@ -1218,7 +1219,7 @@ class PspHubPage(QWidget):
         box.setInformativeText(text)
         yes = box.addButton(ok, QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
+        run_modal(box)
         return box.clickedButton() is yes
 
     def _render_item(self, key: str) -> None:

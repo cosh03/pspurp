@@ -197,3 +197,120 @@ def _collect_on_ui_thread():
 def _no_game_index(monkeypatch):
     """PSPURP's game index never syncs in tests unless a test turns it on (``monkeypatch.delenv``)."""
     monkeypatch.setenv("PSPURP_INDEX", "off")
+
+
+TMP_ROOT = ROOT / ".pytest-tmp"
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:   # someone else's process
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def prune_tmp_runs(root: Path, keep: Path | None = None) -> None:
+    """Free the temp folders of finished runs (``run-<pid>`` whose process is gone) and the old fixed-folder
+    layout's leftovers; a running run's folder is never touched."""
+    if not root.is_dir():
+        return
+    for p in root.iterdir():
+        if keep is not None and p == keep:
+            continue
+        name = p.name
+        if name.startswith("run-") and name[4:].isdigit() and _pid_alive(int(name[4:])):
+            continue
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """Each run gets its own temp folder, .pytest-tmp/run-<pid>: with one fixed --basetemp, two runs in one
+    checkout (parallel per-file runs) wiped each other's tmp_path at start-up. An explicit --basetemp wins;
+    xdist workers get theirs from the controller."""
+    _scale_qt_waits()
+    if config.option.basetemp or hasattr(config, "workerinput"):
+        return
+    run = TMP_ROOT / f"run-{os.getpid()}"
+    TMP_ROOT.mkdir(exist_ok=True)
+    prune_tmp_runs(TMP_ROOT, keep=run)
+    config.option.basetemp = str(run)
+
+
+# Every qtbot wait gets WAIT_SCALE times its timeout. On a loaded machine (the full suite next to other runs) the
+# UI thread can need seconds to reach a queued signal: a window's first show runs thousands of Python callbacks,
+# each waiting for the GIL (test_psp_page_offers_to_open_unmounted_stick: the mount job's answer came 3-7 s after
+# its work was done, past the 5 s it waited). A wait returns as soon as its condition holds, so only a failing
+# test takes longer.
+WAIT_SCALE = float(os.environ.get("PSPURP_TEST_WAIT_SCALE") or 4)
+
+
+def _scale_qt_waits() -> None:
+    import functools
+    import inspect
+    try:
+        from pytestqt.qtbot import QtBot
+    except ImportError:
+        return
+    if getattr(QtBot, "_pspurp_scaled", False):
+        return
+    for name in ("waitUntil", "waitSignal", "waitSignals", "waitCallback", "waitExposed", "waitActive"):
+        fn = getattr(QtBot, name, None)
+        if fn is None or "timeout" not in inspect.signature(fn).parameters:
+            continue
+
+        def scaled(fn, default):
+            @functools.wraps(fn)
+            def wait(self, *args, timeout=default, **kwargs):
+                if timeout and timeout > 0:      # 0 / -1: no timeout, kept as is
+                    timeout = int(timeout * WAIT_SCALE)
+                return fn(self, *args, timeout=timeout, **kwargs)
+            return wait
+        setattr(QtBot, name, scaled(fn, inspect.signature(fn).parameters["timeout"].default))
+    QtBot._pspurp_scaled = True
+
+
+_exit_status = 0
+
+
+def pytest_sessionfinish(session, exitstatus):
+    global _exit_status
+    _exit_status = int(exitstatus)
+
+
+def pytest_unconfigure(config):
+    """Stop the worker jobs a test left running, as the app does on quit. A QThread still running when the
+    interpreter frees it at exit aborts the process ("QThread: Destroyed while thread is still running", a core
+    dump after a green run). One that ignores its cancel token: leave at once with pytest's status, as the app."""
+    jobs = sys.modules.get("pspurp.ui.jobs")
+    if jobs is None:
+        return
+    left = jobs.Job.shutdown_all(5000)
+    if left:
+        # say which ones: a leaking test is invisible otherwise (and later unconfigure hooks, e.g. coverage, skip)
+        print(f"\nconftest: {len(left)} worker job(s) ignored cancel at session end, leaving with os._exit("
+              f"{_exit_status}):", file=sys.stderr)
+        for j in left:
+            print(f"  {describe_job(j)}", file=sys.stderr)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(_exit_status)
+
+
+def describe_job(job) -> str:
+    """``module.function`` a stuck job runs, plus what it does to the library."""
+    fn = getattr(job, "_fn", None)
+    name = getattr(fn, "__qualname__", None) or repr(fn)
+    out = f"{type(job).__name__}: {getattr(fn, '__module__', '?')}.{name}"
+    return out + (f" ({job.work})" if getattr(job, "work", "") else "")
