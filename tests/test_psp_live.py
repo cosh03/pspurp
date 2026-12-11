@@ -464,3 +464,24 @@ def test_no_plan_yet_or_failed_plan_is_reported(setup, qapp):
     core.on_change("items")
     flush(qapp)
     assert m.planning == ""
+
+
+def test_core_signals_after_the_model_is_gone_do_nothing(qapp):
+    """The core outlives a closed window: its signals must not reach the deleted model ("Signal source has been
+    deleted" in a later test when the model's slots were lambdas holding it)."""
+    import shiboken6
+    from PySide6.QtCore import QObject as _Q
+    core = FakeCore()
+    owner = _Q()
+    m = LivePspModel(core, Settings(), parent=owner)
+    calls = []
+    m._on_core = lambda what: calls.append(what)       # noqa: E731 - instance attribute: what the slots reach
+    core.itemsChanged.emit()
+    assert calls == ["items"]
+    shiboken6.delete(owner)                             # the window (and with it the model) goes
+    assert not shiboken6.isValid(m)
+    core.itemsChanged.emit()
+    core.connectionChanged.emit()
+    core.progressChanged.emit("syncing", 0.5, "")
+    core.syncFinished.emit(None)
+    assert calls == ["items"]

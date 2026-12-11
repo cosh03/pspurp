@@ -197,3 +197,24 @@ def _collect_on_ui_thread():
 def _no_game_index(monkeypatch):
     """PSPURP's game index never syncs in tests unless a test turns it on (``monkeypatch.delenv``)."""
     monkeypatch.setenv("PSPURP_INDEX", "off")
+
+
+_exit_status = 0
+
+
+def pytest_sessionfinish(session, exitstatus):
+    global _exit_status
+    _exit_status = int(exitstatus)
+
+
+def pytest_unconfigure(config):
+    """Stop the worker jobs a test left running, as the app does on quit. A QThread still running when the
+    interpreter frees it at exit aborts the process ("QThread: Destroyed while thread is still running", a core
+    dump after a green run). One that ignores its cancel token: leave at once with pytest's status, as the app."""
+    jobs = sys.modules.get("pspurp.ui.jobs")
+    if jobs is None:
+        return
+    if jobs.Job.shutdown_all(5000):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(_exit_status)
