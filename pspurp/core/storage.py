@@ -46,6 +46,48 @@ def state_of(rec: GameRecord) -> str:
     return getattr(rec, "files_state", FULL) or FULL
 
 
+SPACE_PARTS = (("game", "game files"), ("psp", "PSP version"), ("saves", "save backups"), ("other", "pictures and logs"))
+
+
+def entry_space(entry: Path) -> dict[str, int]:
+    """Bytes a library entry uses on this PC, by part (SPACE_PARTS keys): ``game`` (game/), ``psp`` (the PSP
+    version: card/ and the cached EBOOT), ``saves`` (saves/), ``other`` (covers, run logs, indexes, …). Files that
+    vanish or can't be read while it counts are skipped; a missing entry is all zeros."""
+    out = dict.fromkeys((k for k, _ in SPACE_PARTS), 0)
+
+    def tree(p: Path) -> int:
+        total, todo = 0, [p]
+        while todo:
+            try:
+                with os.scandir(todo.pop()) as it:
+                    for e in it:
+                        try:
+                            if e.is_dir(follow_symlinks=False):
+                                todo.append(e.path)
+                            elif e.is_file(follow_symlinks=False):
+                                total += e.stat(follow_symlinks=False).st_size
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+        return total
+
+    try:
+        items = list(os.scandir(entry))
+    except OSError:
+        return out
+    for e in items:
+        try:
+            size = tree(Path(e.path)) if e.is_dir(follow_symlinks=False) else e.stat(follow_symlinks=False).st_size
+        except OSError:
+            continue
+        part = {"game": "game", "card": "psp", "saves": "saves"}.get(e.name)
+        if part is None:
+            part = "psp" if e.name in EBOOT_CACHE else "other"
+        out[part] += size
+    return out
+
+
 def needs_files_tip(rec: GameRecord) -> str:
     """Tooltip for an action that needs the original files, or "" when they are here."""
     return NEEDS_FILES_TIP.get(state_of(rec), "")

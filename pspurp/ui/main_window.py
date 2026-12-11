@@ -287,6 +287,7 @@ class MainWindow(QMainWindow):
         self.library.export_requested.connect(self.export)
         self.library.open_game.connect(self.open_game)
         self.library.search_itch_requested.connect(self.search_itch)
+        self.library.sync_games_requested.connect(self._sync_games)
         self.lists.open_game.connect(self.open_game)
         self.lists.get_requested.connect(self.get_from_list)
         self.lists.community_requested.connect(self.open_community_list)
@@ -447,10 +448,19 @@ class MainWindow(QMainWindow):
     def open_game(self, game_id: str) -> None:
         if game_id not in self.ctx.library:
             return
-        dlg = GameDetailDialog(self.ctx, game_id, self)
+        psp = next((r.size_bytes for r in self.psp_model.on_psp if r.game_id == game_id and r.size_bytes), None)
+        dlg = GameDetailDialog(self.ctx, game_id, self, sync_state=self.library.model.sync_states.get(game_id),
+                               psp_bytes=psp)
         dlg.sync_requested.connect(self._sync_from_detail)
         dlg.settings_requested.connect(lambda: self.show_page(4))
         run_modal(dlg)
+
+    def _sync_games(self, ids: list) -> None:
+        """Library selection → "Sync to PSP": the PSP page, syncing just those games when it can (otherwise the
+        page says why: not connected, already up to date, …)."""
+        from .psp_model import sync_games
+        self.show_page(2)
+        sync_games(self.psp_model, ids)
 
     def _sync_from_detail(self) -> None:
         self.show_page(2)

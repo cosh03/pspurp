@@ -270,3 +270,16 @@ def test_auto_backup_schedule_and_pruning(lib, setup, tmp_path):
     manual = backup.create_backup(backup.SETTINGS, tmp_path / "auto", places)
     backup.prune(tmp_path / "auto", 1)
     assert manual.path.is_file()
+
+
+def test_entry_space_splits_game_psp_version_saves_and_the_rest(tmp_path):
+    from pspurp.core import storage
+    e = tmp_path / "entry"
+    for rel, n in (("game/a.bin", 1000), ("game/sub/b.bin", 500), ("card/EBOOT.PBP", 300), ("EBOOT.PBP", 70),
+                   ("saves/s1/SAVE.DAT", 40), ("icon0.png", 9), ("runlogs/x.log", 1)):
+        p = e / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * n)
+    assert storage.entry_space(e) == {"game": 1500, "psp": 370, "saves": 40, "other": 10}
+    assert storage.entry_space(tmp_path / "gone") == {"game": 0, "psp": 0, "saves": 0, "other": 0}
+
