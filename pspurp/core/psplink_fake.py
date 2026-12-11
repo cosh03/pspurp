@@ -55,17 +55,27 @@ class FakePsp:
         self.real_eexist = False              # True: PF_NEW over an existing file fails "already exists" (the PSP)
         self.card_rot = 0                     # > 0: that many PUTs land on the card with their last byte flipped
         self.batches: list = []               # (files, bytes, label) of every BATCH
-        self._threads: list = []
+        self._threads: list = []              # (serving thread, client socket)
+        self._tl = threading.local()          # .client: the client end of the session this thread serves
 
     # ms0:/a/b -> root/a/b
     def local(self, p: str) -> Path:
         return self.root / p.split(":/", 1)[1]
 
     def connector(self) -> socket.socket:
+        # a session the client cut off (a Stop resets it: the relay drops what is still in the pipe) ends at its
+        # next read, as on the PSP; it must be gone before a new one starts (they share the engine state)
+        for th, client in self._threads:
+            if th.is_alive() and client.fileno() == -1:
+                th.join(10)
         a, b = socket.socketpair()
-        th = threading.Thread(target=self._serve, args=(b,), daemon=True)
+
+        def run() -> None:
+            self._tl.client = a
+            self._serve(b)
+        th = threading.Thread(target=run, daemon=True)
+        self._threads.append((th, a))
         th.start()
-        self._threads.append(th)
         return a
 
     # ---- engine ----
@@ -175,7 +185,10 @@ class FakePsp:
             s.close()
 
     def _read(self, n: int):
+        client = getattr(self._tl, "client", None)
         while len(self.rbuf) < n:
+            if client is not None and client.fileno() == -1:
+                return None         # cut off (reset): what was still in the pipe is dropped
             d = self.s.recv(65536)
             if not d:
                 return None
