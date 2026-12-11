@@ -478,12 +478,15 @@ def test_removing_a_game_whose_folder_holds_unopenable_names_says_so(lib, card, 
     try:
         sh = sync_core.shadow_for(lib, backend)
         sh.verify(fs)
-        assert len(fs.foreign_names) == 2 and not any("naïve" in r or "日本語" in r for r in sh.entries)
-        p = sync_core.plan(lib, sh, PG, free=1 << 30, total=2 << 30, remove_ids=[a.id])
+        assert not any("naïve" in r or "日本語" in r for r in sh.entries), sorted(sh.entries)
+        fs.manifest(ad.relative_to(card).as_posix())
+        assert len(fs.foreign_names) == 2, fs.foreign_names
+        lib.set_psp_sync(a.id, False)               # "Keep on PC only", then remove it from the PSP
+        p = sync_core.plan(lib, sh, PG, free=1 << 30, total=2 << 30)
         sel = Selection.proposed(p)
         sel.games = {k: False for k in sel.games}
         sel.saves = {k: None for k in sel.saves}
-        sel.remove = {k: k == a.id for k in sel.remove}
+        sel.remove = {a.id: True}
         out = sync_core.run(lib, sh, fs, p, sel)
     finally:
         if t is not None:
