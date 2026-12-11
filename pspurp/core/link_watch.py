@@ -35,12 +35,19 @@ FIND_EVERY_S = 5.0
 COMMAND_GAP_S = 0.5            # the launcher reads pspurp-input every 250 ms: never overwrite an unread command
 
 
+def hello_via_wifi(hello: Optional[Hello]) -> bool:
+    """The launcher's hello says ``link_via=wifi``: the link runs over WiFi (pspurp-link WIFI.md)."""
+    raw = getattr(hello, "raw", None) or {}
+    return str(raw.get("link_via", "")).strip().lower() == "wifi"
+
+
 def default_fs_factory(hello: Hello):
-    """A LinkCardFS over a new psplink_transfer session (LinkUnavailable / OSError when it can't open yet)."""
+    """A LinkCardFS over a new psplink_transfer session (LinkUnavailable / OSError when it can't open yet). Over
+    WiFi the PSP reads every written file back (readback, as the CLI's ``sync --link-card``)."""
     from . import psplink_transfer as pt
     from .cardfs import link_cardfs
     t = pt.PspTransfer.connect()
-    fs = link_cardfs(t, free=lambda: hello.free_bytes)
+    fs = link_cardfs(t, free=lambda: hello.free_bytes, readback=hello_via_wifi(hello))
     fs.close = lambda: t.close(sync=False)
     return fs
 

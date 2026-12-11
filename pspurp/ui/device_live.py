@@ -28,9 +28,10 @@ USAGE_DELAY_MS = 400
 
 
 def hello_transport(hello) -> str:
-    """T_WIFI_LINK when the hello says the link runs over the network, else T_USB_LINK."""
+    """T_WIFI_LINK when the hello says the link runs over the network, else T_USB_LINK. The launcher writes
+    ``link_via=wifi`` (pspurp-link WIFI.md); ``transport`` / ``link_transport`` are accepted too."""
     raw = getattr(hello, "raw", None) or {}
-    t = str(raw.get("transport", "") or raw.get("link_transport", "")).strip().lower()
+    t = str(raw.get("link_via", "") or raw.get("transport", "") or raw.get("link_transport", "")).strip().lower()
     return T_WIFI_LINK if t in WIFI_TRANSPORTS else T_USB_LINK
 
 
