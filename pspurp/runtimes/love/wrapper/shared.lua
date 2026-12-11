@@ -1,8 +1,11 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- Loads the pure-Lua modules the wrapper shares with every backend (love.math, love.data) over the native
 -- backend, and keeps the C engine's fast paths where it has one:
 --   love.math.random / setRandomSeed   the C library's generator (one call), not the Lua L'Ecuyer in math/random.lua
 --   love.data.encode / decode          base64 through native.b64encode / b64decode
---   love.data.compress / decompress    zlib through native.deflate / inflate
+--   love.data.compress / decompress    native.deflate / inflate for every format and container (zlib, raw deflate,
+--                                      gzip; 'lz4' is raw deflate, like the shared Lua; old EBOOTs: zlib strings only)
 -- Everything else (noise, triangulate, bezier, Transform, RandomGenerator, colour helpers, hash, pack, unpack,
 -- ByteData, gzip and raw deflate) is the shared Lua. The files sit under LOVE-WrapLua/ next to the EBOOT.
 
@@ -28,35 +31,70 @@ local data = love.data
 local sharedEncode, sharedDecode = data.encode, data.decode
 local sharedCompress, sharedDecompress = data.compress, data.decompress
 
-local function hex(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
-local function unhex(s) return (s:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end
+local function hex(s) return (string.gsub(s, ".", function(c) return string.format(("%02x"), string.byte(c)) end)) end
+local function unhex(s) return (string.gsub(s, "%x%x", function(h) return string.char(tonumber(h, 16)) end)) end
+
+-- a Data object (compress / newByteData output) is used by its bytes; a 'data' container gets a ByteData back
+local function bytes(raw) if type(raw) == "table" and raw.getString then return raw:getString() end return raw end
+local function boxed(containerType, s)
+    if containerType == "data" then return data.newByteData(s) end
+    return s
+end
 
 function data.encode(containerType, format, raw, linelength)
-    if containerType == "string" and linelength == nil then
-        if format == "base64" then return N.b64encode(raw) end
-        if format == "hex" then return hex(raw) end
+    if (containerType == "string" or containerType == "data") and linelength == nil then
+        raw = bytes(raw)
+        if type(raw) == "string" then
+            if format == "base64" then return boxed(containerType, N.b64encode(raw)) end
+            if format == "hex" then return boxed(containerType, hex(raw)) end
+        end
     end
     return sharedEncode(containerType, format, raw, linelength)
 end
 
 function data.decode(containerType, format, raw)
-    if containerType == "string" then
-        if format == "base64" then return N.b64decode(raw) end
-        if format == "hex" then return unhex(raw) end
+    if containerType == "string" or containerType == "data" then
+        raw = bytes(raw)
+        if type(raw) == "string" then
+            if format == "base64" then return boxed(containerType, N.b64decode(raw)) end
+            if format == "hex" then return boxed(containerType, unhex(raw)) end
+        end
     end
     return sharedDecode(containerType, format, raw)
 end
 
+-- LÖVE format -> zlib mode. 'lz4' has no encoder here: raw deflate, the same bytes the shared Lua writes, so saves
+-- made by either path read back (not byte-compatible with a desktop lz4 save; neither is the shared Lua).
+local ZMODE = { zlib = "zlib", deflate = "raw", gzip = "gzip", lz4 = "raw" }
+
 function data.compress(containerType, format, raw, level)
-    if containerType == "string" and (format == "zlib" or format == nil) and type(raw) == "string" then
-        return N.deflate(raw)
+    raw = bytes(raw)
+    local mode = ZMODE[format or "zlib"]
+    if type(raw) == "string" and (containerType == "string" or containerType == "data") then
+        if N.zformats and mode then
+            local lv = (type(level) == "number" and level >= 0 and level <= 9) and math.floor(level) or -1
+            local out = N.deflate(raw, lv, mode)
+            if out then return boxed(containerType, out) end
+        elseif mode == "zlib" then
+            return boxed(containerType, N.deflate(raw))
+        end
     end
     return sharedCompress(containerType, format, raw, level)
 end
 
 function data.decompress(containerType, format, raw)
-    if containerType == "string" and (format == "zlib" or format == nil) and type(raw) == "string" then
-        return N.inflate(raw)
+    raw = bytes(raw)
+    local mode = ZMODE[format or "zlib"]
+    if type(raw) == "string" and (containerType == "string" or containerType == "data") then
+        if N.zformats and mode then
+            local out = N.inflate(raw, mode)
+            -- a gzip save written by the shared Lua is raw deflate (data.lua): read it back too
+            if not out and mode == "gzip" then out = N.inflate(raw, "raw") end
+            if out then return boxed(containerType, out) end
+            error("love.data.decompress: could not decompress the " .. tostring(format or "zlib") .. " data", 2)
+        elseif mode == "zlib" then
+            return boxed(containerType, N.inflate(raw))
+        end
     end
     return sharedDecompress(containerType, format, raw)
 end

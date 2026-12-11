@@ -13,8 +13,8 @@ Per-game folder on the card (what ``lovepsp.lua package`` makes, built here in P
 Automatic fixes for every game (``apply_general_fixes``): sounds to MP3 (the engine decodes MP3 only, on the
 Media Engine), ``utf8.lua``, a default font, and the general shim ``psp_shims_pspurp.lua`` (window/mouse stubs,
 refresh rate, garbage collector kept running, oversized canvases drawn straight to the screen, fitted; view modes
-are the engine's Select+L). Per-game fixes come from :data:`FIXES`, keyed by the SHA-256 of the original
-``main.lua`` (or an itch.io slug). The compatibility check (``compat_issues``) names what the PSP can't do.
+are the engine's Select+L). No per-game fixes: a library copy an older PSPURP patched for one game (``psp_fix.txt``)
+is offered a rebuild. The compatibility check (``compat_issues``) names what the PSP can't do.
 """
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ from ..jobs import check
 from . import webexport
 from .base import file_sha256
 from ..report import CompatReport, Issue, Severity, plural
-from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, folder_game_size,
-                   humanise_name, walk_files)
+from .base import (OUTDATED, CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime,
+                   folder_game_size, humanise_name, walk_files)
 
 WRAPPER_FILES = ("boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua")
 AUDIO_CONVERT = (".wav", ".ogg", ".oga", ".flac")
@@ -75,7 +75,7 @@ COMPAT_RULES = (
 # 0.10 compatibility mode (extras.lua PSP_COMPAT) for games made for 0.10 / 0.9; it is switched on by conf.lua's
 # t.version, or by psp_config.lua's love_version, which the app writes when the code shows an older game.
 _CONF_VERSION_RE = re.compile(r"""\bt\.version\s*=\s*["']([0-9][0-9.]*)["']""")
-LOVE_CHECK = 3             # bump to re-run the 0.10 check on games already in the library (Library._upgrade_love_games)
+LOVE_CHECK = 4             # bump to re-run the 0.10 check on games already in the library (Library._upgrade_love_games); 4: precise player
 _LITERAL_COLOUR_RE = re.compile(r"(?:love\.graphics|\b[A-Za-z_]\w*)\.(?:setColor|setBackgroundColor)\s*\(\s*\{?\s*"   # also LG.setColor (local LG = love.graphics)
                                 r"([0-9.]+(?:\s*,\s*[0-9.]+){2,3})\s*[,)}]")
 _REMOVED_IN_11_RE = re.compile(r"love\.graphics\.(?:newScreenshot|getCompressedImageFormats|isSupported|point)\s*\("
@@ -171,6 +171,124 @@ def uses_physics(game_dir: Path) -> bool:
     return False
 
 
+# Numbers: the usual LÖVE player runs Lua with single-precision numbers (the PSP's FPU is single precision only;
+# doubles cost about half the update rate). A game that steps a value by a constant fraction and then waits for an
+# exact value (alpha = alpha + 2/255 ... alpha ~= 2) behaves differently in single precision (it can land on the
+# value exactly and stop, or never reach it), so it starts with the precise player (runtimes/love-precise: double
+# numbers, as LÖVE on a PC). GameRecord.numbers overrides the choice ("precise" / "fast").
+PRECISE_PLAYER = "love-precise"
+PRECISE_MSG = ("The code steps values by fractions and waits for exact results: the game starts with the precise "
+               "LÖVE player (numbers as on a PC, about half the update speed). The game's PSP settings can turn this off.")
+_NUM = r"(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+_LHS = r"[A-Za-z_][\w]*(?:\s*\.\s*[A-Za-z_]\w*|\s*\[\s*[\"'][^\"'\n]{1,40}[\"']\s*\])*"
+# x = x + <constant with a fraction or a division>: digits, dots, / * ( ) and spaces only
+_STEP_RE = re.compile(r"(?<![\w.\]])(" + _LHS + r")\s*=\s*(" + _LHS + r")\s*[-+]\s*\(?\s*([\d.\s/*()eE+-]+?)\s*\)?\s*(?=$|[\n;]|\bend\b)",
+                      re.M)
+_LUA_COMMENT = re.compile(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", re.S)
+
+
+def _norm_lhs(s: str) -> str:
+    return re.sub(r"\s+", "", s)
+
+
+def _dyadic(expr: str) -> bool:
+    """The constant step is exact in binary (0.5, 3/4, 0.125): single and double precision then agree. Unknown
+    (an expression this can't evaluate) counts as not exact."""
+    from fractions import Fraction
+    tokens = re.findall(r"\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|[-+*/()]", expr)
+    if len(expr) > 200 or "".join(tokens) != re.sub(r"\s+", "", expr):
+        return False
+    # A tiny parser over + - * / ( ) and numbers (no eval: '**' or 1e999999999 would build huge integers and stall
+    # the import). A number's exponent is capped at 30 and the nesting depth at 20; past either: not exact.
+    pos = 0
+
+    def peek() -> str:
+        return tokens[pos] if pos < len(tokens) else ""
+
+    def atom(depth: int) -> Fraction:
+        nonlocal pos
+        t = peek()
+        if depth > 20 or not t:
+            raise ValueError
+        pos += 1
+        if t in "+-":
+            v = atom(depth + 1)
+            return -v if t == "-" else v
+        if t == "(":
+            v = add(depth + 1)
+            if peek() != ")":
+                raise ValueError
+            pos += 1
+            return v
+        if t in "*/)":
+            raise ValueError
+        m = re.search(r"[eE]([-+]?\d+)$", t)
+        if m and abs(int(m.group(1))) > 30:
+            raise ValueError
+        return Fraction(t)
+
+    def mul(depth: int) -> Fraction:
+        nonlocal pos
+        v = atom(depth)
+        while peek() in ("*", "/"):
+            op = tokens[pos]
+            pos += 1
+            r = atom(depth)
+            v = v * r if op == "*" else v / r
+        return v
+
+    def add(depth: int) -> Fraction:
+        nonlocal pos
+        v = mul(depth)
+        while peek() in ("+", "-"):
+            op = tokens[pos]
+            pos += 1
+            r = mul(depth)
+            v = v + r if op == "+" else v - r
+        return v
+
+    try:
+        v = add(0)
+        if pos != len(tokens):
+            return False
+    except (ValueError, ZeroDivisionError, RecursionError):   # '**', a dangling operator, 1/0, a huge exponent: not exact
+        return False
+    d = v.denominator
+    return d & (d - 1) == 0 and d <= 1 << 12
+
+
+def exact_float_waits(game_dir: Path, limit: int = 20) -> list[str]:
+    """Places where the game's code steps a value by a constant fraction that binary can't hold exactly and waits for
+    it to equal a number: the equality guards the step (``if a ~= 2 then a = a + 2/255 end``, 3 lines before it) or
+    follows it within 6 lines. Single-precision numbers break that pattern. "file:line: name"; empty = none found."""
+    out: list[str] = []
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or p.name.startswith("psp_") or is_luajit_bytecode(p):
+            continue
+        try:
+            code = _LUA_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if "=" not in code:
+            continue
+        lines = code.split("\n")
+        for m in _STEP_RE.finditer(code):
+            lhs, rhs, step = _norm_lhs(m.group(1)), _norm_lhs(m.group(2)), m.group(3)
+            if lhs != rhs or not re.fullmatch(r"[\d.\s/*()eE+-]+", step) or not re.search(r"\d", step) or _dyadic(step):
+                continue
+            v = re.escape(lhs).replace(r"\.", r"\s*\.\s*")
+            cmp = re.compile(r"(?<![\w.])" + v + r"\s*(?:==|~=)\s*-?" + _NUM + r"(?![\w.])|(?<![\w.])-?" + _NUM
+                             + r"\s*(?:==|~=)\s*" + v + r"(?![\w.\[])")
+            ln = code.count("\n", 0, m.start())
+            guard = any(cmp.search(l) and re.search(r"\b(?:if|while|until|elseif)\b", l) for l in lines[max(0, ln - 3):ln + 1])
+            after = any(cmp.search(l) for l in lines[ln + 1:ln + 7])
+            if guard or after:
+                out.append(f"{p.relative_to(game_dir).as_posix()}:{ln + 1}: {lhs}")
+                if len(out) >= limit:
+                    return out
+    return out
+
+
 def uses_mouse(game_dir: Path) -> bool:
     """The game's own code reads the mouse: the player's virtual mouse (stick pointer) starts on (psp_config mouse)."""
     for p in lua_files(game_dir):
@@ -209,11 +327,16 @@ NATIVE_LIB_MSG = "This game needs a PC-only library (e.g. FMOD) and won't run on
 NATIVE_LIB_ENGINE = "LÖVE (needs a native library)"   # the bench's "needs a native library" class
 _FFI_LOAD_RE = re.compile(r"\bffi\.load\s*\(")
 _CPATH_RE = re.compile(r"package\.cpath")
+# LuaSocket / LuaSec / lua-https: the PSP player answers them with offline stand-ins (clock works, every network call
+# returns nil, "no network on the PSP"), so the game runs; only its online parts (high-score servers, updates) don't
 _NET_REQUIRE_RE = re.compile(r"""require\s*\(?\s*["'](socket|socket\.[\w.]+|ssl|ssl\.[\w.]+|https|luasocket|luasec)["']""")
+OFFLINE_MSG = ("This game loads network libraries (LuaSocket / https). The PSP plays it offline: its online parts "
+               "(high-score servers, downloads, updates) won't work.")
 _NATIVE_EXT = (".dll", ".so", ".dylib")
 # C modules a game may require without shipping them as Lua (Catabasi di Norina: require "fmodlua", no .dll left)
 _REQUIRE_RE = re.compile(r"""\brequire\s*\(?\s*["']([\w.]+)["']""")
-_NATIVE_MODULE_RE = re.compile(r"^(fmod\w*|luasteam|steamworks\w*|discord\w*|lfs|lpeg|lsqlite3\w*|luasql\w*)$", re.I)
+# (lfs is not here: the player's stand-in serves it from the game folder through love.filesystem)
+_NATIVE_MODULE_RE = re.compile(r"^(fmod\w*|luasteam|steamworks\w*|discord\w*|lpeg|lsqlite3\w*|luasql\w*)$", re.I)
 THREE_D_MSG = "This game draws in 3D (depth buffer and 3D meshes), which the PSP's LÖVE engine can't do."
 THREE_D_ENGINE = "LÖVE (3D)"
 
@@ -240,7 +363,8 @@ def luajit_bytecode_files(game_dir: Path) -> list[str]:
 
 def native_library_needs(game_dir: Path) -> list[str]:
     """Why the game needs a PC-only library, as "file: reason" lines (empty when it doesn't): ffi.load of a native
-    library, package.cpath with .dll/.so/.dylib modules shipped, an FMOD Studio folder, LuaSocket / LuaSec / https."""
+    library, package.cpath with .dll/.so/.dylib modules shipped, an FMOD Studio folder, a C module required without
+    its Lua file (FMOD, Steam, Discord, LPeg, SQLite). Network libraries are not here: see network_requires."""
     out: list[str] = []
     files = list(walk_files(game_dir, max_depth=8))
     natives = [p for p in files if p.suffix.lower() in _NATIVE_EXT]
@@ -261,9 +385,6 @@ def native_library_needs(game_dir: Path) -> list[str]:
             out.append(f"{rel}: ffi.load (a native library)")
         if natives and _CPATH_RE.search(text):
             out.append(f"{rel}: package.cpath with native modules ({natives[0].name})")
-        m = _NET_REQUIRE_RE.search(text)
-        if m:
-            out.append(f"{rel}: require {m.group(1)}")
         for m in _REQUIRE_RE.finditer(text):
             mod = m.group(1)
             if _NATIVE_MODULE_RE.match(mod):
@@ -272,6 +393,23 @@ def native_library_needs(game_dir: Path) -> list[str]:
                 if not lua.is_file() and not init.is_file():
                     out.append(f"{rel}: require {mod} (a C module)")
                     break
+    return out
+
+
+def network_requires(game_dir: Path) -> list[str]:
+    """Where the game loads LuaSocket / LuaSec / https, as "file: require <module>" lines (empty when it doesn't).
+    Not a refusal: the player's offline stand-ins answer them."""
+    out: list[str] = []
+    for p in lua_files(game_dir):
+        if p.name in (GENERAL_SHIM, "psp_shims.lua", "utf8.lua") or is_luajit_bytecode(p):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = _NET_REQUIRE_RE.search(text)
+        if m:
+            out.append(f"{p.relative_to(game_dir).as_posix()}: require {m.group(1)}")
     return out
 
 
@@ -310,9 +448,15 @@ def compat_issues(game_dir: Path) -> list[Issue]:
     native = native_library_needs(game_dir)
     if native:
         out.append(Issue(Severity.WARNING, "love_native_library", NATIVE_LIB_MSG, native[:40]))
+    net = network_requires(game_dir)
+    if net:
+        out.append(Issue(Severity.INFO, "love_offline", OFFLINE_MSG, net[:40]))
     three = three_d_needs(game_dir)
     if three:
         out.append(Issue(Severity.WARNING, "love_3d", THREE_D_MSG, three[:40]))
+    waits = exact_float_waits(game_dir)
+    if waits:
+        out.append(Issue(Severity.INFO, "love_precise", PRECISE_MSG, waits))
     return out
 
 
@@ -321,120 +465,10 @@ def unconverted_audio(game_dir: Path) -> list[str]:
             if p.suffix.lower() in AUDIO_CONVERT]
 
 
-# ---- per-game fix registry ------------------------------------------------------------------------------
-# key: "sha256:<sha of the original main.lua>" or "itch:<author>/<slug>"; a fix may be reached by several keys.
-# Operations run in this order: whiten (pictures where every non-dark pixel becomes white, replacing an
-# ImageData:mapPixel the engine can't do), replace (regex → text in a file, must match once), shim (the per-game
-# psp_shims.lua instead of the general one), note (shown in the game's details).
-FIXES: dict[str, dict] = {
-    # kept (2026-11-30, checked without it in PPSSPP): the intro's alpha loop never ends under the engine's single
-    # precision Lua, player 1 reads the second gamepad (two-player game), and the arena cache is a speed-up; no generic cure yet
-    "disk-mayhem": {
-        "title": "Disk Mayhem",
-        "keys": ["sha256:7ca8d56ffbf6e43c6228176cdbc6194516fd3f1a07ce6f2093c4fc40602fd584", "itch:disk-mayhem"],
-        "replace": [
-            # the intro fades in by 2/255 a frame until alpha ~= 2: in the PSP's single-precision Lua it lands on
-            # exactly 2.0, stops, and the intro never ends
-            ["src/menu/mainmenu.lua", r"if self\.alpha ~= 2 then", "if self.alpha <= 2 then"],
-            # a two-player game: player 1 reads the second gamepad, player 2 the first. The PSP has one pad, which
-            # goes to player 1; player 2 gets no pad and is picked automatically (a sparring partner)
-            ["menu_conf.lua", r"getJoysticks\(\)\[1\]", "getJoysticks()[9]"],
-            ["menu_conf.lua", r"getJoysticks\(\)\[2\]", "getJoysticks()[1]"],
-            ["player_conf.lua", r"getJoysticks\(\)\[1\]", "getJoysticks()[9]"],
-            ["player_conf.lua", r"getJoysticks\(\)\[2\]", "getJoysticks()[1]"],
-            ["src/menu/mainmenu.lua", r"(        self\.player1 = self\.player1_temp\.id\n)",
-             "\\1        if not self.player2 then -- PSP: one pad, player 2 is picked for you\n"
-             "          self.player2 = self.player1 % 6 + 1; self.player2_temp.id = self.player2\n"
-             "          self.player2_temp.x = (self.player2 - 1) % 2; self.player2_temp.y = math.floor((self.player2 - 1) / 2)\n"
-             "          self.i2 = 20; self.animation4_2:resume(); self.animation5_2:pauseAtEnd()\n"
-             "        end\n"],
-            # the arena's ~900 tiles never change but are drawn one by one every frame (27 fps): drawn once into a
-            # canvas, then that canvas each frame
-            ["src/stage.lua", r"(function Stage:draw\(level\)\n  if not self\.tileset then return nil end\n)",
-             "\\1  if self.psp_cache == nil then -- PSP: draw the static tiles once into a canvas\n"
-             "    local lg = love.graphics\n"
-             "    self.psp_cache = false\n"
-             "    collectgarbage()\n"
-             "    local c = lg.newCanvas(self.width * TILE_SIDE, self.height * TILE_SIDE)\n"
-             "    if c and not c._null then\n"
-             "      local prev = lg.getCanvas()\n"
-             "      lg.push(); lg.origin(); lg.setCanvas(c); lg.clear(0, 0, 0, 0)\n"
-             "      Stage.draw(self, level)\n"
-             "      lg.setCanvas(prev); lg.pop()\n"
-             "      self.psp_cache = c\n"
-             "    end\n"
-             "  end\n"
-             "  if self.psp_cache then love.graphics.setColor(1, 1, 1, 1); love.graphics.draw(self.psp_cache); return end\n"],
-        ],
-        "note": ("Disk Mayhem is a two-player versus game: on the PSP the pad plays player 1 and player 2 is picked "
-                 "for you and stands still (a sparring partner). The intro no longer hangs, and the arena is drawn once instead of "
-                 "tile by tile every frame."),
-    },
-}
-
-
-def _fix_keys(game_dir: Path, itch_slug: str = "") -> list[str]:
-    keys = []
-    main = game_dir / "main.lua"
-    if main.is_file():
-        keys.append("sha256:" + file_sha256(main))
-        # a game prepared earlier has the general shim's require appended (its trailing newlines trimmed, CRLF
-        # line ends turned into LF): try the likely originals
-        data = main.read_bytes()
-        tail = f'\n\nrequire("{GENERAL_SHIM[:-4]}")\n'.encode()
-        if data.endswith(tail):
-            body = data[:-len(tail)]
-            for b in (body, body.replace(b"\n", b"\r\n")):
-                nl = b"\r\n" if b is not body else b"\n"
-                for end in (nl, b"", nl + nl):
-                    keys.append("sha256:" + hashlib.sha256(b + end).hexdigest())
-    if itch_slug:
-        keys.append("itch:" + itch_slug.strip("/").split("/")[-1].lower())
-    return keys
-
-
-def find_fix(game_dir: Path, itch_slug: str = "") -> Optional[dict]:
-    wanted = set(_fix_keys(game_dir, itch_slug))
-    for name, fix in FIXES.items():
-        if wanted & set(fix.get("keys", [])):
-            return {"name": name, **fix}
-    return None
-
-
-def _whiten(path: Path, threshold: float = 0.1) -> None:
-    from PIL import Image
-    im = Image.open(path).convert("RGBA")
-    px = im.load()
-    for y in range(im.height):
-        for x in range(im.width):
-            r, g, b, a = px[x, y]
-            if r > threshold * 255:
-                px[x, y] = (255, 255, 255, 255)
-    im.save(path)
-
-
-def apply_fix(fix: dict, game_dir: Path) -> list[str]:
-    """Run a registry entry on the game folder. Returns plain notes."""
-    notes = []
-    for rel in fix.get("whiten", []):
-        p = game_dir / rel
-        if p.is_file():
-            _whiten(p)
-    for rel, pattern, repl in fix.get("replace", []):
-        p = game_dir / rel
-        if not p.is_file():
-            continue
-        s = p.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
-        s2, n = re.subn(pattern, repl, s, flags=re.S)
-        if n:
-            p.write_text(s2, encoding="utf-8", newline="\n")
-    shim = fix.get("shim")
-    if shim:
-        shutil.copyfile(bundled_runtime("love", "fixes", *shim.split("/")), game_dir / "psp_shims.lua")
-        _append_require(game_dir / "main.lua", "psp_shims")
-    if fix.get("note"):
-        notes.append(fix["note"])
-    return notes
+# ---- per-game fixes: none ------------------------------------------------------------------------------------
+# Games are test cases: what one needs becomes an engine feature (double-precision Lua numbers, a second virtual
+# gamepad through controls.cfg pad2: actions, ...). A library copy an older PSPURP patched for one game is marked by
+# FIX_MARK and offered a rebuild (LoveSystem.build_state).
 
 
 def _append_require(main: Path, module: str) -> None:
@@ -1098,10 +1132,9 @@ def identity_for(title: str, conf: dict) -> str:
     return ident[:24] or "lovegame"
 
 
-def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itch_slug: str = "") -> Prepared:
+def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel) -> Prepared:
     """Wrapper + fixes around an already copied game/ folder inside the library game dir."""
     notes: list[str] = []
-    fix = find_fix(game_dir, itch_slug)
     rep(0.05, "Checking the game…")
     # sounds → MP3 (the engine decodes MP3 only); a name ending in .ogg/.wav plays its .mp3 sibling
     converted: list[str] = []
@@ -1122,12 +1155,6 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel, itc
     conf = conf_values(game_dir)
     if (game_dir / "psp_shims.lua").is_file() or (game_dir / GENERAL_SHIM).is_file():
         pass   # already prepared once (e.g. added back from a memory stick): keep its fixes
-    elif fix is not None:
-        notes += apply_fix(fix, game_dir)
-        (gdir / FIX_MARK).write_text(fix["name"] + "\n", encoding="utf-8")
-        if not fix.get("shim"):   # a fix without its own shim still needs the general one
-            shutil.copyfile(bundled_runtime("love", "fixes", GENERAL_SHIM), game_dir / GENERAL_SHIM)
-            _append_require(game_dir / "main.lua", GENERAL_SHIM[:-4])
     else:
         shutil.copyfile(bundled_runtime("love", "fixes", GENERAL_SHIM), game_dir / GENERAL_SHIM)
         _append_require(game_dir / "main.lua", GENERAL_SHIM[:-4])
@@ -1227,12 +1254,11 @@ def refresh_wrapper(gdir: Path) -> bool:
 # first lines of per-game shims whose fix was retired (the engine runs the game unchanged now): an old copy is
 # replaced by the general shim
 RETIRED_SHIMS = (b"-- PSP shims for Spectral Slash on LOVE-WrapLua (native PSP backend; OneLua also works, slower).",)
-FIX_MARK = "psp_fix.txt"   # next to psp_config.lua: the per-game fix already applied to this copy
+FIX_MARK = "psp_fix.txt"   # next to psp_config.lua: an older PSPURP patched this copy for one game (rebuild offered)
 
 
 def refresh_fixes(gdir: Path) -> bool:
-    """Bring a prepared game's fixes up to the bundled ones: the general shim is replaced by the current one, and a
-    per-game fix added to :data:`FIXES` after the game was prepared is applied once (marked in ``psp_fix.txt``).
+    """Bring a prepared game's fixes up to the bundled ones: the general shim is replaced by the current one.
     True when a file changed."""
     game = Path(gdir) / "game"
     changed = False
@@ -1245,25 +1271,16 @@ def refresh_fixes(gdir: Path) -> bool:
                 changed = True
         except OSError:
             pass
-    # a per-game shim (FIXES "shim") is brought up to the bundled one; one whose fix was retired because the engine
-    # now runs the game unchanged becomes the general shim (main.lua keeps its require("psp_shims")). Copies made
-    # by an older import would keep that import's version otherwise (Spectral Slash kept a shim from before the
-    # engine's virtual screen and was drawn at half size in the top-left corner). Matched by the first line.
+    # a per-game shim an older import left (psp_shims.lua) whose fix was retired because the engine now runs the game
+    # unchanged becomes the general shim (main.lua keeps its require("psp_shims")). Copies made by an older import
+    # would keep that import's version otherwise (Spectral Slash kept a shim from before the engine's virtual screen
+    # and was drawn at half size in the top-left corner). Matched by the first line.
     own = game / "psp_shims.lua"
     if own.is_file():
         try:
             data = own.read_bytes()
             head = data.split(b"\n", 1)[0].strip()
-            src = None
-            for fix in FIXES.values():
-                rel = fix.get("shim")
-                if rel:
-                    cand = bundled_runtime("love", "fixes", *rel.split("/"))
-                    if cand.read_bytes().split(b"\n", 1)[0].strip() == head:
-                        src = cand
-                        break
-            if src is None and head in RETIRED_SHIMS:
-                src = bundled_runtime("love", "fixes", GENERAL_SHIM)
+            src = bundled_runtime("love", "fixes", GENERAL_SHIM) if head in RETIRED_SHIMS else None
             if src is not None and src.read_bytes() != data:
                 shutil.copyfile(src, own)
                 changed = True
@@ -1277,13 +1294,6 @@ def refresh_fixes(gdir: Path) -> bool:
             changed = True
         except Exception:   # a picture PIL cannot handle must not stop the refresh
             pass
-    mark = Path(gdir) / FIX_MARK
-    if shim.is_file() and not (game / "psp_shims.lua").is_file() and not mark.is_file():
-        fix = find_fix(game)
-        if fix is not None and not fix.get("shim"):
-            apply_fix(fix, game)
-            mark.write_text(fix["name"] + "\n", encoding="utf-8")
-            changed = True
     return changed
 
 
@@ -1427,14 +1437,35 @@ class LoveSystem(GameSystem):
             raise UnsupportedGameError(NATIVE_LIB_MSG, NATIVE_LIB_ENGINE)
         if three_d_needs(game_dir):
             raise UnsupportedGameError(THREE_D_MSG, THREE_D_ENGINE)
-        prep = apply_general_fixes(gdir, game_dir, title, rep, cancel, det.extra.get("itch_slug", ""))
+        prep = apply_general_fixes(gdir, game_dir, title, rep, cancel)
         prep.notes = list(det.notes) + prep.notes
         prep.title_auto = det.title_auto
         return prep
 
-    def player_for(self, gdir: Path) -> str:
+    def build_state(self, gdir: Path, rec=None) -> str:
+        """OUTDATED for a library copy an older PSPURP patched for one game (``psp_fix.txt``): the engine runs games
+        unchanged now, a rebuild makes the copy from the original files."""
+        return OUTDATED if (Path(gdir) / FIX_MARK).is_file() else ""
+
+    def rebuild_reason(self, state: str) -> str:
+        if state == OUTDATED:
+            return ("an older PSPURP changed this game's own files to run it on the PSP; the engine now runs it "
+                    "unchanged, so a rebuild brings back the original game.")
+        return super().rebuild_reason(state)
+
+    def player_for(self, gdir: Path, rec=None) -> str:
+        """love.physics → the physics player (it wins: that player has single-precision numbers); else double
+        numbers (the precise player) when the record says "precise", or, set to automatic, when the code waits for
+        exact fractional values (:func:`exact_float_waits`)."""
         game_dir = Path(gdir) / "game"
-        return PHYSICS_PLAYER if game_dir.is_dir() and uses_physics(game_dir) else ""
+        if not game_dir.is_dir():
+            return ""
+        if uses_physics(game_dir):
+            return PHYSICS_PLAYER
+        numbers = getattr(rec, "numbers", "") if rec is not None else ""
+        if numbers == "precise" or (numbers != "fast" and exact_float_waits(game_dir, limit=1)):
+            return PRECISE_PLAYER
+        return ""
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)

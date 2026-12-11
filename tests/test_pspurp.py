@@ -411,6 +411,32 @@ def _love_game(root: Path, name: str, main: str) -> Path:
     return g
 
 
+def test_exact_fraction_wait_gets_the_precise_player_and_the_setting_overrides(tmp_path, lib, card, launcher):
+    """A LÖVE game that steps a value by a fraction and waits for an exact result starts from players/love-precise
+    (double numbers); the game's Numbers setting forces either player; physics wins over precise."""
+    wait = "function love.update() if a ~= 2 then a = a + 2/255 end end\n"
+    prec = import_game(_love_game(tmp_path / "src", "prec", "a = 0\n" + wait), lib)
+    assert prec.player == "love-precise" and lib.get(prec.id).player == "love-precise"
+    assert "love_precise" in [i["code"] for i in lib.get(prec.id).report.get("issues", [])]
+    _sync(lib, card, TU, [prec.id])
+    base = _base(card)
+    assert ((base / "players/love-precise/EBOOT.PBP").read_bytes()
+            == pspurp.bundled_runtime("love-precise", "EBOOT.PBP").read_bytes())
+    assert (base / "players/love-precise/love_psp.lua").is_file() and (base / "players/love-precise/default.ttf").is_file()
+    launch = {e["id"]: e["launch"] for e in _index(card)["games"]}
+    assert launch[pspurp.card_id(prec.id)]["eboot"] == "ms0:/PSP/GAME/PSPURP/players/love-precise/EBOOT.PBP"
+    assert lib.set_numbers(prec.id, "fast").player == "" and lib.get(prec.id).numbers == "fast"
+    assert lib.refresh(prec.id).player == ""                      # the setting survives a refresh
+    assert lib.set_numbers(prec.id, "").player == "love-precise"
+    plain = import_game(_love_game(tmp_path / "src", "plain2", "function love.draw() end\n"), lib)
+    assert plain.player == "" and lib.set_numbers(plain.id, "precise").player == "love-precise"
+    both = import_game(_love_game(tmp_path / "src", "both", "w = love.physics.newWorld(0, 1)\n" + wait), lib)
+    assert both.player == "love-physics"
+    with pytest.raises(ValueError):
+        lib.set_numbers(plain.id, "double")
+    assert pspurp.need_key("love", "love-precise") == "love-precise"
+
+
 def test_physics_game_gets_the_physics_player(tmp_path, lib, card, launcher):
     """A LÖVE game whose code uses love.physics is recorded with the physics player, starts from
     players/love-physics (only installed when such a game is on the card), and the usual players/love stays small."""

@@ -144,9 +144,38 @@ def love_auto(keys: Counter, base) -> dict:
     return inputs
 
 
+_JOYIDX = re.compile(r"getJoysticks\s*\(\s*\)\s*\[\s*(\d+)\s*\]")
+_SHOULDER = re.compile(r"""["'](?:button:)?(?:leftshoulder|rightshoulder)["']""")
+
+
+def second_pad_first(texts: list[str]) -> bool:
+    """The code hands out its gamepads by number and gives the first one it names gamepad 2 (a player list whose
+    player 1 reads ``getJoysticks()[2]`` and player 2 ``getJoysticks()[1]``): with one pad, player 1 gets none."""
+    for t in texts:
+        idx = [int(n) for n in _JOYIDX.findall(t)]
+        if idx and idx[0] == 2 and 1 in idx:
+            return True
+    return False
+
+
+def pad2_auto(base, shoulders_used: bool) -> dict:
+    """The preset's gamepad moved to gamepad 2 (every pad: action → pad2:, so the stick follows; no keys: the game
+    plays with gamepads, and its keys may be another player's), and when the game reads no shoulder buttons, L / R =
+    gamepad 1's A / B: player 2 can confirm / go back (menus that wait for both players)."""
+    out = {}
+    for inp in C.INPUTS:
+        acts = [a for a in (base.inputs.get(inp, "") if base is not None else "").split() if a.startswith("pad:")]
+        if acts:
+            out[inp] = " ".join("pad2:" + a[4:] for a in acts)
+    if not shoulders_used:
+        out["L"], out["R"] = "pad:a", "pad:b"
+    return out
+
+
 def detect_love(game_dir: Path) -> dict:
     from .systems import love
-    sc = scan_love(_love_sources(game_dir))
+    texts = _love_sources(game_dir)
+    sc = scan_love(texts)
     base = C.find_preset("love-gamepad", engine="love")
     used = [f"key:{k}" for k in sc["keys"]] + [f"pad:{b}" for b in sc["pads"]]
     mouse = love.uses_mouse(game_dir / "game" if (Path(game_dir) / "game").is_dir() else game_dir)
@@ -166,7 +195,13 @@ def detect_love(game_dir: Path) -> dict:
         used = []                       # nothing known: nothing dimmed
     elif not sc["pads"]:
         pass                            # the gamepad actions of the preset are unused, dimming follows the keys
-    return {"engine": "love", "used": sorted(set(used)), "inputs": love_auto(sc["keys"], base) if not sc["pads"] else {},
+    inputs = love_auto(sc["keys"], base) if not sc["pads"] else {}
+    if second_pad_first(texts):
+        shoulders = any(_SHOULDER.search(t) for t in texts)
+        inputs = pad2_auto(base, shoulders)
+        notes.append("Player 1 reads the second gamepad: the PSP pad plays as gamepad 2"
+                     + ("" if shoulders else "; L / R are gamepad 1's A / B (player 2's confirm / back)"))
+    return {"engine": "love", "used": sorted(set(used)), "inputs": inputs,
             "base": "love-gamepad", "labels": sc["labels"], "notes": notes}
 
 
@@ -649,7 +684,8 @@ def detect_game(lib, rec, page_text: Optional[str] = None) -> dict:
     return info
 
 
-DETECT_VERSION = 2   # 2: LÖVE library copies scanned without the wrapper's own Lua (it gave false keys: r, /, -)
+DETECT_VERSION = 3   # 2: LÖVE library copies scanned without the wrapper's own Lua (it gave false keys: r, /, -)
+                     # 3: LÖVE games whose player 1 reads gamepad 2 (second_pad_first)
 
 
 def ensure_detected(lib, rec) -> bool:

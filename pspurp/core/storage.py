@@ -388,6 +388,8 @@ def _adopt_import(lib: Library, game_id: str, new: GameRecord) -> None:
         for f in ("rom", "report", "player", "audio_failed", "needs_rtp", "rtp_added", "full_package", "love_checked",
                   "ext_checked", "import_notes", "kind"):
             setattr(rec, f, getattr(new, f))
+        if getattr(rec, "numbers", ""):   # the game's own setting picks its player (the copy had none)
+            rec.player = rec.sys.player_for(lib.game_dir(game_id), rec)
         origin = dict(rec.origin or {})
         for k in ("filename", "size", "sha256", "upload_id", "version", "upload_size", "build_id", "download_key_id"):
             if k in (new.origin or {}):

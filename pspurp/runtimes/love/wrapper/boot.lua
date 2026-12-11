@@ -1,3 +1,9 @@
+PSP_RAW_TYPE = PSP_RAW_TYPE or type; local type = PSP_RAW_TYPE   -- before the game: see PSP_USERDATA_TYPE
+-- the real string library, kept before the game runs: a game may replace string.sub & co. (Totem's Sound: a UTF-8
+-- sub); every wrapper file reads `local string = PSP_STRING or string` and calls string.f(s, ...), never s:f(...),
+-- which would reach the game's version through the string metatable (tools/string_locals.py check / fix)
+if not PSP_STRING then PSP_STRING = {}; for k, v in pairs(string) do PSP_STRING[k] = v end end
+local string = PSP_STRING
 -- Generic PSP boot for any LÖVE 11 game placed in game/ (main.lua, conf.lua optional); LÖVE 0.10 / 0.9 games run
 -- in the compatibility mode of extras.lua.
 -- Optional psp_config.lua in the game folder: return { identity=, title=, os=, font= }.
@@ -10,7 +16,7 @@ PSP_PLAYER_DIR = P
 -- strict-mode games (a global __index / __newindex that errors on unknown names, e.g. strict.lua) must not trip over
 -- the engine's optional globals: each gets a value now, before the game can lock _G
 for _, k in ipairs({ "PSP_HOOK", "PSP_FRAMELOG", "PSP_MEMWATCH", "PSP_LINES", "PSP_COMPAT", "PSP_COMPAT_OFF", "PSP_BOOT_DONE",
-                     "PSP_BOOT_ERROR", "PSP_RETURN" }) do
+                     "PSP_BOOT_ERROR", "PSP_RETURN", "PSP_DEFAULT_WINDOW", "PSP_LOAD_HOOK", "PSP_CONTROLS", "PSP_GAME_DIR" }) do
     if rawget(_G, k) == nil then rawset(_G, k, false) end
 end
 -- engine_flags.txt (player folder, then the game folder, which wins): "name=1" lines switch on engine features that
@@ -43,7 +49,7 @@ for _, dir in ipairs({ P, "" }) do
     local f = io.open(dir .. "engine_flags.txt", "r")
     if f then
         for line in f:lines() do
-            local k, v = line:match("^%s*([%w_]+)%s*=%s*(%S+)")
+            local k, v = string.match(line, "^%s*([%w_]+)%s*=%s*(%S+)")
             if k then PSP_FLAGS[k] = (v == "1" or v == "true" or v == "on") end
         end
         f:close()
@@ -227,7 +233,7 @@ local function crash_screen(msg)
     if PSP_LINES then PSP_LOG("LAST LINES:\n" .. PSP_LINES()) end
     PSP_LOG("FATAL: " .. tostring(msg) .. string.format("  [lua %dKB, free %dKB, largest block %dKB, tex %dKB]", collectgarbage("count"), native.mem() / 1024, select(2, native.mem()) / 1024, (native.tex_mem and native.tex_mem() or 0) / 1024))
     local lines = {}
-    for l in tostring(msg):gmatch("[^\n]+") do lines[#lines + 1] = l:gsub("\t", "  ") end
+    for l in string.gmatch(tostring(msg), "[^\n]+") do lines[#lines + 1] = string.gsub(l, "\t", "  ") end
     local ok, font = pcall(love.graphics.newFont, 12)
     -- no font (low memory) or nothing to say: the debug-font screen of the host, which needs no memory
     if (not ok or not font or #lines == 0) and native.fatal then native.fatal(msg) end
@@ -240,7 +246,7 @@ local function crash_screen(msg)
         love.graphics.setColor(1, 1, 1, 1)
         if ok then
             love.graphics.setFont(font)
-            for k = 1, math.min(#lines, 20) do love.graphics.print(lines[k]:sub(1, 90), 4, 4 + (k - 1) * 12) end
+            for k = 1, math.min(#lines, 20) do love.graphics.print(string.sub(lines[k], 1, 90), 4, 4 + (k - 1) * 12) end
         end
         love.graphics.present()
     end
@@ -249,7 +255,7 @@ end
 -- The game stopped with an error: log it (before drawing anything), show it, leave (launcher or XMB).
 local function crash(msg)
     msg = tostring(msg or "")
-    if not msg:match("^[^\n]*%S") then msg = "Error (the game gave no message; details in lastrun.log)\n" .. msg end
+    if not string.match(msg, "^[^\n]*%S") then msg = "Error (the game gave no message; details in lastrun.log)\n" .. msg end
     LR("error", msg)
     -- the host's debug-font screen needs no memory, font or GPU state (a LÖVE font under low memory can fail
     -- or stall); the LÖVE-drawn screen is only the fallback for an older host
@@ -371,6 +377,8 @@ end
 local conf_version, conf_window
 local ok, err = xpcall(function()
     if PSP_BOOT_ERROR then error(PSP_BOOT_ERROR, 0) end
+    -- from here on the game runs: LÖVE objects answer type() == "userdata" like LÖVE's (love_psp.lua)
+    if PSP_USERDATA_TYPE then rawset(_G, "type", PSP_USERDATA_TYPE) end
     -- LÖVE order: conf.lua (love.conf) first, then main.lua
     STEP("load game/conf.lua")
     local conf = loadfile("game/conf.lua")
@@ -426,7 +434,7 @@ local ok, err = xpcall(function()
             if not dumped and native.time() - t0 > 20 then
                 dumped = true
                 local tb = debug.traceback("load still running after 20 s", 2)
-                LR("note", tb:sub(1, 1500)); pcall(PSP_LOG, tb)
+                LR("note", string.sub(tb, 1, 1500)); pcall(PSP_LOG, tb)
             end
         end, "", 1000000)
     end
@@ -437,7 +445,7 @@ local ok, err = xpcall(function()
         -- and others end with one) that line is a syntax error: load the game's own text, the shim runs below
         local f = io.open("game/main.lua", "rb")
         local src = f and f:read("*a"); if f then f:close() end
-        local stripped = src and src:gsub("%s*require%(\"psp_shims_pspurp\"%)%s*$", "\n")
+        local stripped = src and string.gsub(src, "%s*require%(\"psp_shims_pspurp\"%)%s*$", "\n")
         if stripped and stripped ~= src then main = loadstring(stripped, "@game/main.lua") end
         if not main then error(perr, 0) end
     end
@@ -494,7 +502,7 @@ local ok, err = xpcall(function()
         if frames == 1 and native.milestone then native.milestone("first_frame") end
         if frames == 1 and PSP_LOAD_HOOK and debug and debug.sethook then
             if not PSP_FLAGS.sample then debug.sethook() end   -- the sampler (engine flag sample) replaced it already
-            PSP_LOAD_HOOK = nil
+            PSP_LOAD_HOOK = false
         end
         if frames <= 3 then STEP("frame " .. frames .. " done") end
         -- lastrun.log stats every ~30 s: frames per second, worst frame, Lua heap, free memory
@@ -523,8 +531,14 @@ local ok, err = xpcall(function()
             break
         end
     end
-end, function(e) return debug.traceback(tostring(e), 2) end)
-if not ok then pcall(STEP, "FATAL " .. tostring(err):sub(1, 400)); crash(err) end
+end, function(e)
+    -- a non-string error value whose tostring fails (error(object)) must still reach the crash screen
+    local okm, msg = pcall(tostring, e)
+    if not okm then msg = "(an error value of type " .. type(e) .. ": " .. tostring(msg) .. ")" end
+    local okt, tb = pcall(debug.traceback, msg, 2)
+    return okt and tb or msg
+end)
+if not ok then pcall(STEP, "FATAL " .. string.sub(tostring(err), 1, 400)); crash(err) end
 -- back to the PSPURP launcher (PSP_RETURN) or the XMB; stops audio first. Reason quit, or home after HOME -> Yes.
 pcall(STEP, "exit" .. (PSP_RETURN and (" -> " .. PSP_RETURN) or ""))
 native.exit()

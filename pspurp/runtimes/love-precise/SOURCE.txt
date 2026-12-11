@@ -1,0 +1,6 @@
+EBOOT.PBP: the LÖVE PSP engine (pspurp-love, https://github.com/cosh03/pspurp-love, MIT; Lua 5.1 MIT) built with
+double-precision Lua numbers: `lua tools/lovepsp.lua build --double` (PHYSICS=0, -O3 -flto) from pspurp-love commit
+c78c673 (main; C sources identical at love-sweep ff2a470). For games whose code waits for exact fractional values
+(love.py exact_float_waits, or the game's "Numbers: precise" setting); about half the update speed of runtimes/love.
+The wrapper (Lua) is runtimes/love/wrapper, shared.
+Update 2026-12-11: rebuilt from pspurp-love branch love-sweep db33e6a (type() userdata in C, in-memory images, loadfile skips a UTF-8 BOM).

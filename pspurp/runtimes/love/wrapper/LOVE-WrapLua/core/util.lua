@@ -1,3 +1,5 @@
+local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (PSPNative/boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- Backend-agnostic helpers shared by every platform module.
 -- Pure Lua, no native calls, safe on Lua 5.1 through 5.4 and LuaJIT.
 
@@ -61,7 +63,8 @@ end
 -- backend's draw has to tell them apart from a native image, and probing for a
 -- `_draw` field is not enough: some native image objects answer any field
 -- lookup. Registering them keeps the test exact.
-local drawObjects = setmetatable({}, { __mode = "k" })
+-- (PSP: the set the backend's type() reads to call these objects "userdata", PSPNative/love_psp.lua)
+local drawObjects = PSP_USERDATA_OBJECTS or setmetatable({}, { __mode = "k" })
 
 function util.registerDrawObject(obj)
     if type(obj) == "table" then drawObjects[obj] = true end
