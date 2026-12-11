@@ -40,6 +40,7 @@ from .lists_ui import MIME as LIST_MIME, LikeButton, add_list_actions, fill_add_
 from .widgets import (Card, Chip, CoverView, EmptyState, FitGrid, ProgressPanel, ResultBanner, VScrollArea, WrapLabel,
                       button, chip_colors, fit_control, fit_text_width, muted_label, page_layout, primary_button,
                       show_error, show_info, subtitle_label, title_block, title_label)
+from .widgets import run_modal
 
 ROLE_GAME = Qt.ItemDataRole.UserRole + 1
 OWNED_KEY = "owned"
@@ -1564,7 +1565,7 @@ class GameDetails(QWidget):
         upload = plan.uploads[0]
         if len(plan.uploads) > 1:
             dlg = PickUploadDialog(plan.uploads, plan.game.title, self, system=plan.system)
-            if dlg.exec() != QDialog.DialogCode.Accepted or dlg.choice is None:
+            if run_modal(dlg) != QDialog.DialogCode.Accepted or dlg.choice is None:
                 self._refresh_actions()
                 return
             upload = dlg.choice

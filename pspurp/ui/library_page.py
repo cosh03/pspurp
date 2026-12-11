@@ -18,6 +18,7 @@ from .lists_ui import HEART, add_list_actions, paint_heart, refs_mime
 from .widgets import (EmptyState, FitGrid, ResponsiveRow, ToolIconButton, button, fit_control, fit_text_width,
                       page_layout, paint_chip, pixmap_from_file, primary_button, status_chip_kind, subtitle_label,
                       sync_chip, title_block)
+from .widgets import run_modal
 
 ROLE_ID = Qt.ItemDataRole.UserRole + 1
 ROLE_RECORD = Qt.ItemDataRole.UserRole + 2
@@ -37,9 +38,12 @@ class LibraryModel(QAbstractListModel):
         self.last_runs: dict[str, str] = {}   # game id → failed last run on the PSP ("Crashed", "Error", …) or ""
         self._ages: Optional[runlog.PlayerAges] = None   # newest player builds, built once per cache reset
         ctx.library_changed.connect(self.reload)
-        ctx.busy_changed.connect(lambda *_: self._refresh_all())
+        ctx.busy_changed.connect(self._busy_changed)   # bound slots on ctx: no lambda keeps the page alive
         ctx.lists_changed.connect(self._refresh_all)
         self.reload()
+
+    def _busy_changed(self, *_) -> None:
+        self._refresh_all()
 
     def reload(self) -> None:
         self.beginResetModel()
@@ -493,7 +497,10 @@ class LibraryPage(QWidget):
         ctx.library_changed.connect(self._update_updates)
         if ctx.game_updates is not None:
             ctx.game_updates.changed.connect(self._update_updates)
-            ctx.game_updates.busy_changed.connect(lambda _b: self._update_updates())
+            ctx.game_updates.busy_changed.connect(self._updates_busy)
+        self._update_updates()
+
+    def _updates_busy(self, *_) -> None:
         self._update_updates()
 
     # --- itch.io updates ----------------------------------------------------
@@ -647,24 +654,24 @@ class LibraryPage(QWidget):
     def free_space(self, game_id: str) -> None:
         """Keep only the PSP version / remove all files / remove the game (core/storage.py)."""
         from .storage_ui import FreeSpaceDialog
-        FreeSpaceDialog(self.ctx, game_id, self).exec()
+        run_modal(FreeSpaceDialog(self.ctx, game_id, self))
         self.view.viewport().update()
 
     def files_back(self, game_id: str) -> None:
         from .storage_ui import FilesBackDialog
-        FilesBackDialog(self.ctx, game_id, self).exec()
+        run_modal(FilesBackDialog(self.ctx, game_id, self))
         self.view.viewport().update()
 
     def change_cover(self, game_id: str) -> None:
         """The itch cover, an itch screenshot or a picture file as the game's cover (icon, background, launcher)."""
         from .cover_dialog import CoverDialog
-        CoverDialog(self.ctx, game_id, self).exec()
+        run_modal(CoverDialog(self.ctx, game_id, self))
         self.view.viewport().update()
 
     def link_itch(self, game_id: str) -> None:
         """Paste the game's itch.io page when the automatic match didn't find it."""
         from .itch_automatch_ui import LinkItchDialog
-        LinkItchDialog(self.ctx, game_id, self).exec()
+        run_modal(LinkItchDialog(self.ctx, game_id, self))
         self.view.viewport().update()
 
     def set_pc_only(self, game_id: str, on: bool) -> None:

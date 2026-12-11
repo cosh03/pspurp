@@ -1162,3 +1162,94 @@ def test_theme_apply_only_restyles_on_a_change(qapp):
         theme.notifier.changed.disconnect(tell)
         theme.apply(qapp, dark=False)
     assert qapp.styleSheet() == sheet
+
+
+def test_closed_dialogs_are_freed(ctx, qtbot, tmp_path, monkeypatch):
+    """Dialogs parented to the window are deleted once closed (each opened game page used to stay in memory,
+    still getting the library's signals), and the caller can still read them right after exec()."""
+    import shiboken6
+    from pspurp.core import import_game
+    rec = import_game(make_game(tmp_path / "src", "Leak Quest"), ctx.library)
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    opened = []
+
+    def fake_exec(self):
+        opened.append(self)
+        return 0
+    monkeypatch.setattr(GameDetailDialog, "exec", fake_exec)
+    for _ in range(3):
+        win.open_game(rec.id)
+    assert len(opened) == 3 and shiboken6.isValid(opened[-1])   # deleted later, not under the caller
+    qtbot.waitUntil(lambda: not any(shiboken6.isValid(d) for d in opened), timeout=5000)
+    assert not win.findChildren(GameDetailDialog)
+    ctx.library_changed.emit()                                 # no closed page answers any more
+
+
+def test_closed_dialog_waits_for_its_running_job(qtbot):
+    """A dialog closed while its job runs is freed only after the job's answer reached it (e.g. clearing a
+    game's busy flag); a dialog without a running job goes at once."""
+    import threading
+    import shiboken6
+    from PySide6.QtWidgets import QDialog
+    from pspurp.ui.jobs import Job
+    from pspurp.ui.widgets import run_modal
+    gate, got = threading.Event(), []
+
+    class Dlg(QDialog):
+        def __init__(self):
+            super().__init__()
+            self.job = Job(lambda progress=None, cancel=None: gate.wait(10) and "done", with_progress=False)
+            self.job.finished_ok.connect(self.answered)
+            self.job.start()
+            self.more = {"x": Job(lambda: gate.wait(10) and "more", with_progress=False)}   # held in a dict
+            self.more["x"].finished_ok.connect(self.answered)
+            self.more["x"].start()
+
+        def answered(self, r):
+            got.append(r)
+
+        def exec(self):
+            return 7
+    d = Dlg()
+    assert run_modal(d) == 7
+    qtbot.wait(100)
+    assert shiboken6.isValid(d) and not got                  # its job still runs: kept
+    gate.set()
+    qtbot.waitUntil(lambda: not shiboken6.isValid(d), timeout=5000)
+    assert sorted(got) == ["done", "more"]
+
+    class Plain(QDialog):
+        def exec(self):
+            return 1
+    p = Plain()
+    assert run_modal(p) == 1
+    qtbot.waitUntil(lambda: not shiboken6.isValid(p), timeout=5000)
+    assert run_modal(type("Stub", (), {"exec": lambda self: 3})()) == 3   # stand-ins (tests) are left alone
+
+
+def test_pages_on_app_signals_are_freed(ctx, qtbot):
+    """Widgets listening to the app's signals (ctx) use bound slots: once deleted they are gone, and a later
+    signal reaches nothing (a lambda kept the Python side alive and called into the deleted widget)."""
+    import gc
+    import weakref
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from pspurp.ui.saves_page import SavesPage
+    from pspurp.ui.settings_page import SettingsPage
+    from pspurp.ui.storage_ui import StorageCard
+    from pspurp.ui.wifi_row import WifiLinkRow
+    refs = []
+    for cls in (WifiLinkRow, StorageCard, SavesPage, SettingsPage):
+        w = cls(ctx)
+        refs.append((cls.__name__, weakref.ref(w)))
+        w.deleteLater()
+        del w
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    alive = [n for n, r in refs if r() is not None and shiboken6.isValid(r())]
+    assert not alive
+    ctx.card_changed.emit(None)          # nobody left to answer: no "already deleted" error
+    ctx.card_contents_changed.emit()
+    ctx.library_changed.emit()
+    ctx.settings_changed.emit()

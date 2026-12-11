@@ -89,9 +89,12 @@ class SavesPage(QWidget):
         lay.addWidget(self.split, 1)
         lay.addWidget(self.empty, 1)
         ctx.library_changed.connect(self.reload)
-        ctx.card_changed.connect(lambda *_: self._card_changed())
+        ctx.card_changed.connect(self._on_card_changed)   # bound slots on ctx: no lambda keeps the page alive
         ctx.card_contents_changed.connect(self._card_changed)
         self.reload()
+
+    def _on_card_changed(self, *_) -> None:
+        self._card_changed()
 
     # --- lists ------------------------------------------------------------
     def reload(self) -> None:

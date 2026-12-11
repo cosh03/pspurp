@@ -249,9 +249,10 @@ def test_community_page_join_browse_like_and_add_all(ctx, server, qtbot, monkeyp
     qtbot.waitUntil(lambda: not page.join_card.isVisible(), timeout=5000)
     assert server.joined
     qtbot.waitUntil(lambda: bool(page.findChildren(ListRow)) and page.findChildren(ListRow)[0].isVisible(), timeout=5000)
-    row = page.findChildren(ListRow)[-1]
-    row.heart.click()
-    qtbot.waitUntil(lambda: row.heart.text() == "6", timeout=5000)
+    _live_rows(page)[0].heart.click()
+    # a refresh still on its way may rebuild the rows: the answer reaches whichever row shows the list then
+    qtbot.waitUntil(lambda: _live_rows(page)[0].heart.text() == "6", timeout=5000)
+    assert server.lists["a" * 16]["like_count"] == 6
     # open it and copy it into my lists
     page.open_list("a" * 16)
     qtbot.waitUntil(lambda: page.stack.currentIndex() == 1, timeout=5000)
@@ -261,6 +262,66 @@ def test_community_page_join_browse_like_and_add_all(ctx, server, qtbot, monkeyp
     page.add_all()
     copy = [gl for gl in ctx.lists.lists if gl.name == "Spooky copy"][0]
     assert [g.title for g in copy.games] == ["Alpha Quest", "Ghost"]
+
+
+def _live_rows(page):
+    """The browse rows in the page's layout now (rows of an older fill wait for deleteLater)."""
+    items = (page.rows.itemAt(i).widget() for i in range(page.rows.count()))
+    return [w for w in items if w is not None]
+
+
+def test_like_answer_reaches_rows_rebuilt_meanwhile(ctx, server, qtbot):
+    """A refresh that rebuilds the rows while a like is on its way: the new row gets the count, the deleted
+    button is never touched (it raised 'Internal C++ object (HeartButton) already deleted')."""
+    import shiboken6
+    from pspurp.core import community
+    from pspurp.ui.community_page import CommunityPage, ListRow
+    server.joined = True
+    ctx.settings.extra["community_lists_view"] = "list"
+    ctx.community_me = community.Me(7, "cosh03", "cosh", True, False)
+    page = CommunityPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(1000, 700)
+    page.show()
+    qtbot.waitUntil(lambda: bool(_live_rows(page)) and page.status.text() == "", timeout=5000)
+    old = _live_rows(page)[0]
+    old.heart.click()
+    assert not old.heart.isEnabled()                    # in flight
+    page._fill()                                         # rebuilt before the answer arrives
+    new = _live_rows(page)[0]
+    assert not new.heart.isEnabled()                    # still in flight: no second request from the new row
+    qtbot.waitUntil(lambda: not shiboken6.isValid(old), timeout=5000)
+    qtbot.waitUntil(lambda: new.heart.text() == "6", timeout=5000)
+    assert new.heart.isChecked() and new.heart.isEnabled()
+    assert page.items[0].like_count == 6 and page.items[0].liked_by_me
+    page._fill()                                         # later rebuilds keep the new count
+    qtbot.waitUntil(lambda: _live_rows(page)[0] is not new, timeout=5000)
+    assert _live_rows(page)[0].heart.text() == "6" and isinstance(_live_rows(page)[0], ListRow)
+
+
+def test_stale_browse_answer_is_dropped(ctx, qtbot, monkeypatch):
+    """Two browses on their way (e.g. the page's reload and Join): an older answer arriving last is dropped."""
+    from pspurp.core.community import SharedList
+    from pspurp.ui import community_page as cp
+    calls = []
+    monkeypatch.setattr(cp, "_bg", lambda owner, fn, done, fail: calls.append((done, fail)))
+    page = cp.CommunityPage(ctx)
+    qtbot.addWidget(page)
+    calls.clear()
+
+    def lst(i):
+        return SharedList.from_json({"id": str(i) * 16, "name": f"L{i}", "description": "", "game_count": 0,
+                                     "like_count": i, "owner": {"username": "u", "display_name": "u"}})
+    page._load(reset=True)
+    page._load(reset=True)
+    page._load(reset=False)                             # "more" of the newest browse
+    (old_done, old_fail), (new_done, _), (more_done, _) = calls
+    new_done(([lst(2)], True))
+    more_done(([lst(3)], False))
+    old_done(([lst(1)], False))                         # stale: dropped
+    old_fail("boom")                                    # stale: no notice
+    assert [x.name for x in page.items] == ["L2", "L3"] and not page.more
+    assert not page.notice.isVisible() or "boom" not in page.notice.text.text()
 
 
 def test_community_page_offline_is_friendly(ctx, server, qtbot):
@@ -308,7 +369,19 @@ def test_support_page_roadmap_heart_and_report(ctx, server, qtbot, tmp_path):
     qtbot.waitUntil(lambda: bool(page.findChildren(RoadmapRow)), timeout=5000)
     row = page.findChildren(RoadmapRow)[0]
     row.heart.click()
-    qtbot.waitUntil(lambda: row.heart.text() == "4", timeout=5000)
+    page.reload()                                        # rows rebuilt while the ♥ is on its way
+
+    def live():
+        return [w for w in (page.road_rows.itemAt(i).widget() for i in range(page.road_rows.count()))
+                if isinstance(w, RoadmapRow)]
+    qtbot.waitUntil(lambda: bool(live()) and live()[0] is not row and live()[0].heart.text() == "4", timeout=5000)
+    assert live()[0].heart.isChecked() and live()[0].heart.isEnabled()
+    first = live()[0]
+    page._hearting.add(first.it.id)                      # a ♥ still on its way: a rebuilt row keeps it disabled
+    page.reload()
+    qtbot.waitUntil(lambda: bool(live()) and live()[0] is not first, timeout=5000)
+    assert not live()[0].heart.isEnabled()
+    page._hearting.clear()
     assert not page.add_item_btn.isVisible()           # not the admin
     # report: needs consent
     page.msg.setPlainText("It crashed")

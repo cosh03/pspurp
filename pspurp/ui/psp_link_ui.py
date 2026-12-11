@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, Signal
 from pspurp.core import psp_link as pl
 
 from .context import AppContext
+from .widgets import run_modal
 
 
 FIND_EVERY_S = 10.0     # rescan /proc for usbhostfs_pc at most this often while a host0: is known
@@ -42,11 +43,14 @@ class PspLinkController(QObject):
         page.open_storage_requested.connect(self.open_storage)
         page.eject_begun.connect(self._eject_begun)
         page.eject_done.connect(self._eject_done)
-        ctx.card_changed.connect(lambda _c: self._emit())   # opened / closed: refresh the sidebar label
+        ctx.card_changed.connect(self._card_changed)   # opened / closed: refresh the sidebar label (bound: no lambda)
         self._polled.connect(self._apply)
         self._thread = threading.Thread(target=self._poll_loop, name="pspurp-link-poll", daemon=True)
         self._thread.start()
         self.destroyed.connect(lambda *_: self._stop.set())
+
+    def _card_changed(self, *_) -> None:
+        self._emit()
 
     # --- polling (own thread) ---
     def _poll_loop(self) -> None:
@@ -115,7 +119,7 @@ class PspLinkController(QObject):
                           QMessageBox.Yes | QMessageBox.No, self.page)
         box.button(QMessageBox.Yes).setText("Set up")
         box.button(QMessageBox.No).setText("Not now")
-        if box.exec() != QMessageBox.Yes:
+        if run_modal(box) != QMessageBox.Yes:
             return
         from .jobs import run_job
 

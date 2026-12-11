@@ -21,6 +21,7 @@ from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, title_label)
+from .widgets import run_modal
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
 
@@ -278,7 +279,7 @@ class GameDetailDialog(QDialog):
     def _meta_link(self, href: str) -> None:
         if href == LINK_ITCH:
             from .itch_automatch_ui import LinkItchDialog
-            if LinkItchDialog(self.ctx, self.gid, self).exec():
+            if run_modal(LinkItchDialog(self.ctx, self.gid, self)):
                 self._refresh()
                 self._fill_sources()
             return
@@ -306,7 +307,7 @@ class GameDetailDialog(QDialog):
         except PSPURPError as e:
             show_error(self, str(e))
             return
-        dlg.exec()
+        run_modal(dlg)
         self.rec = self.lib.get(self.gid)
         if self.controls_label is not None:
             self.controls_label.setText(self._controls_line())
@@ -421,7 +422,7 @@ class GameDetailDialog(QDialog):
         dlg = TranslateDialog(self.ctx, self.gid, self)
         dlg.sync_requested.connect(self._relay_sync)
         dlg.settings_requested.connect(self._relay_settings)
-        dlg.exec()
+        run_modal(dlg)
         self._refresh()
 
     def _relay_sync(self) -> None:
