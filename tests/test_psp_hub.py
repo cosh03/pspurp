@@ -383,3 +383,32 @@ def test_no_plan_yet_is_not_in_sync(page_for):
     m.planning = ""
     m.set_changes([])
     assert visible(p.in_sync) and not visible(p.planning_note)
+
+
+def test_fix_names_lists_confirms_and_renames(page_for, monkeypatch):
+    # #94: names a computer wrote as themselves in the game folders: "Fix names…" (USB drive mode) shows the list,
+    # renames after a confirm, then says what happened
+    from pspurp.core.card_names import NameFix
+    from pspurp.ui import widgets
+    m = FakePspModel(linked(), [])
+    p = page_for(m)
+    m.set_status(connection=USB, card_folder="/run/media/psp")
+    m.set_health(kind="warn", text="2 file names in the game folders were written by a computer…", bad_names=2)
+    assert visible(p.health_names) and not visible(p.health_fix)
+    m.fake_name_fixes = [NameFix("PSP/GAME/G/café.wav", "PSP/GAME/G/cafﾃｩ.wav", False),
+                         NameFix("PSP/GAME/G/Thé", "PSP/GAME/G/Thﾃｩ", True),
+                         NameFix("PSP/GAME/G/日本語.wav", None, False)]
+    asked, told = [], []
+    monkeypatch.setattr(p, "_confirm", lambda title, text, ok: asked.append((title, text)) or False)
+    monkeypatch.setattr(widgets, "show_info", lambda parent, title, msg: told.append((title, msg)))
+    p.health_names.click()
+    title, text = asked[-1]
+    assert title == "Rename 2 file names?" and "café.wav → cafﾃｩ.wav" in text and "Thé → Thﾃｩ/" in text
+    assert "1 name the PSP can't store" in text and ("fix_names", 3) not in m.calls     # declined: nothing renamed
+    monkeypatch.setattr(p, "_confirm", lambda title, text, ok: True)
+    p.health_names.click()
+    assert ("fix_names", 3) in m.calls and told[-1] == ("File names fixed", "2 names fixed.")
+    assert not visible(p.health_names)                                  # the check found none left
+    m.set_status(connection=LINK)
+    m.set_health(bad_names=1)
+    assert not visible(p.health_names)                                  # renaming needs USB drive mode

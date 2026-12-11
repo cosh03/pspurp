@@ -9,7 +9,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
 
 from pspurp.core import (CardEntry, DeleteResult, PSPURPError, SyncState, delete_card_game, human_size,
-                             import_from_card, list_card_games, move_to_pc, plan_two_way)
+                             import_from_card, list_card_games, move_to_pc)
 from pspurp.core.jobs import Reporter
 
 from .context import AppContext
@@ -367,7 +367,9 @@ class ManageDialog(QDialog):
             return
         from .sync_dialog import SyncDialog
         try:
-            plan = plan_two_way(self.ctx.library, card.root, self.ctx.layout)
+            from pspurp.core import sync_core     # the stick through its shadow: PSP names on the stick (#94)
+            plan = sync_core.plan_for(self.ctx.library, card.root, self.ctx.layout,
+                                      home_menu=self.ctx.settings.home_menu, label=getattr(card, "label", ""))
         except PSPURPError as ex:
             show_error(self, str(ex))
             return

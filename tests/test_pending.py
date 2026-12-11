@@ -1117,3 +1117,29 @@ def test_psp_writes_explain_a_drop(lib, card, world, model, monkeypatch):
                          journal=j)
     assert model.wait_idle()
     assert "dropped" not in (model.health.text or "")
+
+
+def test_usb_check_finds_bad_names_and_fix_names_renames_them(lib, card, world, model):
+    # #94: a computer copied "café.wav" into a game folder as itself: the check counts it (USB drive mode),
+    # name_fixes lists it, fix_names renames it to the PSP's name and the next check is clean
+    from pspurp.core import names
+    ad = world["ad"]
+    (ad / "café.wav").write_bytes(b"c")
+    (ad / "日本語.wav").write_bytes(b"j")                     # the PSP can't hold this one: listed, not counted
+    model.usb_connected(card, "STICK")
+    model.check_card_health()
+    assert model.wait_idle(60)
+    h = model.health
+    assert h.bad_names == 1 and h.kind == "warn" and "Fix names renames them" in h.text
+    fixes = model.name_fixes()
+    assert sorted(f.old.rsplit("/", 1)[-1] for f in fixes) == ["café.wav", "日本語.wav"]
+    done = model.fix_names(fixes)
+    assert {f.old.rsplit("/", 1)[-1]: f.result.split(":")[0] for f in done} == {"café.wav": "renamed",
+                                                                                 "日本語.wav": "skipped"}
+    assert (ad / names.fat_name("café.wav")).read_bytes() == b"c" and not (ad / "café.wav").exists()
+    assert model.wait_idle(60)
+    assert model.health.bad_names == 0 and "Fix names" not in model.health.text
+    model.usb_disconnected()
+    assert model.name_fixes() == []
+    with pytest.raises(Exception, match="USB drive"):
+        model.fix_names(fixes)
