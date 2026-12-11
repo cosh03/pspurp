@@ -13,7 +13,7 @@ from pspurp.core import (PSPURPError, SaveBackup, backup_all, backup_saves, dele
 
 from . import theme
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import (fit_control, Card, EmptyState, WrapLabel, button, confirm, muted_label, pixmap_from_file, primary_button, section_label,
                       show_error, show_info, subtitle_label, title_label)
 
@@ -182,7 +182,7 @@ class SavesPage(QWidget):
         self.backup_btn.setEnabled(False)
         job = Job(backup_saves, self.ctx.library, self.current, self.ctx.card.root, with_progress=False, work="a save backup")
         job.finished_ok.connect(self._backup_one_done)
-        job.failed.connect(lambda m, d: (self.backup_btn.setEnabled(True), show_error(self, m, d)))
+        job.failed.connect(guarded(self, lambda m, d: (self.backup_btn.setEnabled(True), show_error(self, m, d))))
         job.start()
 
     def _backup_one_done(self, b: Optional[SaveBackup]) -> None:
@@ -198,7 +198,7 @@ class SavesPage(QWidget):
         self.backup_all_btn.setEnabled(False)
         job = Job(backup_all, self.ctx.library, self.ctx.card.root, with_progress=False, work="a save backup")
         job.finished_ok.connect(self._backup_all_done)
-        job.failed.connect(lambda m, d: (self.backup_all_btn.setEnabled(True), show_error(self, m, d)))
+        job.failed.connect(guarded(self, lambda m, d: (self.backup_all_btn.setEnabled(True), show_error(self, m, d))))
         job.start()
 
     def _backup_all_done(self, result: dict) -> None:

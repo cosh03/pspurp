@@ -1,8 +1,6 @@
 """Free up space on PC (per game and in Settings → Storage), getting game files back, and Settings → Backups."""
 from __future__ import annotations
 
-import shiboken6
-
 from pathlib import Path
 from typing import Optional
 
@@ -13,7 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog, QH
 from pspurp.core import PSPURPError, backup, human_size, storage
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, alive, guarded
 from .widgets import (Card, ProgressPanel, ResultBanner, button, confirm, muted_label, primary_button, section_label,
                       show_error, show_info, subtitle_label, title_label)
 from .widgets import run_modal
@@ -39,23 +37,30 @@ class _JobDialog(QDialog):
         self.result = ResultBanner()
         self.result.setVisible(False)
 
-    def _run(self, fn, *args, on_done=None, **kw) -> None:
+    def _run(self, fn, *args, on_done=None, app_done=None, **kw) -> None:
+        """``on_done(result)`` shows the outcome (only while the dialog exists); ``app_done(result)`` is the
+        app's part of a success (runs first, also for a dialog that was closed with its window meanwhile)."""
         self._busy(True)
         self.progress.setVisible(True)
         self.progress.reset()
         self.result.setVisible(False)
         self.job = Job(fn, *args, **kw)
         self.job.progress.connect(self.progress.update_progress)
-        self.job.finished_ok.connect(lambda r: self._ended(on_done, r))
+        # lambdas on purpose: _ended always runs (subclasses clear a game's busy flag there) and stops at the widgets
+        self.job.finished_ok.connect(lambda r: self._ended(on_done, r, app_done=app_done))
         self.job.failed.connect(lambda m, d: self._ended(None, None, m))
         self.job.cancelled.connect(lambda: self._ended(None, None, ""))
         self.job.start()
 
-    def _ended(self, on_done, result, error: Optional[str] = None) -> None:
+    def _ended(self, on_done, result, error: Optional[str] = None, app_done=None) -> None:
         self.job = None
+        self.ctx.library_changed.emit()
+        if error is None and app_done is not None:
+            app_done(result)
+        if not alive(self):   # closed with its window while the job ran: the app's part is done, no widgets left
+            return
         self.progress.setVisible(False)
         self._busy(False)
-        self.ctx.library_changed.emit()
         if error is None and on_done is not None:
             on_done(result)
         elif error:
@@ -142,9 +147,9 @@ class FreeSpaceDialog(_JobDialog):
         self.ctx.set_busy(self.gid, True)
         self._run(storage.free_up, self.ctx.library, self.gid, level, on_done=self._done)
 
-    def _ended(self, on_done, result, error=None) -> None:
-        self.ctx.set_busy(self.gid, False)
-        super()._ended(on_done, result, error)
+    def _ended(self, on_done, result, error=None, app_done=None) -> None:
+        self.ctx.set_busy(self.gid, False)   # first: also when the dialog is gone
+        super()._ended(on_done, result, error, app_done)
 
     def _done(self, freed: int) -> None:
         self.go.setVisible(False)
@@ -376,7 +381,7 @@ class StorageCard(Card):
         self.summary.setText("Measuring the library…")
         self.job = Job(measure)
         self.job.finished_ok.connect(self._measured)
-        self.job.failed.connect(lambda m, d: (setattr(self, "job", None), self.summary.setText(m)))
+        self.job.failed.connect(guarded(self, lambda m, d: (setattr(self, "job", None), self.summary.setText(m))))
         self.job.start()
 
     def _measured(self, result) -> None:
@@ -443,8 +448,10 @@ class StorageCard(Card):
         self.go.setEnabled(False)
         self.job = Job(storage.free_many, self.ctx.library, [(g, lv) for g, lv, _s in sel])
         self.job.progress.connect(self.progress.update_progress)
-        self.job.finished_ok.connect(self._freed)
-        self.job.failed.connect(lambda m, d: (self._job_end(), show_error(self, m, d)))
+        ctx = self.ctx   # freed space changes the games' state, also when this card went meanwhile
+        self.job.finished_ok.connect(guarded(self, self._freed, gone=lambda _r: ctx.library_changed.emit()))
+        self.job.failed.connect(guarded(self, lambda m, d: (self._job_end(), show_error(self, m, d)),
+                                        gone=lambda *_: ctx.library_changed.emit()))
         self.job.start()
 
     def _job_end(self) -> None:
@@ -557,7 +564,9 @@ class BackupsCard(Card):
     def _places(self) -> backup.Places:
         return backup.Places.current(self.ctx.library.root)
 
-    def _start(self, fn, *args, on_done, quiet: bool = False, **kw) -> None:
+    def _start(self, fn, *args, on_done=None, app_done=None, quiet: bool = False, **kw) -> None:
+        """``on_done(result)``: the card's answer (dropped once it is gone); ``app_done(result)``: the app's part
+        (the auto backup's saved settings), runs first and also after the card went."""
         self.job = Job(fn, *args, **kw)
         if not quiet:
             self.progress.setVisible(True)
@@ -568,14 +577,21 @@ class BackupsCard(Card):
 
         def end():
             self.job = None
-            if not shiboken6.isValid(self.progress):   # the card was closed while its job ran
+            if not alive(self.progress):   # the card was closed while its job ran
                 return
             self.progress.setVisible(False)
             self.now_btn.setEnabled(True)
             self.restore_btn.setEnabled(True)
             self._refresh_last()
-        self.job.finished_ok.connect(lambda r: (end(), on_done(r) if shiboken6.isValid(self.progress) else None))
-        self.job.failed.connect(lambda m, d: (end(), None if quiet or not shiboken6.isValid(self.progress)
+
+        def ok(r):
+            if app_done is not None:
+                app_done(r)
+            end()
+            if on_done is not None and alive(self.progress):
+                on_done(r)
+        self.job.finished_ok.connect(ok)
+        self.job.failed.connect(lambda m, d: (end(), None if quiet or not alive(self.progress)
                                               else show_error(self, m, d)))
         self.job.cancelled.connect(end)
         self.job.start()
@@ -588,8 +604,9 @@ class BackupsCard(Card):
     def auto_check(self) -> None:
         if self.job is not None or not backup.auto_due(self.ctx.settings):
             return
-        settings = self.ctx.settings
-        self._start(backup.run_auto, settings, self._places(), quiet=True, work="a backup", on_done=lambda _i: self.ctx.save_settings())
+        settings, ctx = self.ctx.settings, self.ctx
+        self._start(backup.run_auto, settings, self._places(), quiet=True, work="a backup",
+                    app_done=lambda _i: ctx.save_settings())   # the backup's date is kept even if the card went
 
     def _restore(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Restore a backup", str(backup.folder_of(self.ctx.settings)),
@@ -651,9 +668,11 @@ class RestoreDialog(_JobDialog):
 
     def _go(self) -> None:
         self._run(backup.restore, self.path, backup.Places.current(self.ctx.library.root),
-                  backup.folder_of(self.ctx.settings), work="restoring a backup", on_done=self._done)
+                  backup.folder_of(self.ctx.settings), work="restoring a backup",
+                  app_done=self._reload_app, on_done=self._done)
 
-    def _done(self, res: backup.RestoreResult) -> None:
+    def _reload_app(self, _res: backup.RestoreResult) -> None:
+        """The restored settings, lists and library replace the app's, also when the dialog is gone already."""
         from pspurp.core import Library, Settings
         from pspurp.core.lists import GameLists
         ctx = self.ctx
@@ -662,9 +681,12 @@ class RestoreDialog(_JobDialog):
         try:
             ctx.replace_library(Library(ctx.settings.library_path))
         except PSPURPError as e:
-            show_error(self, str(e))
+            show_error(self, str(e))   # (no parent once the dialog is gone)
         ctx.settings_changed.emit()
         ctx.lists_changed.emit()
+
+    def _done(self, res: backup.RestoreResult) -> None:
+        ctx = self.ctx
         self.go.setVisible(False)
         self.close_btn.setText("Close")
         self.linked = [g for g in res.itch_linked if g in ctx.library]

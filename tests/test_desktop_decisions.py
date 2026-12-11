@@ -185,3 +185,43 @@ def test_pending_worker_waits_while_held(lib, monkeypatch):
         assert calls
     finally:
         m.close()
+
+
+def test_move_ends_when_the_page_went_meanwhile(qapp, qtbot, tmp_path, monkeypatch):
+    """Settings deleted (with its window) while the library moves: the app still takes the moved library and the
+    move ends (the bound slot was disconnected with the page: the app kept the old root and stayed 'moving')."""
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    from pspurp.core import Library, Settings
+    from pspurp.ui import settings_page
+    from pspurp.ui.context import AppContext
+    s = Settings()
+    s.library_dir = str(tmp_path / "lib")
+    ctx = AppContext(s, Library(tmp_path / "lib"))
+    dest = tmp_path / "newlib"
+    dest.mkdir()
+    monkeypatch.setattr(settings_page.QFileDialog, "getExistingDirectory", lambda *a, **k: str(dest))
+    monkeypatch.setattr(settings_page, "confirm", lambda *a, **k: True)
+    gate = threading.Event()
+    real = type(ctx.library).move_to
+
+    def slow_move(self, d, progress=None, cancel=None):
+        gate.wait(10)
+        return real(self, d, progress=progress, cancel=cancel)
+    monkeypatch.setattr(type(ctx.library), "move_to", slow_move)
+    for outcome in ("ok", "fail"):
+        page = settings_page.SettingsPage(ctx)
+        if outcome == "fail":
+            monkeypatch.setattr(type(ctx.library), "move_to", lambda self, d, progress=None, cancel=None:
+                                gate.wait(10) and (_ for _ in ()).throw(OSError("disk gone")))
+        page._move_library()
+        job = page.move_job
+        assert ctx.library_moving
+        page.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not shiboken6.isValid(page)
+        gate.set()
+        qtbot.waitUntil(lambda: not ctx.library_moving and not job.isRunning(), timeout=10000)
+        gate.clear()
+        assert ctx.library.root == dest          # moved once; the failed 2nd move leaves it there
