@@ -11,7 +11,7 @@ PSP_PLAYER_DIR = P
 -- strict-mode games (a global __index / __newindex that errors on unknown names, e.g. strict.lua) must not trip over
 -- the engine's optional globals: each gets a value now, before the game can lock _G
 for _, k in ipairs({ "PSP_HOOK", "PSP_FRAMELOG", "PSP_MEMWATCH", "PSP_LINES", "PSP_COMPAT", "PSP_COMPAT_OFF", "PSP_BOOT_DONE",
-                     "PSP_BOOT_ERROR", "PSP_RETURN" }) do
+                     "PSP_BOOT_ERROR", "PSP_RETURN", "PSP_DEFAULT_WINDOW", "PSP_LOAD_HOOK", "PSP_CONTROLS", "PSP_GAME_DIR" }) do
     if rawget(_G, k) == nil then rawset(_G, k, false) end
 end
 -- engine_flags.txt (player folder, then the game folder, which wins): "name=1" lines switch on engine features that
@@ -497,7 +497,7 @@ local ok, err = xpcall(function()
         if frames == 1 and native.milestone then native.milestone("first_frame") end
         if frames == 1 and PSP_LOAD_HOOK and debug and debug.sethook then
             if not PSP_FLAGS.sample then debug.sethook() end   -- the sampler (engine flag sample) replaced it already
-            PSP_LOAD_HOOK = nil
+            PSP_LOAD_HOOK = false
         end
         if frames <= 3 then STEP("frame " .. frames .. " done") end
         -- lastrun.log stats every ~30 s: frames per second, worst frame, Lua heap, free memory

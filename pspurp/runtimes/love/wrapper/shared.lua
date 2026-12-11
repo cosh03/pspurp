@@ -34,6 +34,8 @@ local function unhex(s) return (s:gsub("%x%x", function(h) return string.char(to
 
 function data.encode(containerType, format, raw, linelength)
     if containerType == "string" and linelength == nil then
+        -- a Data object (compress / newByteData output) is encoded by its bytes
+        if type(raw) == "table" and raw.getString then raw = raw:getString() end
         if format == "base64" then return N.b64encode(raw) end
         if format == "hex" then return hex(raw) end
     end
@@ -42,6 +44,7 @@ end
 
 function data.decode(containerType, format, raw)
     if containerType == "string" then
+        if type(raw) == "table" and raw.getString then raw = raw:getString() end
         if format == "base64" then return N.b64decode(raw) end
         if format == "hex" then return unhex(raw) end
     end

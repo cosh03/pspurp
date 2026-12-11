@@ -2486,7 +2486,7 @@ local function ctl_build(c, reload)
     return CTL
 end
 CTL = ctl_build(N.controls and N.controls(PSP_GAME_DIR or "."))
-PSP_CONTROLS = CTL   -- extras.lua: no pad-to-keyboard table when the game has its own mapping
+PSP_CONTROLS = CTL or false   -- extras.lua: no pad-to-keyboard table when the game has its own mapping
 
 -- ----------------------------------------------------------------------- virtual mouse
 -- The analog stick moves a pointer (deadzone, acceleration), Cross = button 1, Circle = button 2, L / R = wheel
@@ -2724,7 +2724,7 @@ local function ctl_reload()
     axis_event("leftx", 0, CTL and CTL.stick_pad); axis_event("lefty", 0, CTL and CTL.stick_pad)
     local had2 = CTL and CTL.pad2
     CTL = ctl_build(N.controls(PSP_GAME_DIR or "."), true)
-    PSP_CONTROLS = CTL
+    PSP_CONTROLS = CTL or false
     if PSP_CONTROLS_SEEN then PSP_CONTROLS_SEEN(CTL) end
     mouse.apply_ctl()
     local has2 = CTL and CTL.pad2
