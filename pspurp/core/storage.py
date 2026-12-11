@@ -33,6 +33,7 @@ ORIGIN_INDEX = "origin-files.json"      # in the entry: the original game's file
 EBOOT_CACHE = ("EBOOT.PBP", "EBOOT.stamp")
 CARD_COPY_SYSTEMS = ("ags", "love")      # systems whose PSP version can differ from the library files
 KEPT_LANGUAGE = "language-backup"        # in the entry: the game's Language folder (translations) while its files are away
+KEPT_INCOMPLETE = "incomplete-from-psp"  # in the entry: the real files of a game that came in with PSP placeholders
 
 NEEDS_FILES_TIP = {
     PSP_ONLY: "Only the PSP version of this game is on this PC. Get the game files back first "
@@ -258,12 +259,20 @@ def placeholder_files(lib: Library, game_id: str) -> list[Path]:
     return find_placeholders(lib.game_dir(game_id)) + find_placeholders(entry / "card")
 
 
+def drop_incomplete(entry: Path) -> None:
+    """The game's files came back complete: the kept partial copy (:data:`KEPT_INCOMPLETE`) isn't needed any more."""
+    p = Path(entry) / KEPT_INCOMPLETE
+    if p.exists():
+        rmtree_force(p)
+
+
 def mark_placeholder_games(lib: Library, progress: Optional[ProgressFn] = None,
                            cancel: Optional[CancelToken] = None) -> list[str]:
-    """Every library game holding placeholders loses its (unusable) files and becomes "not on this PC"
-    (``files_state`` none): it no longer counts as complete, is never copied to the PSP from these markers, and
-    its files come back with "Copy back from PSP", "Download again" or "Locate files…". The record, saves, cover,
-    notes and controls stay. Returns the titles changed."""
+    """Every library game holding placeholders becomes "not on this PC" (``files_state`` none): it no longer counts
+    as complete and is never copied to the PSP from these markers. Only the markers are deleted; its real files
+    (``game/`` and ``card/``) are moved aside into the entry (:data:`KEPT_INCOMPLETE`, outside sync, in complete
+    backups only), nothing else is lost, and they are dropped once the files come back ("Copy back from PSP",
+    "Download again", "Locate files…"). The record, saves, cover, notes and controls stay. Returns the titles."""
     rep = Reporter(progress)
     games = list(lib.games())
     out: list[str] = []
@@ -279,9 +288,12 @@ def mark_placeholder_games(lib: Library, progress: Optional[ProgressFn] = None,
         for p in bad:
             p.unlink(missing_ok=True)
         keep_language(gdir, entry)  # its real translation files (markers are gone already)
+        # one folder per repair (<entry>/incomplete-from-psp/<UTC time>/game, card): an earlier one is never overwritten
+        aside = entry / KEPT_INCOMPLETE / now_iso().replace(":", "").replace("-", "")[:15]
         for name in ("game", "card"):
             if (entry / name).exists():
-                rmtree_force(entry / name)
+                aside.mkdir(parents=True, exist_ok=True)
+                os.replace(entry / name, aside / name)
         for n in EBOOT_CACHE:
             (entry / n).unlink(missing_ok=True)
         rec.audio_failed = {}       # ffmpeg failed on the markers, not on the game's audio
@@ -348,6 +360,7 @@ def _adopt_import(lib: Library, game_id: str, new: GameRecord) -> None:
         rec.origin["content_hash"] = hash_index(idx)
         if put_back_language(entry, lib.game_dir(game_id)):
             lib.refresh(game_id)
+        drop_incomplete(entry)
         lib.save()
 
 
@@ -549,6 +562,7 @@ def restore_from_card(lib: Library, game_id: str, card_root: Path, progress: Opt
     how = compare_index(index_dir(gdir), known)
     rec.files_state = FULL if (how == "exact" or rec.system not in CARD_COPY_SYSTEMS) else PSP_ONLY
     put_back_language(entry, gdir)
+    drop_incomplete(entry)
     lib.save()
     lib.refresh(game_id)
     rep(1.0, "Done.")
