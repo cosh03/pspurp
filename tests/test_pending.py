@@ -576,6 +576,37 @@ def test_trash_waits_while_a_game_runs_and_is_hidden_from_card_checks(lib, card,
     assert _wait_no_trash(card, model)
 
 
+def test_reclaim_steps_run_back_to_back_and_close_mid_step_is_quiet(lib, card, world, model, monkeypatch, capsys):
+    """Idle reclaim: one step after the other, no plan / card read in between; close() during a step is a stop
+    (no error line, no 60 s backoff)."""
+    from pspurp.core import shadow as shmod
+    link, fs = connect(model, card, running={"kind": "game", "dir": "ms0:/PSP/GAME/Other"})
+    t = card / f"PSP/GAME/Old{cardfs.TRASH_TAG}abc123"
+    t.mkdir(parents=True)
+    for i in range(200):
+        (t / f"f{i:03}.dat").write_bytes(b"x" * 10)
+    model.verify_now()
+    assert model.wait_idle(60) and model._shadow.meta.get("trash")
+    events, real_reclaim, real_replan = [], shmod.ShadowCard.reclaim, model._replan
+    monkeypatch.setattr(shmod.ShadowCard, "reclaim", lambda self, *a, **kw: (events.append("step"),
+                                                                           real_reclaim(self, *a, **kw))[1])
+    model._replan = lambda *a, **kw: (events.append("plan"), real_replan(*a, **kw))[1]
+    link.calls.clear()
+    model.link_connected(fs, hello(), journal=None)                             # back in the launcher
+    assert _wait_no_trash(card, model)
+    steps = [i for i, e in enumerate(events) if e == "step"]
+    assert len(steps) == 4 and "plan" not in events[steps[0]:steps[-1]], events      # 200 files: 64 x 3 + 8
+    model._shadow.meta["trash"] = {f"PSP/GAME/Gone{cardfs.TRASH_TAG}x": 5}
+
+    def dropped(self, *a, **kw):
+        model.close()
+        raise cardfs.CardFSError("The PSP link dropped ([Errno 9] Bad file descriptor).")
+    monkeypatch.setattr(shmod.ShadowCard, "reclaim", dropped)
+    capsys.readouterr()
+    model._reclaim_once(model._shadow, fs)
+    assert getattr(model, "_reclaim_after", 0.0) < time.time() and "freeing trashed" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("free,trashed", [(60, False), (1 << 30, True)])
 def test_trash_only_when_the_sync_does_not_need_that_space(tmp_path, free, trashed):
     from pspurp.core import shadow as shmod

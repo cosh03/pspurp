@@ -1148,6 +1148,8 @@ class PendingChanges:
         try:
             sh.reclaim(fs, lambda: self._stop or self._dirty or bool(self._journal) or self.busy)
         except (OSError, PSPURPError) as e:
+            if self._stop:
+                return            # closed mid-step (the link went with it): resumes at the next connect
             print(f"pending: freeing trashed folders: {e}", file=sys.stderr)
             self._reclaim_after = time.time() + 60.0
         if len(sh.stuck_trash()) > stuck:
@@ -1956,3 +1958,5 @@ from . import perf as _perf  # noqa: E402
 PendingChanges._replan = _perf.timed("plan")(PendingChanges._replan)
 PendingChanges._run_sync = _perf.timed("sync")(PendingChanges._run_sync)
 PendingChanges._check_new_targets = _perf.timed("probe-new")(PendingChanges._check_new_targets)
+PendingChanges._reclaim_once = _perf.timed("reclaim", lambda self, sh, fs: {
+    "folders": len(sh.meta.get("trash") or {})})(PendingChanges._reclaim_once)
