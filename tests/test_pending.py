@@ -612,6 +612,44 @@ def test_trash_only_when_the_sync_does_not_need_that_space(tmp_path, free, trash
         assert not _trash_dirs(card) and sh.trash_bytes() == 0
 
 
+def test_sync_clicked_mid_verify_waits_for_it_then_runs(lib, card, world, model, monkeypatch):
+    """A Sync while the worker reads the card: it starts (never refused) and writes once that step is done."""
+    import threading
+    from pspurp.core import shadow as shmod
+    connect(model, card)
+    gate, inside, order = threading.Event(), threading.Event(), []
+    real_verify, real_replay = shmod.ShadowCard.verify, shmod.ShadowCard.replay
+
+    def verify(self, *a, **kw):
+        if not inside.is_set():
+            inside.set()
+            gate.wait(10)
+        try:
+            return real_verify(self, *a, **kw)
+        finally:
+            order.append("verify")
+
+    def replay(self, *a, **kw):
+        order.append("replay")
+        return real_replay(self, *a, **kw)
+    monkeypatch.setattr(shmod.ShadowCard, "verify", verify)
+    monkeypatch.setattr(shmod.ShadowCard, "replay", replay)
+    alpha = next(g for g in model.on_psp if g.title == "Alpha Game")
+    model.request_removal([alpha.key])
+    for i in model.items():
+        if i.can_toggle and not i.key.startswith("psprm:"):
+            model.set_selected(i.key, False)
+    model.verify_now()
+    assert inside.wait(10) and model.working
+    assert model.sync() is True                       # mid-verify: queued behind it, not refused
+    time.sleep(0.3)
+    assert "replay" not in order and model.busy
+    gate.set()
+    assert model.wait_idle(60)
+    assert order.index("verify") < order.index("replay")
+    assert not model.last_outcome.failed and not (card / "PSP/GAME/AlphaGame").exists()
+
+
 def test_trashed_game_loses_its_eboot_right_away(tmp_path):
     """The XMB lists any PSP/GAME folder with an EBOOT.PBP: the trashed one loses it in the same replay."""
     from pspurp.core import shadow as shmod

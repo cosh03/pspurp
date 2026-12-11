@@ -991,6 +991,17 @@ class PendingChanges:
             self._sync_thread.start()
             return True
 
+    def _wait_worker(self, cancel: CancelToken) -> None:
+        """A Sync clicked while the worker is mid-step (verify, replan, a reclaim step) starts after that step:
+        both use the one link session and the shadow. The worker starts nothing new meanwhile (busy)."""
+        if not self._working:
+            return
+        self._set_progress(Progress(Phase.SYNCING, 0.0, "Waiting for the memory stick check…"))
+        with self._lock:
+            while self._working and not self._stop and not cancel.cancelled:
+                self._cv.wait(0.1)
+        cancel.check()
+
     def cancel(self) -> None:
         if self._usb_sync is not None:
             self._usb_sync = None              # still waiting for USB drive mode: nothing was written
@@ -1628,6 +1639,7 @@ class PendingChanges:
         out = SyncOutcome()
         fs, running, sh = None, None, None
         try:
+            self._wait_worker(cancel)
             with self._lock:
                 fs, sh = self._fs, self._shadow
                 running = self._conn.running if self._conn.state == ConnState.LINK else None

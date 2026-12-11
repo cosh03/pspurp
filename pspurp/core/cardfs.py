@@ -478,8 +478,9 @@ class LinkTransport(Protocol):
     def manifest(self, path: str) -> dict: ...
 
 
-_LINK_IO = {"manifest", "stat", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs", "rename",
-            "copy", "free_bytes", "flush", "install_folder", "get_clock", "set_clock", "statfs", "push_stream"}
+_LINK_IO = {"manifest", "stat", "stat_many", "read_bytes", "pull", "push_batch", "delete_batch", "mkdirs", "rmdirs",
+            "rename", "copy", "free_bytes", "flush", "install_folder", "install_folders", "get_clock", "set_clock",
+            "statfs", "push_stream"}
 
 
 def _force_kw(fn, force) -> dict:
