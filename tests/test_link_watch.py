@@ -173,3 +173,21 @@ def test_close_waits_for_the_io_lock(tmp_path):
     w.disconnect()
     th.join()
     assert order == ["io done", "close"]
+
+
+def test_default_fs_factory_reads_back_over_wifi(monkeypatch):
+    """The GUI's link session asks the PSP to read every file back when the hello says link_via=wifi."""
+    from pspurp.core import cardfs, psplink_transfer as pt
+    from pspurp.core.link_state import Hello
+    seen = []
+
+    class _T:
+        def close(self, sync=True):
+            pass
+    monkeypatch.setattr(pt.PspTransfer, "connect", classmethod(lambda cls, *a, **k: _T()))
+    monkeypatch.setattr(cardfs, "link_cardfs", lambda t, free=None, readback=False, **k: seen.append(readback) or _T())
+    lw.default_fs_factory(Hello(raw={"link_via": "wifi"}))
+    lw.default_fs_factory(Hello(raw={"link_via": "usb"}))
+    lw.default_fs_factory(Hello())
+    assert seen == [True, False, False]
+    assert lw.hello_via_wifi(Hello(raw={"link_via": " WiFi "})) and not lw.hello_via_wifi(None)
