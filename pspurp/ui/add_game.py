@@ -12,7 +12,7 @@ from pspurp.core import GameRecord, GameStatus, import_game
 from pspurp.core.systems import EXPERIMENTAL_NOTE
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, muted_label, primary_button, subtitle_label,
                       title_label)
 
@@ -175,8 +175,10 @@ class AddGameDialog(QDialog):
         self.job = Job(import_game, src, self.ctx.library, rtp_dir=self.ctx.settings.rtp_path,
                        auto_rtp=self.ctx.settings.auto_rtp)
         self.job.progress.connect(self.progress.update_progress)
-        self.job.finished_ok.connect(self._one_done)
-        self.job.failed.connect(lambda m, d, s=src: self._one_failed(s, m, d))
+        # a closed dialog drops the rest of the queue, but a game that got in still reaches the library page
+        ctx = self.ctx
+        self.job.finished_ok.connect(guarded(self, self._one_done, gone=lambda _r: ctx.library_changed.emit()))
+        self.job.failed.connect(guarded(self, lambda m, d, s=src: self._one_failed(s, m, d)))
         self.job.cancelled.connect(self._cancelled)
         self.job.start()
 

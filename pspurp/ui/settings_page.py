@@ -18,7 +18,7 @@ from pspurp.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
 from . import brand as brandmark, theme
 from .context import AppContext
 from .discover_page import ItchAccountBar
-from .jobs import Job
+from .jobs import Job, alive, guarded
 from .translate_dialog import claude_version, test_provider
 from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, primary_button, section_label,
                       show_error, show_info, subtitle_label, title_label)
@@ -480,15 +480,27 @@ class SettingsPage(QWidget):
         self.move_job = Job(self.ctx.library.move_to, Path(d), work="moving the library")
         self.move_job.progress.connect(self.move_progress.update_progress)
         self.move_progress.cancel_requested.connect(self.move_job.cancel)
-        self.move_job.finished_ok.connect(self._moved)
-        self.move_job.failed.connect(lambda m, dd: self._move_ended(lambda: show_error(self, m, dd)))
-        self.move_job.cancelled.connect(lambda: self._move_ended())
+        # the library is busy until the move ends, and a finished move is the app's library: both also when this
+        # page went meanwhile (a bound slot would be disconnected with it, a lambda would stop at its widgets)
+        ctx = self.ctx
+
+        def moved_gone(lib) -> None:
+            ctx.replace_library(lib)
+            ctx.end_library_move()
+
+        def failed_gone(m, dd) -> None:   # nobody else would tell: the error shows without a parent
+            ctx.end_library_move()
+            show_error(None, m, dd, title="Couldn't move the library")
+        self.move_job.finished_ok.connect(guarded(self, self._moved, gone=moved_gone))
+        self.move_job.failed.connect(guarded(self, lambda m, dd: self._move_ended(lambda: show_error(self, m, dd)),
+                                             gone=failed_gone))
+        self.move_job.cancelled.connect(guarded(self, self._move_ended, gone=ctx.end_library_move))
         self.move_job.start()
         self._update_move_btn()
 
     def _move_ended(self, then=None) -> None:
-        self.move_progress.setVisible(False)
         self.ctx.end_library_move()
+        self.move_progress.setVisible(False)
         self._update_move_btn()
         if then is not None:
             then()
@@ -548,13 +560,16 @@ class SettingsPage(QWidget):
         self.rtp_job.progress.connect(self.rtp_progress.update_progress)
         self.rtp_progress.cancel_requested.connect(self.rtp_job.cancel)
 
-        def finish(*_: object) -> None:
+        ctx = self.ctx
+
+        def finish(*_: object) -> None:   # the games' busy flags clear also when this page went meanwhile
             for gid in ids:
-                self.ctx.set_busy(gid, False)
-            self.rtp_progress.setVisible(False)
+                ctx.set_busy(gid, False)
             self.rtp_job = None
-            self.ctx.library_changed.emit()
-            self.ctx.rtp_changed.emit()
+            ctx.library_changed.emit()
+            ctx.rtp_changed.emit()
+            if alive(self.rtp_progress):
+                self.rtp_progress.setVisible(False)
 
         def done(res) -> None:
             finish()
@@ -567,8 +582,8 @@ class SettingsPage(QWidget):
                 parts.append("Every game already has the RTP files it asks for.")
             show_info(self, "Checked all games", "\n\n".join(parts))
 
-        self.rtp_job.finished_ok.connect(done)
-        self.rtp_job.failed.connect(lambda m, d: (finish(), show_error(self, m, d)))
+        self.rtp_job.finished_ok.connect(guarded(self, done, gone=finish))
+        self.rtp_job.failed.connect(guarded(self, lambda m, d: (finish(), show_error(self, m, d)), gone=finish))
         self.rtp_job.cancelled.connect(finish)
         self.rtp_job.start()
 
@@ -955,6 +970,6 @@ class TranslationSettings(QWidget):
         btn.setEnabled(False)
         out.setText("Asking Claude a tiny question…" if kind != "openai-compatible" else "Trying the service…")
         self.test_job = Job(test_provider, provider)
-        self.test_job.finished_ok.connect(lambda msg: (out.setText(str(msg)), btn.setEnabled(True)))
-        self.test_job.failed.connect(lambda m, d: (out.setText(m), btn.setEnabled(True)))
+        self.test_job.finished_ok.connect(guarded(out, lambda msg: (out.setText(str(msg)), btn.setEnabled(True))))
+        self.test_job.failed.connect(guarded(out, lambda m, d: (out.setText(m), btn.setEnabled(True))))
         self.test_job.start()

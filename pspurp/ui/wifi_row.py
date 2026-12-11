@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QCheckBox, QHBoxLayout
 from pspurp.core import wifi_link
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import Card as CardFrame, muted_label
 
 HINT = ("Links over WiFi when the cable is out (launcher only). Needs the WiFi relay running on this PC "
@@ -85,7 +85,7 @@ class WifiLinkRow(CardFrame):
         self.box.setEnabled(False)
         self.job = Job(_apply, fs, cid, on, shadow, with_progress=False)
         self.job.finished_ok.connect(self._done)
-        self.job.failed.connect(lambda *_: self._done(False))
+        self.job.failed.connect(guarded(self, lambda *_: self._done(False)))
         self.job.start()
 
     def _done(self, _ok) -> None:
