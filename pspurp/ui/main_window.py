@@ -433,7 +433,7 @@ class MainWindow(QMainWindow):
     def open_game(self, game_id: str) -> None:
         if game_id not in self.ctx.library:
             return
-        dlg = GameDetailDialog(self.ctx, game_id, self)
+        dlg = GameDetailDialog(self.ctx, game_id, self, sync_state=self.library.model.sync_states.get(game_id))
         dlg.sync_requested.connect(self._sync_from_detail)
         dlg.settings_requested.connect(lambda: self.show_page(4))
         dlg.exec()

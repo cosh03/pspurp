@@ -195,3 +195,13 @@ def test_show_and_order_menus_pick_with_one_click(ctx, qtbot, games, monkeypatch
     page.show_btn.click()                               # the click itself doesn't toggle the filter off
     assert seen["checked"] == ["Kept on PC only (1)"]
     assert len(_titles(page)) == 3 and not page.show_btn.isChecked()
+
+
+def test_game_details_header_says_where_the_game_is(ctx, qtbot, games):
+    from pspurp.ui.game_detail import GameDetailDialog
+    dlg = GameDetailDialog(ctx, games["Bravo"].id, sync_state=SyncState.OUTDATED)
+    qtbot.addWidget(dlg)
+    assert not dlg.sync_chip.isHidden() and dlg.sync_chip.text() == "On PSP, needs update"
+    plain = GameDetailDialog(ctx, games["Bravo"].id)          # no card read yet: no guess
+    qtbot.addWidget(plain)
+    assert plain.sync_chip.isHidden()

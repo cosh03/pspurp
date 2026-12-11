@@ -12,8 +12,8 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, game_updates, human_size, rtp_install,
-                             storage, runlog, translate)
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, fill_rtp_for, game_updates, human_size,
+                         rtp_install, storage, runlog, translate)
 
 from .context import AppContext
 from .image_tools import CropWidget, PspPreview, pil_to_pixmap
@@ -21,7 +21,7 @@ from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
-                      status_chip_kind, subtitle_label, title_label)
+                      status_chip_kind, subtitle_label, sync_chip, title_label)
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
 
@@ -55,7 +55,8 @@ class GameDetailDialog(QDialog):
         fill_add_menu(menu, self.ctx, [self._ref()], self)
         menu.exec(self.add_list_btn.mapToGlobal(self.add_list_btn.rect().bottomLeft()))
 
-    def __init__(self, ctx: AppContext, game_id: str, parent: QWidget | None = None) -> None:
+    def __init__(self, ctx: AppContext, game_id: str, parent: QWidget | None = None,
+                 sync_state: Optional[SyncState] = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.gid = game_id
@@ -87,6 +88,14 @@ class GameDetailDialog(QDialog):
         self.system_chip = Chip(self.rec.sys.label, "warn" if self.rec.experimental else "neutral")
         self.system_chip.setToolTip(self.rec.sys.long_label or self.rec.kind)
         head.addWidget(self.system_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        # where the game is, as the Library card says it (known once the PSP was connected)
+        self.sync_chip = Chip()
+        if sync_state is not None:
+            self.sync_chip.set(*sync_chip(sync_state))
+            self.sync_chip.setToolTip("As of the last time the PSP was connected. Sync puts the game on the PSP "
+                                      "or brings it up to date.")
+        self.sync_chip.setVisible(sync_state is not None)
+        head.addWidget(self.sync_chip, 0, Qt.AlignmentFlag.AlignVCenter)
         self.like_btn = LikeButton()
         self.like_btn.clicked.connect(self._toggle_like)
         head.addWidget(self.like_btn, 0, Qt.AlignmentFlag.AlignVCenter)
