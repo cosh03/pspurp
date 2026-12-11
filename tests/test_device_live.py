@@ -112,6 +112,9 @@ def test_info_transport_and_usage(live, qtbot):
 def test_wifi_transport_from_hello_and_remote_actions_gated(live):
     h = Hello(card_id=CID, raw={"transport": "wifi", "remote": "screenshot,launch", "ip": "192.168.12.40"})
     assert hello_transport(h) == T_WIFI_LINK and hello_transport(Hello()) == T_USB_LINK
+    # what the launcher really writes (pspurp-hello over the WiFi link)
+    assert hello_transport(Hello(raw={"link_via": "wifi"})) == T_WIFI_LINK
+    assert hello_transport(Hello(raw={"link_via": "usb"})) == T_USB_LINK
     dev, pend, psp = live(h)
     assert dev.link.transport == T_WIFI_LINK and dev.link.address == "192.168.12.40"
     assert dev.can("screenshot") and dev.can("launch") and not dev.can("restart") and not dev.can("quit")
