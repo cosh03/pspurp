@@ -230,6 +230,23 @@ class PspModel(QObject):
     def move_storage(self, dev: str) -> None: ...
 
 
+def sync_games(m: PspModel, game_ids) -> bool:
+    """Sync just these library games now (Library selection → "Sync to PSP"): their rows ticked, other games'
+    rows unticked for this sync (they wait for the next one; saves, players and removals keep their ticks).
+    False when it can't start: not connected, a sync running, the plan not ready, or none of them has anything
+    to copy (already up to date)."""
+    if m.status.connection == NOT_CONNECTED or m.syncing or m.planning:
+        return False
+    want = set(game_ids)
+    rows = [c for c in m.changes if c.game_id and c.can_toggle and not c.blocked]
+    if not any(c.game_id in want for c in rows):
+        return False
+    for c in rows:
+        m.set_selected(c.key, c.game_id in want)
+    m.sync()
+    return True
+
+
 class FakePspModel(PspModel):
     """In-memory model: actions change its state, a sync advances on a timer (``step()`` drives it by hand)."""
 

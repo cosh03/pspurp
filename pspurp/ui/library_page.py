@@ -4,8 +4,8 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QRect, QSize, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, dates, game_index, game_updates, human_size,
@@ -16,8 +16,8 @@ from . import icons, theme
 from .context import AppContext
 from .lists_ui import HEART, add_list_actions, paint_heart, refs_mime
 from .widgets import (EmptyState, FitGrid, ResponsiveRow, ToolIconButton, button, fit_control, fit_text_width,
-                      page_layout, paint_chip, pixmap_from_file, primary_button, status_chip_kind, subtitle_label,
-                      sync_chip, title_block)
+                      confirm, page_layout, paint_chip, pixmap_from_file, primary_button, show_error, status_chip_kind,
+                      subtitle_label, sync_chip, title_block)
 
 ROLE_ID = Qt.ItemDataRole.UserRole + 1
 ROLE_RECORD = Qt.ItemDataRole.UserRole + 2
@@ -527,6 +527,7 @@ class LibraryPage(QWidget):
     export_requested = Signal()
     open_game = Signal(str)
     search_itch_requested = Signal(str)   # "Search “…” on itch.io" from the no-match state
+    sync_games_requested = Signal(list)   # game ids: sync just these now (the main window drives the PSP page)
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -583,6 +584,11 @@ class LibraryPage(QWidget):
         self.check_action.triggered.connect(self._check_updates)
         self.update_all_action = self.more_menu.addAction("Update all games")
         self.update_all_action.triggered.connect(self._update_all)
+        self.more_menu.addSeparator()
+        self.select_all_action = self.more_menu.addAction("Select all shown games (Ctrl+A)")
+        self.select_all_action.setToolTip("Then sync, keep on PC only, add to a list or remove them together. "
+                                          "Ctrl-click or Shift-click picks games one by one.")
+        self.select_all_action.triggered.connect(lambda: (self.view.setFocus(), self.view.selectAll()))
         self.more_btn.setMenu(self.more_menu)
         bar.add(self.more_btn)
         self.export_btn = button("Export for PSP…", "export")
@@ -606,6 +612,30 @@ class LibraryPage(QWidget):
         sl.addWidget(self.clear_search_btn, 0, Qt.AlignmentFlag.AlignTop)
         self.search_status.setVisible(False)
         lay.addWidget(self.search_status)
+        # several games selected (Ctrl/Shift-click, Ctrl+A): what they take and what can be done to all of them
+        self.sel_bar = ResponsiveRow()
+        self.sel_label = subtitle_label("")
+        self.sel_bar.add(self.sel_label, 1)
+        self.sel_sync_btn = primary_button("Sync to PSP", "sync")
+        self.sel_sync_btn.setToolTip("Copy or update just these games on the PSP now (other games wait for the next "
+                                     "sync). Needs the PSP connected.")
+        self.sel_sync_btn.clicked.connect(lambda: self.sync_games_requested.emit(self.selected_ids()))
+        self.sel_bar.add(self.sel_sync_btn, compact=True)
+        self.sel_pc_btn = button("Keep on PC only", "")
+        self.sel_pc_btn.clicked.connect(self._toggle_pc_only_selected)
+        self.sel_bar.add(self.sel_pc_btn)
+        self.sel_list_btn = button("Add to list", "lists")
+        self.sel_list_btn.clicked.connect(self._list_menu_selected)
+        self.sel_bar.add(self.sel_list_btn, compact=True)
+        self.sel_remove_btn = button("Remove…", "trash", kind="Danger")
+        self.sel_remove_btn.setToolTip("Remove these games from your library (the PSP isn't changed)")
+        self.sel_bar.add(self.sel_remove_btn, compact=True)
+        self.sel_remove_btn.clicked.connect(self.remove_selected)
+        self.sel_clear_btn = button("Clear selection", "cross", kind="Flat")
+        self.sel_clear_btn.clicked.connect(lambda: self.view.clearSelection())
+        self.sel_bar.add(self.sel_clear_btn, compact=True)
+        self.sel_bar.setVisible(False)
+        lay.addWidget(self.sel_bar)
 
         self.stack = QStackedWidget()
         self.view = QListView()
@@ -615,7 +645,13 @@ class LibraryPage(QWidget):
         self.view.setItemDelegate(self.delegate)
         self.fit = FitGrid(self.view, self.delegate, GameDelegate.card_min(), GameDelegate.card_height)
         self.view.setMouseTracking(True)
-        self.view.setSelectionMode(QListView.SelectionMode.SingleSelection)
+        self.view.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
+        self.view.selectionModel().selectionChanged.connect(self._update_selection)
+        # a reset (library reload, grid/list switch) or a filter drops the selection without selectionChanged
+        for sig in (self.proxy.modelReset, self.proxy.layoutChanged, self.proxy.rowsRemoved):
+            sig.connect(self._update_selection)
+        QShortcut(QKeySequence.StandardKey.Delete, self.view, self.remove_selected,
+                  context=Qt.ShortcutContext.WidgetShortcut)
         self.view.setUniformItemSizes(True)
         self.view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)   # cards fit, rows elide
@@ -786,8 +822,11 @@ class LibraryPage(QWidget):
         self.view.setMovement(QListView.Movement.Static)
         self.view.setDragEnabled(True)   # setMovement(Static) turns dragging off: games drag onto game lists
         self.view.setDragDropMode(QListView.DragDropMode.DragOnly)
+        keep = self.selected_ids() if self.view.selectionModel() is not None else []
         self.view.reset()
         self.fit.refit()
+        if keep:   # switching grid ↔ list keeps the picked games
+            self.select_ids(keep)
 
     def _fill_systems(self, *_: object) -> None:
         """“All systems” + one entry per system present, in the order systems are listed."""
@@ -885,6 +924,9 @@ class LibraryPage(QWidget):
         if self.delegate.on_heart:   # that click was a like
             self.delegate.on_heart = False
             return
+        if QApplication.keyboardModifiers() & (Qt.KeyboardModifier.ControlModifier |
+                                               Qt.KeyboardModifier.ShiftModifier):
+            return                   # Ctrl/Shift-click picks games, it doesn't open one
         gid = index.data(ROLE_ID)
         if gid:
             self.open_game.emit(gid)
@@ -893,6 +935,10 @@ class LibraryPage(QWidget):
         index = self.view.indexAt(pos)
         gid = index.data(ROLE_ID) if index.isValid() else None
         if not gid:
+            return
+        if len(self.selected_ids()) > 1 and self.view.selectionModel().isSelected(index):
+            menu = self.selection_menu()
+            menu.exec(self.view.viewport().mapToGlobal(pos))
             return
         rec = self.ctx.library.get(gid)
         menu = QMenu(self.view)
@@ -918,6 +964,101 @@ class LibraryPage(QWidget):
         menu.addSeparator()
         add_list_actions(menu, self.ctx, [GameRef.from_record(rec)], self)
         menu.exec(self.view.viewport().mapToGlobal(pos))
+
+    # --- several games at once ------------------------------------------------
+    def selected_ids(self) -> list[str]:
+        """Selected games in the order shown."""
+        rows = sorted(i.row() for i in self.view.selectionModel().selectedIndexes())
+        return [gid for gid in (self.proxy.index(r, 0).data(ROLE_ID) for r in rows) if gid]
+
+    def _selected_records(self) -> list[GameRecord]:
+        return [r for r in (self.ctx.library.get(g) if g in self.ctx.library else None for g in self.selected_ids())
+                if r is not None]
+
+    def _update_selection(self, *_: object) -> None:
+        recs = self._selected_records()
+        many = len(recs) > 1
+        self.sel_bar.setVisible(many)
+        if not many:
+            return
+        size = human_size(sum(r.size_bytes or 0 for r in recs))
+        self.sel_label.setText(f"{len(recs)} games selected · {size}")
+        all_pc = all(not r.psp_sync for r in recs)
+        self.sel_bar.set_text(self.sel_pc_btn, "Put back on the PSP" if all_pc else "Keep on PC only")
+        self.sel_pc_btn.setToolTip("Syncs put these games on the PSP again" if all_pc else
+                                   "Syncs leave these games off the PSP (they stay in your library)")
+
+    def selection_menu(self) -> QMenu:
+        """Right-click on a selection of several games: the selection bar's actions."""
+        recs = self._selected_records()
+        menu = QMenu(self.view)
+        menu.addAction(f"Sync these {len(recs)} games to the PSP").triggered.connect(
+            lambda: self.sync_games_requested.emit(self.selected_ids()))
+        menu.addAction(self.sel_pc_btn.property("full_text") or self.sel_pc_btn.text()).triggered.connect(
+            self._toggle_pc_only_selected)
+        menu.addSeparator()
+        add_list_actions(menu, self.ctx, [GameRef.from_record(r) for r in recs], self)
+        menu.addSeparator()
+        menu.addAction(f"Remove {len(recs)} games from the library…").triggered.connect(self.remove_selected)
+        return menu
+
+    def _list_menu_selected(self) -> None:
+        menu = QMenu(self.sel_list_btn)
+        add_list_actions(menu, self.ctx, [GameRef.from_record(r) for r in self._selected_records()], self)
+        _popup(menu, self.sel_list_btn)
+
+    def _toggle_pc_only_selected(self) -> None:
+        """All kept on PC only → put them back; otherwise keep them all on PC only."""
+        recs = self._selected_records()
+        if not recs:
+            return
+        back = all(not r.psp_sync for r in recs)
+        ids = [r.id for r in recs]
+        for gid in ids:
+            self.ctx.library.set_psp_sync(gid, back)
+        self.ctx.library_changed.emit()   # resets the model: pick the same games again
+        self.select_ids(ids)
+
+    def select_ids(self, ids: list[str]) -> None:
+        from PySide6.QtCore import QItemSelection, QItemSelectionModel
+        sel = QItemSelection()
+        for r in range(self.proxy.rowCount()):
+            idx = self.proxy.index(r, 0)
+            if idx.data(ROLE_ID) in ids:
+                sel.select(idx, idx)
+        self.view.selectionModel().select(sel, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+
+    def remove_selected(self) -> None:
+        """Remove the selected games from the library (asks first; games being worked on are left alone)."""
+        recs = self._selected_records()
+        if not recs:
+            return
+        busy = [r for r in recs if r.id in self.ctx.busy]
+        recs = [r for r in recs if r.id not in self.ctx.busy]
+        if not recs:
+            show_error(self, "These games are being worked on right now. Remove them when that has finished.")
+            return
+        names = [f"“{r.title}”" for r in recs]
+        shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        what = f"“{recs[0].title}”" if len(recs) == 1 else f"{len(recs)} games"
+        note = f" {_count(len(busy), 'game')} being worked on stay." if busy else ""
+        if not confirm(self, f"Remove {what}?",
+                       (f"{shown} leave your library with their save backups ("
+                        f"{human_size(sum(r.size_bytes or 0 for r in recs))}). Nothing on your PSP is changed. "
+                        "You can add them again later from the original files." if len(recs) > 1 else
+                        "The game and its save backups leave your library. Nothing on your PSP is changed. "
+                        "You can add the game again later from the original file.") + note,
+                       "Remove", destructive=True):
+            return
+        failed = []
+        for r in recs:
+            try:
+                self.ctx.library.remove(r.id)
+            except (PSPURPError, OSError) as e:
+                failed.append(f"{r.title}: {e}")
+        self.ctx.library_changed.emit()
+        if failed:
+            show_error(self, f"{_count(len(failed), 'game')} couldn't be removed.", "\n".join(failed))
 
     def free_space(self, game_id: str) -> None:
         """Keep only the PSP version / remove all files / remove the game (core/storage.py)."""

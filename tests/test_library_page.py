@@ -242,3 +242,99 @@ def test_game_details_space_section(ctx, qtbot, games):
     qtbot.waitUntil(lambda: d.space is not None, timeout=10000)
     d._fill_space()
     assert d.space_parts.text().endswith("· 7.0 MB freed earlier")
+
+
+def _select(page, *titles):
+    page.select_ids([r.id for r in page.model.records if r.title in titles])
+
+
+def test_selecting_several_games_shows_the_selection_bar(ctx, qtbot, games):
+    page = _page(ctx, qtbot)
+    page.show()
+    assert page.view.selectionMode() == page.view.SelectionMode.ExtendedSelection
+    _select(page, "Bravo")
+    assert not page.sel_bar.isVisible()                    # one game: the card itself is enough
+    _select(page, "Bravo", "alpha")
+    assert page.sel_bar.isVisible()
+    assert page.selected_ids() == [games["alpha"].id, games["Bravo"].id]   # in the order shown
+    assert page.sel_label.text() == "2 games selected · 302.0 MB"
+    assert page.sel_pc_btn.property("full_text") == "Keep on PC only"
+    menu = page.selection_menu()
+    texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert texts[0] == "Sync these 2 games to the PSP" and texts[-1] == "Remove 2 games from the library…"
+    page.sel_clear_btn.click()
+    assert not page.sel_bar.isVisible() and page.selected_ids() == []
+
+
+def test_keep_several_on_pc_only_and_back(ctx, qtbot, games):
+    page = _page(ctx, qtbot)
+    _select(page, "Bravo", "alpha")
+    page.sel_pc_btn.click()
+    assert not ctx.library.get(games["Bravo"].id).psp_sync and not ctx.library.get(games["alpha"].id).psp_sync
+    assert len(page.selected_ids()) == 2                    # still selected after the library reload
+    assert page.sel_pc_btn.property("full_text") == "Put back on the PSP"
+    page.sel_pc_btn.click()
+    assert ctx.library.get(games["Bravo"].id).psp_sync and ctx.library.get(games["alpha"].id).psp_sync
+    _select(page, "Bravo", "Charlie")                       # mixed: keeps them all on PC only
+    assert page.sel_pc_btn.property("full_text") == "Keep on PC only"
+
+
+def test_remove_several_asks_once_and_skips_busy_games(ctx, qtbot, games, monkeypatch):
+    from pspurp.ui import library_page
+    page = _page(ctx, qtbot)
+    asked = []
+    monkeypatch.setattr(library_page, "confirm", lambda _p, title, msg, *a, **k: (asked.append((title, msg)), ok[0])[1])
+    ok = [False]
+    _select(page, "Bravo", "alpha", "Charlie")
+    ctx.busy.add(games["Charlie"].id)
+    page.remove_selected()
+    assert asked[0][0] == "Remove 2 games?" and "“alpha”, “Bravo” leave your library" in asked[0][1]
+    assert "1 game being worked on stay" in asked[0][1]
+    assert len(ctx.library.games()) == 3                    # cancelled: nothing removed
+    ok[0] = True
+    page.remove_selected()
+    assert [r.title for r in ctx.library.games()] == ["Charlie"]
+    assert not page.sel_bar.isVisible()
+
+
+def test_ctrl_click_selects_without_opening(ctx, qtbot, games, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    page = _page(ctx, qtbot)
+    opened = []
+    page.open_game.connect(opened.append)
+    monkeypatch.setattr(QApplication, "keyboardModifiers", staticmethod(lambda: Qt.KeyboardModifier.ControlModifier))
+    page._open(page.proxy.index(0, 0))
+    assert opened == []
+    monkeypatch.setattr(QApplication, "keyboardModifiers", staticmethod(lambda: Qt.KeyboardModifier.NoModifier))
+    page._open(page.proxy.index(0, 0))
+    assert opened == [games["alpha"].id]
+
+
+def test_sync_games_ticks_just_those_games(qapp):
+    from pspurp.ui.psp_model import Change, FakePspModel, PspStatus, USB
+    m = FakePspModel(PspStatus(connection=USB, ever_connected=True), auto_timer=False, changes=[
+        Change("a", "new", "A", 10, game_id="g1"), Change("b", "new", "B", 10, game_id="g2"),
+        Change("c", "updates", "C", 10, game_id="g3", selected=False), Change("s", "saves-from-psp", "Saves", 1)])
+    from pspurp.ui.psp_model import sync_games
+    assert not sync_games(m, ["nothing-to-do"]) and not m.syncing   # already up to date: no sync
+    assert sync_games(m, ["g1", "g3"])
+    assert {c.key: c.selected for c in m.changes} == {"a": True, "b": False, "c": True, "s": True}
+    assert m.syncing
+    assert not sync_games(m, ["g2"])                                  # a sync is running
+    off = FakePspModel(PspStatus(), changes=[Change("a", "new", "A", 10, game_id="g1")])
+    assert not sync_games(off, ["g1"])                                # not connected
+
+
+def test_selection_survives_grid_list_switch_and_the_bar_follows_resets(ctx, qtbot, games):
+    page = _page(ctx, qtbot)
+    page.show()
+    _select(page, "Bravo", "alpha")
+    page.set_grid(False)
+    assert len(page.selected_ids()) == 2 and page.sel_bar.isVisible()
+    page.search.setText("brav")                              # the filter hides one: one left, no bar
+    assert page.selected_ids() == [games["Bravo"].id] and not page.sel_bar.isVisible()
+    page.search.clear()
+    _select(page, "Bravo", "alpha")
+    ctx.library_changed.emit()                               # a reload drops the selection: the bar goes too
+    assert page.selected_ids() == [] and not page.sel_bar.isVisible()
