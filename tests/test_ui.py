@@ -1253,3 +1253,42 @@ def test_pages_on_app_signals_are_freed(ctx, qtbot):
     ctx.card_contents_changed.emit()
     ctx.library_changed.emit()
     ctx.settings_changed.emit()
+
+
+def test_guarded_slot_splits_app_state_from_widgets(qapp):
+    """jobs.guarded: ``fn`` while the owner exists, ``gone`` (the app's part, e.g. a busy flag) once it was
+    deleted; a bound slot would lose the app's part, a bare lambda would call into the deleted widget."""
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QLabel
+    from pspurp.ui.jobs import alive, guarded
+    calls = []
+    w = QLabel()
+    ui = guarded(w, lambda m, d: (w.setText(m), calls.append(("ui", m, d))),
+                 gone=lambda m, d: calls.append(("gone", m)))
+    quiet = guarded(w, lambda: w.setText("x"))
+    ui("a", "b")
+    assert calls == [("ui", "a", "b")] and w.text() == "a" and alive(w)
+    w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(w) and not alive(w) and not alive(None)
+    ui("c", "d")                       # no "already deleted" error: the app's part only
+    assert quiet() is None             # no gone: nothing
+    assert calls == [("ui", "a", "b"), ("gone", "c")]
+
+
+def test_messages_for_a_closed_widget_have_no_parent(qapp, monkeypatch):
+    """A job's error/info/confirm for a page or dialog that was deleted meanwhile shows without a parent."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QMessageBox, QWidget
+    from pspurp.ui import widgets
+    parents = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: parents.append(self.parent()) or 0)
+    live, dead = QWidget(), QWidget()
+    dead.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    widgets.show_error(dead, "m", "d")
+    widgets.show_info(dead, "t", "m")
+    assert widgets.confirm(dead, "t", "m") is False
+    widgets.show_info(live, "t", "m")
+    assert parents == [None, None, None, live]

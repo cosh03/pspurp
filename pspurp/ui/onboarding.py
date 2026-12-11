@@ -18,7 +18,7 @@ from pspurp.core.card import can_mount, find_psp_dir, find_unmounted_drives, mou
 
 from . import brand as brandmark, icons, theme
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import (Card, WrapLabel, button, muted_label, primary_button, scrolling_page, section_label,
                       show_error, subtitle_label, title_label)
 
@@ -464,7 +464,7 @@ class OnboardingDialog(QDialog):
 
         self.check_job = Job(scan)
         self.check_job.finished_ok.connect(self._checked)
-        self.check_job.failed.connect(lambda *_: self._checked(([], [])))
+        self.check_job.failed.connect(guarded(self, lambda *_: self._checked(([], []))))
         self.check_job.start()
 
     def _checked(self, result) -> None:

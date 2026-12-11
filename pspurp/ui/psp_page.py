@@ -21,7 +21,7 @@ from pspurp.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_di
 from . import theme
 from .context import AppContext
 from pspurp.core import card_health, psp_snapshot, systems
-from .jobs import Job
+from .jobs import Job, guarded
 from .manage_dialog import ManageDialog
 from .modding_dialog import YourPspPanel
 from .sync_dialog import SyncDialog
@@ -318,7 +318,7 @@ class PspPage(QWidget):
         self._periodic = periodic
         self.poll_job = Job(scan_drives, with_progress=False)
         self.poll_job.finished_ok.connect(self._scan_done)
-        self.poll_job.failed.connect(lambda *_: self._scan_done(([], [])))
+        self.poll_job.failed.connect(guarded(self, lambda *_: self._scan_done(([], []))))
         self.poll_job.start()
 
     def _scan_done(self, result) -> None:
@@ -383,8 +383,8 @@ class PspPage(QWidget):
             QTimer.singleShot(800, lambda: self.mount_psp(is_psp))
             return
         self.poll_job = Job(scan_drives, with_progress=False)
-        self.poll_job.finished_ok.connect(found)
-        self.poll_job.failed.connect(lambda *_: self._scan_done(([], [])))
+        self.poll_job.finished_ok.connect(guarded(self, found))
+        self.poll_job.failed.connect(guarded(self, lambda *_: self._scan_done(([], []))))
         self.poll_job.start()
 
     def _mount_first(self, drive: UnmountedDrive | None = None) -> None:

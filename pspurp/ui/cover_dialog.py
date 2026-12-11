@@ -17,7 +17,7 @@ from pspurp.core import itch
 from pspurp.core import covers
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import button, primary_button, show_error
 
 IMAGE_FILTER = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*)"
@@ -98,8 +98,8 @@ class CoverDialog(QDialog):
             root = gdir / "game" if self.rec.system == "love" else gdir
             self.job = Job(load_choices, self.rec.itch_url, self.rec, ctx.itch_client(), ctx.itch_http, root)
             self.job.finished_ok.connect(self._loaded)
-            self.job.failed.connect(lambda m, _d: self.info.setText(f"The itch.io page couldn't be read ({m}). "
-                                                                     "You can still pick a picture file."))
+            self.job.failed.connect(guarded(self, lambda m, _d: self.info.setText(
+                f"The itch.io page couldn't be read ({m}). You can still pick a picture file.")))
             self.job.start()
 
     def _loaded(self, ch: CoverChoices) -> None:

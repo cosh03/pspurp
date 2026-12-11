@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QWidget
 from pspurp.core import game_updates as gu
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, alive, guarded
 from .widgets import confirm, show_error, show_info
 
 START_DELAY_MS = 20_000
@@ -126,9 +126,10 @@ class GameUpdates(QObject):
             return gu.check_games(ItchClient(token, h), lib, todo, progress, cancel)
 
         job = Job(work, work="checking games for updates")
-        job.finished_ok.connect(lambda res: self._checked(res, manual and not quiet, parent))
-        job.failed.connect(lambda m, d: self._check_failed(m, d, manual, parent))
-        job.cancelled.connect(lambda: self._check_ended())
+        # app-wide, but it goes with the window; the asking page may be gone (its messages then have no parent)
+        job.finished_ok.connect(guarded(self, lambda res: self._checked(res, manual and not quiet, parent)))
+        job.failed.connect(guarded(self, lambda m, d: self._check_failed(m, d, manual, parent)))
+        job.cancelled.connect(guarded(self, self._check_ended))
         self.check_job = job
         self.busy_changed.emit(True)
         job.start()
@@ -188,17 +189,24 @@ class GameUpdates(QObject):
         for g in ids:
             self.ctx.set_busy(g, True)
 
-        def ended() -> None:
+        ctx = self.ctx
+
+        def ended() -> bool:
+            """The games' busy flags always clear (also when this went with its window); False: it's gone."""
             for g in ids:
-                self.ctx.set_busy(g, False)
+                ctx.set_busy(g, False)
             self.update_job = None
             self.updating = []
-            self.ctx.library_changed.emit()
+            ctx.library_changed.emit()
+            if not alive(self):
+                return False
             self.changed.emit()
             self.busy_changed.emit(self.busy)
+            return True
 
         def ok(result) -> None:
-            ended()
+            if not ended():
+                return
             notes, failed = result
             if done is not None:
                 done(notes, failed)
@@ -210,8 +218,8 @@ class GameUpdates(QObject):
                           + ("s" if len(notes) > 1 else "") + " on the PSP. Your saves stay where they are.")
 
         def bad(msg, details) -> None:
-            ended()
-            show_error(parent, msg, details, title="Couldn't update")
+            if ended():
+                show_error(parent, msg, details, title="Couldn't update")
 
         job.finished_ok.connect(ok)
         job.failed.connect(bad)
