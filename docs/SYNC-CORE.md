@@ -42,6 +42,17 @@ USB mount ──────┘        ▼
 * Instant plan on connect: hello + journal → `ShadowCard.apply_journal` (pulls only the changed small files) →
   re-plan. Full verification (`ShadowCard.verify`, a card listing + pulling changed small files) only on first
   contact, a journal gap, weekly, after an unclean USB-storage session, or `verify_now()`.
+* Checks are incremental on the PC side: one stat request for all scope paths, one listing per folder in it; the
+  mirror compares the listing with the shadow index (one local scandir walk) and, when nothing differs, writes
+  nothing, runs no rules pass and keeps `generation` (no replan). The rules pass (saves + hand-copy files made real,
+  `_realize_saves`) runs once per shadow content (`content_seq`, bumped with `generation`) and rules version
+  (`REAL_RULES` + app version): a connect with nothing changed costs no card read. Pulls take the card's own file
+  times (one pipelined stat), so a check never fetches a file again just because a pull stamped "now".
+  What stays: a full check lists every folder on the PSP (HW 2026-12-11, Street: ~20 s for 958 folders / 16.4k
+  files, while one 2768-file folder lists in 0.9 s); folder mtimes can't stand in for that (measured: the PSP's FAT
+  never changes a folder's time after it was made, not even for new, renamed or deleted entries;
+  research/synccheck/dir_mtime.py). The time is the PSP FAT driver's per-folder open (~20 ms, more at 9+ path
+  levels): listing folders one at a time is not faster than the streamed recursive listing (S2's lstcost.py).
 * Running game: items whose card folder is under `hello.running.protected` (game folder + its player folder) are
   `blocked` (+ `deferred` when ticked); the replay skips anything there and re-reads those folders. When the hello
   says the game quit, the deferred items sync by themselves. While the launcher runs, top-level launcher files go
