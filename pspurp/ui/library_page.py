@@ -509,9 +509,9 @@ class LibraryPage(QWidget):
         self.update_btn.setVisible(bool(n) and not busy)
         self.update_all_action.setText(f"Update all games ({n})" if n else "Update all games")
         self.update_all_action.setEnabled(bool(n) and not busy)
-        checking = gu is not None and gu.check_job is not None
+        checking = gu is not None and gu.checking       # the quiet daily check gives way to a click
         self.check_action.setText("Checking for game updates…" if checking else "Check for game updates")
-        self.check_action.setEnabled(gu is not None and not busy)
+        self.check_action.setEnabled(gu is not None and gu.can_check)
         self.more_btn.setVisible(self.model.rowCount() > 0)
         self.view.viewport().update()
 

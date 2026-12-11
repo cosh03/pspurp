@@ -33,6 +33,8 @@ class GameUpdates(QObject):
         self.check_job: Optional[Job] = None
         self.update_job: Optional[Job] = None
         self.updating: list[str] = []
+        self._manual_check = False      # the running check is one the player asked for (not the quiet daily one)
+        self._after_check = None        # what the player asked for while the quiet check ran: runs when it ends
         self.timer = QTimer(self)
         self.timer.setInterval(TICK_MS)
         self.timer.timeout.connect(self.auto_check)
@@ -44,6 +46,7 @@ class GameUpdates(QObject):
         self.timer.start()
 
     def stop(self) -> None:
+        self._after_check = None
         for job in (self.check_job, self.update_job):
             if job is not None:
                 job.cancel()
@@ -51,6 +54,30 @@ class GameUpdates(QObject):
     @property
     def busy(self) -> bool:
         return self.check_job is not None or self.update_job is not None
+
+    @property
+    def checking(self) -> bool:
+        """A check the player asked for runs (or waits for the quiet daily check to stop)."""
+        return (self.check_job is not None and self._manual_check) or self._after_check is not None
+
+    @property
+    def can_check(self) -> bool:
+        """The player may ask for a check now: the quiet daily check gives way, an update or their own check doesn't."""
+        return self.update_job is None and not self.checking
+
+    def _free_for(self, again, parent: QWidget | None) -> bool:
+        """True when a check the player asked for can start right now. A quiet daily check running is cancelled and
+        ``again`` runs once it has ended (asking used to do nothing until it finished, which can take minutes)."""
+        if self.update_job is not None:
+            show_info(parent, "Updating games", "Games are being updated right now. Check again when they're done.")
+            return False
+        if self.check_job is None:
+            return True
+        if not self.checking:
+            self._after_check = again
+            self.check_job.cancel()
+            self.busy_changed.emit(True)
+        return False
 
     def pending(self) -> list:
         try:
@@ -70,8 +97,6 @@ class GameUpdates(QObject):
 
     def check_now(self, parent: QWidget | None = None) -> None:
         """Library › More › Check for game updates: every itch download, with a result message."""
-        if self.busy:
-            return
         if not self.ctx.itch_token:
             show_error(parent, "Sign in to itch.io first (Settings › itch.io account), then check again.",
                        title="Can't check for updates")
@@ -80,17 +105,19 @@ class GameUpdates(QObject):
             show_info(parent, "No itch.io games", "None of your games was downloaded from itch.io through PSPURP, "
                                                   "so there is nothing to check.")
             return
-        self._check(manual=True, parent=parent)
+        if self._free_for(lambda: self.check_now(parent), parent):
+            self._check(manual=True, parent=parent)
 
     def check_one(self, game_id: str, parent: QWidget | None = None) -> None:
         """Game details › Check now: this game only; the details show the answer (no message box)."""
-        if self.busy or game_id not in self.ctx.library:
+        if game_id not in self.ctx.library:
             return
         if not self.ctx.itch_token:
             show_error(parent, "Sign in to itch.io first (Settings › itch.io account), then check again.",
                        title="Can't check for updates")
             return
-        self._check(manual=True, parent=parent, recs=[self.ctx.library.get(game_id)], quiet=True)
+        if self._free_for(lambda: self.check_one(game_id, parent), parent):
+            self._check(manual=True, parent=parent, recs=[self.ctx.library.get(game_id)], quiet=True)
 
     def _check(self, manual: bool, parent: QWidget | None = None, recs=None, quiet: bool = False) -> None:
         lib = self.ctx.library
@@ -127,12 +154,17 @@ class GameUpdates(QObject):
         job.failed.connect(lambda m, d: self._check_failed(m, d, manual, parent))
         job.cancelled.connect(lambda: self._check_ended())
         self.check_job = job
+        self._manual_check = manual
         self.busy_changed.emit(True)
         job.start()
 
     def _check_ended(self) -> None:
         self.check_job = None
+        self._manual_check = False
+        then, self._after_check = self._after_check, None
         self.busy_changed.emit(self.busy)
+        if then is not None:
+            then()
 
     def _check_failed(self, msg: str, details: str, manual: bool, parent) -> None:
         self._check_ended()

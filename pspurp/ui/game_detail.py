@@ -516,9 +516,9 @@ class GameDetailDialog(QDialog):
             else:
                 lay.addWidget(edge_note("neutral", "Not checked for a newer version yet. PSPURP looks once a day "
                                                    "while you're signed in to itch.io.", muted=True))
-            checking = gu is not None and gu.check_job is not None
+            checking = gu is not None and gu.checking       # the quiet daily check gives way to a click
             chk = button("Checking…" if checking else "Check now", "sync")
-            chk.setEnabled(gu is not None and not gu.busy and not busy)
+            chk.setEnabled(gu is not None and gu.can_check and not busy)
             chk.clicked.connect(lambda: gu.check_one(self.gid, self) if gu is not None else None)
             row.addWidget(chk)
         row.addStretch(1)
