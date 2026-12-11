@@ -551,6 +551,57 @@ def test_unticked_new_game_leaves_no_game_list_item(lib, card, tmp_path):
         t.close()
 
 
+def test_link_stop_keeps_the_users_ticks(lib, card, tmp_path):
+    """Street HW 2026-12-11 (hwsys stop run): the user ticked a game the space reserve leaves out, stopped the sync
+    mid copy, synced again: the game wasn't copied (done=[]): the stopped sync had reset every tick to the default.
+    A stopped sync keeps the user's ticks / unticks for the next one; a finished one still goes back to defaults."""
+    import os
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    src = game_src(tmp_path / "g", "Stop Ticks")
+    for i in range(120):
+        (src / "Music" / f"t{i:03d}.wav").write_bytes(os.urandom(32 * 1024))
+    rec = import_game(src, lib)
+    other = import_game(game_src(tmp_path / "h", "Left Alone"), lib)
+    (card / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+    s = Settings()
+    s.layout = Layout.PER_GAME
+    s.home_menu = None
+    m = PendingChanges(lib, s)
+    fake = FakePsp(card)
+    fake.slow_file = 0.02
+    t = pt.PspTransfer.connect(fake.connector)
+    try:
+        m.link_connected(cardfs.link_cardfs(t), hello(running="launcher"))
+        assert m.wait_idle(60)
+        key, okey = f"game:{rec.id}", f"game:{other.id}"
+        if not m.item(key).selected:
+            m.set_selected(key, True)
+        m.set_selected(okey, False)                                     # the user's "not this one"
+        assert m.wait_idle(60)
+        assert m.item(key).selected and not m.item(okey).selected
+        assert m.sync()
+        t0 = time.time()
+        while time.time() - t0 < 30 and getattr(m.progress.stats, "files_done", 0) < 10:
+            time.sleep(0.02)
+        m.cancel()
+        assert m.wait_idle(60)
+        assert m.last_outcome.cancelled
+        assert m.wait_idle(60)
+        assert m.item(okey) is not None and not m.item(okey).selected, "the untick was lost by the Stop"
+        fake.slow_file = 0.0
+        assert m.sync() and m.wait_idle(120)
+        o = m.last_outcome
+        assert o.done and not o.failed and key in o.keys and okey not in o.keys, (o.keys, o.done, o.failed)
+        assert not (card / "PSP" / "GAME" / "PSPURP" / "games" / other.id).exists()
+        m.library_changed()                                             # finished: back to the defaults
+        assert m.wait_idle(60)
+        assert m.item(okey).selected
+    finally:
+        m.close()
+        t.close()
+
+
 def test_link_stop_mid_copy_then_sync_again(lib, card, tmp_path):
     """Street HW (REVIEW-S4b): a Stop during a link copy left the session dead, so the re-read after it and every
     later Sync failed "The PSP link dropped while sending ([Errno 9] ...)" until a replug. The next Sync finishes."""
