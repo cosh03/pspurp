@@ -74,12 +74,14 @@ class SyncMeter:
         self.rels: list[str] = []
         self.keys: list[str] = []
         self.ends: list[int] = []         # running byte position where each file ends
+        self.empty: list[bool] = []
         pos = 0
         for rel, size, key in writes:
             pos += max(0, int(size))
             self.rels.append(rel)
             self.keys.append(key)
             self.ends.append(pos)
+            self.empty.append(int(size) <= 0)
         self.total = pos
         self.done = 0
         self.clock = clock
@@ -104,8 +106,12 @@ class SyncMeter:
             self._win.popleft()
 
     def _files_done(self) -> int:
-        # a file is done once every byte of it went out (empty files: as soon as the position reaches them)
-        return bisect.bisect_right(self.ends, self.done)
+        # a file is done once every byte of it went out; empty files once a later byte did (or the end: final),
+        # not as soon as the position reaches them (50 empty files would read 100% before anything was written)
+        k = bisect.bisect_right(self.ends, self.done)
+        while k > 0 and self.empty[k - 1] and self.ends[k - 1] == self.done:
+            k -= 1
+        return k
 
     def _work(self) -> int:
         return self.done + FILE_COST * self._files_done()

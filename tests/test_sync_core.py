@@ -189,6 +189,54 @@ def test_cancelled_replay_leaves_a_consistent_shadow(lib, card, world, tmp_path)
     assert not out2.failed and not out2.cancelled
 
 
+def test_stop_before_the_card_is_written_defers_the_read_back(lib, card, world, tmp_path):
+    """Stop during the shadow run: nothing reaches the card, no read over the link and no snapshot while stopping;
+    the folders the run touched are read back before the next plan, which then matches a fresh read."""
+    from pspurp.core import psp_snapshot
+    from pspurp.core.jobs import CancelToken
+    fs = cardfs.MountedCardFS(card)
+    sh = sync_core.shadow_for(lib, "d")
+    sh.verify(fs)
+    p = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+    before, snap = tree(card), psp_snapshot.load(lib)
+    tok, msgs = CancelToken(), []
+
+    def progress(f, msg):
+        msgs.append(msg)
+        if msg.startswith("Getting"):
+            tok.cancel()             # the owner presses Stop while the first game is got ready
+    reads = []
+    real_manifest = fs.manifest
+    fs.manifest = lambda s: reads.append(s) or real_manifest(s)
+    out = sync_core.run(lib, sh, fs, p, Selection.proposed(p), progress=progress, cancel=tok, layout=LA,
+                        defer_reread=True)
+    assert out.cancelled and not out.replay.written and out.deferred and not reads
+    assert sh.meta["reread"] == out.deferred and psp_snapshot.load(lib) == snap
+    assert tree(card) == before
+    assert not any(m.startswith(("Copying “", "Finishing writing")) for m in msgs), msgs
+    fs.manifest = real_manifest
+    assert sh.reread_deferred(fs) and not sh.meta.get("reread") and not sh.reread_deferred(fs)
+    p2 = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+    sh2 = sync_core.shadow_for(lib, "d2")
+    sh2.verify(fs)
+    p3 = sync_core.plan(lib, sh2, LA, free=1 << 30, total=2 << 30)
+    summary = lambda pl: sorted((it.title, str(it.game_action), str(it.save_action)) for it in pl.items)
+    assert summary(p2) == summary(p3) and any(it.game_action for it in p2.items)
+    out2 = sync_core.run(lib, sh, fs, p2, Selection.proposed(p2))
+    assert not out2.failed and not out2.cancelled
+
+
+def test_a_full_read_covers_deferred_folders(lib, card, world, tmp_path):
+    fs = cardfs.MountedCardFS(card)
+    sh = sync_core.shadow_for(lib, "e")
+    sh.verify(fs)
+    sh.defer_reread(["PSP/GAME/A", "PSP/SAVEDATA/B"])
+    sh.verify(fs, ["PSP/GAME"], full=False)
+    assert sh.meta["reread"] == ["PSP/SAVEDATA/B"]
+    sh.verify(fs)
+    assert "reread" not in sh.meta
+
+
 @pytest.mark.parametrize("backend", ["mounted", "link"])
 def test_install_folder_swaps_whole_folders(tmp_path, backend):
     from pspurp.core import psplink_transfer as pt

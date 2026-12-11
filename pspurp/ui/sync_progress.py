@@ -191,7 +191,7 @@ def summary_body(s) -> str:
             lines.append(f"   {rel}: {why}")
         more = n - len(shown)
         if more and real:
-            lines.append(f"   … and {more} more file{'s' if more != 1 else ''} left out with "
+            lines.append(f"   … and {more} more file{'s' if more != 1 else ''} not written with "
                          f"{'it' if len(real) == 1 else 'them'} (a game goes onto the PSP whole or not at all)")
         elif more:
             lines.append(f"   … and {more} more")

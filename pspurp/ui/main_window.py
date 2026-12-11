@@ -357,7 +357,7 @@ class MainWindow(QMainWindow):
             show_info(self, "Rebuild finished", "\n".join(lines))
 
     def _psp_nav(self) -> None:
-        """The sidebar's PSP entry: a connection dot, the state line and "3 to sync" (live from the PSP page's
+        """The sidebar's PSP entry: a connection dot, the state line and a "3" count badge (live from the PSP page's
         model). Before the live model knows any card: the developer link's state, or how the PSP compared with the
         library at the last sync."""
         from pspurp.core import psp_link
@@ -371,7 +371,8 @@ class MainWindow(QMainWindow):
             if state not in ("", psp_link.NOT_CONNECTED):
                 sub, badge, tip = label, "", label
             elif self.ctx.card is None and p is not None and p.known:
-                sub, badge, tip = p.short(), (f"{p.count} to sync" if p.count else ""), p.headline()
+                # "87 to sync" once (sub-line), the badge just the number: both spelled out got the line cut
+                sub, badge, tip = p.short(), (str(p.count) if p.count else ""), p.headline()
         b.set_dot(dot)
         b.set_sub(sub, icon)
         b.set_badge(badge, tip)
