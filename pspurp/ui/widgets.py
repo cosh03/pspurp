@@ -38,6 +38,11 @@ def muted_label(text: str) -> QLabel:
     return WrapLabel(text, name="Muted")
 
 
+def warn_label(text: str) -> QLabel:
+    """Warning text in the theme's warn colour (a stylesheet rule, so it follows a theme switch)."""
+    return WrapLabel(text, name="Warn")
+
+
 def section_label(text: str) -> QLabel:
     lb = QLabel(text)
     lb.setObjectName("SectionTitle")

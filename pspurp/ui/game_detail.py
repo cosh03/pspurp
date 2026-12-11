@@ -20,7 +20,7 @@ from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
-                      status_chip_kind, subtitle_label, title_label)
+                      status_chip_kind, subtitle_label, title_label, warn_label)
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
 
@@ -204,8 +204,7 @@ class GameDetailDialog(QDialog):
                     self.controls_label = lb
             self.ctl_warn_label: Optional[QLabel] = None
             if has_controls:
-                self.ctl_warn_label = QLabel("")   # "2 game controls not mapped: …" (Controls… → Game controls)
-                self.ctl_warn_label.setWordWrap(True)
+                self.ctl_warn_label = warn_label("")   # "2 game controls not mapped: …" (Controls… → Game controls)
                 self.psp_card.body.addWidget(self.ctl_warn_label)
                 self._fill_ctl_warn()
                 self.controls_btn = button("Controls…", "gear")
@@ -317,10 +316,8 @@ class GameDetailDialog(QDialog):
         if lb is None:
             return
         from ..core import controls
-        from . import theme
         text = controls.game_controls_line(self.lib, self.rec)
         lb.setText(("⚠ " + text + " (Controls… → Game controls)") if text else "")
-        lb.setStyleSheet(f"color: {theme.tokens().warn};")
         lb.setVisible(bool(text))
 
     def _fill_last_run(self) -> None:

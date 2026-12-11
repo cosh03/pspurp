@@ -22,7 +22,7 @@ from .discover_page import ItchAccountBar
 from .jobs import Job
 from .translate_dialog import claude_version, test_provider
 from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, name_list, primary_button,
-                      section_label, show_error, show_info, subtitle_label, title_label)
+                      section_label, show_error, show_info, subtitle_label, title_label, warn_label)
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
 REPO_URL = GITHUB_URL
@@ -207,8 +207,7 @@ class SettingsPage(QWidget):
         self.rtp_dl_progress.setVisible(False)
         self.rtp_dl_progress.cancel_requested.connect(ctx.cancel_rtp_download)
         card.body.addWidget(self.rtp_dl_progress)
-        self.rtp_error = muted_label("")
-        self.rtp_error.setStyleSheet(f"color: {theme.tokens().warn};")
+        self.rtp_error = warn_label("")
         self.rtp_error.setVisible(False)
         card.body.addWidget(self.rtp_error)
         link = QLabel(f'<a href="{RTP_URL}">The packs come from the maker\'s Run Time Package page</a>')

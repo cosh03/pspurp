@@ -389,6 +389,36 @@ def test_disabled_danger_button_looks_disabled(qtbot, qapp, dark):
         theme.apply(qapp, dark=False)
 
 
+def test_warning_labels_follow_a_theme_switch(ctx, qtbot, qapp):
+    """The RTP download error (Settings) and the unmapped-controls warning (game details) took the warn colour once
+    from a per-widget style sheet: after a theme switch they kept the old theme's orange."""
+    from PySide6.QtGui import QColor
+    from pspurp.ui.settings_page import SettingsPage
+    from pspurp.ui.widgets import warn_label
+    theme.apply(qapp, dark=False)
+    light = QColor(theme.tokens().warn)
+    lb = warn_label("WARNING WARNING")
+    qtbot.addWidget(lb)
+    lb.resize(lb.sizeHint())
+    lb.show()
+    page = SettingsPage(ctx)
+    qtbot.addWidget(page)
+    assert page.rtp_error.objectName() == "Warn"
+
+    def pixels(want: QColor) -> int:
+        img = lb.grab().toImage()
+        near = lambda c: abs(c.red() - want.red()) + abs(c.green() - want.green()) + abs(c.blue() - want.blue()) < 40
+        return sum(near(img.pixelColor(x, y)) for x in range(img.width()) for y in range(img.height()))
+
+    try:
+        assert pixels(light) > 20
+        theme.apply(qapp, dark=True)
+        dark = QColor(theme.tokens().warn)
+        assert pixels(dark) > 20 and pixels(light) == 0
+    finally:
+        theme.apply(qapp, dark=False)
+
+
 def test_saves_page_empty_states_and_a_removed_last_game(ctx, qtbot, tmp_path):
     """An empty Backups list said nothing; after the last game was removed the page still pointed at it (its title,
     an enabled "Back up" with a memory stick); tooltips counted "1 backup(s)" for every game on each reload."""

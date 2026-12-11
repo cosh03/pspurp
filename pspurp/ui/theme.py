@@ -286,6 +286,7 @@ def stylesheet(t: Tokens) -> str:
     QLabel#Title {{ color: {t.text}; padding-bottom: 2px; }}
     QLabel#Subtitle {{ font-size: 10pt; color: {t.text_muted}; }}
     QLabel#Muted {{ color: {t.text_muted}; }}
+    QLabel#Warn {{ color: {t.warn}; }}
     QLabel#SpaceText {{ color: {t.text}; }}
     QLabel#SectionTitle, QPushButton#SectionTitle {{ color: {t.accent}; margin-top: 2px; margin-bottom: 6px; }}
     QLabel#DetailTitle {{ font-size: 11.5pt; font-weight: 600; margin-top: 6px; }}
