@@ -185,9 +185,22 @@ def _enc_str(r: _Reader, rnd: _Rand, limit: int) -> bytes:
 
 def read_toc(path: Path, info: Optional[LibInfo] = None, max_header: int = 4 << 20) -> Optional[list[tuple]]:
     """The library's table of contents: [(name, part, offset, size)] (offsets inside the library), or None
-    (a part that isn't the first one, a damaged header)."""
+    (a part that isn't the first one, a damaged header, an asset of this part reaching past the library's end)."""
     info = info or lib_info(path)
-    if info is None or not info.is_base:
+    if info is None:
+        return None
+    toc = _parse_toc(path, info, max_header)
+    if toc is None:
+        return None
+    length = info.end - info.offset
+    for _name, part, off, size in toc:
+        if part == 0 and (off < 0 or size < 0 or off + size > length):
+            return None    # damaged or truncated (a v6 size also shifts every later asset's offset)
+    return toc
+
+
+def _parse_toc(path: Path, info: LibInfo, max_header: int) -> Optional[list[tuple]]:
+    if not info.is_base:
         return None
     try:
         with open(path, "rb") as f:
