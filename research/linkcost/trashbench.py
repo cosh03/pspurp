@@ -10,6 +10,7 @@ sys.path.insert(0, os.environ.get("PSPURP_APP", str(Path(__file__).resolve().par
 from pspurp.core import cardfs, psplink_transfer as pt, shadow as shm  # noqa: E402
 
 F = "PSP/GAME/S2TRASHTEST"
+TIMELINE = Path(__file__).with_name("trashbench-timeline.txt")
 
 
 def setup(fs, n, rnd):
@@ -17,7 +18,62 @@ def setup(fs, n, rnd):
                    for i in range(n)])
 
 
-def remove(fs, tmp: Path, trash: bool) -> float:
+class Timeline:
+    """Per-call wall times of the link transport, the card fs and the replay's steps (nested, in call order)."""
+    T = ("ping", "statfs", "get_clock", "sync", "stat", "manifest", "delete_batch", "mkdirs", "rename_batch",
+         "clean_parts", "push_batch", "pull", "ask")
+    FS = tuple(sorted(cardfs._LINK_IO))
+    SH = ("_reclaim_for", "_trash_folders", "_replay_stream", "_note_trash", "commit", "verify", "walk", "diff")
+
+    def __init__(self):
+        self.ev: list = []
+        self.depth = 0
+        self.t0 = time.monotonic()
+        self.undo: list = []
+
+    def wrap(self, obj, names, label):
+        for n in names:
+            fn = getattr(obj, n, None)
+            if fn is None or not callable(fn):
+                continue
+
+            def timed(*a, _fn=fn, _n=f"{label}.{n}", **kw):
+                ev = [round((time.monotonic() - self.t0) * 1000, 1), self.depth, _n, 0.0, ""]
+                self.ev.append(ev)
+                self.depth += 1
+                t = time.monotonic()
+                try:
+                    return _fn(*a, **kw)
+                finally:
+                    self.depth -= 1
+                    ev[3] = round((time.monotonic() - t) * 1000, 1)
+                    if a and isinstance(a[0], (list, tuple)):
+                        ev[4] = f"[{len(a[0])}]"
+                    elif a and isinstance(a[0], str):
+                        ev[4] = a[0][-40:]
+            object.__setattr__(obj, n, timed)
+            self.undo.append((obj, n))
+
+    def unwrap(self):
+        for obj, n in self.undo:
+            try:
+                object.__delattr__(obj, n)
+            except AttributeError:
+                pass
+        self.undo.clear()
+
+    def report(self, out: Path, title: str) -> dict:
+        lines = [f"# {title}: {len(self.ev)} calls"] + [f"{t:9.1f} {'  ' * d}{n} {a} {ms} ms" for t, d, n, ms, a in self.ev]
+        with out.open("a") as f:
+            f.write("\n".join(lines) + "\n\n")
+        agg: dict = {}
+        for _t, d, n, ms, _a in self.ev:
+            c, s = agg.get(n, (0, 0.0))
+            agg[n] = (c + 1, round(s + ms, 1))
+        return {n: {"calls": c, "ms": s} for n, (c, s) in sorted(agg.items(), key=lambda kv: -kv[1][1])}
+
+
+def remove(fs, tmp: Path, trash: bool, tl: "Timeline | None" = None) -> float:
     sh = shm.ShadowCard(tmp)
     sh.verify(fs, [F], full=False)
     before = sh.walk()
@@ -25,15 +81,27 @@ def remove(fs, tmp: Path, trash: bool) -> float:
     ops = sh.diff(before, sh.walk(), shm._Recorder(sh))
     old = shm.TRASH_MIN_FILES
     shm.TRASH_MIN_FILES = old if trash else 10 ** 9
+    if tl:
+        tl.t0 = time.monotonic()
+        link = getattr(fs, "t", None)
+        if link is not None:
+            tl.wrap(link, Timeline.FS + ("stat_many", "_rename_or_fail"), "l")
+            tl.wrap(getattr(link, "t", link), Timeline.T, "t")
+        tl.wrap(fs, Timeline.FS, "fs")
+        tl.wrap(sh, Timeline.SH, "sh")
     try:
         t0 = time.monotonic()
         res = sh.replay(fs, ops)
         dt = time.monotonic() - t0
+        assert not res.failed, res.failed
+        t1 = time.monotonic()
+        sh.commit(ops, res)
+        commit_s = time.monotonic() - t1
     finally:
         shm.TRASH_MIN_FILES = old
-    assert not res.failed, res.failed
-    sh.commit(ops, res)
-    return dt, sh
+        if tl:
+            tl.unwrap()
+    return dt, sh, commit_s
 
 
 def main():
@@ -53,9 +121,14 @@ def main():
             t0 = time.monotonic()
             setup(fs, a.n, rnd)
             rows[f"{arm}_setup_s"] = round(time.monotonic() - t0, 1)
-            dt, sh = remove(fs, tmp / arm, arm == "trash")
+            tl = Timeline()
+            dt, sh, commit_s = remove(fs, tmp / arm, arm == "trash", tl)
             rows[f"{arm}_remove_s"] = round(dt, 2)
-            print(f"{arm}: remove {dt:.2f} s (sync-visible)", flush=True)
+            rows[f"{arm}_commit_s"] = round(commit_s, 2)
+            rows[f"{arm}_calls"] = tl.report(TIMELINE, f"{a.tag} {arm} n={a.n} {time.strftime('%F %T')}")
+            print(f"{arm}: remove {dt:.2f} s (sync-visible), commit {commit_s:.2f} s", flush=True)
+            for n, v in list(rows[f"{arm}_calls"].items())[:12]:
+                print(f"  {n:24s} {v['calls']:4d} x  {v['ms']:8.1f} ms", flush=True)
             if arm == "trash":
                 rows["trash"] = dict(sh.meta.get("trash") or {})
                 t0 = time.monotonic()
