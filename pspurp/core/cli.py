@@ -7,10 +7,13 @@ CardFS: the pspurp-link USB tunnel (PSP in developer mode / PSPLink) or a mounte
     pspurp sync [--dry-run] [--only ID,..] [--untick ID,..] [--remove ID,..] [--keep-pc-only ID,..] [--json]
                 [--card PATH | --link] [--force]
     pspurp card [--json] [--card PATH | --link]
+    pspurp names [--apply] [--json] [--card PATH]
 
 IDs are library game ids (``pspurp card`` lists them), card keys (``card:<path>``) or a unique title prefix.
 ``--remove`` takes a game off the PSP this time (saves are backed up first); ``--keep-pc-only`` also marks it
 "Keep on PC only" in the library so later syncs leave it off. Unticked games never get saves pushed to the PSP.
+``names`` lists file names in the game folders of a mounted stick that a computer wrote in a form PSP programs can't
+open ("café" instead of the PSP's "cafﾃｩ"); ``--apply`` renames them (``card_names``).
 Exit codes: 0 done / plan fits, 1 error, 2 doesn't fit (removals suggested), 3 some items failed.
 """
 from __future__ import annotations
@@ -453,6 +456,37 @@ def cmd_card(args, opener=open_card) -> int:
         conn.close()
 
 
+def cmd_names(args, opener=open_card) -> int:
+    from . import card_names
+    if args.apply and not args.force and (pid := other_app_running()):
+        raise CliError(f"The PSPURP window is open (pid {pid}) and may be syncing this card. Close it, or pass --force.")
+    conn = _open(opener, args, write=False)
+    try:
+        if conn.kind != "usb-storage" or getattr(conn.fs, "root", None) is None:
+            raise CliError("Name repair needs the memory stick as a USB drive (the PSP's USB Connection or the "
+                           "launcher's Connect to PC): over the link these names can't be read back.")
+        root = Path(conn.fs.root)
+        fixes = card_names.scan(root)
+        if args.apply and fixes:
+            card_names.apply(root, fixes)
+            from . import card as cardmod
+            cardmod._sync_card(root, "name repair")
+        if args.json:
+            print(json.dumps({"card": conn.label, "applied": bool(args.apply),
+                              "names": [{"old": f.old, "new": f.new, "dir": f.is_dir, "result": f.result}
+                                        for f in fixes]}, indent=1, ensure_ascii=False))
+        else:
+            for f in fixes:
+                tail = f" [{f.result}]" if f.result else ""
+                print(f"{f.old}  ->  {f.new or '(the PSP can’t hold this name)'}{tail}")
+            print(card_names.summary(fixes) + ("" if args.apply or not any(f.fixable for f in fixes)
+                                               else " · run with --apply to rename"))
+        kept = [f for f in fixes if f.result.startswith("kept")]
+        return EXIT_FAILED if kept else EXIT_OK
+    finally:
+        conn.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="pspurp", description="PSPURP without the window.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -477,13 +511,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true", help="run even while the PSPURP window is open")
     c = sub.add_parser("card", help="list the games on the PSP")
     common(c)
+    n = sub.add_parser("names", help="find (and with --apply rename) file names PSP games can't open")
+    common(n)
+    n.add_argument("--apply", action="store_true", help="rename them (default: only list)")
+    n.add_argument("--force", action="store_true", help="run even while the PSPURP window is open")
     return ap
 
 
 def main(argv=None, opener=open_card) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return (cmd_sync if args.cmd == "sync" else cmd_card)(args, opener=opener)
+        return {"sync": cmd_sync, "names": cmd_names}.get(args.cmd, cmd_card)(args, opener=opener)
     except PSPURPError as e:
         print(f"pspurp: {e}", file=sys.stderr)
         return EXIT_ERR

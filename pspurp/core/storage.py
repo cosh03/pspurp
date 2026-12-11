@@ -449,16 +449,20 @@ def restore_from_card(lib: Library, game_id: str, card_root: Path, progress: Opt
     cg = card_copy(lib, game_id, card_root)
     if cg is None:
         raise PSPURPError(f"“{rec.title}” isn't on this memory stick.")
+    from . import card_names, names
     sysm = rec.sys
+    srcs: dict[str, Path] = {}       # rel (the PSP's name) -> the file on the stick (its on-stick name)
     if cg.managed:
         files = {rel: v for rel, v in (cg.manifest.get("files") or {}).items()
                  if not sysm.is_card_extra(rel) and not sync.is_save(rel)}
     else:
         files = {}
         for p in sorted(cg.path.rglob("*")):
-            rel = p.relative_to(cg.path).as_posix()
+            disk = p.relative_to(cg.path).as_posix()
+            rel = names.psp_rel(disk) or disk     # a computer's own name ("café") is kept as it is
             if p.is_file() and not sysm.is_card_extra(rel) and not sync.SAVE_RE.match(p.name):
                 files[rel] = None
+                srcs[rel] = p
     if not files:
         raise PSPURPError(f"The copy of “{rec.title}” on the memory stick has no game files.")
     entry, gdir = lib.entry_dir(game_id), lib.game_dir(game_id)
@@ -470,7 +474,7 @@ def restore_from_card(lib: Library, game_id: str, card_root: Path, progress: Opt
     try:
         for rel, v in sorted(files.items()):
             check(cancel)
-            src = cg.path / rel
+            src = srcs.get(rel) or card_names.on_stick(cg.path, rel)
             if not src.is_file():
                 raise PSPURPError(f"“{rel}” is missing from the copy on the memory stick.")
             dst = stage / rel

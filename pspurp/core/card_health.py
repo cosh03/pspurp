@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import card as cardmod
-from . import sync
+from . import card_names, sync
 from .errors import CardError
 
 CAUSES = ("This usually happens when the memory stick was unplugged (or USB mode was left) without Eject, "
@@ -47,6 +47,7 @@ class HealthReport:
     lost_bytes: Optional[int] = None                           # used space no file accounts for (None: not measured)
     fsck_issues: list[str] = field(default_factory=list)       # fsck.fat -n findings (read-only check), if it ran
     space_drop: int = 0            # free space gone since the last sync that no file explains (link connect)
+    foreign_names: list = field(default_factory=list)  # card_names.NameFix: names PSP programs can't open (USB)
 
     @property
     def lost(self) -> bool:
@@ -398,7 +399,7 @@ def _game_file_damage(lib, root: Path, rep: HealthReport) -> None:
     for cg in sync.scan_card(root):
         rec = lib.get(cg.game_id) if lib is not None and cg.game_id in lib else None
         for rel, v in (cg.manifest.get("files") or {}).items():
-            p = cg.path / rel
+            p = card_names.on_stick(cg.path, rel)
             try:
                 size = p.stat().st_size
             except FileNotFoundError:
@@ -440,6 +441,8 @@ def check_health(lib, root: Path) -> HealthReport:
         if rep.device:
             rep.kernel_errors = kernel_fat_errors(_kernel_log(), rep.device, _repaired_at.get(rep.device, 0.0))
     _game_file_damage(lib, root, rep)
+    with contextlib.suppress(OSError):
+        rep.foreign_names = card_names.scan(root)
     rep.lost_bytes = measure_lost(root)
     if rep.device:
         # fsck reads the raw device: write this card's pending data out first, or clusters of files still in the
@@ -543,7 +546,7 @@ def referenced_paths(root: Path) -> set[Path]:
         for cg in sync.scan_card(Path(root)):
             for rel in (cg.manifest.get("files") or {}):
                 try:
-                    out.add((cg.path / rel).resolve())
+                    out.add(card_names.on_stick(cg.path, rel).resolve())
                 except (OSError, RuntimeError):
                     pass
     except OSError:

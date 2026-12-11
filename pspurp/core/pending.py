@@ -853,6 +853,11 @@ class PendingChanges:
             parts.append(f"{n} game file{'s are' if n != 1 else ' is'} missing or damaged"
                          + (f" ({who})" if who else "") + ". The Repair rows under Updates put "
                          + ("them" if n != 1 else "it") + " back at the next Sync.")
+        foreign = [f for f in getattr(rep, "foreign_names", None) or [] if f.fixable] if usb else []
+        if foreign:
+            parts.append(f"{len(foreign)} file name{'s' if len(foreign) != 1 else ''} in the game folders "
+                         f"{'were' if len(foreign) != 1 else 'was'} written by a computer in a form PSP games "
+                         "can't open (accents, kana). “pspurp names --apply” renames them.")
         can = usb and rep.fs_problems and card_health.can_repair(root)
         lost = (f"About {rep.lost_mb} MB of the memory stick is lost (not used by any file)"
                 + (" — Repair… gets it back." if can else "."))
@@ -883,7 +888,7 @@ class PendingChanges:
         if not usb and not rep.lost:
             parts.append("The deep file-system check and repair need USB drive mode.")
         kind = "danger" if (usb and rep.real_errors) else \
-            ("warn" if n or rep.lost or drop_only or (usb and rep.fs_problems) else "ok")
+            ("warn" if n or foreign or rep.lost or drop_only or (usb and rep.fs_problems) else "ok")
         return Health(kind, " ".join(parts), needs_usb=not usb, can_repair=bool(can), at=time.time())
 
     def _space_drop(self, sh, fs, hello, journal) -> tuple[int, bool]:
