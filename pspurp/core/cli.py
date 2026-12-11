@@ -58,12 +58,13 @@ def open_link(host0: Optional[Path] = None, connect=None, link_card: Optional[st
     from .cardfs import link_cardfs
     from .link_state import parse_hello
     from .pending import card_id_of
+    wifi = False
     if link_card and host0 is None:
         r = psp_link.find_relay(link_card)
         if r is None:
             raise CliError(f"No PSP link names card {link_card}: is that PSP's launcher up and its relay "
                            "(USB usbhostfs_pc, or the WiFi relay) running?")
-        host0 = r.host0
+        host0, wifi = r.host0, r.wifi
         if connect is None:
             connect = lambda: pt.PspTransfer.connect(pt.tcp_connector(port=r.tunnel_port))  # noqa: E731
     host0 = host0 or psp_link.find_host0() or psp_link.start_host()
@@ -73,7 +74,7 @@ def open_link(host0: Optional[Path] = None, connect=None, link_card: Optional[st
                        "(developer mode), or connect it as a USB drive.")
     hello = parse_hello(hp.read_bytes(), now=time.time())
     t = (connect or pt.PspTransfer.connect)()
-    fs = link_cardfs(t, free=lambda: hello.free_bytes)
+    fs = link_cardfs(t, free=lambda: hello.free_bytes, readback=wifi)   # WiFi: the PSP reads each file back
     cid = hello.card_id or card_id_of(fs)
 
     def close() -> None:
