@@ -122,7 +122,7 @@ def nav_state(model: PspModel) -> tuple[str, str, str, str]:
         sub += f" · {s.battery}%"
     if model.error:
         return sub, "danger", "!", model.error
-    badge = f"{n} to sync" if n else ""
+    badge = str(n) if n else ""   # a bare count (like Discover's): a worded badge squeezes the sub-line
     tip = head + (f" — {n} change{'s' if n != 1 else ''} waiting" if n else "")
     return sub, kind, badge, tip
 
