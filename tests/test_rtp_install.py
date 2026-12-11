@@ -143,6 +143,26 @@ def test_import_fills_from_installed_pack_and_aliases(fake_pack, lib, tmp_path):
     assert "ChipSet/Basis.png" in rec2.rtp_added and (lib.game_dir(rec2.id) / "ChipSet" / "Basis.png").is_file()
 
 
+def test_official_and_alias_name_both_referenced_get_both_files(fake_pack, lib, tmp_path):
+    # Dooms / iLL nATURED (EasyRPG sweep 2026-12-11): maps use ChipSet World (official) and Basis (Don Miguel);
+    # only World was copied, so the PSP showed "Image not found: ChipSet/Basis" (no RTP there to map aliases)
+    fetch, _ = fake_pack
+    rtp_install.install_pack("2000-en", None, None, fetch)
+    g = make_game(tmp_path / "g", title="Both", refs=("World", "Basis"))
+    assert {m.name for m in rtp.missing_rtp_files(g) if m.folder == "ChipSet"} == {"World", "Basis"}
+    rec = import_game(g, lib)
+    assert {"ChipSet/World.png", "ChipSet/Basis.png"} <= set(rec.rtp_added) and not rec.needs_rtp
+    d = lib.game_dir(rec.id) / "ChipSet"
+    assert (d / "World.png").is_file() and (d / "Basis.png").is_file()
+    # the game already ships World: only the alias is missing
+    g2 = make_game(tmp_path / "g2", title="Half", refs=("World", "Basis"))
+    (g2 / "ChipSet").mkdir()
+    Image.new("RGB", (24, 32)).save(g2 / "ChipSet" / "World.png")
+    assert [m.name for m in rtp.missing_rtp_files(g2) if m.folder == "ChipSet"] == ["Basis"]
+    assert [i.name for i in rtp.plan_fill(g2, rtp.RtpIndex.scan(rtp_install.installed_dir("RPG Maker 2000"))).missing
+            if i.folder == "ChipSet"] == ["Basis.png"]
+
+
 def test_import_downloads_pack_when_allowed(fake_pack, lib, tmp_path, monkeypatch):
     fetch, calls = fake_pack
     monkeypatch.setattr(rtp_install, "_default_fetch", fetch)
