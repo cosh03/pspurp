@@ -1742,11 +1742,13 @@ class PendingChanges:
         from . import importer, sync
         try:
             with sh.lock:
-                if fs.kind == "link":
-                    sh.realize_folder(fs, key)
+                # the game is read from the shadow card whatever connects the PSP (link or USB storage): its
+                # files are fetched first, else only placeholders would be copied (the importer refuses them)
+                sh.realize_folder(fs, key)
                 cg = next((c for c in sync.scan_all_games(sh.card_root) if sh.rel_of(c.path) == key), None)
                 if cg is None:
                     raise PSPURPError("That game isn't on the PSP any more.")
+                sh.realize_game(fs, cg)
                 rec = importer.import_from_card(cg, self.lib, self._progress_fn)
             if then_remove:
                 self.request_removal([key], keep_saves=False)

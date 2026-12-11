@@ -439,8 +439,9 @@ class SettingsPage(QWidget):
             self.rtp_fill_note.setText("These games are waiting for RTP files. Every other game is checked too.")
         else:
             self.rtp_fill_btn.setText("Check all games")
-            self.rtp_fill_note.setText("Looks through every game for RTP files it asks for but doesn't have, and adds them."
-                                       if games else "Add a game first.")
+            self.rtp_fill_note.setText("Looks through every game for RTP files it asks for but doesn't have, and adds them "
+                                       "(and for files that were never copied from the PSP)." if games
+                                       else "Add a game first.")
 
     # --- layout -------------------------------------------------------------
     def _layout_changed(self, *_: object) -> None:
@@ -574,6 +575,11 @@ class SettingsPage(QWidget):
         def done(res) -> None:
             finish()
             parts = []
+            if res.not_on_pc:
+                parts.append(f"Some files of {', '.join(res.not_on_pc)} were never copied from the PSP, so "
+                             f"{'these games are' if len(res.not_on_pc) > 1 else 'this game is'} now marked as not "
+                             "on this PC (saves and settings are kept). Connect the PSP and use “Copy back from "
+                             "PSP” in the game's files, or add it again.")
             if res.fixed:
                 parts.append(f"RTP files were added to: {', '.join(res.fixed)}.")
             if res.failed:
