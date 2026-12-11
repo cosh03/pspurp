@@ -222,3 +222,27 @@ def test_link_unopenable_and_unstorable_pushes_fail(tmp_path):
     r = fs.push_batch([cardfs.PushItem(f"{GAME}/日本語.txt", b"j"), cardfs.PushItem(f"{GAME}/ok.txt", b"o")])
     assert r.done == [f"{GAME}/ok.txt"] and "can't store" in r.failed[f"{GAME}/日本語.txt"]
     assert not (tmp_path / GAME / "日本語.txt").exists()
+
+
+def test_save_backup_off_a_mounted_stick_takes_the_psp_names(tmp_path, monkeypatch):
+    # #94: a save kept under a non-ASCII sub-folder ("ひらがな/…") is "<fat name>/…" on a mounted stick; its backup in
+    # the library uses the PSP's name, a shadow mirror's labels stay as they are
+    from types import SimpleNamespace
+    from pspurp.core import card_names, names, saves
+    from pspurp.core.library import Library
+    from pspurp.core.shadow import ShadowCard
+    lib = Library(tmp_path / "lib")
+    monkeypatch.setattr(lib, "get", lambda gid: None)
+    monkeypatch.setattr(lib, "saves_dir", lambda gid: tmp_path / "lib" / "saves" / gid)
+    for root in (tmp_path / "stick", ShadowCard(tmp_path / "shadow").card_root):
+        label = names.fat_name("ひらがな") + "/" + names.fat_name("café.sav")
+        f = root / "PSP" / "GAME" / "G" / label
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"s")
+        cg = SimpleNamespace(save_files=lambda f=f, label=label: [SimpleNamespace(path=f, label=label)])
+        monkeypatch.setattr(saves, "_card_game", lambda lib_, gid, cr, cg=cg: cg)
+        b = saves.backup_saves(lib, "g-" + root.name, root)
+        want = "ひらがな/café.sav" if card_names.is_stick(root) else label
+        assert b.files == [want], (root, b.files)
+    assert card_names.is_stick(tmp_path / "stick") and not card_names.is_stick(tmp_path / "shadow" / "card" / "PSP")
+    assert card_names.psp_rel_of("a/" + names.fat_name("é") + "/naïve") == "a/é/naïve"

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import filecmp
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -148,3 +149,54 @@ def on_stick(base: Path, rel: str) -> Path:
         else:
             cur = cur / fat
     return cur
+
+
+# ---- reading a mounted stick's files under the names PSP programs use ---------------------------------------------
+
+def is_stick(path: Path) -> bool:
+    """``path`` lies on a mounted stick (names as the FAT driver stores them), not in a shadow card's mirror on this
+    PC (names as PSP programs see them: shadow.is_mirror)."""
+    from .shadow import is_mirror
+    p = Path(path)
+    return not any(is_mirror(a) for a in (p, *p.parents))
+
+
+def psp_part(fat: str) -> str:
+    """One on-stick name part as PSP programs know it; a computer's own name (no PSP name) stays as it is."""
+    return names.psp_name(fat) or fat
+
+
+def psp_rel_of(rel: str) -> str:
+    return "/".join(psp_part(p) for p in rel.split("/"))
+
+
+def has_fat_names(path: Path) -> bool:
+    """Some name in ``path`` (a file or a folder tree) differs from the name PSP programs give it ("cafﾃｩ")."""
+    p = Path(path)
+    if psp_part(p.name) != p.name:
+        return True
+    if not p.is_dir():
+        return False
+    return any(psp_part(c.name) != c.name for c in p.rglob("*"))
+
+
+def copy_psp_named(src: Path, dest_dir: Path) -> Path:
+    """Copy ``src`` (a file or a folder tree off a mounted stick) into ``dest_dir`` with every name as PSP programs
+    know it (Manage "Add to library" / "Move to this PC": the library holds the PSP's names, as the sync does).
+    Returns the copy. Two on-stick names that map to one PSP name keep the first (the PSP only opens that one)."""
+    src = Path(src)
+    out = Path(dest_dir) / psp_part(src.name)
+    if not src.is_dir():
+        shutil.copy2(src, out)
+        return out
+    out.mkdir(parents=True, exist_ok=True)
+    for d, dirs, files in os.walk(src):
+        rel = Path(d).relative_to(src)
+        tgt = out.joinpath(*(psp_part(p) for p in rel.parts))
+        for n in sorted(dirs):
+            (tgt / psp_part(n)).mkdir(exist_ok=True)
+        for n in sorted(files):
+            t = tgt / psp_part(n)
+            if not t.exists():
+                shutil.copy2(Path(d) / n, t)
+    return out

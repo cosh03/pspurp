@@ -59,8 +59,11 @@ def backup_saves(lib: Library, game_id: str, card_root: Path) -> Optional[SaveBa
         dest = lib.saves_dir(game_id) / f"{stamp}-{n}"
         n += 1
     dest.mkdir(parents=True)
+    from . import card_names
+    psp_names = card_names.is_stick(card_root)   # a mounted stick: "cafﾃｩ" there is the PSP's "café" (#94)
     for sf in files:
-        t = dest / sf.label              # the label may hold a sub-folder (save/…, cdata/…, SAVEFILES/…)
+        label = card_names.psp_rel_of(sf.label) if psp_names else sf.label
+        t = dest / label                 # the label may hold a sub-folder (save/…, cdata/…, SAVEFILES/…)
         t.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(sf.path, t)         # keeps the save's own date (used to tell which side is newer)
     return _load_backup(game_id, dest)

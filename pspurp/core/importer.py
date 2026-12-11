@@ -302,7 +302,16 @@ def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None
     rom_path = getattr(cg, "rom_path", None)
     if getattr(cg, "system", "rpgmaker") != "rpgmaker" and rom_path is not None and not _inside(rom_path, cg.path):
         src = rom_path      # the cart lives elsewhere on the card (e.g. a shared PICO-8 roms folder)
-    rec = import_game(src, library, None, rep.sub(0.0, 0.95), cancel)
+    from . import card_names
+    if card_names.is_stick(src) and card_names.has_fat_names(src):
+        # a mounted stick holds "cafﾃｩ" for the PSP's "café" (names.fat_name): the library gets the PSP's names (#94)
+        import tempfile
+        (library.root / "tmp").mkdir(exist_ok=True)     # not /tmp (often RAM): a game can be large
+        with tempfile.TemporaryDirectory(prefix="stick-", dir=library.root / "tmp") as tmp:
+            staged = card_names.copy_psp_named(src, Path(tmp))
+            rec = import_game(staged, library, None, rep.sub(0.0, 0.95), cancel)
+    else:
+        rec = import_game(src, library, None, rep.sub(0.0, 0.95), cancel)
     rec.source = "PSP memory stick"
     if (rec.controls or {}).get("auto") and cg.path.is_dir() and any(
             c.name.lower() == "controls.cfg" for c in cg.path.iterdir()):
