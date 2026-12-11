@@ -97,6 +97,12 @@ struct DirHandle  open_dirs[MAX_DIRS];
 
 static libusb_context *usbctx = NULL;
 static libusb_device_handle *usbhdr = NULL;
+/* usbhdr is opened/closed by the hostfs thread; other threads (tunnel wake, async sockets) write to it only under
+   g_usbrw (read side) and, for writes meant for one connection, only while g_usbgen still names it. 2026-12-11 Street:
+   one tun_announce thread per HELLO wrote 300 ms later to a handle close_device had already released/closed
+   ("did not claim interface 0" from a new thread each time) during ~30 resets in 8 s. */
+static pthread_rwlock_t g_usbrw = PTHREAD_RWLOCK_INITIALIZER;
+static uint32_t g_usbgen = 1;   /* bumped on every open and close; 0 = "whatever is connected" for side writers */
 
 static int g_servsocks[MAX_ASYNC_CHANNELS];
 static int g_clientsocks[MAX_ASYNC_CHANNELS];
@@ -573,14 +579,47 @@ int psp_storage_on_bus(void)
 	return sysfs_find_sony(SYSFS_USB, storage_pids, NULL, NULL);
 }
 
+static double mono_now(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* at most one USB reset per RESET_MIN_GAP s: a PSP that fails every connect would otherwise be reset 4x a second
+   (2026-12-11 Street: ~30 resets in 8 s, then the PSP died). *last = time of the last reset, 0 = never. */
+#define RESET_MIN_GAP 10.0
+static int reset_allowed(double now, double *last)
+{
+	if(*last > 0 && now - *last < RESET_MIN_GAP) return 0;
+	*last = now;
+	return 1;
+}
+
+/* seconds to wait before looking for the device again after a session of session_s seconds. Sessions shorter than
+   SHORT_SESSION in a row (failed magic/hello) back off 0, 1, 2, 4, 8, 8... s; a longer session resets the count. */
+#define SHORT_SESSION 2.0
+static int reconnect_backoff(double session_s, int *shorts)
+{
+	if(session_s >= SHORT_SESSION) { *shorts = 0; return 0; }
+	if(++*shorts < 2) return 0;
+	int n = *shorts - 2;
+	return n >= 3 ? 8 : 1 << n;
+}
+
+static double g_lastreset = 0;
 void close_device(libusb_device_handle *dev)
 {
 	if(dev == WIFI_DEV) { wifi_close(); return; }
 	if(dev)
 	{
 		libusb_release_interface(dev, 0);
-		if(!psp_storage_on_bus())   /* the PSP switched to USB storage: leave the bus alone */
+		if(psp_storage_on_bus())   /* the PSP switched to USB storage: leave the bus alone */
+			;
+		else if(reset_allowed(mono_now(), &g_lastreset))
 			libusb_reset_device(dev);
+		else
+			fprintf(stderr, "Skipping USB reset (last one %.1f s ago)\n", mono_now() - g_lastreset);
 		libusb_close(dev);
 	}
 #ifdef SYSFS_DISCOVERY
@@ -2295,14 +2334,36 @@ static void tun_drop_client_locked(void)
 	if(g_tuncli >= 0) { close(g_tuncli); g_tuncli = -1; }
 }
 
-static void tun_wake(void)
+/* a bulk write from a thread other than the hostfs one: only to the connection gen names (0 = the current one), never
+   to a handle that is being or has been closed. Returns LIBUSB_ERROR_NO_DEVICE when that connection is gone. */
+static int usb_side_write(uint32_t gen, int ep, char *b, int n, int timeout)
+{
+	int r = LIBUSB_ERROR_NO_DEVICE;
+	pthread_rwlock_rdlock(&g_usbrw);
+	if(usbhdr && (gen == 0 || gen == g_usbgen)) r = euid_usb_bulk_write(usbhdr, ep, b, n, timeout);
+	pthread_rwlock_unlock(&g_usbrw);
+	return r;
+}
+
+/* the hostfs thread publishes a newly opened handle (or NULL before closing one); returns the previous handle */
+static libusb_device_handle *usb_publish(libusb_device_handle *h)
+{
+	pthread_rwlock_wrlock(&g_usbrw);
+	libusb_device_handle *old = usbhdr;
+	usbhdr = h;
+	if(++g_usbgen == 0) g_usbgen = 1;
+	pthread_rwlock_unlock(&g_usbrw);
+	return old;
+}
+
+static void tun_wake(uint32_t gen)
 {
 	char b[sizeof(struct AsyncCommand) + 1];
 	struct AsyncCommand *c = (struct AsyncCommand *) b;
 	c->magic = LE32(ASYNC_MAGIC);
 	c->channel = LE32(TUN_WAKE_CHAN);
 	b[sizeof(struct AsyncCommand)] = 'T';
-	if(usbhdr) euid_usb_bulk_write(usbhdr, 0x3, b, sizeof(b), 1000);
+	usb_side_write(gen, 0x3, b, sizeof(b), 1000);
 }
 
 void *tun_thread(void *arg)
@@ -2326,16 +2387,15 @@ void *tun_thread(void *arg)
 		g_tungen++;
 		pthread_mutex_unlock(&g_tunmtx);
 		printf("Tunnel client connected (gen %u)\n", g_tungen);
-		tun_wake();
+		tun_wake(0);
 	}
 	return NULL;
 }
 
 static void *tun_announce(void *arg)
 {
-	(void) arg;
 	usleep(300000);   /* the PSP queues its async receive right after the hello */
-	tun_wake();
+	tun_wake((uint32_t) (uintptr_t) arg);   /* only the connection that said hello: it may be closed by now */
 	return NULL;
 }
 
@@ -2583,7 +2643,7 @@ void do_hostfs(struct HostFsCmd *cmd, int readlen)
 							   {
 								   /* announce the tunnel: the PSP only sends TUN_* to a host that woke it in this connection */
 								   pthread_t th;
-								   if(pthread_create(&th, NULL, tun_announce, NULL) == 0) pthread_detach(th);
+								   if(pthread_create(&th, NULL, tun_announce, (void *) (uintptr_t) g_usbgen) == 0) pthread_detach(th);
 							   }
 							   break;
 		case HOSTFS_CMD_OPEN:  if(handle_open(usbhdr, (struct HostFsOpenCmd *) cmd, readlen) < 0)
@@ -2752,15 +2812,17 @@ int start_hostfs(void)
 {
 	uint32_t data[512/sizeof(uint32_t)];
 	int readlen;
+	int shorts = 0;
 
 	while(1)
 	{
 		init_hostfs();
 
-		usbhdr = wait_for_device();
+		usb_publish(wait_for_device());
 
 		if(usbhdr)
 		{
+			double t0 = mono_now();
 			uint32_t magic;
 
 			magic = LE32(HOSTFS_MAGIC);
@@ -2827,9 +2889,14 @@ int start_hostfs(void)
 				}
 			}
 
-			close_device(usbhdr);
-			usbhdr = NULL;
+			close_device(usb_publish(NULL));
 			tun_device_gone();
+			int wait = reconnect_backoff(mono_now() - t0, &shorts);
+			if(wait > 0)
+			{
+				fprintf(stderr, "%d short sessions in a row: waiting %d s before reconnecting\n", shorts, wait);
+				sleep(wait);
+			}
 		}
 
 		close_hostfs();
@@ -3653,11 +3720,8 @@ void *async_thread(void *arg)
 								}
 							}
 
-							if(usbhdr)
-							{
-								cmd->channel = LE32(i);
-								euid_usb_bulk_write(usbhdr, 0x3, buf, readbytes+sizeof(struct AsyncCommand), 10000);
-							}
+							cmd->channel = LE32(i);
+							usb_side_write(0, 0x3, buf, readbytes+sizeof(struct AsyncCommand), 10000);
 						}
 						else
 						{
