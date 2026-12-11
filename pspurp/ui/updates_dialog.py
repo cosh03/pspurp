@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QVBo
 from pspurp.core import APP_VERSION, UpdateCheck, download_engine_update
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import (Card, ProgressPanel, ResultBanner, button, muted_label, primary_button, scrolling_page, section_label,
                       subtitle_label, title_label)
 
@@ -95,9 +95,11 @@ class UpdatesDialog(QDialog):
         self.engine_progress.reset()
         self.job = Job(download_engine_update, self.check.engine)
         self.job.progress.connect(self.engine_progress.update_progress)
-        self.job.finished_ok.connect(self._engine_done)
+        ctx = self.ctx   # an engine that arrived after the dialog went still marks the PSP's games
+        self.job.finished_ok.connect(guarded(self, self._engine_done, gone=lambda _p: ctx.engine_changed.emit()))
         self.job.failed.connect(self._engine_failed)
-        self.job.cancelled.connect(lambda: (self.engine_progress.setVisible(False), self.engine_btn.setEnabled(True)))
+        self.job.cancelled.connect(guarded(self, lambda: (self.engine_progress.setVisible(False),
+                                                          self.engine_btn.setEnabled(True))))
         self.job.start()
 
     def _engine_done(self, _path) -> None:

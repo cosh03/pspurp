@@ -131,13 +131,14 @@ def open_picture(data, src=''):
         fixed, drop = png_drop_bad_chunks(data)
         if not drop: raise
         im = Image.open(io.BytesIO(fixed)); im.load()
-        with _PIC_LOCK: unsup('image: PNG chunk with a bad checksum dropped', '%s: %s' % (src, ' '.join(drop)))
+        unsup('image: PNG chunk with a bad checksum dropped', '%s: %s' % (src, ' '.join(drop)))
         return im
-_PIC_LOCK = __import__('threading').Lock()     # (pictures convert in threads: the report tables)
 
+_UNSUP_LOCK = __import__('threading').Lock()   # (pictures and sounds convert in threads: the report tables)
 def unsup(kind, text=''):
-    LOG[kind] += 1
-    EXAMPLES.setdefault(kind, text.strip()[:100])
+    with _UNSUP_LOCK:
+        LOG[kind] += 1
+        EXAMPLES.setdefault(kind, text.strip()[:100])
 
 # ----------------------------------------------------------------------------------------------- lexing
 TOK = re.compile(r'''\s*(?:(?P<s>[rRuU]?"""(?:\\.|[^\\])*?"""|[rRuU]?"(?:\\.|[^"\\])*"|[rRuU]?'(?:\\.|[^'\\])*')|(?P<w>[A-Za-z_][\w.]*|-?\d+\.?\d*|-?\.\d+|-[A-Za-z_]\w*)|(?P<p>[(){}\[\],:=@]|\S))''')
@@ -3327,7 +3328,7 @@ def convert_assets(out):
             if im is None:
                 try: im = open_picture(data, src)
                 except (OSError, SyntaxError, ValueError) as e:     # one unreadable picture: transparent, reported
-                    with _PIC_LOCK: unsup('image file unreadable', '%s: %s' % (src, e))
+                    unsup('image file unreadable', '%s: %s' % (src, e))
                     im = Image.new('RGBA', (1, 1), (0, 0, 0, 0)); key = None     # (not cached)
             im = im.convert('RGBA')
             zx, zy = zoom if isinstance(zoom, tuple) else (zoom, zoom)        # (xzoom, yzoom): negative = mirrored
@@ -3375,7 +3376,13 @@ def convert_assets(out):
         tmp = out / 'aud' / ('src%04d' % f['id'])
         if not piped: tmp.write_bytes(data)
         cmd = ['ffmpeg', '-v', 'error', '-y', '-i', '-' if piped else str(tmp)] + AUDIO_ARGS[f['kind']] + [str(out / name)]
-        subprocess.run(cmd, check=True, input=data if piped else None, stdin=None if piped else subprocess.DEVNULL)
+        r = subprocess.run(cmd, input=data if piped else None, stdin=None if piped else subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if r.returncode:            # no sound stream (a video-only .webm played as sound) / damaged file: a short silence, reported
+            err = (r.stderr or b'').decode('utf-8', 'replace').strip().splitlines()
+            unsup('audio file unreadable or without sound (silence)', '%s: %s' % (f['src'], err[-1] if err else 'ffmpeg rc %d' % r.returncode))
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=22050:cl=mono', '-t', '0.1'] + AUDIO_ARGS[f['kind']] + [str(out / name)],
+                           check=True, stdin=subprocess.DEVNULL)
+            key = None              # (not cached: the next conversion reports it again)
         f['fmt'] = 0
         if f['kind'] == 'pcm' and (out / name).stat().st_size > 22050 * 2 * 15:   # long sound (ambience loops): 11 kHz
             x = np.fromfile(out / name, '<i2').astype(np.float32)

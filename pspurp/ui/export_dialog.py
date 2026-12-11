@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QHBoxLayout, 
 from pspurp.core import Layout, export_for_psp, human_size
 
 from .context import AppContext
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import (Card, ProgressPanel, ResultBanner, button, muted_label, pixmap_from_file, primary_button,
                       subtitle_label, title_label)
 
@@ -161,7 +161,7 @@ class ExportDialog(QDialog):
         self.job.progress.connect(self.progress.update_progress)
         self.job.finished_ok.connect(self._done)
         self.job.failed.connect(self._failed)
-        self.job.cancelled.connect(lambda: self.stack.setCurrentIndex(0))
+        self.job.cancelled.connect(guarded(self, lambda: self.stack.setCurrentIndex(0)))
         self.job.start()
 
     def _done(self, dest: Path) -> None:

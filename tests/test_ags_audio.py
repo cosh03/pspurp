@@ -77,3 +77,32 @@ def test_card_copy_keeps_names(tmp_path):
     assert kinds["au0002.ogg"][:2] == b"\xff\xfb"                # long: MP3
     assert kinds["au0003.mid"] == b"MThd"                        # passed through
     assert A.stale(g) == []
+
+
+def _library_v6(path: Path, files: dict, shift: int = 20):
+    """A version-6 single-file library (AGS 2.x format, still used for some games' audio.vox)."""
+    names = list(files)
+    head = b"CLIB\x1a" + bytes([6, shift, 0]) + struct.pack("<H", len(names)) + bytes(13)
+    for n in names:
+        head += bytes((b + shift) & 0xFF for b in n.encode()).ljust(13, b"\0")[:13]   # padding stays 0
+    head += b"".join(struct.pack("<I", len(files[n])) for n in names) + bytes(2 * len(names))
+    path.write_bytes(head + b"".join(files[n] for n in names))
+
+
+def test_v6_library_table_of_contents(tmp_path):
+    files = {"au000001.ogg": b"OggS" + bytes(40), "au000002.wav": b"RIFF" + bytes(10)}
+    _library_v6(tmp_path / "audio.vox", files)
+    parts, assets = read_library(tmp_path / "audio.vox")
+    assert parts == ["audio.vox"] and [a[0] for a in assets] == list(files)
+    data = (tmp_path / "audio.vox").read_bytes()
+    assert [data[o:o + s] for _n, o, s in assets] == list(files.values())
+
+
+@needs_ff
+def test_v6_audio_library_gets_a_card_copy(tmp_path):
+    g = tmp_path / "g" / "game"
+    g.mkdir(parents=True)
+    _library_v6(g / "audio.vox", {"au000001.ogg": _tone(0.5), "au000002.ogg": _tone(30.0)})
+    assert A.make_card_copies(g, other_bytes=140 * 1024 * 1024) == ["audio.vox"]
+    _parts, assets = read_library(A.card_files(g)["audio.vox"][0])
+    assert [a[0] for a in assets] == ["au000001.ogg", "au000002.ogg"]

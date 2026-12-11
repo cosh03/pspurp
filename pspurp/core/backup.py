@@ -48,7 +48,7 @@ _SECRET_RE = re.compile(r"token|secret|api[-_]?key|password|credential|cookie|se
 LIB_SKIP_TOP = {"tmp", "launcher"}
 # a game's entry: reproducible files (the branded EBOOT, the PSPURP-launcher cover made from icon0)
 ENTRY_SKIP = {"EBOOT.PBP", "EBOOT.stamp", "pspurp-cover.png", "pspurp-cover.stamp", "game.restore"}
-ENTRY_FILES = {"game", "card"}           # the game files: only in a complete backup
+ENTRY_FILES = {"game", "card", "incomplete-from-psp"}   # the game files: only in a complete backup (storage.KEPT_INCOMPLETE)
 CACHE_DIRS = ("translations",)           # finished translation work (paid for): kept
 
 # settings kept from this PC when restoring (they describe this PC, not the owner's progress)

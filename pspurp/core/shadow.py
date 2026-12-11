@@ -111,6 +111,34 @@ def placeholder_info(p: Path) -> Optional[dict]:
         return {"rel": "", "sha": ""}
 
 
+def find_placeholders(root: Path, limit: int = 0) -> list[Path]:
+    """Placeholders (or copies of them) in ``root`` (a file or a folder, searched whole): files whose real content
+    is still only on the PSP. Anything that copies game files off a shadow card checks with this, so a game never
+    comes into the library (or anywhere else) as markers. ``limit`` > 0: stop after that many."""
+    root = Path(root)
+    try:
+        if root.is_file():
+            return [root] if placeholder_info(root) is not None else []
+        if not root.is_dir():
+            return []
+    except OSError:
+        return []
+    out: list[Path] = []
+    for dirpath, _dirs, files in os.walk(root):
+        for name in sorted(files):
+            p = Path(dirpath) / name
+            try:
+                if p.is_symlink() or p.stat().st_size < len(MAGIC):
+                    continue
+            except OSError:
+                continue
+            if placeholder_info(p) is not None:
+                out.append(p)
+                if limit and len(out) >= limit:
+                    return out
+    return out
+
+
 @dataclass
 class Snap:
     ino: int
@@ -544,6 +572,28 @@ class ShadowCard:
     def realize_folder(self, fs: CardFS, folder: str) -> BatchResult:
         f = card_rel(folder)
         return self.realize(fs, [r for r in self.entries if r.startswith(f + "/")])
+
+    def realize_game(self, fs: CardFS, cg) -> BatchResult:
+        """Fetch every file a game on the card is made of before it is copied off the shadow (into the library):
+        its folder, plus its main file when that lives elsewhere on the card (a cart in a shared roms folder)."""
+        res = BatchResult()
+        rels: list[str] = []
+        for p in (getattr(cg, "path", None), getattr(cg, "rom_path", None)):
+            if p is None:
+                continue
+            try:
+                rel = self.rel_of(Path(p))
+            except ValueError:
+                continue
+            if rel and not any(rel == r or rel.startswith(r + "/") for r in rels):
+                rels.append(rel)
+        with self.lock:
+            for rel in rels:
+                r = self.realize(fs, [e for e in self.entries if e == rel or e.startswith(rel + "/")])
+                res.done += r.done
+                res.failed.update(r.failed)
+                res.cancelled = res.cancelled or r.cancelled
+        return res
 
     def verify(self, fs: CardFS, scope: Iterable[str] = PREFIXES, progress=None,
                cancel: Optional[Callable[[], bool]] = None, full: bool = True) -> dict:

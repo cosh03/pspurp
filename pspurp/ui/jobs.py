@@ -117,6 +117,35 @@ def _running(job: Job) -> bool:
         return False
 
 
+def alive(obj: Any) -> bool:
+    """``obj``'s C++ side still exists. A closed dialog or page is deleted, but a lambda (or any reference) keeps
+    its Python wrapper, and every Qt call through that wrapper raises "Internal C++ object already deleted"."""
+    if obj is None:
+        return False
+    import shiboken6
+    try:
+        return shiboken6.isValid(obj)
+    except (RuntimeError, TypeError):
+        return False
+
+
+def guarded(owner: QObject, fn: Callable[..., Any], gone: Callable[..., Any] | None = None) -> Callable[..., Any]:
+    """A slot for a signal that can outlive ``owner`` (a job's: jobs aren't parented, so a closed dialog or page
+    doesn't destroy a running thread). Calls ``fn(*args)`` while ``owner`` exists; once it was deleted, calls
+    ``gone(*args)`` instead (None: nothing). ``gone`` puts right the app state the slot owns - a game's busy flag,
+    the library move, ``library_changed`` - and must not touch ``owner``'s widgets.
+
+    A bound method of a widget is disconnected with it, so its app-state part would be lost; a bare lambda keeps
+    running into the deleted widget. This one does the right half in both cases. Both get the signal's arguments."""
+    def slot(*args: Any) -> Any:
+        if alive(owner):
+            return fn(*args)
+        if gone is not None:
+            return gone(*args)
+        return None
+    return slot
+
+
 def run_job(fn: Callable[..., Any], *args: Any, on_done: Callable[[Any], None] | None = None,
             on_fail: Callable[[str, str], None] | None = None, on_progress: Callable[[float, str], None] | None = None,
             on_cancel: Callable[[], None] | None = None, parent: QObject | None = None, **kwargs: Any) -> Job:

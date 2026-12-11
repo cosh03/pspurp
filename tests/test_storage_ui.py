@@ -80,3 +80,56 @@ def test_settings_storage_backups_and_restore(ctx, qtbot, tmp_path):
     qtbot.waitUntil(lambda: dlg.job is None, timeout=20000)
     assert not dlg.result.isHidden() and dlg.go.isHidden()
     assert ctx.library.get(rec.id).files_state == "none"            # its files weren't in the backup
+
+
+def _free(w) -> None:
+    """Delete ``w`` now, as closing its window would (a job's answer can still arrive afterwards)."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_job_dialog_closed_mid_job_still_clears_the_busy_flag(ctx, qtbot, tmp_path):
+    """A free-up dialog that went (with its window) while its job ran: the game isn't left busy, the library page
+    hears of it and the app's part runs; the dialog's own answer is dropped (it used to raise into its widgets)."""
+    import threading
+    import shiboken6
+    rec = import_game(make_game(tmp_path / "src" / "Tiny", title="Tiny Quest", full_package=True), ctx.library)
+    gate, seen = threading.Event(), []
+    for outcome in ("ok", "fail", "cancel"):
+        dlg = FreeSpaceDialog(ctx, rec.id)
+        ctx.set_busy(rec.id, True)
+
+        def work(progress=None, cancel=None, outcome=outcome):
+            gate.wait(10)
+            if outcome == "fail":
+                raise storage.PSPURPError("nope")
+            if outcome == "cancel":
+                from pspurp.core import Cancelled
+                raise Cancelled()
+            return 42
+        changed = []
+        ctx.library_changed.connect(lambda: changed.append(1))
+        dlg._run(work, on_done=lambda r: seen.append(("ui", r)), app_done=lambda r: seen.append(("app", r)))
+        job = dlg.job
+        _free(dlg)
+        assert not shiboken6.isValid(dlg)
+        gate.set()
+        qtbot.waitUntil(lambda: rec.id not in ctx.busy and changed and not job.isRunning(), timeout=10000)
+        gate.clear()
+    assert seen == [("app", 42)]
+
+
+def test_auto_backup_date_is_saved_when_the_card_went(ctx, qtbot, monkeypatch):
+    """Settings › Backups' quiet auto backup: its settings are saved even if the card was deleted meanwhile."""
+    import threading
+    bc = BackupsCard(ctx)
+    gate, saved = threading.Event(), []
+    monkeypatch.setattr(ctx, "save_settings", lambda: saved.append(1))
+    bc._start(lambda progress=None, cancel=None: gate.wait(10) and "info", quiet=True,
+              app_done=lambda _i: ctx.save_settings(), on_done=lambda _i: saved.append("ui"))
+    job = bc.job
+    _free(bc)
+    gate.set()
+    qtbot.waitUntil(lambda: bool(saved) and not job.isRunning(), timeout=10000)
+    assert saved == [1]
