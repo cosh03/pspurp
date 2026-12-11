@@ -376,6 +376,12 @@ def test_support_page_roadmap_heart_and_report(ctx, server, qtbot, tmp_path):
                 if isinstance(w, RoadmapRow)]
     qtbot.waitUntil(lambda: bool(live()) and live()[0] is not row and live()[0].heart.text() == "4", timeout=5000)
     assert live()[0].heart.isChecked() and live()[0].heart.isEnabled()
+    first = live()[0]
+    page._hearting.add(first.it.id)                      # a ♥ still on its way: a rebuilt row keeps it disabled
+    page.reload()
+    qtbot.waitUntil(lambda: bool(live()) and live()[0] is not first, timeout=5000)
+    assert not live()[0].heart.isEnabled()
+    page._hearting.clear()
     assert not page.add_item_btn.isVisible()           # not the admin
     # report: needs consent
     page.msg.setPlainText("It crashed")

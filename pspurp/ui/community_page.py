@@ -1076,6 +1076,7 @@ class ReportPreview(QDialog):
 class SupportPage(QWidget):
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._hearting: set = set()   # roadmap ids with a ♥ on its way: rebuilt hearts stay disabled
         self.ctx = ctx
         self.bundle = ReportBundle()
         self._loaded = False
@@ -1218,7 +1219,9 @@ class SupportPage(QWidget):
         if not items:
             self.road_rows.addWidget(muted_label("Nothing on the roadmap yet."))
         for it in items:
-            self.road_rows.addWidget(RoadmapRow(self, it, admin))
+            row = RoadmapRow(self, it, admin)
+            row.heart.setEnabled(it.id not in self._hearting)
+            self.road_rows.addWidget(row)
         self._set_donate(sup.get("donate_links") or [])
 
     def _set_donate(self, links: list) -> None:
@@ -1303,6 +1306,7 @@ class SupportPage(QWidget):
         def targets() -> list[HeartButton]:
             # the roadmap may have been reloaded meanwhile: answer the row that shows this item now
             return _hearts(self, key) or ([btn] if shiboken6.isValid(btn) else [])
+        self._hearting.add(key)
         for h in targets():
             h.setEnabled(False)
 
@@ -1312,12 +1316,14 @@ class SupportPage(QWidget):
             return _api(self.ctx).like_roadmap(key, on)
 
         def done(n: int) -> None:
+            self._hearting.discard(key)
             it.like_count, it.liked_by_me = n, on
             for h in targets():
                 h.setEnabled(True)
                 h.set_state(n, on)
 
         def fail(m: str) -> None:
+            self._hearting.discard(key)
             for h in targets():
                 h.setEnabled(True)
                 h.set_state(h.count, not on)
