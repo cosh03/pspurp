@@ -67,7 +67,7 @@ class Job(QThread):
         their parent widgets so closing the windows can't destroy them; the caller then ends the process with
         ``os._exit`` (Qt aborts with "QThread: Destroyed while thread is still running" if one is deleted)."""
         import time
-        jobs = [j for j in list(cls._live) if j.isRunning()]
+        jobs = [j for j in list(cls._live) if _running(j)]
         for j in jobs:
             j.cancel()
         end = time.monotonic() + timeout_ms / 1000
@@ -105,6 +105,16 @@ class Job(QThread):
 
     def _emit_progress(self, fraction: float, message: str) -> None:
         self.progress.emit(float(fraction), str(message))
+
+
+def _running(job: Job) -> bool:
+    """``job.isRunning()``, False once its C++ object is gone: a finished job whose parent widget was deleted stays
+    in ``Job._live`` until its cleanup timer fires, and calling it would raise and stop a quit half-way."""
+    try:
+        return job.isRunning()
+    except RuntimeError:
+        Job._live.discard(job)
+        return False
 
 
 def run_job(fn: Callable[..., Any], *args: Any, on_done: Callable[[Any], None] | None = None,
