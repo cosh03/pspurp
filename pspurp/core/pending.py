@@ -1411,10 +1411,11 @@ class PendingChanges:
         t0 = time.monotonic()
         # card copies first (AGS: packing and audio conversion can take minutes after a format change), outside the
         # shadow lock and with progress; the plan then finds them made
-        from . import sync as _sync
+        from . import perf, sync as _sync
         try:
-            _sync.prepare_card_copies(self.lib, progress=lambda f, msg: self._set_progress(
-                Progress(Phase.PLANNING, f, f"Getting the sync ready: {msg}" if msg else "Getting the sync ready…")))
+            with perf.span("plan-copies"):
+                _sync.prepare_card_copies(self.lib, progress=lambda f, msg: self._set_progress(
+                    Progress(Phase.PLANNING, f, f"Getting the sync ready: {msg}" if msg else "Getting the sync ready…")))
         except Exception as e:  # noqa: BLE001 - best effort: the plan makes them again and reports a real problem
             print(f"pending: card copies: {e!r}", file=sys.stderr)
         free = total = None
@@ -1428,7 +1429,7 @@ class PendingChanges:
         if free is not None:
             free += sh.trash_bytes()     # trashed folders: freed in the background (or first, when a write needs it)
         try:
-            with plancache.planning_pass():
+            with plancache.planning_pass(), perf.span("plan-core", files=len(sh.entries)):
                 p = sync_core.plan(self.lib, sh, layout, free, total, sorted(self._remove_ids), home_menu=home)
         except (OSError, PSPURPError) as e:
             changed = self._fingerprint() != key[-1]
@@ -1453,7 +1454,8 @@ class PendingChanges:
             self._plan, self._plan_key = p, key
             self._last_fp = key[-1]
             self.plan_error = ""
-        self._compute_on_psp()
+        with perf.span("on-psp"):
+            self._compute_on_psp()
         self._set_progress(Progress(Phase.IDLE, 0.0, ""))
         self.on_change("items")
 
