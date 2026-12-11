@@ -315,3 +315,26 @@ def test_game_page_rebuild_button_becomes_progress(ctx, tmp_path, qtbot):
     from PySide6.QtWidgets import QLabel
     assert any("Rebuild failed: itch.io stopped" in lb.text() for lb in d.compat_card.findChildren(QLabel))
     d.close()
+
+
+def test_game_page_is_not_kept_alive_by_its_own_rows(ctx, tmp_path, qtbot):
+    """No row of the game page holds the page (a lambda with ``self`` in a child's connection does): when such a row
+    went by deleteLater after the last other reference had gone, its destructor freed the page, which deleted the
+    half-destroyed row again (heap corruption at the end of test_game_page_rebuild_button_becomes_progress under
+    load)."""
+    import gc
+    import weakref
+    from pspurp.ui.game_detail import GameDetailDialog
+    (a,) = _games(ctx, tmp_path, "Alpha")
+    r = Runner()
+    ctx.rebuilds.runner = r
+    d = GameDetailDialog(ctx, a, None)
+    ctx.rebuilds.enqueue([a])
+    qtbot.waitUntil(lambda: d.rb_panel is not None and d.rb_panel.bar.value() == 100, timeout=3000)
+    page = weakref.ref(d)
+    del d
+    gc.collect()
+    alive = page() is not None
+    ctx.rebuilds.cancel(a)                 # first, so a failure doesn't leave the worker thread running at exit
+    qtbot.waitUntil(lambda: ctx.rebuilds.job is None, timeout=3000)
+    assert not alive
