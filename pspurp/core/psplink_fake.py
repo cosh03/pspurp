@@ -55,12 +55,26 @@ class FakePsp:
         self.real_eexist = False              # True: PF_NEW over an existing file fails "already exists" (the PSP)
         self.card_rot = 0                     # > 0: that many PUTs land on the card with their last byte flipped
         self.batches: list = []               # (files, bytes, label) of every BATCH
+        self.fat_names = False                # True: the folder holds what a computer sees on the stick (the PSP's
+        #                                       FAT driver takes the UTF-8 bytes as Shift-JIS: "café" -> "cafﾃｩ")
         self._threads: list = []              # (serving thread, client socket)
         self._tl = threading.local()          # .client: the client end of the session this thread serves
 
     # ms0:/a/b -> root/a/b
     def local(self, p: str) -> Path:
-        return self.root / p.split(":/", 1)[1]
+        rel = p.split(":/", 1)[1]
+        if self.fat_names:
+            from pspurp.core import names
+            rel = "/".join(names.fat_name(s) or s for s in rel.split("/"))
+        return self.root / rel
+
+    def _name(self, rel: str) -> str:
+        """A listed name as PSP programs get it (fat_names: the Shift-JIS bytes of the on-stick name)."""
+        if not self.fat_names:
+            return rel
+        from pspurp.core import names
+        return "/".join(names.psp_name(s) or s.encode("cp932", "replace").decode("utf-8", "replace")
+                        for s in rel.split("/"))
 
     def connector(self) -> socket.socket:
         # a session the client cut off (a Stop resets it: the relay drops what is still in the pipe) ends at its
@@ -322,7 +336,7 @@ class FakePsp:
                     st_ = e.stat(follow_symlinks=False)
                     isdir = e.is_dir(follow_symlinks=False)
                     crc = zlib.crc32(Path(e.path).read_bytes()) if (flags & pt.MF_HASH) and not isdir else 0
-                    self._entry(seq, 0, isdir, 0 if isdir else st_.st_size, int(st_.st_mtime) & ~1, crc, r)
+                    self._entry(seq, 0, isdir, 0 if isdir else st_.st_size, int(st_.st_mtime) & ~1, crc, self._name(r))
                     n += 1
                 st = 0
             else:

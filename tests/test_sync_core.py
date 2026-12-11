@@ -480,3 +480,119 @@ def test_install_folders_puts_every_game_in_one_stream(tmp_path):
         assert not any((card / "PSP/PSPURP/staging").glob("*"))
     finally:
         t.close()
+
+
+def test_non_ascii_names_land_under_the_psp_name_over_usb_and_link(lib, card, tmp_path):
+    # #94: the PSP's FAT driver reads the UTF-8 its programs pass as Shift-JIS, so "café" lives on the stick as
+    # "cafﾃｩ". USB storage must write that name (what the link gets from the PSP itself), and read it back as "café".
+    from test_twoway import game_src
+    from pspurp.core import names
+    from pspurp.core.importer import import_game
+    from pspurp.core.psplink_fake import FakePsp
+    from pspurp.core import psplink_transfer as pt
+    src = game_src(tmp_path / "s" / "Kana", "Kana Game")
+    (src / "Sound" / "café.wav").write_bytes((src / "Sound" / "Beep.wav").read_bytes())
+    (src / "Sound" / "ひらがな.wav").write_bytes((src / "Sound" / "Beep.wav").read_bytes() + b"k")
+    import_game(src, lib)
+    lib2, card2 = clone(lib, card, tmp_path)
+    sh, out = shadow_sync(lib, card, PG, tmp_path)
+    assert not out.failed, out.failed
+    on_card = {p.relative_to(card).as_posix() for p in card.rglob("*")}
+    assert any(r.endswith("/Sound/" + names.fat_name("café.wav")) for r in on_card)
+    assert any(r.endswith("/Sound/" + names.fat_name("ひらがな.wav")) for r in on_card)
+    assert not any(r.endswith("café.wav") or r.endswith("ひらがな.wav") for r in on_card)
+    # read back: same names, nothing left to do
+    sh.verify(cardfs.MountedCardFS(card))
+    p2 = sync_core.plan(lib, sh, PG)
+    assert not [it for it in p2.items if it.game_action], [it.title for it in p2.items if it.game_action]
+    # the same sync over the link (a PSP that stores names like the real one) leaves the same stick
+    fake = FakePsp(card2)
+    fake.fat_names = True
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.link_cardfs(t)
+        sh2 = sync_core.shadow_for(lib2, "fake")
+        sh2.verify(fs)
+        p = sync_core.plan(lib2, sh2, PG, free=1 << 30, total=2 << 30)
+        res = sync_core.run(lib2, sh2, fs, p, Selection.proposed(p), layout=PG)
+    assert not res.failed
+    game = lambda root: {p.relative_to(root).as_posix() for p in (root / "PSP/GAME").rglob("*")  # noqa: E731
+                         if "Kana" in p.relative_to(root).as_posix()}
+    assert game(card2) == game(card) and game(card)
+
+
+def _kana_game(lib, tmp_path):
+    from test_twoway import game_src
+    from pspurp.core.importer import import_game
+    src = game_src(tmp_path / "s" / "Kana", "Kana Game")
+    (src / "Sound" / "café.wav").write_bytes((src / "Sound" / "Beep.wav").read_bytes())
+    return import_game(src, lib)
+
+
+def test_plan_for_a_mounted_stick_goes_through_the_shadow(lib, card, tmp_path):
+    # #94: the classic Sync / Manage "Update" hand over the stick's folder: planned on its shadow and replayed
+    # through MountedCardFS, so the file gets the PSP's name; a shadow's mirror is planned as it is
+    from pspurp.core import names, shadow as shadowmod
+    g = _kana_game(lib, tmp_path)
+    assert not shadowmod.is_mirror(card)
+    p = sync_core.plan_for(lib, card, PG)
+    assert p.stick is not None and shadowmod.is_mirror(p.card_root) and p.card_root != card
+    sel = Selection.proposed(p)
+    sel.games = {k: (k == g.id) for k in sel.games}
+    res = sync_core.run_plan(p, sel, lib=lib)
+    assert not res.failed and not res.cancelled, res.failed
+    on_card = {q.name for q in card.rglob("*")}
+    assert names.fat_name("café.wav") in on_card and "café.wav" not in on_card
+    again = sync_core.plan_for(lib, card, PG)                     # read back: nothing left for that game
+    assert not again.get(g.id).game_action
+    mirror = sync_core.plan_for(lib, p.card_root, PG)            # the mirror itself: the classic plan
+    assert getattr(mirror, "stick", None) is None and mirror.card_root == p.card_root
+
+
+def test_classic_run_plan_without_a_stick_is_run_two_way(lib, card, tmp_path):
+    g = _kana_game(lib, tmp_path)
+    p = twoway.plan_two_way(lib, card, PG)
+    res = sync_core.run_plan(p, Selection.proposed(p), lib=lib)
+    assert not res.failed and any(q.name == "café.wav" for q in card.rglob("*"))   # (the old direct write)
+    assert g.id
+
+
+@pytest.mark.parametrize("backend", ["mounted", "link"])
+def test_removing_a_game_whose_folder_holds_unopenable_names_says_so(lib, card, world, tmp_path, backend):
+    # REVIEW-N94: a computer copied "naïve.wav" / "日本語.txt" into a game folder as themselves; no PSP program (the
+    # link included) can delete them, so removing the game leaves the folder: the sync reports it, pointing at
+    # USB drive mode / Fix names, instead of saying nothing
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    a, ad = world["a"], world["ad"]
+    (ad / "Save01.lsd").unlink()
+    (ad / "naïve.wav").write_bytes(b"n")
+    (ad / "Music").mkdir(exist_ok=True)
+    (ad / "Music" / "日本語.txt").write_bytes(b"j")
+    t = None
+    if backend == "mounted":
+        fs = cardfs.MountedCardFS(card)
+    else:
+        fake = FakePsp(card)
+        fake.fat_names = True
+        t = pt.PspTransfer.connect(fake.connector)
+        fs = cardfs.link_cardfs(t)
+    try:
+        sh = sync_core.shadow_for(lib, backend)
+        sh.verify(fs)
+        assert not any("naïve" in r or "日本語" in r for r in sh.entries), sorted(sh.entries)
+        fs.manifest(ad.relative_to(card).as_posix())
+        assert len(fs.foreign_names) == 2, fs.foreign_names
+        lib.set_psp_sync(a.id, False)               # "Keep on PC only", then remove it from the PSP
+        p = sync_core.plan(lib, sh, PG, free=1 << 30, total=2 << 30)
+        sel = Selection.proposed(p)
+        sel.games = {k: False for k in sel.games}
+        sel.saves = {k: None for k in sel.saves}
+        sel.remove = {a.id: True}
+        out = sync_core.run(lib, sh, fs, p, sel)
+    finally:
+        if t is not None:
+            t.close()
+    rel = ad.relative_to(card).as_posix()
+    assert rel in out.failed and "can't open" in out.failed[rel] and "USB drive" in out.failed[rel], out.failed
+    assert "2 files" in out.failed[rel]
+    assert ad.is_dir() and (ad / "naïve.wav").exists() and not (ad / "RPG_RT.ldb").exists()

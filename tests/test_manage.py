@@ -203,3 +203,34 @@ def test_move_to_pc_keeps_the_card_copy_when_the_check_fails(lib, card, stick, m
     with pytest.raises(PSPURPError, match="nothing was deleted"):
         manage.move_to_pc(e.card_game, card, lib)
     assert sd.exists() and (sd / "RPG_RT.ldb").exists()
+
+
+@pytest.mark.parametrize("how", ["add", "move"])
+def test_add_and_move_from_a_mounted_stick_take_the_psp_names(lib, card, tmp_path, how):
+    # #94: the PSP's "café.txt" is "cafﾃｩ.txt" on a mounted stick (names.fat_name): Add to library / Move to this PC
+    # give the library the PSP's names; a computer's own name ("naïve.txt", no PSP name) stays as it is
+    from pspurp.core import importer, names
+    d = hand_copy(card, "Kana", "Kana", eboot_title="Kana")
+    (d / names.fat_name("café.txt")).write_bytes(b"c")
+    (d / names.fat_name("Música")).mkdir()
+    (d / names.fat_name("Música") / names.fat_name("ひらがな.txt")).write_bytes(b"h")
+    (d / "naïve.txt").write_bytes(b"n")
+    cg = next(g for g in sync.scan_all_games(card) if g.path == d)
+    rec = importer.import_from_card(cg, lib) if how == "add" else manage.move_to_pc(cg, card, lib).moved_to_pc
+    have = set(lib.file_index(rec.id))
+    assert {"café.txt", "Música/ひらがな.txt", "naïve.txt"} <= have, sorted(have)
+    assert not any("ﾃ" in r for r in have)
+    assert not list((lib.root / "tmp").glob("stick-*"))       # the staged copy is gone
+    assert d.exists() == (how == "add")
+
+
+def test_add_from_a_shadow_mirror_keeps_its_names(lib, tmp_path):
+    # a shadow card's mirror already holds the PSP's names: nothing is converted (even a name that looks converted)
+    from pspurp.core import importer, names
+    from pspurp.core.shadow import ShadowCard
+    mirror = ShadowCard(tmp_path / "shadow").card_root
+    d = hand_copy(mirror, "Kana", "Kana", eboot_title="Kana")
+    (d / names.fat_name("café.txt")).write_bytes(b"c")
+    cg = next(g for g in sync.scan_all_games(mirror) if g.path == d)
+    rec = importer.import_from_card(cg, lib)
+    assert names.fat_name("café.txt") in set(lib.file_index(rec.id))

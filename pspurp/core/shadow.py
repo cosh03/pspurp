@@ -194,6 +194,32 @@ class ReplayResult:
     skipped: list = field(default_factory=list)      # rels left alone: inside the running game's folders
     cancelled: bool = False
     error: str = ""                                   # a stop for the whole replay (no room on the stick, link lost)
+    left: dict = field(default_factory=dict)          # folder -> why it is still on the stick after its removal
+
+
+def _left_behind(fs: CardFS, folders) -> dict:
+    """Removed folders still on the stick because files in them have names no PSP program can open (a computer
+    copied them: names.psp_name / link_unopenable): they can't be deleted over the link nor listed, so they are
+    reported instead of silently staying. A folder the PSP wrote new files to since stays quietly (as before)."""
+    out: dict = {}
+    for rel in sorted(folders, key=lambda r: r.count("/")):
+        if any(rel.startswith(f + "/") for f in out):
+            continue
+        try:
+            if fs.stat(rel) is None:
+                continue
+            listing = fs.manifest(rel)
+        except (OSError, PSPURPError):
+            continue
+        if any(not i.is_dir for i in listing.values()):
+            continue
+        foreign = [f for f in (getattr(fs, "foreign_names", None) or []) if f.startswith(rel + "/")]
+        if foreign:
+            n = len(foreign)
+            out[rel] = (f"“{rel.rsplit('/', 1)[-1]}” stays on the PSP: {n} file{'s' if n != 1 else ''} in it "
+                        f"{'have names' if n != 1 else 'has a name'} the PSP can't open (copied by a computer). "
+                        "Connect the PSP as a USB drive and use Fix names, or delete the folder there.")
+    return out
 
 
 class _BatchBytes:
@@ -333,10 +359,24 @@ def _install_chunks(installs, batch: bool):
     return ([cur] if cur else []) + out
 
 
+_MIRRORS: set = set()      # card_root of every ShadowCard made in this process (is_mirror)
+
+
+def _key(p) -> str:
+    return os.path.normcase(os.path.abspath(str(p)))
+
+
+def is_mirror(root) -> bool:
+    """``root`` is a shadow card's mirror folder on this PC (names as PSP programs see them), not a mounted stick
+    (names as the PSP's FAT driver stores them, names.fat_name)."""
+    return _key(root) in _MIRRORS or (Path(root).parent / "shadow.json").is_file()
+
+
 class ShadowCard:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self.card_root = self.root / "card"
+        _MIRRORS.add(_key(self.card_root))
         self.meta_path = self.root / "shadow.json"
         self.lock = threading.RLock()
         self.meta = self._load()
@@ -1334,10 +1374,12 @@ class ShadowCard:
                     res.failed[w] = f"“{folder}” isn't on the PSP after writing it."
         rmdirs = [o for o in ops.rmdirs if not any(o.rel == t or o.rel.startswith(t + "/") for t in trashed)]
         if not res.cancelled and rmdirs:
+            gone = [o.rel for o in rmdirs if keep(o)]
             try:
-                fs.rmdirs([o.rel for o in rmdirs if keep(o)])
+                fs.rmdirs(gone)
             except (OSError, PSPURPError):
                 pass
+            res.left = _left_behind(fs, gone)
         try:
             fs.flush()
         except (OSError, PSPURPError):

@@ -92,6 +92,7 @@ class HealthView:
     needs_usb: bool = False           # the deep file-system check / repair needs USB drive mode
     can_repair: bool = False
     checking: bool = False
+    bad_names: int = 0                # USB drive mode: names PSP games can't open that "Fix names…" renames
 
 
 @dataclass
@@ -291,6 +292,8 @@ class PspModel(QObject):
     def answer_clock_zone(self, yes: bool) -> None: ...
     def deep_check(self) -> None: ...
     def repair_card(self) -> None: ...
+    def name_fixes(self) -> list: return []          # noqa: E704 - card_names.NameFix list (dry run)
+    def fix_names(self, fixes: list) -> list: return []      # noqa: E704 - renames; fixes with results
     def remove_from_psp(self, keys) -> None: ...
     def cancel_removal(self, key: str) -> None: ...
     def add_to_library(self, key: str, then_remove: bool = False) -> None: ...
@@ -368,6 +371,19 @@ class FakePspModel(PspModel):
 
     def repair_card(self) -> None:
         self.calls.append(("repair_card",))
+
+    fake_name_fixes: list = []
+
+    def name_fixes(self) -> list:
+        self.calls.append(("name_fixes",))
+        return list(self.fake_name_fixes)
+
+    def fix_names(self, fixes: list) -> list:
+        self.calls.append(("fix_names", len(fixes)))
+        for f in fixes:
+            f.result = "renamed" if f.new else "skipped: the PSP can't hold this name"
+        self.set_health(bad_names=0)
+        return fixes
 
     def set_install(self, **kw) -> None:
         self.install = replace(self.install, **kw)

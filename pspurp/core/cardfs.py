@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Protocol, Union, runtime_checkable
 
+from . import names
 from .errors import Cancelled, PSPURPError
 
 PART_SUFFIX = ".pspurp-part"
@@ -253,36 +254,54 @@ def _flush_paced(path: Path) -> None:
 
 
 class MountedCardFS:
-    """USB storage: plain file operations on the mounted stick (copy to a temporary name, fsync, rename, verify)."""
+    """USB storage: plain file operations on the mounted stick (copy to a temporary name, fsync, rename, verify).
+
+    Paths in and out are the names PSP programs use (UTF-8, like the link's); on the stick each part has the name
+    the PSP's FAT driver gives it (names.fat_name: "café" is "cafﾃｩ"), so a file written here opens on the PSP and
+    reads back here under the same name. Names a computer wrote as themselves (names.psp_name None) are left out of
+    ``manifest`` and listed in ``foreign_names`` (repair: ``card_names``)."""
     kind = "usb-storage"
 
     def __init__(self, root: Path, label: str = "", psp_zone: int = 0) -> None:
         self.root = Path(root)
         self.label = label or self.root.name
         self.clock_corr_s = 0
+        self.foreign_names: list[str] = []    # last manifest: on-stick paths no PSP program can open by their name
         self.set_psp_zone(psp_zone)
 
     def set_psp_zone(self, psp_zone_s: int) -> None:
         """The PSP's zone (seconds ahead of UTC); the mount's own reading of FAT times is taken off."""
         self.clock_corr_s = int(psp_zone_s) - fat_mount_offset_s(self.root)
 
-    # FAT is case-insensitive; the mount may show other case than our rel: resolve each part
-    def _path(self, rel: str, create_parents: bool = False) -> Path:
+    # FAT is case-insensitive; the mount may show other case than our rel: resolve each part. Each part is first
+    # turned into its on-stick name (names.fat_name); ``as_written``: a part not found that way may also be the
+    # name as a computer wrote it ("café" itself), so deleting a game also takes such files.
+    def _path(self, rel: str, create_parents: bool = False, as_written: bool = False) -> Path:
         cur = self.root
         parts = card_rel(rel).split("/") if rel else []
         for i, part in enumerate(parts):
-            nxt = cur / part
-            if not nxt.exists() and cur.is_dir():
-                try:
-                    hit = next((c for c in cur.iterdir() if c.name.lower() == part.lower()), None)
-                except OSError:
-                    hit = None
-                if hit is not None:
-                    nxt = hit
+            name = names.fat_name(part) or part
+            nxt = self._child(cur, name)
+            if as_written and name != part and not nxt.exists():
+                alt = self._child(cur, part)
+                if alt.exists():
+                    nxt = alt
             if create_parents and i < len(parts) - 1:
                 nxt.mkdir(exist_ok=True)
             cur = nxt
         return cur
+
+    @staticmethod
+    def _child(cur: Path, name: str) -> Path:
+        nxt = cur / name
+        if not nxt.exists() and cur.is_dir():
+            try:
+                hit = next((c for c in cur.iterdir() if c.name.lower() == name.lower()), None)
+            except OSError:
+                hit = None
+            if hit is not None:
+                nxt = hit
+        return nxt
 
     def manifest(self, prefix: str = "PSP") -> dict[str, FileInfo]:
         out: dict[str, FileInfo] = {}
@@ -291,6 +310,7 @@ class MountedCardFS:
             return out
         base = card_rel(prefix)
         stack = [(top, base)]
+        foreign: list[str] = []
         while stack:
             d, rel = stack.pop()
             try:
@@ -298,7 +318,11 @@ class MountedCardFS:
             except OSError:
                 continue
             for e in entries:
-                r = f"{rel}/{e.name}" if rel else e.name
+                name = names.psp_name(e.name)
+                if name is None:      # written by a computer as itself: no PSP program opens it under that name
+                    foreign.append(Path(e.path).relative_to(self.root).as_posix())
+                    continue
+                r = f"{rel}/{name}" if rel else name
                 try:
                     st = e.stat(follow_symlinks=False)
                 except OSError:
@@ -308,6 +332,7 @@ class MountedCardFS:
                     stack.append((Path(e.path), r))
                 elif e.is_file(follow_symlinks=False) and not e.name.endswith(PART_SUFFIX):
                     out[r] = FileInfo(st.st_size, st.st_mtime - self.clock_corr_s)
+        self.foreign_names = sorted(foreign)
         return out
 
     def stat(self, rel: str) -> Optional[FileInfo]:
@@ -360,6 +385,9 @@ class MountedCardFS:
         return res
 
     def _push_one(self, it: PushItem, on_bytes: Optional[ProgressBytes]) -> None:
+        if names.fat_rel(card_rel(it.rel)) is None:
+            raise CardFSError(f"“{Path(it.rel).name}”: the PSP can't store this name (characters its memory stick "
+                              "can't hold).")
         dst = self._path(it.rel, create_parents=True)
         tmp = dst.with_name(dst.name + PART_SUFFIX)
         h = hashlib.sha256()
@@ -428,7 +456,7 @@ class MountedCardFS:
     def delete_batch(self, rels: Iterable[str]) -> BatchResult:
         res = BatchResult()
         for rel in rels:
-            p = self._path(rel)
+            p = self._path(rel, as_written=True)
             try:
                 if p.is_file():
                     p.unlink()
@@ -447,7 +475,7 @@ class MountedCardFS:
     def rmdirs(self, rels: Iterable[str]) -> None:
         for rel in sorted(rels, key=lambda r: r.count("/"), reverse=True):
             try:
-                self._path(rel).rmdir()
+                self._path(rel, as_written=True).rmdir()
             except OSError:
                 pass      # not empty (the PSP wrote something since): it stays
             _flush_paced(self.root)
@@ -520,6 +548,7 @@ class LinkCardFS:
         self._free = free
         self.clock_corr_s = 0          # the PSP's zone: its FAT times are local (set from the hello)
         self._io = threading.RLock()       # one link session: one caller at a time (worker vs. sync thread)
+        self.foreign_names: list[str] = []  # last manifest: names no PSP program opens (names.link_unopenable)
 
     def set_psp_zone(self, psp_zone_s: int) -> None:
         self.clock_corr_s = int(psp_zone_s)
@@ -554,14 +583,19 @@ class LinkCardFS:
     def manifest(self, prefix: str = "PSP", recursive: bool = True) -> dict[str, FileInfo]:
         raw = (self.t.manifest(ms0(prefix)) if recursive else self.t.manifest(ms0(prefix), recursive=False)) or {}
         out = {}
+        foreign = []
         for p, v in raw.items():
             if isinstance(v, (list, tuple)):
                 v = {"size": v[0], "mtime": v[1] if len(v) > 1 else 0, "dir": bool(v[2]) if len(v) > 2 else False}
             rel = card_rel(p)
             if not rel or rel.endswith(PART_SUFFIX):
                 continue
+            if names.link_unopenable(rel):    # a computer's name: it can't be read, written or deleted over the link
+                foreign.append(rel)
+                continue
             out[rel] = FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)) - self.clock_corr_s, bool(v.get("dir")),
                                 str(v.get("sha", "")))
+        self.foreign_names = sorted(foreign)
         return out
 
     def stat(self, rel: str) -> Optional[FileInfo]:

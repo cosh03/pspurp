@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, Q
                                QVBoxLayout, QWidget)
 
 from pspurp.core import (Card, CardError, CardStatus, PSPURPError, SyncState, card_from_path, card_status,
-                             human_size, looks_like_memory_stick, plan_two_way)
+                             human_size, looks_like_memory_stick)
 from pspurp.core.settings import Layout
 from pspurp.core.sync import LayoutSource, card_status_with_layout, write_card_layout_choice
 from pspurp.core.card import (UnmountedDrive, can_eject, eject_card, find_psp_dir, mount_drive,
@@ -888,7 +888,8 @@ class PspPage(QWidget):
             return
         self.sync_btn.setEnabled(False)
         self.sync_btn.setText("Preparing…")
-        self.plan_job = Job(plan_two_way, self.ctx.library, card.root, self.ctx.layout, remove, with_progress=False,
+        from pspurp.core import sync_core
+        self.plan_job = Job(sync_core.plan_for, self.ctx.library, card.root, self.ctx.layout, remove, with_progress=False,
                             home_menu=self.ctx.settings.home_menu, check_originals=True)
         self.plan_job.finished_ok.connect(self._plan_ready)
         self.plan_job.failed.connect(self._plan_failed)
