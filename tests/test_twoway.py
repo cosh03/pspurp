@@ -178,7 +178,7 @@ def test_plan_two_way_proposes_both_directions(lib, card, world):
     # Stranger: PSP-only -> add to the library, saves come along
     (istr,) = [it for it in plan.items if it.game_id == ""]
     assert istr.title == "Stranger" and istr.game_action == Direction.TO_PC and istr.saves_with_game
-    assert istr.icon_png.startswith(b"\x89PNG-icon") and "come along" in istr.save_note()
+    assert istr.icon_png.startswith(b"\x89PNG-icon") and "along with the game" in istr.save_note()
     assert not any("Emu" in it.title for it in plan.items)
     assert {it.key for it in plan.section(Direction.TO_PSP)} == {a.id, b.id, g.id}
     assert {it.key for it in plan.section(Direction.TO_PC)} == {a.id, g.id, istr.key}
