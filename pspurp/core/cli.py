@@ -339,6 +339,8 @@ def cmd_sync(args, opener=open_card) -> int:
         sh = _shadow(lib, conn, not args.no_verify, say)
         layout, _src = sync.resolve_card_layout(sh.card_root, settings.layout)
         keep = _ids(args.keep_pc_only)
+        from . import originals
+        originals.check(lib)          # game files edited by hand: their file lists first (the app's worker does too)
         p = sync_core.plan(lib, sh, layout, free=conn.free, total=conn.total, home_menu=settings.home_menu)
         # Keep-on-PC-only: mark first, then re-plan so the item becomes removable (the page's own path)
         if keep:

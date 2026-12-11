@@ -121,13 +121,18 @@ def file_sha256(path: Path, bufsize: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
-def index_dir(root: Path, cancel: Optional[CancelToken] = None) -> dict[str, list]:
-    """{posix rel path: [size, sha256]} for every file under root."""
+def index_dir(root: Path, cancel: Optional[CancelToken] = None, stats: Optional[dict] = None) -> dict[str, list]:
+    """{posix rel path: [size, sha256]} for every file under root. ``stats``: filled with {rel: [size, mtime_ns]}
+    as each file was before it was hashed (core/originals.py)."""
     out: dict[str, list] = {}
     for p in sorted(Path(root).rglob("*")):
         if p.is_file():
             check(cancel)
-            out[p.relative_to(root).as_posix()] = [p.stat().st_size, file_sha256(p)]
+            st = p.stat()
+            rel = p.relative_to(root).as_posix()
+            out[rel] = [st.st_size, file_sha256(p)]
+            if stats is not None:
+                stats[rel] = [st.st_size, st.st_mtime_ns]
     return out
 
 
@@ -510,22 +515,57 @@ class Library:
                 return json.loads(f.read_text(encoding="utf-8"))
             except ValueError:
                 pass
-        idx = index_dir(self.game_dir(game_id))
-        f.write_text(json.dumps(idx), encoding="utf-8")
+        stats: dict = {}
+        idx = index_dir(self.game_dir(game_id), stats=stats)
+        self._write_index(game_id, idx, stats)
         return idx
+
+    def _write_index(self, game_id: str, idx: dict, stats: dict) -> None:
+        from . import originals
+        f = self.entry_dir(game_id) / "files.json"
+        f.write_text(json.dumps(idx), encoding="utf-8")
+        originals.remember(self.entry_dir(game_id), stats)
+
+    def update_index(self, game_id: str, changed: list[str], gone: list[str], stats: dict) -> bool:
+        """files.json after the game's files changed outside the app (core/originals.py): hash ``changed`` again,
+        drop ``gone``; the record follows like after :meth:`refresh`. True when the list changed."""
+        gdir = self.game_dir(game_id)
+        old = self.file_index(game_id)
+        drop = set(gone)
+        idx = {rel: v for rel, v in old.items() if rel not in drop}
+        stats = dict(stats)
+        for rel in changed:
+            p = gdir / rel
+            try:
+                st = p.stat()
+                idx[rel] = [st.st_size, file_sha256(p)]
+                stats[rel] = [st.st_size, st.st_mtime_ns]     # as hashed: a change during hashing shows next time
+            except OSError:
+                idx.pop(rel, None)
+                stats.pop(rel, None)
+        idx = dict(sorted(idx.items()))
+        self._write_index(game_id, idx, stats)
+        if idx == old:
+            return False
+        self._reindexed(self.get(game_id), idx)
+        self.save()
+        return True
 
     def refresh(self, game_id: str, rtp_configured: bool = False) -> GameRecord:
         """Re-hash files and rebuild the compatibility report (after edits or an RTP fill)."""
         rec = self.get(game_id)
         idx = self.file_index(game_id, refresh=True)
-        rec.content_hash = hash_index(idx)
-        rec.size_bytes = sum(v[0] for v in idx.values())
-        rec.report = rec.sys.report(self.game_dir(game_id), rec.rom).to_dict()
-        rec.player = rec.sys.player_for(self.game_dir(game_id))
+        self._reindexed(rec, idx)
         if rtp_configured:
             rec.needs_rtp = False
         self.save()
         return rec
+
+    def _reindexed(self, rec: GameRecord, idx: dict) -> None:
+        rec.content_hash = hash_index(idx)
+        rec.size_bytes = sum(v[0] for v in idx.values())
+        rec.report = rec.sys.report(self.game_dir(rec.id), rec.rom).to_dict()
+        rec.player = rec.sys.player_for(self.game_dir(rec.id))
 
     def set_title(self, game_id: str, title: str) -> GameRecord:
         """Change the title shown on the PSP. Folder names stay the same (keeps saves where they are)."""
