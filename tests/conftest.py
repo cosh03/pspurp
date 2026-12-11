@@ -194,6 +194,19 @@ def _collect_on_ui_thread():
 
 
 @pytest.fixture(autouse=True)
+def _desktop_sized_screen(monkeypatch):
+    """The offscreen platform's screen is 800x800, smaller than the windows' opening sizes: widgets.fit_to_screen
+    would shrink every main window / dialog to its minimum. Tests see a 1920x1080 desktop unless they patch
+    ``QScreen.availableGeometry`` themselves (a small laptop screen)."""
+    try:
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QScreen
+    except ImportError:
+        return
+    monkeypatch.setattr(QScreen, "availableGeometry", lambda self: QRect(0, 0, 1920, 1080))
+
+
+@pytest.fixture(autouse=True)
 def _no_game_index(monkeypatch):
     """PSPURP's game index never syncs in tests unless a test turns it on (``monkeypatch.delenv``)."""
     monkeypatch.setenv("PSPURP_INDEX", "off")

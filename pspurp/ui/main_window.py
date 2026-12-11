@@ -27,7 +27,7 @@ from .psp_page import PspPage
 from .saves_page import SavesPage
 from .settings_page import SettingsPage
 from .updates_dialog import UpdatesDialog
-from .widgets import confirm, local_paths, muted_label, show_error
+from .widgets import confirm, fit_to_screen, local_paths, muted_label, show_error
 
 
 class NavButton(QToolButton):
@@ -188,8 +188,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.ctx = ctx
         self.setWindowTitle(f"{APP_NAME} — {APP_FULL_NAME}")
-        self.resize(1180, 760)
         self.setMinimumSize(900, 620)
+        fit_to_screen(self, 1180, 760)     # a 1366x768 laptop: 760 + title bar + panel didn't fit
         self.setAcceptDrops(True)
         self.update_job: Job | None = None
         self._update_manual = False      # "Check now" was pressed: show the answer even when there is nothing new

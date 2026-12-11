@@ -78,6 +78,24 @@ def _settle(qtbot, w, ms=150):
     w.repaint()
 
 
+def test_main_window_opens_within_a_small_screen(ctx, qtbot, monkeypatch):
+    """The main window opened at 1180x760: on a 1366x768 laptop (728 px free under the panel) the title bar plus
+    760 px ran under the panel. It now opens within the free area, never below its minimum size."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QScreen
+    big = MainWindow(ctx)
+    qtbot.addWidget(big)
+    assert (big.width(), big.height()) == (1180, 760)          # a desktop screen: the usual size
+    monkeypatch.setattr(QScreen, "availableGeometry", lambda self: QRect(0, 0, 1366, 728))
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    assert win.width() == 1180 and win.height() == 728 - 40
+    monkeypatch.setattr(QScreen, "availableGeometry", lambda self: QRect(0, 0, 800, 560))
+    tiny = MainWindow(ctx)
+    qtbot.addWidget(tiny)
+    assert (tiny.width(), tiny.height()) == MIN_SIZE              # smaller than that: the minimum, not less
+
+
 def test_main_pages_at_minimum_size(ctx, qtbot):
     win = MainWindow(ctx)
     qtbot.addWidget(win)
