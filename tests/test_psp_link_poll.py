@@ -78,3 +78,18 @@ def test_controller_polls_in_its_thread_and_applies_on_the_ui(qapp, qtbot, monke
     qtbot.waitUntil(lambda: c.root == tmp_path, timeout=3000)
     assert threads and all(t is not threading.main_thread() for t in threads)
     c.stop()
+
+
+def test_clear_uses_the_host0_the_command_went_to(tmp_path):
+    """While the PSP is in storage mode the poll has no host0: (root None): the line still goes, and a quit
+    (stop) takes back one the PSP never acted on."""
+    line = pl.send_storage_open(tmp_path)
+    c = types.SimpleNamespace(cmd_line=line, cmd_root=tmp_path, root=None)
+    PspLinkController._clear_cmd(c)
+    assert not (tmp_path / "pspurp-input").exists() and c.cmd_line == "" and c.cmd_root is None
+    line = pl.send_storage_open(tmp_path)
+    c = types.SimpleNamespace(cmd_line=line, cmd_root=tmp_path, root=tmp_path, _stop=types.SimpleNamespace(set=lambda: None),
+                              _wake=types.SimpleNamespace(set=lambda: None))
+    c._clear_cmd = lambda: PspLinkController._clear_cmd(c)
+    PspLinkController.stop(c)
+    assert not (tmp_path / "pspurp-input").exists()
