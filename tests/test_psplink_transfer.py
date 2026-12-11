@@ -948,6 +948,76 @@ def test_cancel_returns_at_once_on_a_stalled_card(tmp_path: Path) -> None:
     with pytest.raises(Cancelled):
         t.push_batch([pt.PushItem(big, f"{G}/big/b.bin")], cancel=ev)
     assert time.monotonic() - t0 < 2.0
+    fake.slow = 0.0
+    assert t.statfs()[0] > 0                 # the cut-off session is reopened by the next op (REVIEW-S4b Street HW)
+
+
+def test_stop_does_not_leave_a_dead_session(tmp_path: Path) -> None:
+    """A Stop mid-copy cuts the session off (reset, so the PSP stops at once); every later op used to fail with
+    "[Errno 9] Bad file descriptor" until a replug. The next op reopens it; finishing the copy works."""
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 40, 200_000)
+    fake.slow = 0.005
+    ev = threading.Event()
+
+    def prog(done, total, fd, ft, cur):
+        if fd >= 5:
+            ev.set()
+    t = pt.PspTransfer.connect(fake.connector)
+    try:
+        with pytest.raises(Cancelled):
+            t.push_batch(items, progress=prog, cancel=ev)
+        assert t.closed
+        fake.slow = 0.0
+        assert t.stat([items[0].dest])[items[0].dest] is not None      # a read: new session
+        assert not t.closed
+        assert t.manifest(G)                                             # and again on the same one
+        r = t.push_batch(items)                                          # the second sync finishes the copy
+        assert r.ok, r.errors
+        for it in items:
+            assert fake.local(it.dest).read_bytes() == it.src.read_bytes()
+        # a pull stopped mid-file too
+        pulls = [(it.dest, tmp_path / "back" / f"{k}.bin") for k, it in enumerate(items[:6])]
+        ev2 = threading.Event()
+        with pytest.raises(Cancelled):
+            t.pull(pulls, progress=lambda *a: ev2.set(), cancel=ev2)
+        assert t.pull(pulls[:2]).ok
+    finally:
+        t.close()
+
+
+def test_closed_session_is_not_reopened(tmp_path: Path) -> None:
+    """close() ends the session for good, also after a Stop cut it off: no op opens a new one behind it."""
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 20, 200_000)
+    fake.slow = 0.005
+    ev = threading.Event()
+    t = pt.PspTransfer.connect(fake.connector)
+    with pytest.raises(Cancelled):
+        t.push_batch(items, progress=lambda done, total, fd, ft, cur: fd >= 2 and ev.set(), cancel=ev)
+    t.close()
+    with pytest.raises(pt.LinkLost):
+        t.statfs()
+    assert t.closed
+
+
+def test_reopen_after_stop_fails_as_link_lost_when_the_psp_is_gone(tmp_path: Path, monkeypatch) -> None:
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, 20, 200_000)
+    fake.slow = 0.005
+    ev = threading.Event()
+    t = pt.PspTransfer.connect(fake.connector)
+    with pytest.raises(Cancelled):
+        t.push_batch(items, progress=lambda done, total, fd, ft, cur: fd >= 2 and ev.set(), cancel=ev)
+
+    def gone():
+        raise pt.LinkUnavailable("PSP unplugged")
+    t._connector = gone
+    monkeypatch.setattr(pt.PspTransfer, "REOPEN_WAIT", 0.5)
+    t0 = time.monotonic()
+    with pytest.raises(pt.LinkLost, match="didn't come back"):
+        t.statfs()
+    assert time.monotonic() - t0 < 3
 
 
 # ---- v5: a whole update in one stream (PF_IFOK) --------------------------------------------------------------

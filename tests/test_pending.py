@@ -519,6 +519,53 @@ def test_unticked_new_game_leaves_no_game_list_item(lib, card, tmp_path):
         t.close()
 
 
+def test_link_stop_mid_copy_then_sync_again(lib, card, tmp_path):
+    """Street HW (REVIEW-S4b): a Stop during a link copy left the session dead, so the re-read after it and every
+    later Sync failed "The PSP link dropped while sending ([Errno 9] ...)" until a replug. The next Sync finishes."""
+    import os
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    src = game_src(tmp_path / "g", "Stop Dead")
+    for i in range(120):
+        (src / "Music" / f"t{i:03d}.wav").write_bytes(os.urandom(32 * 1024))
+    rec = import_game(src, lib)
+    (card / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+    s = Settings()
+    s.layout = Layout.PER_GAME
+    s.home_menu = None
+    m = PendingChanges(lib, s)
+    fake = FakePsp(card)
+    fake.slow_file = 0.02
+    t = pt.PspTransfer.connect(fake.connector)
+    try:
+        m.link_connected(cardfs.link_cardfs(t), hello(running="launcher"))
+        assert m.wait_idle(60)
+        key = f"game:{rec.id}"
+        if not m.item(key).selected:
+            m.set_selected(key, True)
+            assert m.wait_idle(60)
+        assert m.sync({key})
+        t0 = time.time()
+        while time.time() - t0 < 30 and getattr(m.progress.stats, "files_done", 0) < 10:
+            time.sleep(0.02)
+        m.cancel()
+        assert m.wait_idle(60)
+        assert m.last_outcome.cancelled
+        time.sleep(0.5)
+        assert m.wait_idle(60)
+        fake.slow_file = 0.0
+        assert m.sync({key}) and m.wait_idle(120)
+        o = m.last_outcome
+        assert not o.failed and o.done, (o.done, o.failed)
+        assert not t.closed
+        m.library_changed()                                             # and a re-plan after it: nothing left
+        assert m.wait_idle(60)
+        assert m.item(key) is None or not m.item(key).selected, m.item(key)
+    finally:
+        m.close()
+        t.close()
+
+
 # ---- On your PSP: the games on the stick, removals as pending rows -----------------------------------------
 def test_on_psp_lists_games_and_removals_run_with_sync(lib, card, world, model):
     a = world["a"]

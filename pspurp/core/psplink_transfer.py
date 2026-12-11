@@ -349,8 +349,22 @@ def tcp_connector(host: str = TUNNEL_HOST, port: int = TUNNEL_PORT, timeout: flo
     return connect
 
 
+def _session(fn):
+    """Public op: a session a Stop cut off (``_abort_socks``) is reopened first, in the caller's thread (which holds
+    the caller's session lock), so a cancel stays instant and the next read / sync just works. A session ended by
+    :meth:`PspTransfer.close` stays closed."""
+    def op(self, *a, **kw):
+        if self._aborted:
+            self._reopen()
+        return fn(self, *a, **kw)
+    op.__name__, op.__qualname__, op.__doc__ = fn.__name__, fn.__qualname__, fn.__doc__
+    op.__wrapped__ = fn
+    return op
+
+
 class PspTransfer:
     """One session with the PSP's transfer engine. Not thread-safe: use from one thread (callbacks run in it)."""
+    REOPEN_WAIT = 15.0       # s: the next op after a Stop waits that long for a new session (HELLO_WAIT and retries)
 
     def __init__(self, sock: socket.socket, hello: Hello, wire: _Wire, connector: Connector) -> None:
         self.hello = hello
@@ -359,6 +373,7 @@ class PspTransfer:
         self._seq = 1
         self._connector = connector
         self.closed = False
+        self._aborted = False      # cut off by a cancel / GameBusy (not close()): reopened by the next op
         self._missing: set = set()
         self._parts_seen: set = set()
 
@@ -396,6 +411,7 @@ class PspTransfer:
 
     def close(self, sync: bool = True) -> None:
         """End the session (BYE also syncs the memory stick)."""
+        self._aborted = False      # closed for good: no op reopens it
         if self.closed:
             return
         self.closed = True
@@ -436,6 +452,13 @@ class PspTransfer:
                 time.sleep(1.0)
         raise last
 
+    def _reopen(self) -> None:
+        """New session after a Stop cut the last one off. LinkLost when the PSP doesn't answer (it's gone)."""
+        try:
+            self.reconnect(self.REOPEN_WAIT)
+        except LinkUnavailable as e:
+            raise LinkLost(f"The PSP link didn't come back after the stop ({e}).") from e
+
     # -- helpers --
     def _abort_socks(self) -> None:
         """Cancel: the session ends NOW. A reset (linger 0) instead of an orderly end, so the relay drops what is
@@ -445,6 +468,7 @@ class PspTransfer:
         if self.closed:
             return
         self.closed = True
+        self._aborted = True
         try:
             self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         except (OSError, ValueError):
@@ -489,6 +513,7 @@ class PspTransfer:
             yield cur
 
     # -- simple commands --
+    @_session
     def ping(self) -> float:
         t = time.monotonic()
         seq = self._next()
@@ -496,6 +521,7 @@ class PspTransfer:
         self._wait_result(seq)
         return time.monotonic() - t
 
+    @_session
     def statfs(self) -> tuple:
         """(free bytes, total bytes, cluster size) of ms0: right now. Engine v2+."""
         seq = self._next()
@@ -511,10 +537,12 @@ class PspTransfer:
             if sq == seq and typ == R_RESULT:
                 raise TransferError("free space: link too old", _result(p)[0])
 
+    @_session
     def get_clock(self) -> "Clock":
         """The PSP's clock: UTC unix seconds + the XMB's time zone offset (minutes) and summer time flag."""
         return self._clock(b"", 0)
 
+    @_session
     def set_clock(self, utc: Optional[int] = None, tz_offset_min: Optional[int] = None,
                   dst: Optional[bool] = None, manual: bool = False) -> "Clock":
         """Set any of: the RTC (UTC unix seconds, 2000-2100), the time zone offset (-720..840, multiple of
@@ -546,6 +574,7 @@ class PspTransfer:
                 st = _result(p)[0]
                 raise TransferError(f"clock: {status_text(st)} (link too old?)", st)
 
+    @_session
     def recover(self) -> int:
         """Engine v4: settle a batch journal an interrupted batch left (crash / power loss mid-batch): the PSP removes
         the listed files that were cut off half-written, then the journal. Returns how many it removed. A journal
@@ -559,6 +588,7 @@ class PspTransfer:
             self.hello.journal_pending = False
         return n
 
+    @_session
     def sync(self) -> None:
         seq = self._next()
         self._w.send(T_SYNC, seq)
@@ -566,6 +596,7 @@ class PspTransfer:
         if st:
             raise TransferError(f"sync: {status_text(st)}", st)
 
+    @_session
     def stat(self, paths: Sequence[str], hashes: bool = False) -> dict:
         """{path: Entry or None (missing)} for absolute PSP paths."""
         out: dict = {}
@@ -646,6 +677,7 @@ class PspTransfer:
                 ask()
         return out
 
+    @_session
     def manifest(self, folder: str, recursive: bool = True, hashes: bool = False) -> dict:
         """{relative path: Entry} under folder (dirs included, is_dir=True). Missing folder -> {}.
         hashes=True makes the PSP read every file (slow for big folders)."""
@@ -694,6 +726,7 @@ class PspTransfer:
             take()
         return res
 
+    @_session
     def delete_batch(self, paths: Sequence[str], recursive: bool = False) -> list:
         """Delete files (and their .part) or, with recursive=True, whole folders. Missing = error 'not found'."""
         for p in paths:
@@ -701,12 +734,14 @@ class PspTransfer:
             self._check_busy(p)
         return self._simple_batch(T_DELETE, [(DF_RECURSIVE if recursive else 0, p.encode(), p) for p in paths], 300)
 
+    @_session
     def mkdirs(self, paths: Sequence[str]) -> list:
         for p in paths:
             check_dest(p)
             self._check_busy(p)
         return self._simple_batch(T_MKDIR, [(0, p.encode(), p) for p in paths])
 
+    @_session
     def rename_batch(self, pairs: Sequence[tuple], overwrite: bool = False) -> list:
         """[(old, new)]: files or folders, both in the SAME folder (the PSP's FAT rename across folders renames in
         place under the new name and still says ok): a cross-folder pair raises TransferError XE_XDIR before
@@ -720,6 +755,7 @@ class PspTransfer:
         return self._simple_batch(T_RENAME, [(RF_OVERWRITE if overwrite else 0, a.encode() + b"\0" + b.encode(), a)
                                              for a, b in pairs])
 
+    @_session
     def clean_parts(self, folder: str) -> int:
         """Remove leftover *.part files under folder (never in the busy folder). Returns how many."""
         check_dest(folder)
@@ -731,6 +767,7 @@ class PspTransfer:
         return n
 
     # -- push --
+    @_session
     def push_batch(self, items: Sequence[PushItem], progress: Optional[Progress] = None,
                    cancel: Optional[threading.Event] = None, compare: str = "mtime+hash", resume: bool = False,
                    set_mtime: bool = True, readback: bool = False, direct: bool = False,
@@ -1103,6 +1140,7 @@ class PspTransfer:
             raise err[0]
 
     # -- pull --
+    @_session
     def pull(self, pairs: Sequence[tuple], progress: Optional[Progress] = None,
              cancel: Optional[threading.Event] = None) -> BatchResult:
         """[(psp_path, local Path)]: each file lands in <local>.part, is CRC-checked, then renamed over <local>."""
@@ -1144,7 +1182,7 @@ class PspTransfer:
                     if progress:
                         progress(done, 0, k, len(pairs), src)
                     if cancel is not None and cancel.is_set():
-                        self.closed = True
+                        self.closed = self._aborted = True
                         self._close_socks()
                         raise Cancelled()
             st, pcrc, _sent, _ms, _ = self._wait_result(seq)
