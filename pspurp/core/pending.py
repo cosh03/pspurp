@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import originals, plancache, space_watch, sync_core, twoway
-from .cardfs import CardFS, MountedCardFS, card_rel
+from .cardfs import TRASH_TAG, CardFS, MountedCardFS, card_rel
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken
 from .link_state import Hello, JournalEntry, Running
@@ -233,6 +233,20 @@ def _other_go_drive(root: Path) -> Optional[Path]:
         except OSError:
             continue
     return others[0] if len(others) == 1 else None
+
+
+def _stuck_trash_note(sh) -> str:
+    """The memory stick line's sentence for removed game folders the PSP wouldn't free (shadow.stuck_trash)."""
+    stuck = sh.stuck_trash()
+    if not stuck:
+        return ""
+    mb = max(1, round(sum(stuck.values()) / (1 << 20)))
+    names = sorted(r.rsplit("/", 1)[-1].split(TRASH_TAG)[0] for r in stuck)
+    who = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    one = len(stuck) == 1
+    return (f"{len(stuck)} removed folder{'' if one else 's'} ({who}) couldn't be deleted on the PSP and still "
+            f"use{'s' if one else ''} about {mb} MB: delete {'it' if one else 'them'} in USB drive mode (a file there "
+            f"may be read-only or damaged).")
 
 
 def _lower_priority() -> None:
@@ -507,7 +521,7 @@ class PendingChanges:
                 self._hello_changed = True      # the launcher may have applied pending/ (and restarted)
                 self._cv.notify_all()
             if hello.free_bytes is not None and self._plan is not None:
-                self._plan.free_bytes = hello.free_bytes
+                self._plan.free_bytes = hello.free_bytes + self._trash_bytes()
             run_deferred = quit_game and bool(self._deferred) and not self.busy
         self.on_change("connection")
         self.on_change("items")
@@ -871,6 +885,9 @@ class PendingChanges:
             if rep.space_drop:
                 parts.append(f"The free space dropped by {space_watch.mb(rep.space_drop)} MB since the last sync.")
             parts.append(lost + " Getting it back needs the deep repair in USB drive mode.")
+        stuck = _stuck_trash_note(sh) if sh is not None else ""
+        if stuck:
+            parts.append(stuck)
         drop_only = (not usb and not rep.lost and rep.space_drop and rep.lost_bytes is None
                      and getattr(self, "_space_unexplained", False))
         if drop_only:
@@ -890,7 +907,7 @@ class PendingChanges:
         if not usb and not rep.lost:
             parts.append("The deep file-system check and repair need USB drive mode.")
         kind = "danger" if (usb and rep.real_errors) else \
-            ("warn" if n or rep.lost or drop_only or (usb and rep.fs_problems) else "ok")
+            ("warn" if n or rep.lost or drop_only or stuck or (usb and rep.fs_problems) else "ok")
         return Health(kind, " ".join(parts), needs_usb=not usb, can_repair=bool(can), at=time.time())
 
     def _space_drop(self, sh, fs, hello, journal) -> tuple[int, bool]:
@@ -1109,12 +1126,47 @@ class PendingChanges:
         out.append((getattr(self.settings, "layout", None), getattr(self.settings, "home_menu", None)))
         return tuple(out)
 
+    def _trash_bytes(self) -> int:
+        return self._shadow.trash_bytes() if self._shadow is not None else 0
+
+    def _reclaim_due(self) -> bool:
+        """Trashed folders to free (shadow.meta["trash"]): only over the link, while the launcher runs (never under a
+        game), when nothing else is wanted. Under the lock."""
+        sh, fs, h = self._shadow, self._fs, self._conn.hello
+        return (sh is not None and sh.reclaimable() and fs is not None and getattr(fs, "kind", "") == "link"
+                and h is not None and h.launcher_running and not self.busy and not self._holds
+                and time.time() >= getattr(self, "_reclaim_after", 0.0))
+
+    def _reclaim_once(self, sh, fs) -> None:
+        """One step (a few seconds on the PSP); the worker looks for wanted work between steps. A folder given up
+        on (files the PSP won't delete) shows on the PSP page's memory stick line."""
+        stuck = len(sh.stuck_trash())
+        try:
+            sh.reclaim(fs, lambda: self._stop or self._dirty or bool(self._journal) or self.busy)
+        except (OSError, PSPURPError) as e:
+            if self._stop:
+                return            # closed mid-step (the link went with it): resumes at the next connect
+            print(f"pending: freeing trashed folders: {e}", file=sys.stderr)
+            self._reclaim_after = time.time() + 60.0
+        if len(sh.stuck_trash()) > stuck:
+            note = _stuck_trash_note(sh)
+            print(f"pending: {note}", file=sys.stderr)
+            with self._lock:
+                h = self.health
+                text = h.text if note in h.text else " ".join(p for p in (h.text, note) if p)
+                self.health = replace(h, kind="danger" if h.kind == "danger" else "warn", text=text, at=time.time())
+            self.on_change("health")
+
     def _run_worker(self) -> None:
         _lower_priority()
         while True:
             with self._lock:
+                reclaim = None
                 while not self._stop and not (self._dirty or self._want_verify or self._journal or self._hello_changed or
                                               getattr(self, "_connect_pending", False)):
+                    if self._reclaim_due():
+                        reclaim = (self._shadow, self._fs)
+                        break
                     self._cv.wait(POLL_S)
                     if self._usb_sync is not None and time.time() - self._usb_sync[1] > USB_SYNC_WAIT_S:
                         break                   # USB drive mode didn't come up: settle the waiting sync
@@ -1131,6 +1183,15 @@ class PendingChanges:
                                 self._dirty = True
                 if self._stop:
                     return
+                if reclaim is not None:
+                    self._working = True
+            if reclaim is not None:
+                try:
+                    self._reclaim_once(*reclaim)
+                finally:
+                    self._working = False
+                continue
+            with self._lock:
                 if self.busy or self._holds:
                     self._cv.wait(0.2)
                     continue
@@ -1306,6 +1367,8 @@ class PendingChanges:
             free = self._fs.free_bytes()
         elif sh.meta.get("free") is not None:
             free, total = sh.meta.get("free"), sh.meta.get("total")
+        if free is not None:
+            free += sh.trash_bytes()     # trashed folders: freed in the background (or first, when a write needs it)
         try:
             with plancache.planning_pass():
                 p = sync_core.plan(self.lib, sh, layout, free, total, sorted(self._remove_ids), home_menu=home)
@@ -1642,12 +1705,13 @@ class PendingChanges:
     def _wait_worker(self, cancel: CancelToken) -> None:
         """The background worker may be planning, staging card copies or reading the stick right now: the sync
         waits for that round to end, so no replan runs next to it (and the worker starts no new round while the
-        sync thread is alive: ``busy``)."""
+        sync thread is alive: ``busy``). Also a reclaim step or a verify: both use the one link session and the
+        shadow."""
         with self._lock:
             if not self._working:
                 return
             self._set_progress(Progress(Phase.SYNCING, 0.0, "Waiting for the sync plan to be ready…"))
-            while self._working:
+            while self._working and not self._stop:
                 cancel.check()
                 self._cv.wait(0.1)
         cancel.check()
@@ -1657,12 +1721,12 @@ class PendingChanges:
         out = SyncOutcome(started_at=time.time())
         fs, running, sh = None, None, None
         try:
+            self._wait_worker(cancel)
             with self._lock:
                 fs, sh = self._fs, self._shadow
                 running = self._conn.running if self._conn.state == ConnState.LINK else None
             if fs is None or sh is None:
                 raise PSPURPError("The PSP isn't connected.")
-            self._wait_worker(cancel)
             if not sh.verified:
                 self._set_progress(Progress(Phase.SYNCING, 0.0, "Checking the memory stick…"))
                 sh.verify(fs)
@@ -2054,3 +2118,5 @@ from . import perf as _perf  # noqa: E402
 PendingChanges._replan = _perf.timed("plan")(PendingChanges._replan)
 PendingChanges._run_sync = _perf.timed("sync")(PendingChanges._run_sync)
 PendingChanges._check_new_targets = _perf.timed("probe-new")(PendingChanges._check_new_targets)
+PendingChanges._reclaim_once = _perf.timed("reclaim", lambda self, sh, fs: {
+    "folders": len(sh.meta.get("trash") or {})})(PendingChanges._reclaim_once)

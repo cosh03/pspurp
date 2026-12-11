@@ -535,7 +535,9 @@ def estimate_ms(ops: Counter) -> float:
 
 # per-command PSP time (ms) of the cost model below; HW_OP_MS for PUT steps. getstat / dread / journal from the step
 # tests (HW 2026-12-03/05: 1 x 4 KB new = 0.55 s per batch, 500 x 40 KB new = 10.7 files/s), statfs unmeasured
-CMD_MS = {"stat": 20.0, "dir": 20.0, "entry": 0.6, "statfs": 30.0, "sbegin": 80.0, "scommit": 20.0, "delete": 20.0,
+# delete: link v4 file delete = remove + .part probe (HW 2026-12-11 Street, delcost.py: 40 ms median, 42.7 pipelined;
+# a missing file 48 ms = 3 failing lookups; rm_tree 28 ms per file)
+CMD_MS = {"stat": 20.0, "dir": 20.0, "entry": 0.6, "statfs": 30.0, "sbegin": 80.0, "scommit": 20.0, "delete": 42.0,
           "rename": 40.0, "mkdir": 30.0, "sync": 30.0, "get": 47.0, "clock": 5.0}
 WRITE_MB_S = 9.6         # card write rate of big files (HW 2026-12-03: 50 MB in 5.2 s of card writes)
 READ_MB_S = 10.0

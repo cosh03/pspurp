@@ -352,6 +352,59 @@ def test_a_rename_that_silently_does_nothing_is_not_marked_synced(lib, card, wor
         assert p2.get(b.id).game_action == twoway.Direction.TO_PSP     # offered again
 
 
+def test_link_calls_from_two_threads_never_interleave_on_the_session(tmp_path):
+    """The worker's stat_many / get_clock and the sync thread's install_folders share one link session: the
+    LinkCardFS lock keeps them apart (an interleaved request garbles the replies)."""
+    import threading
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    card = tmp_path / "card"
+    (card / "PSP/GAME").mkdir(parents=True)
+    t = pt.PspTransfer.connect(FakePsp(card).connector)
+    fs = cardfs.link_cardfs(t)
+    link = fs.t
+    inside, overlaps, errors = threading.Event(), [], []
+    real_inst, real_stat, real_clock = link.install_folders, link.stat_many, link.get_clock
+
+    def inst(*a, **kw):
+        inside.set()
+        try:
+            return real_inst(*a, **kw)
+        finally:
+            inside.clear()
+
+    def watch(fn):
+        def call(*a, **kw):
+            if inside.is_set():
+                overlaps.append(fn.__name__)
+            return fn(*a, **kw)
+        return call
+    link.install_folders, link.stat_many, link.get_clock = inst, watch(real_stat), watch(real_clock)
+    G = "PSP/GAME/PSPURP/games/"
+    done = threading.Event()
+
+    def other():
+        try:
+            while not done.is_set():
+                fs.stat_many([G + "g0/f0.bin", "PSP/GAME"])
+                fs.get_clock()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+    th = threading.Thread(target=other)
+    try:
+        th.start()
+        for _ in range(3):
+            rs = fs.install_folders([(G + f"g{k}", [cardfs.PushItem(G + f"g{k}/f{i}.bin", bytes([k, i]) * 40000)
+                                                   for i in range(3)], True) for k in range(3)])
+            assert all(r.ok for r in rs), [r.failed for r in rs]
+    finally:
+        done.set()
+        th.join(10)
+        t.close()
+    assert not errors and not overlaps
+    assert all((card / G / f"g{k}/f{i}.bin").read_bytes() == bytes([k, i]) * 40000 for k in range(3) for i in range(3))
+
+
 def test_install_folders_puts_every_game_in_one_stream(tmp_path):
     """Several whole-folder installs over pspurp-link: one streamed batch (one SBEGIN) for all games, an update
     swapped in place, a failed game left as it was, no staging leftovers."""

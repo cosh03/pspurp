@@ -1,5 +1,6 @@
 """Live pending-changes model over a fake pspurp-link (and USB storage): instant plan, journal, running game."""
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -626,6 +627,237 @@ def test_on_psp_lists_games_and_removals_run_with_sync(lib, card, world, model):
     assert model.wait_idle(60)
     assert "Alpha Game" not in {g.title for g in model.on_psp}
     assert not any(i.game_id == a.id and i.group in (Group.NEW, Group.UPDATES) for i in model.items())
+
+
+def _trash_dirs(card):
+    return [p for p in card.rglob(f"*{cardfs.TRASH_TAG}*") if p.is_dir()]
+
+
+def _wait_no_trash(card, model, secs=20.0):
+    end = time.monotonic() + secs
+    while (_trash_dirs(card) or model._shadow.meta.get("trash")) and time.monotonic() < end:
+        time.sleep(0.05)
+    return not _trash_dirs(card) and not model._shadow.meta.get("trash")
+
+
+def test_removed_game_folder_goes_to_trash_in_one_rename_and_is_freed_while_idle(lib, card, world, model, monkeypatch):
+    from pspurp.core import shadow as shmod
+    monkeypatch.setattr(shmod, "TRASH_MIN_FILES", 1)
+    link, fs = connect(model, card)
+    renames, seen = [], []
+    real_rename, real_reclaim = link.rename, shmod.ShadowCard.reclaim
+    link.rename = lambda a, b: (renames.append((a, b)), real_rename(a, b))[1]
+
+    def reclaim(self, *a, **kw):
+        seen.append(dict(self.meta.get("trash") or {}))
+        return real_reclaim(self, *a, **kw)
+    monkeypatch.setattr(shmod.ShadowCard, "reclaim", reclaim)
+    alpha = next(g for g in model.on_psp if g.title == "Alpha Game")
+    model.request_removal([alpha.key])
+    for i in model.items():
+        if i.can_toggle and not i.key.startswith("psprm:"):
+            model.set_selected(i.key, False)
+    link.calls.clear()
+    assert model.sync() and model.wait_idle(60)
+    assert not model.last_outcome.failed, model.last_outcome.failed
+    assert not (card / "PSP/GAME/AlphaGame").exists()
+    trash = [b for _a, b in renames if cardfs.TRASH_TAG in b]
+    assert len(trash) == 1 and trash[0].startswith("ms0:/PSP/GAME/AlphaGame" + cardfs.TRASH_TAG)   # same parent
+    assert seen and any(k.startswith("PSP/GAME/AlphaGame" + cardfs.TRASH_TAG) and v > 0 for k, v in seen[0].items())
+    assert _wait_no_trash(card, model)              # freed by the worker afterwards (launcher running, idle)
+    assert "Alpha Game" not in {g.title for g in model.on_psp}
+    assert not any(cardfs.TRASH_TAG in r for r in model._shadow.entries)
+
+
+def test_trash_waits_while_a_game_runs_and_is_hidden_from_card_checks(lib, card, world, model):
+    link, fs = connect(model, card, running={"kind": "game", "dir": "ms0:/PSP/GAME/Other"})
+    t = card / f"PSP/GAME/Old{cardfs.TRASH_TAG}abc123"
+    (t / "sub").mkdir(parents=True)
+    for i in range(3):
+        (t / "sub" / f"f{i}.dat").write_bytes(b"x" * 1000)
+    model.verify_now()
+    assert model.wait_idle(60)
+    assert not any(cardfs.TRASH_TAG in r for r in model._shadow.entries)       # never mirrored
+    assert model._shadow.meta.get("trash") == {f"PSP/GAME/Old{cardfs.TRASH_TAG}abc123": 3000}
+    assert model._shadow.trash_bytes() == 3000 and model._trash_bytes() == 3000
+    assert not model._reclaim_due() and t.exists()                              # a game runs: not now
+    model.link_connected(fs, hello(), journal=None)                             # back in the launcher
+    assert model.wait_idle(60)
+    assert _wait_no_trash(card, model)
+
+
+def test_reclaim_steps_run_back_to_back_and_close_mid_step_is_quiet(lib, card, world, model, monkeypatch, capsys):
+    """Idle reclaim: one step after the other, no plan / card read in between; close() during a step is a stop
+    (no error line, no 60 s backoff)."""
+    from pspurp.core import shadow as shmod
+    link, fs = connect(model, card, running={"kind": "game", "dir": "ms0:/PSP/GAME/Other"})
+    t = card / f"PSP/GAME/Old{cardfs.TRASH_TAG}abc123"
+    t.mkdir(parents=True)
+    for i in range(200):
+        (t / f"f{i:03}.dat").write_bytes(b"x" * 10)
+    model.verify_now()
+    assert model.wait_idle(60) and model._shadow.meta.get("trash")
+    events, real_reclaim, real_replan = [], shmod.ShadowCard.reclaim, model._replan
+    monkeypatch.setattr(shmod.ShadowCard, "reclaim", lambda self, *a, **kw: (events.append("step"),
+                                                                           real_reclaim(self, *a, **kw))[1])
+    model._replan = lambda *a, **kw: (events.append("plan"), real_replan(*a, **kw))[1]
+    link.calls.clear()
+    model.link_connected(fs, hello(), journal=None)                             # back in the launcher
+    assert _wait_no_trash(card, model)
+    steps = [i for i, e in enumerate(events) if e == "step"]
+    assert len(steps) == 4 and "plan" not in events[steps[0]:steps[-1]], events      # 200 files: 64 x 3 + 8
+    model._shadow.meta["trash"] = {f"PSP/GAME/Gone{cardfs.TRASH_TAG}x": 5}
+
+    def dropped(self, *a, **kw):
+        model.close()
+        raise cardfs.CardFSError("The PSP link dropped ([Errno 9] Bad file descriptor).")
+    monkeypatch.setattr(shmod.ShadowCard, "reclaim", dropped)
+    capsys.readouterr()
+    model._reclaim_once(model._shadow, fs)
+    assert getattr(model, "_reclaim_after", 0.0) < time.time() and "freeing trashed" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("free,trashed", [(60, False), (1 << 30, True)])
+def test_trash_only_when_the_sync_does_not_need_that_space(tmp_path, free, trashed):
+    from pspurp.core import shadow as shmod
+    card = tmp_path / "card"
+    (card / "PSP/GAME/Gone").mkdir(parents=True)
+    for i in range(10):
+        (card / f"PSP/GAME/Gone/f{i}.dat").write_bytes(b"y" * 100)
+    fs = cardfs.LinkCardFS(FakeLink(card))
+    sh = shmod.ShadowCard(tmp_path / "shadow")
+    sh.verify(fs)
+    before = sh.walk()
+    rec = shmod._Recorder(sh)
+    for i in range(10):
+        sh.path(f"PSP/GAME/Gone/f{i}.dat").unlink()
+    sh.path("PSP/GAME/Gone").rmdir()
+    src = tmp_path / "big.dat"
+    src.write_bytes(b"z" * 50)
+
+    class SF:
+        pass
+    sf = SF()
+    sf.src, sf.size, sf.sha = src, 50, __import__("hashlib").sha256(b"z" * 50).hexdigest()
+    rec.copy(sf, sh.path("PSP/GAME/New/big.dat"), None, None)
+    ops = sh.diff(before, sh.walk(), rec)
+    fs.free_bytes = lambda: free       # 60: the new file fits only once Gone's 1000 bytes are really free
+    res = sh.replay(fs, ops)
+    assert not res.failed
+    assert not (card / "PSP/GAME/Gone").exists() and (card / "PSP/GAME/New/big.dat").read_bytes() == b"z" * 50
+    assert bool(_trash_dirs(card)) is trashed and bool(sh.meta.get("trash")) is trashed
+    assert sh.trash_bytes() == (1000 if trashed else 0)
+    if trashed:
+        while not sh.reclaim(fs, max_files=4):
+            pass
+        assert not _trash_dirs(card) and sh.trash_bytes() == 0
+
+
+def test_sync_clicked_mid_verify_waits_for_it_then_runs(lib, card, world, model, monkeypatch):
+    """A Sync while the worker reads the card: it starts (never refused) and writes once that step is done."""
+    import threading
+    from pspurp.core import shadow as shmod
+    connect(model, card)
+    gate, inside, order = threading.Event(), threading.Event(), []
+    real_verify, real_replay = shmod.ShadowCard.verify, shmod.ShadowCard.replay
+
+    def verify(self, *a, **kw):
+        if not inside.is_set():
+            inside.set()
+            gate.wait(10)
+        try:
+            return real_verify(self, *a, **kw)
+        finally:
+            order.append("verify")
+
+    def replay(self, *a, **kw):
+        order.append("replay")
+        return real_replay(self, *a, **kw)
+    monkeypatch.setattr(shmod.ShadowCard, "verify", verify)
+    monkeypatch.setattr(shmod.ShadowCard, "replay", replay)
+    alpha = next(g for g in model.on_psp if g.title == "Alpha Game")
+    model.request_removal([alpha.key])
+    for i in model.items():
+        if i.can_toggle and not i.key.startswith("psprm:"):
+            model.set_selected(i.key, False)
+    model.verify_now()
+    assert inside.wait(10) and model.working
+    assert model.sync() is True                       # mid-verify: queued behind it, not refused
+    time.sleep(0.3)
+    assert "replay" not in order and model.busy
+    gate.set()
+    assert model.wait_idle(60)
+    assert order.index("verify") < order.index("replay")
+    assert not model.last_outcome.failed and not (card / "PSP/GAME/AlphaGame").exists()
+
+
+def test_trashed_game_loses_its_eboot_right_away(tmp_path):
+    """The XMB lists any PSP/GAME folder with an EBOOT.PBP: the trashed one loses it in the same replay."""
+    from pspurp.core import shadow as shmod
+    card = tmp_path / "card"
+    (card / "PSP/GAME/Gone/data").mkdir(parents=True)
+    (card / "PSP/GAME/Gone/EBOOT.PBP").write_bytes(b"e" * 64)
+    (card / "PSP/GAME/Gone/data/EBOOT.PBP").write_bytes(b"d" * 8)    # not the game's: freed later
+    for i in range(9):
+        (card / f"PSP/GAME/Gone/f{i}.dat").write_bytes(b"y" * 10)
+    fs = cardfs.LinkCardFS(FakeLink(card))
+    sh = shmod.ShadowCard(tmp_path / "shadow")
+    sh.verify(fs)
+    before = sh.walk()
+    shutil.rmtree(sh.path("PSP/GAME/Gone"))
+    res = sh.replay(fs, sh.diff(before, sh.walk(), shmod._Recorder(sh)))
+    assert not res.failed and not (card / "PSP/GAME/Gone").exists()
+    (trash,) = _trash_dirs(card)
+    assert not (trash / "EBOOT.PBP").exists() and (trash / "f3.dat").is_file() and (trash / "data/EBOOT.PBP").is_file()
+    assert sh.trash_bytes() == 64 + 8 + 90
+
+
+class StuckLink(FakeLink):
+    """The PSP won't delete files named bad.dat (read-only / damaged entry)."""
+
+    def delete_batch(self, paths):
+        bad = [p for p in paths if p.endswith("/bad.dat")]
+        r = super().delete_batch([p for p in paths if p not in bad])
+        r["failed"] = {**r["failed"], **{p: "0x80010013" for p in bad}}
+        return r
+
+
+def test_trash_folder_that_wont_go_backs_off_rotates_and_is_given_up(tmp_path, monkeypatch):
+    from pspurp.core import shadow as shmod
+    card = tmp_path / "card"
+    for name, files in (("Stuck", ["bad.dat"] + [f"g{i}.dat" for i in range(5)]), ("Tidy", ["a.dat", "b.dat"])):
+        (card / f"PSP/GAME/{name}{cardfs.TRASH_TAG}x1").mkdir(parents=True)
+        for f in files:
+            (card / f"PSP/GAME/{name}{cardfs.TRASH_TAG}x1" / f).write_bytes(b"q" * 100)
+    stuck, fine = f"PSP/GAME/Stuck{cardfs.TRASH_TAG}x1", f"PSP/GAME/Tidy{cardfs.TRASH_TAG}x1"
+    fs = cardfs.LinkCardFS(StuckLink(card))
+    sh = shmod.ShadowCard(tmp_path / "shadow")
+    sh.verify(fs)
+    assert sh.meta["trash"] == {stuck: 600, fine: 200}
+    sh.meta["trash"] = {stuck: 600, fine: 200}                     # (listing order is the file system's): oldest first
+    assert not sh.reclaim(fs, max_files=4) and not sh.reclaim(fs, max_files=4)   # progress (bad.dat fails): no count
+    assert not sh.meta.get("trash_fail") and len(list((card / stuck).iterdir())) == 1
+    assert not sh.reclaim(fs, max_files=4)                         # only bad.dat left: freed nothing
+    assert sh.meta["trash_fail"][stuck]["n"] == 1 and sh.meta["trash_fail"][stuck]["after"] > time.time() + 30
+    assert sh._reclaimable() == [fine]                             # waits; the other trash goes meanwhile
+    assert sh.reclaim(fs, max_files=4) is False and not (card / fine).exists()
+    assert sh.meta["trash"] == {stuck: 600} and not sh.reclaimable()   # nothing to do now: the worker stays idle
+    assert sh.reclaim(fs) is False                                 # (a call anyway does nothing)
+    assert sh.meta["trash_fail"][stuck]["n"] == 1
+    monkeypatch.setattr(shmod, "TRASH_RETRY_S", 0.0)
+    sh.meta["trash_fail"][stuck]["after"] = 0
+    for _ in range(shmod.TRASH_TRIES - 1):
+        assert sh.reclaimable()
+        sh.reclaim(fs)
+    assert sh.reclaim(fs) is True and sh.trash_bytes() == 0 and not sh.reclaimable()   # given up: counted used
+    assert sh.stuck_trash() == {stuck: 600} and not sh.meta["trash_fail"]
+    sh.verify(fs)                                                  # a card check doesn't bring it back as trash
+    assert sh.stuck_trash() == {stuck: 100} and not sh.meta.get("trash")
+    note = pending._stuck_trash_note(sh)
+    assert "1 removed folder (Stuck)" in note and "USB drive mode" in note
+    shutil.rmtree(card / stuck)                                    # deleted over USB storage
+    sh.verify(fs)
+    assert not sh.stuck_trash() and pending._stuck_trash_note(sh) == ""
 
 
 def test_move_to_pc_adds_then_queues_the_removal(lib, card, world, model):
