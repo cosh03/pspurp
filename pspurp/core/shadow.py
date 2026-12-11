@@ -31,6 +31,8 @@ from .errors import Cancelled, PSPURPError
 
 VERSION = 1
 MAGIC = b"\0PSPURP-SHADOW\0"
+TRASH_MIN_FILES = 8                    # a removed folder with at least this many files goes to the trash (link)
+TRASH_ROOM = 8 << 20                   # ... when the replay's own writes fit with this much to spare without it
 REAL_MAX = 1 << 20                     # bigger files are always placeholders, whatever their kind
 REAL_EXT = {".json", ".txt", ".cfg", ".ini", ".prx", ".rmp", ".opt", ".lsd", ".srm", ".sav", ".state", ".p8d",
             ".log", ".new"}
@@ -560,11 +562,113 @@ class ShadowCard:
                 st = fs.stat(s) if card_rel(s) not in listing else None
                 if st is not None:              # a folder itself, or a single file in the scope
                     listing[card_rel(s)] = st
+            self._note_trash(listing, scope)
+            listing = {r: fi for r, fi in listing.items() if not cfs.in_trash(r)}
             out = self._mirror(fs, listing, scope, progress, cancel)
             if full:
                 self.meta.update(verified_ts=time.time(), verified_via=fs.kind, needs_verify=False, label=fs.label)
             self.save()
             return out
+
+    # ---- trashed folders (removed with one rename, freed later) -----------------------------------------------
+    def reclaim(self, fs: CardFS, stop=lambda: False, max_files: int = 64) -> bool:
+        """One step of freeing the oldest trashed folder (see cardfs.reclaim_step). True when no trash is left."""
+        trash = self.meta.get("trash") or {}
+        if not trash:
+            return True
+        rel = next(iter(trash))
+        if not stop() and cfs.reclaim_step(fs, rel, max_files):
+            with self.lock:           # (a sync may have trashed more meanwhile)
+                left = {k: v for k, v in (self.meta.get("trash") or {}).items() if k != rel}
+                self.meta["trash"] = left
+                self.save()
+            return not left
+        return False
+
+    def _reclaim_for(self, fs: CardFS, need: int, stop) -> None:
+        """Writes that need the space of trashed folders: those are freed first (the plan counted them as free)."""
+        if not need or not self.meta.get("trash"):
+            return
+        try:
+            for _ in range(100):          # 25600 files at most; a folder that won't go stays for the background
+                if not self.meta.get("trash") or stop():
+                    return
+                free = fs.free_bytes()
+                if free is not None and need + TRASH_ROOM <= free:
+                    return
+                self.reclaim(fs, stop, 256)
+        except (OSError, PSPURPError):
+            pass              # the writes' own space check reports it
+
+    def _trash_folders(self, fs: CardFS, ops: "Ops", wp: "WritePlan", res: "ReplayResult", stop, blocked) -> set:
+        """Game folders that go whole (every file deleted, nothing written there): over pspurp-link one rename into a
+        hidden sibling each (~0.2 s whatever the size, HW 2026-12-11) instead of a delete per file (~40 ms each on
+        a full card); PendingChanges frees their files later, idle, while the launcher runs. Only when this replay's
+        own writes fit the free space without them. Returns the folders trashed (their deletes are done)."""
+        if getattr(fs, "kind", "") != "link" or not wp.deletes or stop():
+            return set()
+        dels = {o.rel for o in wp.deletes}
+        written = [o.rel for o in wp.pushes + wp.finals + wp.mkdirs + ops.moves + ops.copies] + \
+                  [o.old for o in ops.moves + ops.copies] + [f for f, _i, _r in wp.installs]
+        cands: list[str] = []
+        for o in sorted(ops.rmdirs, key=lambda o: o.rel.count("/")):
+            f = o.rel
+            if not f.lower().startswith("psp/game/") or f.count("/") < 2 or blocked(f) or cfs.in_trash(f):
+                continue
+            if any(f.startswith(c + "/") for c in cands):
+                continue
+            files = [r for r in self.entries if r.startswith(f + "/")]
+            if len(files) < TRASH_MIN_FILES or not all(r in dels for r in files):
+                continue
+            if any(w and (w == f or w.startswith(f + "/")) for w in written):
+                continue
+            cands.append(f)
+        if not cands:
+            return set()
+        need = sum(int(o.size or 0) for o in wp.order())
+        if need:
+            try:
+                free = fs.free_bytes()
+            except (OSError, PSPURPError):
+                free = None
+            if free is None or need + TRASH_ROOM > free:
+                return set()          # the writes need that space now: deleted file by file as before
+        done: set = set()
+        for f in cands:
+            if stop():
+                break
+            try:
+                t = cfs.trash_folder(fs, f)
+            except (OSError, PSPURPError):
+                continue              # (the per-file deletes below take it)
+            nbytes = sum(int(v[0]) for r, v in self.entries.items() if r.startswith(f + "/"))
+            with self.lock:
+                self.meta["trash"] = {**(self.meta.get("trash") or {}), t: nbytes}
+            done.add(f)
+        if done:
+            gone = [o for o in wp.deletes if any(o.rel.startswith(f + "/") for f in done)]
+            res.written += [o.rel for o in gone]
+            wp.deletes = [o for o in wp.deletes if o not in gone]
+        return done
+
+    def trash_bytes(self) -> int:
+        """Bytes in trashed folders not freed yet: card space the sync counts as free."""
+        return sum(int(b) for b in (self.meta.get("trash") or {}).values())
+
+    def _note_trash(self, listing: dict, scope: Iterable[str]) -> None:
+        """The trashed folders a card listing of ``scope`` shows: freed later, also ones the shadow lost track of;
+        a known one the listing no longer shows is gone (freed meanwhile, e.g. over USB storage)."""
+        scope = [card_rel(s) for s in scope]
+        found: dict[str, int] = {}
+        for r, fi in listing.items():
+            if not cfs.in_trash(r):
+                continue
+            parts = r.split("/")
+            top = "/".join(parts[:next(i for i, p in enumerate(parts) if cfs.TRASH_TAG in p) + 1])
+            found[top] = found.get(top, 0) + (0 if fi.is_dir else fi.size)
+        known = self.meta.get("trash") or {}
+        outside = {k: v for k, v in known.items() if not any(k == s or k.startswith(s + "/") for s in scope)}
+        self.meta["trash"] = {**outside, **found}
 
     # ---- the PSP's change journal ----------------------------------------------------------------------------
     def apply_journal(self, fs: CardFS, journal, card_id: str = "") -> bool:
@@ -814,6 +918,8 @@ class ShadowCard:
         for o in ops.pushes + ops.finals + ops.deletes + ops.mkdirs:
             keep(o)                       # records the skipped ones
         wp = plan_writes(ops, self.entries, lambda r: blocked(r), hasattr(fs, "install_folder"))
+        self._reclaim_for(fs, sum(int(o.size or 0) for o in wp.order()), stop)
+        trashed = self._trash_folders(fs, ops, wp, res, stop, blocked)
         pushes, finals, deletes = wp.pushes, wp.finals, wp.deletes
         # provisional manifests: a folder that gets new data is marked "ours, not complete" first, so a stop
         # half-way shows as Outdated (never as a complete game with old files)
@@ -932,9 +1038,10 @@ class ShadowCard:
                 res.written = [w for w in res.written if w not in lost]
                 for w in lost or [folder]:
                     res.failed[w] = f"“{folder}” isn't on the PSP after writing it."
-        if not res.cancelled and ops.rmdirs:
+        rmdirs = [o for o in ops.rmdirs if not any(o.rel == t or o.rel.startswith(t + "/") for t in trashed)]
+        if not res.cancelled and rmdirs:
             try:
-                fs.rmdirs([o.rel for o in ops.rmdirs if keep(o)])
+                fs.rmdirs([o.rel for o in rmdirs if keep(o)])
             except (OSError, PSPURPError):
                 pass
         try:

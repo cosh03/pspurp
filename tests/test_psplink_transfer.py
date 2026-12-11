@@ -1122,3 +1122,25 @@ def test_in_the_launcher_a_slow_card_is_not_a_game(tmp_path: Path, monkeypatch) 
     fake.stall_puts = 1.5
     with pt.PspTransfer.connect(fake.connector) as t:
         assert t.push_batch([pt.PushItem(b"x", "ms0:/PSP/PSPURP/a.txt")]).ok
+
+
+def test_trash_folder_is_one_rename_and_reclaim_frees_it_in_steps(tmp_path: Path) -> None:
+    from pspurp.core import cardfs
+    fake = FakePsp(tmp_path / "card")
+    g = tmp_path / "card/PSP/GAME/Gone"
+    (g / "sub").mkdir(parents=True)
+    for i in range(7):
+        (g / ("sub" if i % 2 else "") / f"f{i}.dat").write_bytes(b"x" * (10 + i))
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.link_cardfs(t)
+        n0 = len(fake.log)
+        rel = cardfs.trash_folder(fs, "PSP/GAME/Gone")
+        assert sum(1 for typ, _ in fake.log[n0:] if typ == pt.T_RENAME) == 1
+        assert rel.startswith("PSP/GAME/Gone" + cardfs.TRASH_TAG) and not g.exists()
+        assert (tmp_path / "card" / rel / "sub/f1.dat").is_file()
+        steps = 0
+        while not cardfs.reclaim_step(fs, rel, max_files=3):
+            steps += 1
+            assert steps < 10
+        assert steps == 2 and not (tmp_path / "card" / rel).exists()           # 7 files: 3 + 3 + 1, then the folders
+        assert cardfs.reclaim_step(fs, rel)                                      # gone: done at once

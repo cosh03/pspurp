@@ -500,7 +500,7 @@ class PendingChanges:
                 self._hello_changed = True      # the launcher may have applied pending/ (and restarted)
                 self._cv.notify_all()
             if hello.free_bytes is not None and self._plan is not None:
-                self._plan.free_bytes = hello.free_bytes
+                self._plan.free_bytes = hello.free_bytes + self._trash_bytes()
             run_deferred = quit_game and bool(self._deferred) and not self.busy
         self.on_change("connection")
         self.on_change("items")
@@ -1102,12 +1102,35 @@ class PendingChanges:
         out.append((getattr(self.settings, "layout", None), getattr(self.settings, "home_menu", None)))
         return tuple(out)
 
+    def _trash_bytes(self) -> int:
+        return self._shadow.trash_bytes() if self._shadow is not None else 0
+
+    def _reclaim_due(self) -> bool:
+        """Trashed folders to free (shadow.meta["trash"]): only over the link, while the launcher runs (never under a
+        game), when nothing else is wanted. Under the lock."""
+        sh, fs, h = self._shadow, self._fs, self._conn.hello
+        return (sh is not None and bool(sh.meta.get("trash")) and fs is not None and getattr(fs, "kind", "") == "link"
+                and h is not None and h.launcher_running and not self.busy and not self._holds
+                and time.time() >= getattr(self, "_reclaim_after", 0.0))
+
+    def _reclaim_once(self, sh, fs) -> None:
+        """One step (a few seconds on the PSP); the worker looks for wanted work between steps."""
+        try:
+            sh.reclaim(fs, lambda: self._stop or self._dirty or bool(self._journal) or self.busy)
+        except (OSError, PSPURPError) as e:
+            print(f"pending: freeing trashed folders: {e}", file=sys.stderr)
+            self._reclaim_after = time.time() + 60.0
+
     def _run_worker(self) -> None:
         _lower_priority()
         while True:
             with self._lock:
+                reclaim = None
                 while not self._stop and not (self._dirty or self._want_verify or self._journal or self._hello_changed or
                                               getattr(self, "_connect_pending", False)):
+                    if self._reclaim_due():
+                        reclaim = (self._shadow, self._fs)
+                        break
                     self._cv.wait(POLL_S)
                     if self._usb_sync is not None and time.time() - self._usb_sync[1] > USB_SYNC_WAIT_S:
                         break                   # USB drive mode didn't come up: settle the waiting sync
@@ -1118,6 +1141,15 @@ class PendingChanges:
                             self._dirty = True
                 if self._stop:
                     return
+                if reclaim is not None:
+                    self._working = True
+            if reclaim is not None:
+                try:
+                    self._reclaim_once(*reclaim)
+                finally:
+                    self._working = False
+                continue
+            with self._lock:
                 if self.busy or self._holds:
                     self._cv.wait(0.2)
                     continue
@@ -1287,6 +1319,8 @@ class PendingChanges:
             free = self._fs.free_bytes()
         elif sh.meta.get("free") is not None:
             free, total = sh.meta.get("free"), sh.meta.get("total")
+        if free is not None:
+            free += sh.trash_bytes()     # trashed folders: freed in the background (or first, when a write needs it)
         try:
             with plancache.planning_pass():
                 p = sync_core.plan(self.lib, sh, layout, free, total, sorted(self._remove_ids), home_menu=home)

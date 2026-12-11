@@ -518,6 +518,99 @@ def test_on_psp_lists_games_and_removals_run_with_sync(lib, card, world, model):
     assert not any(i.game_id == a.id and i.group in (Group.NEW, Group.UPDATES) for i in model.items())
 
 
+def _trash_dirs(card):
+    return [p for p in card.rglob(f"*{cardfs.TRASH_TAG}*") if p.is_dir()]
+
+
+def _wait_no_trash(card, model, secs=20.0):
+    end = time.monotonic() + secs
+    while (_trash_dirs(card) or model._shadow.meta.get("trash")) and time.monotonic() < end:
+        time.sleep(0.05)
+    return not _trash_dirs(card) and not model._shadow.meta.get("trash")
+
+
+def test_removed_game_folder_goes_to_trash_in_one_rename_and_is_freed_while_idle(lib, card, world, model, monkeypatch):
+    from pspurp.core import shadow as shmod
+    monkeypatch.setattr(shmod, "TRASH_MIN_FILES", 1)
+    link, fs = connect(model, card)
+    renames, seen = [], []
+    real_rename, real_reclaim = link.rename, shmod.ShadowCard.reclaim
+    link.rename = lambda a, b: (renames.append((a, b)), real_rename(a, b))[1]
+
+    def reclaim(self, *a, **kw):
+        seen.append(dict(self.meta.get("trash") or {}))
+        return real_reclaim(self, *a, **kw)
+    monkeypatch.setattr(shmod.ShadowCard, "reclaim", reclaim)
+    alpha = next(g for g in model.on_psp if g.title == "Alpha Game")
+    model.request_removal([alpha.key])
+    for i in model.items():
+        if i.can_toggle and not i.key.startswith("psprm:"):
+            model.set_selected(i.key, False)
+    link.calls.clear()
+    assert model.sync() and model.wait_idle(60)
+    assert not model.last_outcome.failed, model.last_outcome.failed
+    assert not (card / "PSP/GAME/AlphaGame").exists()
+    trash = [b for _a, b in renames if cardfs.TRASH_TAG in b]
+    assert len(trash) == 1 and trash[0].startswith("ms0:/PSP/GAME/AlphaGame" + cardfs.TRASH_TAG)   # same parent
+    assert seen and any(k.startswith("PSP/GAME/AlphaGame" + cardfs.TRASH_TAG) and v > 0 for k, v in seen[0].items())
+    assert _wait_no_trash(card, model)              # freed by the worker afterwards (launcher running, idle)
+    assert "Alpha Game" not in {g.title for g in model.on_psp}
+    assert not any(cardfs.TRASH_TAG in r for r in model._shadow.entries)
+
+
+def test_trash_waits_while_a_game_runs_and_is_hidden_from_card_checks(lib, card, world, model):
+    link, fs = connect(model, card, running={"kind": "game", "dir": "ms0:/PSP/GAME/Other"})
+    t = card / f"PSP/GAME/Old{cardfs.TRASH_TAG}abc123"
+    (t / "sub").mkdir(parents=True)
+    for i in range(3):
+        (t / "sub" / f"f{i}.dat").write_bytes(b"x" * 1000)
+    model.verify_now()
+    assert model.wait_idle(60)
+    assert not any(cardfs.TRASH_TAG in r for r in model._shadow.entries)       # never mirrored
+    assert model._shadow.meta.get("trash") == {f"PSP/GAME/Old{cardfs.TRASH_TAG}abc123": 3000}
+    assert model._shadow.trash_bytes() == 3000 and model._trash_bytes() == 3000
+    assert not model._reclaim_due() and t.exists()                              # a game runs: not now
+    model.link_connected(fs, hello(), journal=None)                             # back in the launcher
+    assert model.wait_idle(60)
+    assert _wait_no_trash(card, model)
+
+
+@pytest.mark.parametrize("free,trashed", [(60, False), (1 << 30, True)])
+def test_trash_only_when_the_sync_does_not_need_that_space(tmp_path, free, trashed):
+    from pspurp.core import shadow as shmod
+    card = tmp_path / "card"
+    (card / "PSP/GAME/Gone").mkdir(parents=True)
+    for i in range(10):
+        (card / f"PSP/GAME/Gone/f{i}.dat").write_bytes(b"y" * 100)
+    fs = cardfs.LinkCardFS(FakeLink(card))
+    sh = shmod.ShadowCard(tmp_path / "shadow")
+    sh.verify(fs)
+    before = sh.walk()
+    rec = shmod._Recorder(sh)
+    for i in range(10):
+        sh.path(f"PSP/GAME/Gone/f{i}.dat").unlink()
+    sh.path("PSP/GAME/Gone").rmdir()
+    src = tmp_path / "big.dat"
+    src.write_bytes(b"z" * 50)
+
+    class SF:
+        pass
+    sf = SF()
+    sf.src, sf.size, sf.sha = src, 50, __import__("hashlib").sha256(b"z" * 50).hexdigest()
+    rec.copy(sf, sh.path("PSP/GAME/New/big.dat"), None, None)
+    ops = sh.diff(before, sh.walk(), rec)
+    fs.free_bytes = lambda: free       # 60: the new file fits only once Gone's 1000 bytes are really free
+    res = sh.replay(fs, ops)
+    assert not res.failed
+    assert not (card / "PSP/GAME/Gone").exists() and (card / "PSP/GAME/New/big.dat").read_bytes() == b"z" * 50
+    assert bool(_trash_dirs(card)) is trashed and bool(sh.meta.get("trash")) is trashed
+    assert sh.trash_bytes() == (1000 if trashed else 0)
+    if trashed:
+        while not sh.reclaim(fs, max_files=4):
+            pass
+        assert not _trash_dirs(card) and sh.trash_bytes() == 0
+
+
 def test_move_to_pc_adds_then_queues_the_removal(lib, card, world, model):
     connect(model, card)
     stranger = next(g for g in model.on_psp if g.title == "Stranger")

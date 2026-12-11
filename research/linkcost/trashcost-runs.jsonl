@@ -1,0 +1,1 @@
+{"n": 300, "ping_ms": 416.3, "rename_small_ms": 207.6, "rename_small_ok": true, "rename_big_ms": 227.5, "rename_big_ok": true, "rmtree_big_ms": 11993.4, "rmtree_big_ms_per_file": 40.0, "tag": "street-v5", "when": "2026-12-11 08:30:17"}
