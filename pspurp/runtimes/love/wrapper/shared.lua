@@ -1,4 +1,5 @@
 local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- Loads the pure-Lua modules the wrapper shares with every backend (love.math, love.data) over the native
 -- backend, and keeps the C engine's fast paths where it has one:
 --   love.math.random / setRandomSeed   the C library's generator (one call), not the Lua L'Ecuyer in math/random.lua
@@ -29,8 +30,8 @@ local data = love.data
 local sharedEncode, sharedDecode = data.encode, data.decode
 local sharedCompress, sharedDecompress = data.compress, data.decompress
 
-local function hex(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
-local function unhex(s) return (s:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end
+local function hex(s) return (string.gsub(s, ".", function(c) return string.format(("%02x"), string.byte(c)) end)) end
+local function unhex(s) return (string.gsub(s, "%x%x", function(h) return string.char(tonumber(h, 16)) end)) end
 
 function data.encode(containerType, format, raw, linelength)
     if containerType == "string" and linelength == nil then

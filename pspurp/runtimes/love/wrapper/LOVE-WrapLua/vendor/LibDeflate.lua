@@ -1,3 +1,4 @@
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 --[[--
 LibDeflate 1.0.2-release <br>
 Pure Lua compressor and decompressor with high compression ratio using
@@ -412,8 +413,8 @@ function LibDeflate:Adler32(str)
   -- 		end
   -- return b*65536+a
   if type(str) ~= "string" then
-    error(("Usage: LibDeflate:Adler32(str):" ..
-            " 'str' - string expected got '%s'."):format(type(str)), 2)
+    error(string.format(("Usage: LibDeflate:Adler32(str):" ..
+            " 'str' - string expected got '%s'."), type(str)), 2)
   end
   local strlen = #str
 
@@ -492,22 +493,22 @@ end
 -- or if 'adler32' does not match the Adler-32 checksum of 'str'.
 function LibDeflate:CreateDictionary(str, strlen, adler32)
   if type(str) ~= "string" then
-    error(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
-            " 'str' - string expected got '%s'."):format(type(str)), 2)
+    error(string.format(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
+            " 'str' - string expected got '%s'."), type(str)), 2)
   end
   if type(strlen) ~= "number" then
-    error(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
-            " 'strlen' - number expected got '%s'."):format(type(strlen)), 2)
+    error(string.format(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
+            " 'strlen' - number expected got '%s'."), type(strlen)), 2)
   end
   if type(adler32) ~= "number" then
-    error(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
-            " 'adler32' - number expected got '%s'."):format(type(adler32)), 2)
+    error(string.format(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
+            " 'adler32' - number expected got '%s'."), type(adler32)), 2)
   end
   if strlen ~= #str then
-    error(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
+    error(string.format(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
             " 'strlen' does not match the actual length of 'str'." ..
             " 'strlen': %u, '#str': %u ." ..
-            " Please check if 'str' is modified unintentionally."):format(
+            " Please check if 'str' is modified unintentionally."), 
             strlen, #str))
   end
   if strlen == 0 then
@@ -515,16 +516,16 @@ function LibDeflate:CreateDictionary(str, strlen, adler32)
             " 'str' - Empty string is not allowed."), 2)
   end
   if strlen > 32768 then
-    error(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
+    error(string.format(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
             " 'str' - string longer than 32768 bytes is not allowed." ..
-            " Got %d bytes."):format(strlen), 2)
+            " Got %d bytes."), strlen), 2)
   end
   local actual_adler32 = self:Adler32(str)
   if not IsEqualAdler32(adler32, actual_adler32) then
-    error(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
+    error(string.format(("Usage: LibDeflate:CreateDictionary(str, strlen, adler32):" ..
             " 'adler32' does not match the actual adler32 of 'str'." ..
             " 'adler32': %u, 'Adler32(str)': %u ." ..
-            " Please check if 'str' is modified unintentionally."):format(
+            " Please check if 'str' is modified unintentionally."), 
             adler32, actual_adler32))
   end
 
@@ -602,14 +603,14 @@ end
 local function IsValidDictionary(dictionary)
   if type(dictionary) ~= "table" then
     return false,
-           ("'dictionary' - table expected got '%s'."):format(type(dictionary))
+           string.format(("'dictionary' - table expected got '%s'."), type(dictionary))
   end
   if type(dictionary.adler32) ~= "number" or type(dictionary.string_table) ~=
     "table" or type(dictionary.strlen) ~= "number" or dictionary.strlen <= 0 or
     dictionary.strlen > 32768 or dictionary.strlen ~= #dictionary.string_table or
     type(dictionary.hash_tables) ~= "table" then
     return false,
-           ("'dictionary' - corrupted dictionary."):format(type(dictionary))
+           string.format(("'dictionary' - corrupted dictionary."), type(dictionary))
   end
   return true, ""
 end
@@ -680,7 +681,7 @@ local function IsValidArguments(str, check_dictionary, dictionary,
                                 check_configs, configs)
 
   if type(str) ~= "string" then
-    return false, ("'str' - string expected got '%s'."):format(type(str))
+    return false, string.format(("'str' - string expected got '%s'."), type(str))
   end
   if check_dictionary then
     local dict_valid, dict_err = IsValidDictionary(dictionary)
@@ -689,22 +690,22 @@ local function IsValidArguments(str, check_dictionary, dictionary,
   if check_configs then
     local type_configs = type(configs)
     if type_configs ~= "nil" and type_configs ~= "table" then
-      return false, ("'configs' - nil or table expected got '%s'."):format(
+      return false, string.format(("'configs' - nil or table expected got '%s'."), 
                type(configs))
     end
     if type_configs == "table" then
       for k, v in pairs(configs) do
         if k ~= "level" and k ~= "strategy" then
           return false,
-                 ("'configs' - unsupported table key in the configs: '%s'."):format(
+                 string.format(("'configs' - unsupported table key in the configs: '%s'."), 
                    k)
         elseif k == "level" and not _compression_level_configs[v] then
           return false,
-                 ("'configs' - unsupported 'level': %s."):format(tostring(v))
+                 string.format(("'configs' - unsupported 'level': %s."), tostring(v))
         elseif k == "strategy" and v ~= "fixed" and v ~= "huffman_only" and v ~=
           "dynamic" then
           -- random_block_type is for testing purpose
-          return false, ("'configs' - unsupported 'strategy': '%s'."):format(
+          return false, string.format(("'configs' - unsupported 'strategy': '%s'."), 
                    tostring(v))
         end
       end
@@ -1746,7 +1747,7 @@ local function CompressStoreBlock(WriteBits, WriteString, is_last_block, str,
   local comp = (255 - size % 256) + (255 - (size - size % 256) / 256) * 256
   WriteBits(comp, 16)
 
-  WriteString(str:sub(block_start, block_end))
+  WriteString(string.sub(str, block_start, block_end))
 end
 
 -- Do the deflate
@@ -2875,7 +2876,7 @@ local _gsub_escape_table = {
 }
 
 local function escape_for_gsub(str)
-  return str:gsub("([%z%(%)%.%%%+%-%*%?%[%]%^%$])", _gsub_escape_table)
+  return string.gsub(str, "([%z%(%)%.%%%+%-%*%?%[%]%^%$])", _gsub_escape_table)
 end
 
 --- Create a custom codec with encoder and decoder. <br>
@@ -3030,7 +3031,7 @@ function LibDeflate:CreateCodec(reserved_chars, escape_chars, map_chars)
   function codec:Encode(str)
     if type(str) ~= "string" then
       error(
-        ("Usage: codec:Encode(str):" .. " 'str' - string expected got '%s'."):format(
+        string.format(("Usage: codec:Encode(str):" .. " 'str' - string expected got '%s'."), 
           type(str)), 2)
     end
     return string_gsub(str, encode_pattern, encode_repl)
@@ -3042,7 +3043,7 @@ function LibDeflate:CreateCodec(reserved_chars, escape_chars, map_chars)
   function codec:Decode(str)
     if type(str) ~= "string" then
       error(
-        ("Usage: codec:Decode(str):" .. " 'str' - string expected got '%s'."):format(
+        string.format(("Usage: codec:Decode(str):" .. " 'str' - string expected got '%s'."), 
           type(str)), 2)
     end
     if string_find(str, decode_fail_pattern) then return nil end
@@ -3069,8 +3070,8 @@ end
 -- @see LibDeflate:DecodeForWoWAddonChannel
 function LibDeflate:EncodeForWoWAddonChannel(str)
   if type(str) ~= "string" then
-    error(("Usage: LibDeflate:EncodeForWoWAddonChannel(str):" ..
-            " 'str' - string expected got '%s'."):format(type(str)), 2)
+    error(string.format(("Usage: LibDeflate:EncodeForWoWAddonChannel(str):" ..
+            " 'str' - string expected got '%s'."), type(str)), 2)
   end
   if not _addon_channel_codec then
     _addon_channel_codec = GenerateWoWAddonChannelCodec()
@@ -3084,8 +3085,8 @@ end
 -- @see LibDeflate:EncodeForWoWAddonChannel
 function LibDeflate:DecodeForWoWAddonChannel(str)
   if type(str) ~= "string" then
-    error(("Usage: LibDeflate:DecodeForWoWAddonChannel(str):" ..
-            " 'str' - string expected got '%s'."):format(type(str)), 2)
+    error(string.format(("Usage: LibDeflate:DecodeForWoWAddonChannel(str):" ..
+            " 'str' - string expected got '%s'."), type(str)), 2)
   end
   if not _addon_channel_codec then
     _addon_channel_codec = GenerateWoWAddonChannelCodec()
@@ -3133,8 +3134,8 @@ local _chat_channel_codec
 -- @see LibDeflate:DecodeForWoWChatChannel
 function LibDeflate:EncodeForWoWChatChannel(str)
   if type(str) ~= "string" then
-    error(("Usage: LibDeflate:EncodeForWoWChatChannel(str):" ..
-            " 'str' - string expected got '%s'."):format(type(str)), 2)
+    error(string.format(("Usage: LibDeflate:EncodeForWoWChatChannel(str):" ..
+            " 'str' - string expected got '%s'."), type(str)), 2)
   end
   if not _chat_channel_codec then
     _chat_channel_codec = GenerateWoWChatChannelCodec()
@@ -3148,8 +3149,8 @@ end
 -- @see LibDeflate:EncodeForWoWChatChannel
 function LibDeflate:DecodeForWoWChatChannel(str)
   if type(str) ~= "string" then
-    error(("Usage: LibDeflate:DecodeForWoWChatChannel(str):" ..
-            " 'str' - string expected got '%s'."):format(type(str)), 2)
+    error(string.format(("Usage: LibDeflate:DecodeForWoWChatChannel(str):" ..
+            " 'str' - string expected got '%s'."), type(str)), 2)
   end
   if not _chat_channel_codec then
     _chat_channel_codec = GenerateWoWChatChannelCodec()
@@ -3310,8 +3311,8 @@ local _6bit_to_byte = {
 -- @return [string] The encoded string.
 function LibDeflate:EncodeForPrint(str)
   if type(str) ~= "string" then
-    error(("Usage: LibDeflate:EncodeForPrint(str):" ..
-            " 'str' - string expected got '%s'."):format(type(str)), 2)
+    error(string.format(("Usage: LibDeflate:EncodeForPrint(str):" ..
+            " 'str' - string expected got '%s'."), type(str)), 2)
   end
   local strlen = #str
   local strlenMinus2 = strlen - 2
@@ -3364,11 +3365,11 @@ end
 -- @return [string/nil] The decoded string if succeeds. nil if fails.
 function LibDeflate:DecodeForPrint(str)
   if type(str) ~= "string" then
-    error(("Usage: LibDeflate:DecodeForPrint(str):" ..
-            " 'str' - string expected got '%s'."):format(type(str)), 2)
+    error(string.format(("Usage: LibDeflate:DecodeForPrint(str):" ..
+            " 'str' - string expected got '%s'."), type(str)), 2)
   end
-  str = str:gsub("^[%c ]+", "")
-  str = str:gsub("[%c ]+$", "")
+  str = string.gsub(str, "^[%c ]+", "")
+  str = string.gsub(str, "[%c ]+$", "")
 
   local strlen = #str
   if strlen == 1 then return nil end
@@ -3487,8 +3488,8 @@ if io and os and debug and _G.arg then
       elseif a == "-v" then
         print(LibDeflate._COPYRIGHT)
         os.exit(0)
-      elseif a:find("^%-[0-9]$") then
-        level = tonumber(a:sub(2, 2))
+      elseif string.find(a, "^%-[0-9]$") then
+        level = tonumber(string.sub(a, 2, 2))
       elseif a == "-d" then
         is_decompress = true
       elseif a == "--dict" then
@@ -3501,7 +3502,7 @@ if io and os and debug and _G.arg then
         local dict_file, dict_status = io.open(dict_filename, "rb")
         if not dict_file then
           io.stderr:write(
-            ("LibDeflate: Cannot read the dictionary file '%s': %s"):format(
+            string.format(("LibDeflate: Cannot read the dictionary file '%s': %s"), 
               dict_filename, dict_status))
           os.exit(1)
         end
@@ -3520,15 +3521,15 @@ if io and os and debug and _G.arg then
         strategy = arg[i]
       elseif a == "--zlib" then
         is_zlib = true
-      elseif a:find("^%-") then
-        io.stderr:write(("LibDeflate: Invalid argument: %s"):format(a))
+      elseif string.find(a, "^%-") then
+        io.stderr:write(string.format(("LibDeflate: Invalid argument: %s"), a))
         os.exit(1)
       else
         if not input then
           input, status = io.open(a, "rb")
           if not input then
             io.stderr:write(
-              ("LibDeflate: Cannot read the file '%s': %s"):format(a, tostring(
+              string.format(("LibDeflate: Cannot read the file '%s': %s"), a, tostring(
                                                                      status)))
             os.exit(1)
           end
@@ -3536,7 +3537,7 @@ if io and os and debug and _G.arg then
           output, status = io.open(a, "wb")
           if not output then
             io.stderr:write(
-              ("LibDeflate: Cannot write the file '%s': %s"):format(a, tostring(
+              string.format(("LibDeflate: Cannot write the file '%s': %s"), a, tostring(
                                                                       status)))
             os.exit(1)
           end
@@ -3597,7 +3598,7 @@ if io and os and debug and _G.arg then
     if input and input ~= io.stdin then input:close() end
     if output and output ~= io.stdout then output:close() end
 
-    io.stderr:write(("Successfully writes %d bytes"):format(output_data:len()))
+    io.stderr:write(string.format(("Successfully writes %d bytes"), string.len(output_data)))
     os.exit(0)
   end
 end

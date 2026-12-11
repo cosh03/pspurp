@@ -1,3 +1,4 @@
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- love.math.newTransform: 2D affine transform object.
 --
 -- The matrix is stored row-major as a flat 3x3 (`_m`); LÖVE's get/setMatrix

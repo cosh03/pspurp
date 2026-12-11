@@ -1,44 +1,45 @@
 local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 love.data = {}
 
 -- Base64 alphabet
 local B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
 local function b64enc(s)
-    return ((s:gsub('.', function(c)
-        local r, b = '', c:byte()
+    return (string.gsub((string.gsub(s, '.', function(c)
+        local r, b = '', string.byte(c)
         for i = 8, 1, -1 do r = r .. (b % 2^i - b % 2^(i-1) > 0 and '1' or '0') end
         return r
-    end) .. '0000'):gsub('%d%d%d?%d?%d?%d?', function(x)
+    end) .. '0000'), '%d%d%d?%d?%d?%d?', function(x)
         if #x < 6 then return '' end
         local c = 0
-        for i = 1, 6 do c = c + (x:sub(i,i) == '1' and 2^(6-i) or 0) end
-        return B64:sub(c+1, c+1)
+        for i = 1, 6 do c = c + (string.sub(x, i,i) == '1' and 2^(6-i) or 0) end
+        return string.sub(B64, c+1, c+1)
     end) .. ({ '', '==', '=' })[#s % 3 + 1])
 end
 
 local function b64dec(s)
-    s = s:gsub('[^' .. B64 .. '=]', '')
-    return (s:gsub('.', function(c)
+    s = string.gsub(s, '[^' .. B64 .. '=]', '')
+    return (string.gsub(string.gsub(s, '.', function(c)
         if c == '=' then return '' end
-        local r, f = '', (B64:find(c) - 1)
+        local r, f = '', (string.find(B64, c) - 1)
         for i = 6, 1, -1 do r = r .. (f % 2^i - f % 2^(i-1) > 0 and '1' or '0') end
         return r
-    end):gsub('%d%d%d?%d?%d?%d?%d?%d?', function(x)
+    end), '%d%d%d?%d?%d?%d?%d?%d?', function(x)
         if #x ~= 8 then return '' end
         local c = 0
-        for i = 1, 8 do c = c + (x:sub(i,i) == '1' and 2^(8-i) or 0) end
+        for i = 1, 8 do c = c + (string.sub(x, i,i) == '1' and 2^(8-i) or 0) end
         return string.char(c)
     end))
 end
 
 -- Parenthesised: gsub's second result (the match count) must not leak out.
 local function hexenc(s)
-    return (s:gsub('.', function(c) return string.format('%02x', c:byte()) end))
+    return (string.gsub(s, '.', function(c) return string.format('%02x', string.byte(c)) end))
 end
 
 local function hexdec(s)
-    return (s:gsub('..', function(h) return string.char(tonumber(h, 16)) end))
+    return (string.gsub(s, '..', function(h) return string.char(tonumber(h, 16)) end))
 end
 
 -- Coerce a ByteData/string argument down to a plain Lua string.
@@ -158,7 +159,7 @@ function ByteData:getPointer()   return nil end  -- no FFI on consoles
 
 function love.data.newDataView(data, offset, size)
     local s = type(data) == 'string' and data or data:getString()
-    return love.data.newByteData(s:sub(offset + 1, offset + size))
+    return love.data.newByteData(string.sub(s, offset + 1, offset + size))
 end
 
 -- Lua 5.3 and later have string.pack; Lua 5.1 and LuaJIT, which every console runs, use data/pack.lua.

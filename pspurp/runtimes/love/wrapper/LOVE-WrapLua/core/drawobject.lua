@@ -1,3 +1,4 @@
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- Placing a whole object (SpriteBatch, Text, ParticleSystem) the way one sprite is placed.
 
 lv1lua.core = lv1lua.core or {}

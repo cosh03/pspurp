@@ -1,3 +1,4 @@
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- Internal module loader.
 --
 -- Console SDKs give us no usable package path, and `require` is remapped to the

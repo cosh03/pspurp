@@ -1,4 +1,5 @@
 local type = PSP_RAW_TYPE or type   -- the real type(): the game sees LÖVE objects as "userdata" (boot.lua)
+local string = PSP_STRING or string   -- the real string library: the game may replace string.* (boot.lua)
 -- LÖVE 11 backend for the native PSP engine (game-independent).
 PSP_THREAD_COS = PSP_THREAD_COS or setmetatable({}, { __mode = "k" })
 -- Config: global PSP_CONFIG (set by the host script, or psp_config.lua in the game folder = cwd), all optional:
@@ -57,11 +58,10 @@ end
 -- LÖVE objects are userdata, and games branch on it (a-village-in-the-sky's Sprite: type(quad) == "table" means a
 -- list of quads; TEsound asserts "userdata"). boot.lua installs this as the global type() before conf.lua; every
 -- wrapper file keeps the real one (local type = PSP_RAW_TYPE).
-local raw_type = PSP_RAW_TYPE or type
 PSP_USERDATA_OBJECTS = PSP_USERDATA_OBJECTS or setmetatable({}, { __mode = "k" })   -- metatable-less objects (core/util.lua draw objects: SpriteBatch, ParticleSystem)
 local ud_objects = PSP_USERDATA_OBJECTS
 function PSP_USERDATA_TYPE(v)
-    local t = raw_type(v)
+    local t = type(v)   -- the file's local: the real type()
     if t == "table" then
         local mt = getmetatable(v)
         if mt then if PSP_USERDATA[mt] then return "userdata" end
@@ -84,7 +84,7 @@ love = { _version = "11.5", _psp = true }
 function love.getVersion() return 11, 5, 0, "Mysterious Mysteries" end
 -- LÖVE 11.x code runs here ("11.3", 11 or 11, 3, 0); deprecation warnings are never printed
 function love.isVersionCompatible(v, ...)
-    local major = type(v) == "string" and tonumber(v:match("^(%d+)")) or tonumber(v)
+    local major = type(v) == "string" and tonumber(string.match(v, "^(%d+)")) or tonumber(v)
     return major == 11
 end
 do
@@ -151,8 +151,8 @@ if PAK then
     local function pak_chunk(p)
         local d = rd(p)
         if not d then return nil, "cannot read " .. p end
-        if d:sub(1, 3) == "\239\187\191" then d = d:sub(4) end   -- UTF-8 BOM, as luaL_loadfile skips it
-        if d:sub(1, 1) == "#" then d = "--" .. d end              -- a #! first line, likewise
+        if string.sub(d, 1, 3) == "\239\187\191" then d = string.sub(d, 4) end   -- UTF-8 BOM, as luaL_loadfile skips it
+        if string.sub(d, 1, 1) == "#" then d = "--" .. d end              -- a #! first line, likewise
         return (loadstring or load)(d, "@" .. p)
     end
     fs._pakChunk = pak_chunk
@@ -169,9 +169,9 @@ if PAK then
     -- searcher opens (and misses) each template on the card
     local loaders = package.loaders or package.searchers
     table.insert(loaders, 2, function(name)
-        local n = name:gsub("%.", "/")
-        for t in package.path:gmatch("[^;]+") do
-            local p = t:gsub("%?", n)
+        local n = string.gsub(name, "%.", "/")
+        for t in string.gmatch(package.path, "[^;]+") do
+            local p = string.gsub(t, "%?", n)
             if PAK(p) then
                 local f, err = pak_chunk(p)
                 if not f then error("error loading module '" .. name .. "' from file '" .. p .. "':\n\t" .. tostring(err), 2) end
@@ -185,16 +185,16 @@ local manifest_low = {}   -- folder -> { lower-case name -> true }
 local AUDIO_EXT = { ogg = true, wav = true, mp3 = true, flac = true, oga = true, pcm = true, mod = true, xm = true, it = true, s3m = true }
 local function manifest_has(rel)   -- true / false from the manifest, nil when it cannot tell
     if not manifest then return nil end
-    local ext = rel:match("%.([%w]+)$")
-    if ext and AUDIO_EXT[ext:lower()] then return nil end
+    local ext = string.match(rel, "%.([%w]+)$")
+    if ext and AUDIO_EXT[string.lower(ext)] then return nil end
     if manifest[rel] then return true end   -- a folder
-    local dir, name = rel:match("^(.*)/([^/]+)$")
+    local dir, name = string.match(rel, "^(.*)/([^/]+)$")
     if not dir then dir, name = "", rel end
     local list = manifest[dir]
     if not list then return nil end
     local low = manifest_low[dir]
-    if not low then low = {}; for _, n in ipairs(list) do low[n:lower()] = true end; manifest_low[dir] = low end
-    return low[name:lower()] == true
+    if not low then low = {}; for _, n in ipairs(list) do low[string.lower(n)] = true end; manifest_low[dir] = low end
+    return low[string.lower(name)] == true
 end
 local save_lists = {}   -- save sub-folder -> { lower-case name -> name } (false: no such folder)
 local function save_list(dir)
@@ -202,20 +202,20 @@ local function save_list(dir)
     if l == nil then
         local items = N.listdir and N.listdir(SAVE .. dir)
         l = false
-        if items then l = {}; for _, n in ipairs(items) do l[n:lower()] = n end end
+        if items then l = {}; for _, n in ipairs(items) do l[string.lower(n)] = n end end
         save_lists[dir] = l
     end
     return l
 end
 local function save_has(rel)   -- false when the save folder's listing says it is absent, else nil (ask stat)
-    local dir, name = rel:match("^(.*)/([^/]+)$")
+    local dir, name = string.match(rel, "^(.*)/([^/]+)$")
     if not dir then dir, name = "", rel end
     local l = save_list(dir)
-    if not l or not l[name:lower()] then return false end
+    if not l or not l[string.lower(name)] then return false end
     return nil
 end
 local function resolve(path)
-    path = path:gsub("^%./", ""):gsub("/%./", "/"):gsub("//+", "/"):gsub("^/", "")
+    path = string.gsub(string.gsub(string.gsub(string.gsub(path, "^%./", ""), "/%./", "/"), "//+", "/"), "^/", "")
     if save_has(path) ~= false and cached_exists(save_seen, SAVE .. path) then return SAVE .. path end
     if PAK and PAK(GAME .. path) then return GAME .. path end
     local m = manifest_has(path)
@@ -223,8 +223,8 @@ local function resolve(path)
     if m == nil and cached_exists(game_seen, GAME .. path) then return GAME .. path end
     -- a path that already names the game folder (what our require hands to loadfile, e.g. "game/Engine/x.lua";
     -- TrainPlanner's lua_reload asks getInfo(...).modtime for the files it loaded)
-    if GAME ~= "" and path:sub(1, #GAME) == GAME then
-        local m2 = manifest_has(path:sub(#GAME + 1))
+    if GAME ~= "" and string.sub(path, 1, #GAME) == GAME then
+        local m2 = manifest_has(string.sub(path, #GAME + 1))
         if m2 then return path end
         if m2 == nil and cached_exists(game_seen, path) then return path end
     end
@@ -234,7 +234,7 @@ local function save_changed() save_seen = {}; save_lists = {} end
 fs._saveChanged = save_changed   -- extras.lua File objects opened for writing
 local function ensure_dirs(path)
     local dir = ""
-    for part in path:gmatch("([^/]+)/") do
+    for part in string.gmatch(path, "([^/]+)/") do
         dir = dir .. part .. "/"
         if not exists(SAVE .. dir) then N.mkdir(SAVE .. dir) end
     end
@@ -253,7 +253,7 @@ fs._cardWrite = CW
 function fs.read(path, size)
     if CP then
         local d = CP(SAVE .. path)
-        if d then if size then d = d:sub(1, size) end return d, #d end
+        if d then if size then d = string.sub(d, 1, size) end return d, #d end
     end
     local p = resolve(path)
     if not p then return nil, "Could not open file " .. tostring(path) end
@@ -301,8 +301,8 @@ function fs.getInfo(path, filter)
         if filter and filter ~= "file" then return nil end
         return { type = "file", size = ps, modtime = 0 }
     end
-    local kind, size, mtime = cached_stat(p:sub(1, #SAVE) == SAVE and save_seen or game_seen, p)
-    if not kind then kind = manifest and manifest[p:sub(#GAME + 1)] and "directory" or "file" end
+    local kind, size, mtime = cached_stat(string.sub(p, 1, #SAVE) == SAVE and save_seen or game_seen, p)
+    if not kind then kind = manifest and manifest[string.sub(p, #GAME + 1)] and "directory" or "file" end
     if filter and filter ~= kind then return nil end
     return { type = kind, size = size or 0, modtime = mtime or 0 }
 end
@@ -318,7 +318,7 @@ function fs.remove(path)
 end
 function fs.getDirectoryItems(path)
     local seen, out = {}, {}
-    path = path:gsub("/$", "")
+    path = string.gsub(path, "/$", "")
     -- the game dir comes from the build manifest (correct file-name case), the save dir from the device
     local mlist = manifest and manifest[path]
     if mlist then for _, n in ipairs(mlist) do seen[n] = true; out[#out + 1] = n end
@@ -344,10 +344,10 @@ function fs.lines(path)
     local pos, n = 1, #data
     return function()
         if pos > n then return nil end
-        local e = data:find("\n", pos, true)
+        local e = string.find(data, "\n", pos, true)
         local line
-        if e then line = data:sub(pos, e - 1); pos = e + 1 else line = data:sub(pos); pos = n + 1 end
-        if line:sub(-1) == "\r" then line = line:sub(1, -2) end
+        if e then line = string.sub(data, pos, e - 1); pos = e + 1 else line = string.sub(data, pos); pos = n + 1 end
+        if string.sub(line, -1) == "\r" then line = string.sub(line, 1, -2) end
         return line
     end
 end
@@ -488,7 +488,7 @@ local view_mode, view_note_until, view_pp = 0, 0, nil   -- view_pp: the scale Pi
 do
     local f = io.open("psp_view.txt", "r")
     if f then
-        local m = tonumber((f:read("*l") or ""):match("mode=(%d)"))
+        local m = tonumber(string.match((f:read("*l") or ""), "mode=(%d)"))
         f:close()
         if m and m >= 0 and m <= 3 then view_mode = m end
     end
@@ -688,8 +688,8 @@ local function warm_folders()
         local sizes = N.dir_sizes and N.dir_sizes(GAME .. dir)
         local ok, items = pcall(love.filesystem.getDirectoryItems, dir)
         for _, name in ipairs(ok and items or {}) do
-            local low = name:lower()
-            if low:match("%.png$") or low:match("%.jpe?g$") then
+            local low = string.lower(name)
+            if string.match(low, "%.png$") or string.match(low, "%.jpe?g$") then
                 local size = sizes and sizes[name]
                 if (not sizes and not N.dir_sizes) or (size and size >= 0 and size <= WARM_FILE_MAX) then warm_queue[#warm_queue + 1] = { dir .. "/" .. name, dir } end
             end
@@ -772,8 +772,8 @@ function g.newImage(path)
         collectgarbage("collect")
         p = resolve(path)
         if not p then
-            local _, e = N.stat(GAME .. path:gsub("^/", ""))
-            error(("Could not open file %s (stat errno %s, %d files open)"):format(path, tostring(e), N.files and N.files() or -1), 2)
+            local _, e = N.stat(GAME .. string.gsub(path, "^/", ""))
+            error(string.format(("Could not open file %s (stat errno %s, %d files open)"), path, tostring(e), N.files and N.files() or -1), 2)
         end
     end
     local ae = atlas_for(p)
@@ -799,7 +799,7 @@ function g.newImage(path)
         -- and explosion sprites at the first attack: 130 ms in PPSSPP, ~500 ms on a PSP) are already decoded
         if warm_frame ~= present_n then warm_frame, warm_count = present_n, 0 end
         warm_count = warm_count + 1
-        local dir = p:match("^game/(.*)/[^/]+$")
+        local dir = string.match(p, "^game/(.*)/[^/]+$")
         if warm_count >= 3 and dir and not warm_done[dir] then warm_done[dir] = true; warm_dirs[#warm_dirs + 1] = dir end
     end
     if not tex then error("Could not load image " .. p .. ": " .. tostring(w), 2) end
@@ -813,7 +813,7 @@ function ImageData:getHeight() return self.h end
 function ImageData:getDimensions() return self.w, self.h end
 local function inRange(d, x, y, level)
     if type(x) ~= "number" or type(y) ~= "number" or x < 0 or y < 0 or x >= d.w or y >= d.h then
-        error(("Attempt to get out-of-range pixel (%s, %s)"):format(tostring(x), tostring(y)), level + 1)
+        error(string.format(("Attempt to get out-of-range pixel (%s, %s)"), tostring(x), tostring(y)), level + 1)
     end
 end
 -- CPU pixels live as two numbers per pixel (r + g*256, b + a*256), which stay exact in single precision floats.
@@ -1015,7 +1015,7 @@ local atlas_loads, atlas_evicted, atlas_ahead_hits, atlas_ahead_asked = 0, 0, 0,
 local function page_tex(img, pg)
     if pg.tex then pg.used = present_n; return pg.tex end
     -- .t8z: pages read straight into textures (native.page_load: 256 colours, or 32-bit where 256 would band)
-    local load = pg.path:sub(-4) == ".t8z" and N.page_load or N.image_load
+    local load = string.sub(pg.path, -4) == ".t8z" and N.page_load or N.image_load
     local before = N.tex_mem and N.tex_mem() or 0
     local t0 = N.time()
     local tex, w, h, ahead = load(pg.path)
@@ -1078,11 +1078,11 @@ function new_atlas_image(p, e, o)
     local pages = {}
     -- full paths: the loader thread that reads pages ahead has no current folder
     local cwd = N.cwd and N.cwd() or ""
-    if cwd ~= "" and cwd:sub(-1) ~= "/" then cwd = cwd .. "/" end
-    for i, path in ipairs(e.pages) do pages[i] = { path = path:find(":", 1, true) and path or cwd .. path, i = i } end
+    if cwd ~= "" and string.sub(cwd, -1) ~= "/" then cwd = cwd .. "/" end
+    for i, path in ipairs(e.pages) do pages[i] = { path = string.find(path, ":", 1, true) and path or cwd .. path, i = i } end
     return setmetatable({ w = o and o[1] or 0, h = o and o[2] or 0, linear = default_linear, _pages = pages, _isl = e.isl,
                           _k = e.k, _qcache = setmetatable({}, { __mode = "k" }), _path = p,
-                          _full = e.full and (e.full:find(":", 1, true) and e.full or cwd .. e.full) }, AtlasImage)
+                          _full = e.full and (string.find(e.full, ":", 1, true) and e.full or cwd .. e.full) }, AtlasImage)
 end
 -- the islands a quad covers (cached per quad and viewport)
 local function quad_islands(img, q)
@@ -1148,7 +1148,7 @@ function g._drawAtlas(img, q, x, y, r, sx, sy, ox, oy)
             if not nq or nq._sw ~= q._sw then break end
             for _, s in ipairs(quad_islands(img, nq)) do
                 local pg = img._pages[s[5]]
-                if not pg.tex and pg.ahead ~= present_n and pg.path:sub(-4) == ".t8z" then
+                if not pg.tex and pg.ahead ~= present_n and string.sub(pg.path, -4) == ".t8z" then
                     room = room or (N.heap_free and N.heap_free() or 0)
                     if room < ATLAS_RESERVE + 300 * 1024 then return end
                     pg.ahead = present_n
@@ -1213,70 +1213,70 @@ local Shader = {}; Shader.__index = Shader; PSP_LEAF_CLASS(Shader)
 g._Shader = Shader
 local cur_shader
 local function shader_strip(code)
-    code = code:gsub("/%*.-%*/", " "):gsub("//[^\n]*", " ")
+    code = string.gsub(string.gsub(code, "/%*.-%*/", " "), "//[^\n]*", " ")
     return code
 end
 -- the body of vec4 effect(...) { ... } with its parameter names, or nil
 local function shader_effect(code)
-    local params, rest = code:match("vec4%s+effect%s*(%b())%s*(.*)")
+    local params, rest = string.match(code, "vec4%s+effect%s*(%b())%s*(.*)")
     if not params then return nil end
-    local body = rest:match("^(%b{})")
+    local body = string.match(rest, "^(%b{})")
     if not body then return nil end
     local names = {}
-    for ty, name in params:gmatch("([%w_]+)%s+([%w_]+)%s*[,%)]") do names[#names + 1] = name end
-    return body:sub(2, -2), names
+    for ty, name in string.gmatch(params, "([%w_]+)%s+([%w_]+)%s*[,%)]") do names[#names + 1] = name end
+    return string.sub(body, 2, -2), names
 end
-local function num(v) return tonumber((v:gsub("[fF]$", ""))) end
+local function num(v) return tonumber((string.gsub(v, "[fF]$", ""))) end
 local function classify_shader(code)
     code = shader_strip(code)
     local body, p = shader_effect(code)
     if not body or #p < 3 then return nil end
     local col, tex, tc = p[1], p[2], p[3]
-    local b = body:gsub("%s+", "")
-    if b:find("discard", 1, true) or b:find("if%(") or b:find("for%(") or b:find("while%(") then return nil end
-    local nret = select(2, b:gsub("return", ""))
+    local b = string.gsub(body, "%s+", "")
+    if string.find(b, "discard", 1, true) or string.find(b, "if%(") or string.find(b, "for%(") or string.find(b, "while%(") then return nil end
+    local nret = select(2, string.gsub(b, "return", ""))
     if nret ~= 1 then return nil end
-    local ret = b:match("return(.-);$") or b:match("return(.-);")
+    local ret = string.match(b, "return(.-);$") or string.match(b, "return(.-);")
     if not ret then return nil end
     local texel = "Texel%(" .. tex .. "," .. tc .. "%)"
     -- the only texture read is Texel(tex, tc) (directly or through one local), used for its alpha only
-    local texvar = b:match("vec4([%w_]+)=" .. texel .. ";")
-    local avar = b:match("float([%w_]+)=" .. texel .. "%.a;") or b:match("number([%w_]+)=" .. texel .. "%.a;")
-    local nTex = select(2, b:gsub("Texel%(", ""))
+    local texvar = string.match(b, "vec4([%w_]+)=" .. texel .. ";")
+    local avar = string.match(b, "float([%w_]+)=" .. texel .. "%.a;") or string.match(b, "number([%w_]+)=" .. texel .. "%.a;")
+    local nTex = select(2, string.gsub(b, "Texel%(", ""))
     -- solid: return vec4(<rgb>, <alpha>) where <alpha> reads the texel's alpha (and maybe the colour's)
     local rgb, alpha
-    local inner = ret:match("^vec4(%b())$")
+    local inner = string.match(ret, "^vec4(%b())$")
     if inner then
         local args, depth, start = {}, 0, 2
         for i = 2, #inner - 1 do
-            local ch = inner:sub(i, i)
+            local ch = string.sub(inner, i, i)
             if ch == "(" then depth = depth + 1 elseif ch == ")" then depth = depth - 1
-            elseif ch == "," and depth == 0 then args[#args + 1] = inner:sub(start, i - 1); start = i + 1 end
+            elseif ch == "," and depth == 0 then args[#args + 1] = string.sub(inner, start, i - 1); start = i + 1 end
         end
-        args[#args + 1] = inner:sub(start, -2)
+        args[#args + 1] = string.sub(inner, start, -2)
         if #args == 2 then rgb, alpha = args[1], args[2]
         elseif #args == 4 then rgb, alpha = args[1] .. "," .. args[2] .. "," .. args[3], args[4] end
     end
     if rgb and nTex == 1 then
-        local aok = alpha:find(texel .. "%.a") or (avar and alpha:find(avar, 1, true)) or (texvar and alpha:find(texvar .. ".a", 1, true))
-        local only_alpha = not (texvar and (b:gsub(texvar .. "%.a", ""):find(texvar .. "[^%w_]")))
+        local aok = string.find(alpha, texel .. "%.a") or (avar and string.find(alpha, avar, 1, true)) or (texvar and string.find(alpha, texvar .. ".a", 1, true))
+        local only_alpha = not (texvar and (string.find(string.gsub(b, texvar .. "%.a", ""), texvar .. "[^%w_]")))
         if aok and only_alpha then
             if rgb == col .. ".rgb" or rgb == col .. ".xyz" then return { mode = 1 } end
-            local r, gg, bb = rgb:match("^([%d%.]+f?),([%d%.]+f?),([%d%.]+f?)$")
-            if not r then local v = rgb:match("^vec3%(([%d%.]+f?)%)$"); if v then r, gg, bb = v, v, v end end
-            if not r then r, gg, bb = rgb:match("^vec3%(([%d%.]+f?),([%d%.]+f?),([%d%.]+f?)%)$") end
+            local r, gg, bb = string.match(rgb, "^([%d%.]+f?),([%d%.]+f?),([%d%.]+f?)$")
+            if not r then local v = string.match(rgb, "^vec3%(([%d%.]+f?)%)$"); if v then r, gg, bb = v, v, v end end
+            if not r then r, gg, bb = string.match(rgb, "^vec3%(([%d%.]+f?),([%d%.]+f?),([%d%.]+f?)%)$") end
             if r and num(r) and num(gg) and num(bb) then return { mode = 1, rgb = { num(r), num(gg), num(bb) } } end
         end
     end
     -- grey: one Texel read into a local, a luminance (dot with weights or (r+g+b)/3) and no other texture work
     if nTex == 1 and texvar then
-        local lum = b:find("dot%(") or b:find(texvar .. "%.r%+" .. texvar .. "%.[gb]%+" .. texvar .. "%.[gb]")
-        if lum and not b:find("sin%(") and not b:find("cos%(") and not b:find("pow%(") and not b:find("step%(")
-            and not b:find("[", 1, true) and not b:find("int(", 1, true) and ret:find("^vec4%(") then
+        local lum = string.find(b, "dot%(") or string.find(b, texvar .. "%.r%+" .. texvar .. "%.[gb]%+" .. texvar .. "%.[gb]")
+        if lum and not string.find(b, "sin%(") and not string.find(b, "cos%(") and not string.find(b, "pow%(") and not string.find(b, "step%(")
+            and not string.find(b, "[", 1, true) and not string.find(b, "int(", 1, true) and string.find(ret, "^vec4%(") then
             local amount
-            if b:find("mix%(") then
-                for ty, name in code:gmatch("extern%s+([%w_]+)%s+([%w_]+)%s*;") do if ty == "float" or ty == "number" then amount = amount or name end end
-                for ty, name in code:gmatch("uniform%s+([%w_]+)%s+([%w_]+)%s*;") do if ty == "float" or ty == "number" then amount = amount or name end end
+            if string.find(b, "mix%(") then
+                for ty, name in string.gmatch(code, "extern%s+([%w_]+)%s+([%w_]+)%s*;") do if ty == "float" or ty == "number" then amount = amount or name end end
+                for ty, name in string.gmatch(code, "uniform%s+([%w_]+)%s+([%w_]+)%s*;") do if ty == "float" or ty == "number" then amount = amount or name end end
                 if not amount then return nil end
             end
             return { mode = 2, amount = amount }
@@ -1302,14 +1302,14 @@ function g.newShader(a, b)
     for _, c in ipairs({ a or "", b or "" }) do
         if type(c) == "string" then
             -- a file name instead of source
-            if c ~= "" and #c < 256 and not c:find("[\n;{]") and love.filesystem and love.filesystem.getInfo and love.filesystem.getInfo(c) then
+            if c ~= "" and #c < 256 and not string.find(c, "[\n;{]") and love.filesystem and love.filesystem.getInfo and love.filesystem.getInfo(c) then
                 c = love.filesystem.read(c) or ""
             end
             code = code .. "\n" .. c
         end
     end
     local u = {}
-    for kw, ty, name in code:gmatch("(%a+)%s+([%w_]+)%s+([%w_]+)%s*[;%[=]") do
+    for kw, ty, name in string.gmatch(code, "(%a+)%s+([%w_]+)%s+([%w_]+)%s*[;%[=]") do
         if kw == "extern" or kw == "uniform" then u[#u + 1] = name; u[name] = true end
     end
     local ok, fx = pcall(classify_shader, code)
@@ -1506,7 +1506,7 @@ function g.newFont(path, size, ...)
     if type(path) == "number" then size = path; path = DEFAULT_FONT end
     if path == nil then path = DEFAULT_FONT end
     -- AngelCode BMFont: newFont("x.fnt"[, "x.png"]) (LÖVE reads the .fnt; its pages are images)
-    if type(path) == "string" and path:lower():match("%.fnt$") then return newBMFont(path, size) end
+    if type(path) == "string" and string.match(string.lower(path), "%.fnt$") then return newBMFont(path, size) end
     size = tonumber(size) or 12
     local p = resolve(path)
     -- the default font ships once with the shared player (players/love/default.ttf); a copy in game/ wins
@@ -1557,9 +1557,9 @@ local CHAR = "[%z\1-\127\194-\244][\128-\191]*"
 -- An image font keeps `_g` (character -> {x, width} in the image) and draws quads of `_img`; a TTF font keeps `_f`.
 local function imgwidth(font, text)
     local gl, extra, best = font._g, font.extra, 0
-    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+    for line in string.gmatch((text .. "\n"), "([^\n]*)\n") do
         local w = 0
-        for ch in line:gmatch(CHAR) do local q = gl[ch]; if q then w = w + (q[7] or q[2]) + extra end end
+        for ch in string.gmatch(line, CHAR) do local q = gl[ch]; if q then w = w + (q[7] or q[2]) + extra end end
         if w > best then best = w end
     end
     return best
@@ -1580,9 +1580,9 @@ local function imgdraw(font, text, x, y, r, sx, sy, ox, oy, penx, peny, cr, cg, 
         N.set_color(r0 * cr, g0 * cg, b0 * cb, a0 * (ca or 1))
     end
     local py = peny
-    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+    for line in string.gmatch((text .. "\n"), "([^\n]*)\n") do
         local px = penx
-        for ch in line:gmatch(CHAR) do
+        for ch in string.gmatch(line, CHAR) do
             local q = gl[ch]
             if q then
                 if q[7] then   -- BMFont glyph: {x, w, y, h, xoffset, yoffset, xadvance, page texture}
@@ -1622,16 +1622,16 @@ function g.newImageFont(src, glyphs, extra)
         ranges[#ranges + 1] = { start, x - start }
     end
     local gl, n = {}, 0
-    for ch in glyphs:gmatch(CHAR) do
+    for ch in string.gmatch(glyphs, CHAR) do
         n = n + 1
         if not ranges[n] then break end
         gl[ch] = ranges[n]
     end
     -- like LÖVE's ImageRasterizer: glyph i takes the i-th run of the image; extra runs are ignored and glyphs past
     -- the last run are simply missing (LÖVE raises no error for a count mismatch, and games ship such fonts)
-    local total = select(2, glyphs:gsub(CHAR, ""))
+    local total = select(2, string.gsub(glyphs, CHAR, ""))
     if total ~= #ranges and PSP_LOG then
-        PSP_LOG(("newImageFont: %d glyphs in the image, %d in the string"):format(#ranges, total))
+        PSP_LOG(string.format(("newImageFont: %d glyphs in the image, %d in the string"), #ranges, total))
     end
     return setmetatable({ _g = gl, _img = img, h = h, size = h, asc = h, desc = 0, lh = h, extra = extra or 0, lineheight = 1 }, Font)
 end
@@ -1645,13 +1645,13 @@ end
 newBMFont = function(path, imgpath)
     local data = love.filesystem.read(path)
     if not data then error("Could not open font " .. tostring(path), 3) end
-    local dir = path:match("^(.*/)") or ""
+    local dir = string.match(path, "^(.*/)") or ""
     local lh, base, pages, gl = 0, 0, {}, {}
-    for line in data:gmatch("[^\r\n]+") do
-        local tag = line:match("^(%a+)")
+    for line in string.gmatch(data, "[^\r\n]+") do
+        local tag = string.match(line, "^(%a+)")
         local kv = {}
-        for k, v in line:gmatch("(%w+)=(\"[^\"]*\"%S*)") do kv[k] = v:sub(2, -2) end
-        for k, v in line:gmatch("(%w+)=(-?%d+)") do kv[k] = kv[k] or tonumber(v) end
+        for k, v in string.gmatch(line, "(%w+)=(\"[^\"]*\"%S*)") do kv[k] = string.sub(v, 2, -2) end
+        for k, v in string.gmatch(line, "(%w+)=(-?%d+)") do kv[k] = kv[k] or tonumber(v) end
         if tag == "common" then lh, base = tonumber(kv.lineHeight) or 0, tonumber(kv.base) or 0
         elseif tag == "page" then
             local id = tonumber(kv.id) or 0
@@ -1681,7 +1681,7 @@ function Font:getLineHeight() return self.lineheight end
 function Font:setLineHeight(h) self.lineheight = h end
 function Font:hasGlyphs(text)
     if self._g then
-        for ch in plain(text):gmatch(CHAR) do if ch ~= "\n" and not self._g[ch] then return false end end
+        for ch in string.gmatch(plain(text), CHAR) do if ch ~= "\n" and not self._g[ch] then return false end end
         return true
     end
     return N.font_has(self._f, plain(text))
@@ -1702,9 +1702,9 @@ function Font:typeOf(t) return t == "Font" or t == "Object" end
 function Font:getWrap(text, limit)
     text = plain(text)
     local lines, maxw = {}, 0
-    for para in (text .. "\n"):gmatch("([^\n]*)\n") do
+    for para in string.gmatch((text .. "\n"), "([^\n]*)\n") do
         local line = ""
-        for word in para:gmatch("%S+") do
+        for word in string.gmatch(para, "%S+") do
             local try = line == "" and word or (line .. " " .. word)
             if line ~= "" and self:getWidth(try) > limit then
                 lines[#lines + 1] = line; maxw = max(maxw, self:getWidth(line)); line = word
@@ -1739,7 +1739,7 @@ function Text:set(text)
     local w = 0
     for _, s in ipairs(self.segs) do local sw = fwidth(self.font, s[2]); s[3] = sw; w = w + sw end
     self.w = w
-    local _, n = plain(text):gsub("\n", "")
+    local _, n = string.gsub(plain(text), "\n", "")
     self.h = (text == "" or (type(text) == "table" and #self.segs == 0)) and 0 or self.font:getHeight() * (n + 1)
 end
 -- add / addf: more text at its own place and transform; items keep their source so setFont can lay them out again
@@ -1749,7 +1749,7 @@ function Text:add(text, x, y, r, sx, sy, ox, oy, kx, ky)
     local it = { src = text, segs = segments(text), x = x or 0, y = y or 0, r = r or 0, sx = sx or 1, sy = sy or sx or 1, ox = ox or 0, oy = oy or 0 }
     local w = 0
     for _, s in ipairs(it.segs) do local sw = fwidth(self.font, s[2]); s[3] = sw; w = w + sw end
-    local _, n = plain(text):gsub("\n", "")
+    local _, n = string.gsub(plain(text), "\n", "")
     it.w, it.h = w, self.font:getHeight() * (n + 1)
     items[#items + 1] = it
     -- the extent of everything added (unrotated)
@@ -1993,8 +1993,8 @@ function love.audio.newSource(path, kind)
         PSP_LOG("audio: newSource needs a file name, got " .. type(path) .. "; silent source")
         return setmetatable({ _stub = true }, Stub)
     end
-    local sibling = path:gsub("%.[oO][gG][gG]$", ".mp3")
-    sibling = sibling:gsub("%.[wW][aA][vV]$", ".mp3")
+    local sibling = string.gsub(path, "%.[oO][gG][gG]$", ".mp3")
+    sibling = string.gsub(sibling, "%.[wW][aA][vV]$", ".mp3")
     local p = resolve(sibling) or resolve(path)
     if not p then
         PSP_LOG("audio: " .. path .. " not found; silent source")
@@ -2120,10 +2120,10 @@ function Stub:isPaused() return false end
 function Stub:getType() return "static" end
 -- Quad/Image: an unknown public method is a harmless no-op too (release/flush-style calls)
 for _, class in ipairs({ Quad, Image }) do
-    setmetatable(class, { __index = function(_, k) if type(k) == "string" and k:sub(1, 1) ~= "_" then return function() end end end })
+    setmetatable(class, { __index = function(_, k) if type(k) == "string" and string.sub(k, 1, 1) ~= "_" then return function() end end end })
 end
 -- any other method a game calls on a stub object is a harmless no-op
-setmetatable(Stub, { __index = function(_, k) if type(k) == "string" and k:sub(1, 1) ~= "_" then return function() end end end })
+setmetatable(Stub, { __index = function(_, k) if type(k) == "string" and string.sub(k, 1, 1) ~= "_" then return function() end end end })
 
 if PSP_STEP then PSP_STEP("love_psp: threads") end
 -- ----------------------------------------------------------------------- threads (cooperative coroutines)
@@ -2167,14 +2167,14 @@ local Thread = {}; Thread.__index = Thread; PSP_LEAF_CLASS(Thread)
 function thread.newThread(src)
     if type(src) ~= "string" then  -- FileData / ByteData
         local code = src:getString()
-        return setmetatable({ code = code, name = (src.getFilename and src:getFilename() or "thread"):sub(1, 40) }, Thread)
+        return setmetatable({ code = code, name = string.sub((src.getFilename and src:getFilename() or "thread"), 1, 40) }, Thread)
     end
     local code = src
-    if not src:find("\n") and love.filesystem.getInfo(src) then code = love.filesystem.read(src) end
-    return setmetatable({ code = code, name = src:sub(1, 40) }, Thread)
+    if not string.find(src, "\n") and love.filesystem.getInfo(src) then code = love.filesystem.read(src) end
+    return setmetatable({ code = code, name = string.sub(src, 1, 40) }, Thread)
 end
 function Thread:start(...)
-    if self.code:find("https") then self.dead = true; return end  -- no network on the PSP
+    if string.find(self.code, "https") then self.dead = true; return end  -- no network on the PSP
     local chunk, err = loadstring(self.code, "=thread")
     if not chunk then PSP_LOG("thread compile error: " .. tostring(err)); self.dead = true; return end
     local env = setmetatable({}, { __index = _G })
@@ -2248,13 +2248,13 @@ do
     end
     -- decode the sequence at byte i: returns codepoint, next index (or nil on invalid)
     local function dec(s, i)
-        local c = s:byte(i); if not c then return nil end
+        local c = string.byte(s, i); if not c then return nil end
         if c < 0x80 then return c, i + 1 end
         local n, cp
         if c >= 0xF0 and c <= 0xF4 then n, cp = 3, c - 0xF0 elseif c >= 0xE0 then n, cp = 2, c - 0xE0
         elseif c >= 0xC2 and c < 0xE0 then n, cp = 1, c - 0xC0 else return nil end
         for k = 1, n do
-            local b = s:byte(i + k); if not b or b < 0x80 or b > 0xBF then return nil end
+            local b = string.byte(s, i + k); if not b or b < 0x80 or b > 0xBF then return nil end
             cp = cp * 64 + (b - 0x80)
         end
         return cp, i + n + 1
@@ -2279,7 +2279,7 @@ do
     function u.offset(s, n, i)
         local len = #s
         i = i and posrel(i, len) or (n > 0 and 1 or len + 1)
-        local function cont(p) local b = s:byte(p); return b and b >= 0x80 and b < 0xC0 end
+        local function cont(p) local b = string.byte(s, p); return b and b >= 0x80 and b < 0xC0 end
         if n == 0 then while i > 1 and cont(i) do i = i - 1 end return i end
         if cont(i) then error("initial position is a continuation byte", 2) end
         if n < 0 then
@@ -2452,18 +2452,18 @@ local function ctl_build(c, reload)
     if type(c) == "table" then
         local function parse(v)
             local list = {}
-            for tok in tostring(v or ""):gmatch("%S+") do
-                local quiet = tok:sub(1, 1) == "~"
-                if quiet then tok = tok:sub(2) end
-                local kind, a = tok:match("^([%w_]+):(.+)$")
-                if kind then list[#list + 1] = { kind:lower(), a, quiet } end
+            for tok in string.gmatch(tostring(v or ""), "%S+") do
+                local quiet = string.sub(tok, 1, 1) == "~"
+                if quiet then tok = string.sub(tok, 2) end
+                local kind, a = string.match(tok, "^([%w_]+):(.+)$")
+                if kind then list[#list + 1] = { string.lower(kind), a, quiet } end
             end
             return list
         end
         local MASK = { UP = 0x10, DOWN = 0x40, LEFT = 0x80, RIGHT = 0x20, CROSS = 0x4000, CIRCLE = 0x2000,
                        SQUARE = 0x8000, TRIANGLE = 0x1000, L = 0x100, R = 0x200, START = 0x8, SELECT = 0x1 }
-        CTL = { name = c.name, preset = c.preset, stick = (c.stick ~= "" and c.stick or "analog"):lower(),
-                mouse = (c.mouse ~= "" and c.mouse or "auto"):lower(), act = {}, mouse_act = {}, keys = false }
+        CTL = { name = c.name, preset = c.preset, stick = string.lower((c.stick ~= "" and c.stick or "analog")),
+                mouse = string.lower((c.mouse ~= "" and c.mouse or "auto")), act = {}, mouse_act = {}, keys = false }
         for input, m in pairs(MASK) do
             CTL.act[m] = parse((c.act or {})[input])
             CTL.mouse_act[m] = parse((c.mouse_act or {})[input])
@@ -2503,9 +2503,9 @@ do
     local m = love.mouse
     local cfg_mode   -- "on" / "off" from mouse.cfg (the owner's choice), nil = automatic
     local f = io.open("mouse.cfg", "r")
-    if f then cfg_mode = (f:read("*l") or ""):match("^(%a+)"); f:close() end
+    if f then cfg_mode = string.match((f:read("*l") or ""), "^(%a+)"); f:close() end
     local function publish()   -- the menu plugin reads it for its "Mouse cursor" row
-        local dev = (N.cwd and tostring(N.cwd() or "") or ""):match("^(%w+:)") or "ms0:"
+        local dev = string.match((N.cwd and tostring(N.cwd() or "") or ""), "^(%w+:)") or "ms0:"
         local o = io.open(dev .. "/PSP/PSPURP/love-mouse.txt", "w")
         if o then o:write(mouse.on and "on\n" or "off\n"); o:close() end
     end
@@ -2661,7 +2661,7 @@ do
         elseif kind == "wheel" then
             if down then event.push("wheelmoved", 0, arg == "down" and -1 or 1) end
         elseif kind == "axis" or kind == "axis2" then
-            local name, sign = arg:match("^(%a+)([+-]?)$")
+            local name, sign = string.match(arg, "^(%a+)([+-]?)$")
             local P = PADS[kind == "axis2" and 2 or 1]
             local pg = P.gp
             if name and pg.axes[name] then
@@ -2940,7 +2940,7 @@ do
         function F.newBMFontRasterizer(path, imgs) return rast(g.newFont(path), "bmfont") end
         function F.newImageRasterizer(img, glyphs, extra) return rast(g.newImageFont(img, glyphs, extra), "image") end
         function F.newRasterizer(a, b, ...)
-            if type(a) == "string" and a:lower():match("%.fnt$") then return F.newBMFontRasterizer(a, b) end
+            if type(a) == "string" and string.match(string.lower(a), "%.fnt$") then return F.newBMFontRasterizer(a, b) end
             if type(a) == "table" and getmetatable(a) ~= nil and type(b) == "string" then return F.newImageRasterizer(a, b, ...) end
             return F.newTrueTypeRasterizer(a, b)
         end
@@ -2963,7 +2963,7 @@ do
             local ch = type(glyph) == "number" and utf8char(glyph) or tostring(glyph)
             local f = self._font
             local w = f:getWidth(ch)
-            local cp = type(glyph) == "number" and glyph or (utf8 and utf8.codepoint and utf8.codepoint(ch, 1)) or ch:byte(1)
+            local cp = type(glyph) == "number" and glyph or (utf8 and utf8.codepoint and utf8.codepoint(ch, 1)) or string.byte(ch, 1)
             return setmetatable({ _ch = ch, _cp = cp, _w = w, _h = f:getHeight(), _asc = f:getAscent() }, GlyphData)
         end
         function Rasterizer:type() return "Rasterizer" end
@@ -3002,8 +3002,8 @@ do
     love.joystick.saveGamepadMappings = function() return "" end
     love.audio.newQueueableSource = function() return setmetatable({ _stub = true }, Stub) end
     -- love.data.encode/decode: base64 and hex
-    love.data.encode = function(_, fmt, data) if fmt == "hex" then return (data:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end return N.b64encode(data) end
-    love.data.decode = function(_, fmt, data) if fmt == "hex" then return (data:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end return N.b64decode(data) end
+    love.data.encode = function(_, fmt, data) if fmt == "hex" then return (string.gsub(data, ".", function(c) return string.format(("%02x"), string.byte(c)) end)) end return N.b64encode(data) end
+    love.data.decode = function(_, fmt, data) if fmt == "hex" then return (string.gsub(data, "%x%x", function(h) return string.char(tonumber(h, 16)) end)) end return N.b64decode(data) end
 end
 
 -- love.handlers holds a real entry per LÖVE event, like LÖVE's boot.lua: libraries enumerate it with pairs() to learn the
