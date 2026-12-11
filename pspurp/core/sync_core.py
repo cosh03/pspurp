@@ -112,8 +112,8 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         # games only on the PSP that go into the library: their real files first
         for it in p.items:
             if sel.game_on(it) and it.game_action == twoway.Direction.TO_PC:
-                for d in item_dirs(shadow, it):
-                    shadow.realize_folder(fs, d)
+                if it.card_game is not None:
+                    shadow.realize_game(fs, it.card_game)
         shadow.seed_caches()
         before = shadow.walk()
         free = p.free_bytes

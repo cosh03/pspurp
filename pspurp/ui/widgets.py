@@ -783,8 +783,14 @@ def run_modal(dlg: QDialog) -> int:
                 dlg.deleteLater()
 
 
+def _live_parent(parent: QWidget | None) -> QWidget | None:
+    """A message for a widget that was closed meanwhile (a job's answer) has no parent rather than a crash."""
+    from .jobs import alive
+    return parent if alive(parent) else None
+
+
 def show_error(parent: QWidget | None, message: str, details: str = "", title: str = "That didn't work") -> None:
-    box = QMessageBox(parent)
+    box = QMessageBox(_live_parent(parent))
     box.setIcon(QMessageBox.Icon.Warning)
     box.setWindowTitle(title)
     box.setText(title)
@@ -796,7 +802,7 @@ def show_error(parent: QWidget | None, message: str, details: str = "", title: s
 
 
 def show_info(parent: QWidget | None, title: str, message: str) -> None:
-    box = QMessageBox(parent)
+    box = QMessageBox(_live_parent(parent))
     box.setIcon(QMessageBox.Icon.Information)
     box.setWindowTitle(title)
     box.setText(title)
@@ -805,7 +811,7 @@ def show_info(parent: QWidget | None, title: str, message: str) -> None:
 
 
 def confirm(parent: QWidget | None, title: str, message: str, yes: str = "Continue", destructive: bool = False) -> bool:
-    box = QMessageBox(parent)
+    box = QMessageBox(_live_parent(parent))
     box.setIcon(QMessageBox.Icon.Question if not destructive else QMessageBox.Icon.Warning)
     box.setWindowTitle(title)
     box.setText(title)

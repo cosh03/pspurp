@@ -24,7 +24,7 @@ from pspurp.core.version import GITHUB_URL
 from . import icons, theme
 from .community_lists import GameTile, ListTile, Mosaic, itch_author, library_record
 from .context import AppContext
-from .jobs import run_job
+from .jobs import guarded, run_job
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       section_label, show_error, subtitle_label, title_label)
 from .widgets import run_modal
@@ -44,13 +44,8 @@ def _api(ctx: AppContext) -> community.CommunityClient:
 def _bg(owner: QWidget, fn: Callable, on_done: Callable, on_fail: Callable[[str], None]) -> None:
     """Run ``fn()`` off the UI thread; ``on_fail`` gets a plain message. The job is not parented to ``owner``
     (a closed dialog must not destroy a running thread); its results are dropped once ``owner`` is gone."""
-    def alive() -> bool:
-        try:
-            return shiboken6.isValid(owner)
-        except RuntimeError:
-            return False
-    run_job(fn, with_progress=False, on_done=lambda r: alive() and on_done(r),
-            on_fail=lambda msg, _details: alive() and on_fail(msg))
+    run_job(fn, with_progress=False, on_done=guarded(owner, on_done),
+            on_fail=guarded(owner, lambda msg, _details: on_fail(msg)))
 
 
 def _ensure_me(ctx: AppContext) -> community.Me:

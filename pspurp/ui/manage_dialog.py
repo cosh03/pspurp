@@ -14,7 +14,7 @@ from pspurp.core.jobs import Reporter
 
 from .context import AppContext
 from pspurp.core import systems
-from .jobs import Job
+from .jobs import Job, guarded
 from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label,
                       primary_button, show_error, subtitle_label, title_label)
 from .widgets import run_modal
@@ -234,7 +234,8 @@ class ManageDialog(QDialog):
         self.note.setText("Reading the memory stick…")
         self.list_job = Job(list_card_games, self.ctx.library, card.root, self.ctx.layout, with_progress=False)
         self.list_job.finished_ok.connect(self.show_entries)
-        self.list_job.failed.connect(lambda m, d: self.note.setText("Couldn't read the memory stick: " + m))
+        self.list_job.failed.connect(guarded(self, lambda m, d: self.note.setText(
+            "Couldn't read the memory stick: " + m)))
         self.list_job.start()
 
     def show_entries(self, entries: list[CardEntry]) -> None:
@@ -381,9 +382,16 @@ class ManageDialog(QDialog):
         self.progress.reset()
         self.job = Job(fn, *args)
         self.job.progress.connect(self.progress.update_progress)
-        self.job.finished_ok.connect(self._finished)
-        self.job.failed.connect(self._failed)
-        self.job.cancelled.connect(lambda: self._finished(([], {"Stopped": "Nothing more was changed."})))
+        ctx = self.ctx
+
+        def gone(result=None) -> None:   # the dialog went with its window: the app still learns what changed
+            if result is not None and any(r.moved_to_pc is not None for r in result[0]):
+                ctx.library_changed.emit()
+            ctx.refresh_card()
+        self.job.finished_ok.connect(guarded(self, self._finished, gone=gone))
+        self.job.failed.connect(guarded(self, self._failed, gone=lambda *_: gone()))
+        self.job.cancelled.connect(guarded(self, lambda: self._finished(([], {"Stopped": "Nothing more was changed."})),
+                                           gone=gone))
         self.job.start()
 
     def _finished(self, result) -> None:

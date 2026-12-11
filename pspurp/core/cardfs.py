@@ -715,10 +715,14 @@ class PspTransferLink:
 
     # "mtime": a file whose size and time match is there already (a resumed sync skips what it finished). No CRC
     # compare: what a sync pushes changed by its plan, and a CRC makes the PSP read the whole old file first (~10 MB/s)
-    def __init__(self, transfer, compare: str = "mtime", reconnect_wait: float = 20.0) -> None:
+    def __init__(self, transfer, compare: str = "mtime", reconnect_wait: float = 20.0,
+                 readback: bool = False) -> None:
         self.t = transfer
         self.compare = compare
         self.reconnect_wait = reconnect_wait
+        # readback: the PSP re-reads every written file and checks its CRC before it gets its name (PF_READBACK).
+        # Costs a card read per file: free next to WiFi's ~130 KB/s, not over USB.
+        self.readback = readback
 
     @staticmethod
     def _files(results, missing_ok: bool = False) -> dict:
@@ -750,7 +754,8 @@ class PspTransferLink:
         big = any((n or 0) >= RESUME_MIN for _s, _d, n, _h, _m in items)
         try:
             r = self.t.push_batch(batch, progress=progress, cancel=ev, compare=self.compare, resume=big,
-                                  reconnect_wait=self.reconnect_wait, label=batch_label(b.dest for b in batch))
+                                  readback=self.readback, reconnect_wait=self.reconnect_wait,
+                                  label=batch_label(b.dest for b in batch))
         except Cancelled:
             return {"done": [], "failed": {}, "cancelled": True}
         except pt.TransferError as e:
@@ -839,7 +844,8 @@ class PspTransferLink:
             # there (complete files only: the PSP deletes the file it was writing) isn't sent again
             r = self.t.push_batch([pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), st)
                                    for src, _f, st, *_ in items], progress=progress, cancel=ev, compare="size",
-                                  resume=False, set_mtime=False, direct=True, reconnect_wait=self.reconnect_wait)
+                                  resume=False, set_mtime=False, direct=True, readback=self.readback,
+                                  reconnect_wait=self.reconnect_wait)
         except Cancelled:
             return {"done": [], "failed": {}, "cancelled": True}     # the staging folder stays: resumed next time
         except pt.TransferError as e:
@@ -912,7 +918,7 @@ class PspTransferLink:
             r = self.t.push_batch([pt.PushItem(src if isinstance(src, (bytes, bytearray)) else Path(src), st)
                                    for g in groups for src, _f, st, *_ in g[2]], progress=progress, cancel=ev,
                                   compare="size", resume=False, set_mtime=False, direct=True,
-                                  reconnect_wait=self.reconnect_wait)
+                                  readback=self.readback, reconnect_wait=self.reconnect_wait)
         except Cancelled:
             return [{"done": [], "failed": {}, "cancelled": True} for _g in groups]   # staging kept: resumed next time
         except pt.TransferError as e:
@@ -1109,7 +1115,7 @@ class PspTransferLink:
                 raise CardFSError(f"“{card_rel(old)}” couldn't be read from the PSP to move it.")
             items = [pt.PushItem(local, (new + "/" + r) if r else new, int(files[r].mtime))
                      for (_src, local), r in zip(pairs, files)]
-            r = self.t.push_batch(items, compare="none", reconnect_wait=self.reconnect_wait)
+            r = self.t.push_batch(items, compare="none", readback=self.readback, reconnect_wait=self.reconnect_wait)
             if not r.ok:
                 raise CardFSError(f"“{card_rel(old)}” couldn't be copied to its new place on the PSP.")
         self.t.delete_batch([old], recursive=e.is_dir)
@@ -1118,9 +1124,10 @@ class PspTransferLink:
         self.t.sync()
 
 
-def link_cardfs(transfer, label: str = "PSP (link)", free=None) -> "LinkCardFS":
-    """A CardFS for a connected ``psplink_transfer.PspTransfer``."""
-    return LinkCardFS(PspTransferLink(transfer), label, free)
+def link_cardfs(transfer, label: str = "PSP (link)", free=None, readback: bool = False) -> "LinkCardFS":
+    """A CardFS for a connected ``psplink_transfer.PspTransfer``. readback: the PSP verifies every written file
+    by reading it back (WiFi links)."""
+    return LinkCardFS(PspTransferLink(transfer, readback=readback), label, free)
 
 
 # ---- timed spans in the desktop log (core/perf.py) ----

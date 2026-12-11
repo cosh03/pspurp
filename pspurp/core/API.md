@@ -36,7 +36,10 @@ Only the vendor's own downloads (nothing bundled); the NSIS installers are unpac
   `rtp_dir`; with `auto_rtp` it downloads the pack mid-import when the game needs it (download failure = game marked
   Needs RTP, never an error). `fill_rtp_for(lib, id, rtp_dir=None, …, auto_download=False)`,
   `games_needing_rtp(lib, deep=True)`, `fix_all_rtp(lib, rtp_dir, auto_download, progress, cancel) -> FixResult(fixed,
-  nothing_to_do, failed)`.
+  nothing_to_do, failed, not_on_pc)` ("Fix all games": first `storage.mark_placeholder_games`, any engine).
+- Shadow placeholders: `import_game` (every engine) raises `PlaceholderError` when the source or the copied game
+  holds markers of files still on the PSP (`shadow.find_placeholders`); callers that read the shadow card fetch the
+  files first (`ShadowCard.realize_game(fs, card_game)`: folder + a rom living elsewhere), over link and USB storage.
 
 ## Game systems — `systems/` (`from pspurp.core import systems`)
 Everything that differs between the kinds of game PSPURP puts on the PSP lives in one `GameSystem` per system:

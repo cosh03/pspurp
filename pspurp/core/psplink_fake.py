@@ -53,6 +53,7 @@ class FakePsp:
         self.reply_every = 0                  # > 0: PUT answers leave only every n files (the PSP's batched replies)
         self.slow_file = 0.0                  # seconds of FAT work per PUT
         self.real_eexist = False              # True: PF_NEW over an existing file fails "already exists" (the PSP)
+        self.card_rot = 0                     # > 0: that many PUTs land on the card with their last byte flipped
         self.batches: list = []               # (files, bytes, label) of every BATCH
         self._threads: list = []
 
@@ -459,10 +460,17 @@ class FakePsp:
         if f:
             f.close()
             self.ops["close"] += 1
+            if self.card_rot > 0 and done and not err:   # the card stored something else than it was given
+                self.card_rot -= 1
+                b = bytearray(tmp.read_bytes()); b[-1] ^= 0xFF; tmp.write_bytes(bytes(b))
         if not err and done != size:
             err = pt.XE_SIZE
         if not err and flags & pt.PF_CRC and crc != want:
             err = pt.XE_CRC
+        if not err and flags & pt.PF_READBACK and tmp is not None:   # the PSP reads the file back before the rename
+            back = tmp.read_bytes()
+            if len(back) != size or (flags & pt.PF_CRC and zlib.crc32(back) != want):
+                err = pt.XE_CRC
         if err and err not in (pt.XE_PATH, pt.XE_BUSY, pt.XE_RESUME) and tmp is not None:
             tmp.unlink(missing_ok=True)
         if not err and not flags & pt.PF_NOPART:

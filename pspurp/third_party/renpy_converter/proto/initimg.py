@@ -539,7 +539,9 @@ def pic_size(f):
         try:
             import io
             from PIL import Image
-            _PIC_SIZE[src] = cv.open_picture(cv.VFSI.read(src), src).size
+            data = cv.VFSI.read(src)
+            try: _PIC_SIZE[src] = Image.open(io.BytesIO(data)).size       # the header only (a full decode: ~1000x slower)
+            except Exception: _PIC_SIZE[src] = cv.open_picture(data, src).size   # (PIL refuses it: the tolerant loader)
         except Exception: _PIC_SIZE[src] = None
     s = _PIC_SIZE[src]
     return (s[0] * q, s[1] * q) if s else None
