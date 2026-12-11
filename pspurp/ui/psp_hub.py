@@ -554,6 +554,10 @@ class PspHubPage(QWidget):
         self.health_fix = button("Repair…", "check")
         self.health_fix.clicked.connect(lambda: self.model.repair_card())
         hrow.addWidget(self.health_fix, 0, Qt.AlignmentFlag.AlignTop)
+        self.health_names = button("Fix names…", "check")
+        self.health_names.setToolTip("Rename files a computer copied under names PSP games can't open")
+        self.health_names.clicked.connect(self._fix_names)
+        hrow.addWidget(self.health_names, 0, Qt.AlignmentFlag.AlignTop)
         self.status_card.body.addWidget(self.health_row)
         # where PSPURP sits on the stick: PSP/GAME itself or a category folder (Game Categories / ARK: CAT_<name>)
         self.install_row = QWidget()
@@ -752,6 +756,44 @@ class PspHubPage(QWidget):
                                    and self.model.can("connect_usb"))
         self.health_fix.setVisible(h.can_repair and not h.checking and s.connection == USB
                                    and self.model.can("repair_card"))
+        self.health_names.setVisible(bool(h.bad_names) and not h.checking and s.connection == USB)
+
+    NAME_LINES = 12
+
+    def _fix_names(self) -> None:
+        """"Fix names…": the list (card_names.scan, nothing renamed yet) → confirm → rename → what happened."""
+        from pspurp.core.errors import PSPURPError
+        from .widgets import show_error, show_info
+        fixes = self.model.name_fixes()
+        fixable = [f for f in fixes if f.fixable]
+        if not fixable:
+            show_info(self, "Nothing to rename", "No names in the game folders need fixing any more.")
+            self.model.check_card()
+            return
+        short = lambda p: p.rsplit("/", 1)[-1]  # noqa: E731
+        lines = [f"• {short(f.old)} → {short(f.new)}{'/' if f.is_dir else ''}" for f in fixable[:self.NAME_LINES]]
+        if len(fixable) > self.NAME_LINES:
+            lines.append(f"… and {len(fixable) - self.NAME_LINES} more")
+        stuck = len(fixes) - len(fixable)
+        text = ("A computer copied these files into the game folders under names PSP games can't open. Renaming "
+                "gives them the names the PSP looks for; on a computer they look garbled (the PSP stores "
+                "“café” as “cafﾃｩ”).\n\n" + "\n".join(lines)
+                + (f"\n\n{stuck} name{'s' if stuck != 1 else ''} the PSP can't store at all (most kanji) "
+                   "stay as they are." if stuck else ""))
+        if not self._confirm(f"Rename {len(fixable)} file name{'s' if len(fixable) != 1 else ''}?", text, "Rename"):
+            return
+        try:
+            done = self.model.fix_names(fixes)
+        except PSPURPError as e:
+            show_error(self, str(e))
+            return
+        ok = sum(1 for f in done if f.result in ("renamed", "duplicate removed", "merged"))
+        kept = [f for f in done if f.result.startswith("kept")]
+        msg = f"{ok} name{'s' if ok != 1 else ''} fixed."
+        if kept:
+            msg += ("\n\nLeft as they were (a file with the right name is there already and differs):\n"
+                    + "\n".join(f"• {f.old}" for f in kept[:self.NAME_LINES]))
+        show_info(self, "File names fixed", msg)
 
     TOP_LEVEL = "(top level)"
     NEW_CATEGORY = "New category…"

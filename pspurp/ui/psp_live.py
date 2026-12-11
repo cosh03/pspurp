@@ -409,7 +409,8 @@ class LivePspModel(PspModel):
 
     def _pull_health(self) -> None:
         h = self.core.health()
-        self.health = HealthView(h.kind, h.text, h.needs_usb, h.can_repair, h.checking)
+        self.health = HealthView(h.kind, h.text, h.needs_usb, h.can_repair, h.checking,
+                                 int(getattr(h, "bad_names", 0) or 0))
         self.health_changed.emit()
 
     def deep_check(self) -> None:
@@ -420,6 +421,13 @@ class LivePspModel(PspModel):
 
     def repair_card(self) -> None:
         self._action("repair_card")
+
+    def name_fixes(self) -> list:
+        fn = getattr(self.core, "name_fixes", None)
+        return fn() if fn is not None else []
+
+    def fix_names(self, fixes: list) -> list:
+        return self.core.fix_names(fixes)
 
     # --- where PSPURP is on the stick ---
     def _pull_install(self) -> None:

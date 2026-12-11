@@ -217,6 +217,12 @@ class PendingChangesModel(QObject):
     def check_card_health(self) -> None:
         self.core.check_card_health()
 
+    def name_fixes(self) -> list:
+        return self.core.name_fixes()
+
+    def fix_names(self, fixes: list) -> list:
+        return self.core.fix_names(fixes)
+
     def deep_check_after_usb(self) -> None:
         self.core.deep_check_after_usb()
 

@@ -12,6 +12,7 @@ Thread rule: every public method may be called from the UI thread; ``on_change``
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
@@ -154,6 +155,7 @@ class Health:
     can_repair: bool = False     # USB drive mode: a file-system repair (fsck / chkdsk) can run
     checking: bool = False
     at: float = 0.0
+    bad_names: int = 0           # USB drive mode: names in the game folders "Fix names" can rename (card_names)
 
 
 @dataclass(frozen=True)
@@ -857,7 +859,7 @@ class PendingChanges:
         if foreign:
             parts.append(f"{len(foreign)} file name{'s' if len(foreign) != 1 else ''} in the game folders "
                          f"{'were' if len(foreign) != 1 else 'was'} written by a computer in a form PSP games "
-                         "can't open (accents, kana). “pspurp names --apply” renames them.")
+                         "can't open (accents, kana). Fix names renames them.")
         can = usb and rep.fs_problems and card_health.can_repair(root)
         lost = (f"About {rep.lost_mb} MB of the memory stick is lost (not used by any file)"
                 + (" — Repair… gets it back." if can else "."))
@@ -889,7 +891,35 @@ class PendingChanges:
             parts.append("The deep file-system check and repair need USB drive mode.")
         kind = "danger" if (usb and rep.real_errors) else \
             ("warn" if n or foreign or rep.lost or drop_only or (usb and rep.fs_problems) else "ok")
-        return Health(kind, " ".join(parts), needs_usb=not usb, can_repair=bool(can), at=time.time())
+        return Health(kind, " ".join(parts), needs_usb=not usb, can_repair=bool(can), at=time.time(),
+                      bad_names=len(foreign))
+
+    # ---- names PSP programs can't open (USB drive mode; card_names) -------------------------------------------
+    def name_fixes(self) -> list:
+        """The stick's names in the game folders that a computer wrote as themselves (card_names.scan): the list
+        "Fix names" shows before renaming. Empty unless the stick is mounted (USB drive mode)."""
+        from . import card_names
+        with self._lock:
+            fs = self._fs
+        if not isinstance(fs, MountedCardFS):
+            return []
+        return card_names.scan(fs.root)
+
+    def fix_names(self, fixes: list) -> list:
+        """Rename ``fixes`` (from name_fixes) on the mounted stick, then read it again and redo the check (the
+        renamed files are the games' own files again). Returns the fixes with their results."""
+        from . import card as cardmod, card_names
+        with self._lock:
+            fs = self._fs
+            if self.busy:
+                raise PSPURPError("Wait until the sync has finished, then fix the names.")
+            if not isinstance(fs, MountedCardFS):
+                raise PSPURPError("Fixing names needs the memory stick as a USB drive.")
+        done = card_names.apply(fs.root, list(fixes))
+        with contextlib.suppress(OSError, AttributeError):
+            cardmod._sync_card(fs.root, "name repair")
+        self.check_card_health()       # full read (the shadow sees the files under their names) + the check
+        return done
 
     def _space_drop(self, sh, fs, hello, journal) -> tuple[int, bool]:
         """Link connect: free space gone since the last sync's mark that the PSP's own writes don't explain.
