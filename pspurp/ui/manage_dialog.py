@@ -17,6 +17,7 @@ from pspurp.core import systems
 from .jobs import Job
 from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label,
                       primary_button, show_error, subtitle_label, title_label)
+from .widgets import run_modal
 
 ICON_W = 54
 
@@ -343,7 +344,7 @@ class ManageDialog(QDialog):
         if not entries or self.ctx.card is None:
             return
         dlg = DeleteConfirm(entries, self)
-        dlg.exec()
+        run_modal(dlg)
         if not dlg.choice:
             return
         self._start(_run_batch, entries, self.ctx.card.root, self.ctx.library, dlg.choice,
@@ -370,7 +371,7 @@ class ManageDialog(QDialog):
             show_error(self, str(ex))
             return
         dlg = SyncDialog(self.ctx, plan, self, only_keys={e.game_id})
-        dlg.exec()
+        run_modal(dlg)
         self.ctx.refresh_card()
         self.reload()
 

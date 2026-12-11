@@ -16,6 +16,7 @@ from .context import AppContext
 from .jobs import Job
 from .widgets import (Card, ProgressPanel, ResultBanner, button, confirm, muted_label, primary_button, section_label,
                       show_error, show_info, subtitle_label, title_label)
+from .widgets import run_modal
 
 
 def _card_root(ctx: AppContext) -> Optional[Path]:
@@ -334,7 +335,11 @@ class StorageCard(Card):
         row3.addWidget(self.rp_clear)
         self.body.addLayout(row3)
         self._shown = False
-        ctx.library_changed.connect(lambda: self._shown and self.isVisible() and QTimer.singleShot(0, self.refresh))
+        ctx.library_changed.connect(self._library_changed)   # bound slots on ctx: no lambda keeps this alive
+
+    def _library_changed(self, *_) -> None:
+        if self._shown and self.isVisible():
+            QTimer.singleShot(0, self.refresh)
 
     def showEvent(self, e) -> None:  # noqa: N802
         super().showEvent(e)
@@ -590,7 +595,7 @@ class BackupsCard(Card):
         path, _ = QFileDialog.getOpenFileName(self, "Restore a backup", str(backup.folder_of(self.ctx.settings)),
                                               f"PSPURP backups (*{backup.EXT})")
         if path:
-            RestoreDialog(self.ctx, Path(path), self).exec()
+            run_modal(RestoreDialog(self.ctx, Path(path), self))
             self._refresh_last()
 
 

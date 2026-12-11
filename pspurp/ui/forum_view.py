@@ -20,6 +20,7 @@ from .chat_view import open_itch_link
 from .community_page import HeartButton, _bg
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       section_label, subtitle_label)
+from .widgets import run_modal
 
 
 def ago(ts: int) -> str:
@@ -479,7 +480,7 @@ class ForumView(QWidget):
         dlg = PostEditor(self, "New thread", title="", categories=self.categories or
                          ([self.category] if self.category else []),
                          category_id=self.category.id if self.category else 0)
-        if not dlg.exec():
+        if not run_modal(dlg):
             return
         cat, title, body = dlg.values()
 
@@ -583,7 +584,7 @@ class ForumView(QWidget):
         if t is None:
             return
         dlg = PostEditor(self, "Edit thread", title=t.title, body=t.body, ok_text="Save")
-        if not dlg.exec():
+        if not run_modal(dlg):
             return
         _cat, title, body = dlg.values()
         _bg(self, lambda: self.page.api().forum_edit_thread(t.id, title, body), lambda _r: self.open_thread(t.id),
@@ -602,7 +603,7 @@ class ForumView(QWidget):
 
     def edit_reply(self, r: ForumReply) -> None:
         dlg = PostEditor(self, "Edit reply", body=r.body, ok_text="Save")
-        if not dlg.exec():
+        if not run_modal(dlg):
             return
         _c, _t, body = dlg.values()
         _bg(self, lambda: self.page.api().forum_edit_reply(r.id, body),
