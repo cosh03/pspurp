@@ -7,3 +7,4 @@ look and fonts, image ATL pictures (composites, frame loops), on-screen keyboard
 stream, sleep/resume, PSPURP launch protocol.
 Source: https://github.com/cosh03/pspurp-renpy (commit 0f8c2b2, = development tree de99aec: same player sources
 and build flags; `proto/build.sh VERSION=de99aec` matches this EBOOT byte for byte apart from the embedded build date).
+Unchanged through commit f1015e8 (later commits 43a902d..f1015e8: converter (pinned separately in third_party/renpy_converter/PIN.json), renpyref and tests only; checked 2026-12-11).
