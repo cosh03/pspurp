@@ -906,6 +906,11 @@ class ShadowCard:
             if stop():
                 break
             try:
+                # names no PSP program opens (a computer copied them, #94) can't be freed from the trash either: such
+                # a folder goes file by file and stays, reported (_left_behind). One listing (~20 ms per folder).
+                fs.manifest(f)
+                if any(x.startswith(f + "/") for x in (getattr(fs, "foreign_names", None) or [])):
+                    continue
                 t = cfs.trash_folder(fs, f)
             except (OSError, PSPURPError):
                 continue              # (the per-file deletes below take it)
