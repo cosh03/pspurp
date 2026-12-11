@@ -194,6 +194,28 @@ def test_cli_dry_run_lists_the_launcher_and_players(tmp_path, lib, card, launche
     assert off["runtime"] and any("PICO-8" in x for x in dropped), (d["runtime"], off["runtime"])
 
 
+def test_cli_no_verify_reads_back_what_a_stopped_sync_left(tmp_path, lib, card, tu_settings, capsys):
+    """The window stopped a sync early (ShadowCard.defer_reread): `sync --no-verify` reads those folders back
+    before it plans."""
+    from pspurp.core import sync_core
+    f = card / "PSP" / "GAME" / "Other" / "data.bin"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"x" * 100)
+    (card / "PSP" / "PSPURP").mkdir(parents=True, exist_ok=True)
+    (card / "PSP" / "PSPURP" / "card-id.txt").write_text("cliback\n")
+    cid = "cliback"
+    assert cli.main(["sync", "-n", "--card", str(card)]) == 0
+    capsys.readouterr()
+    sh = sync_core.shadow_for(lib, cid)
+    rel = "PSP/GAME/Other/data.bin"
+    assert rel in sh.entries
+    sh.entries.pop(rel)                  # as commit leaves it after a stop before the card was written
+    sh.defer_reread(["PSP/GAME/Other"])
+    assert cli.main(["sync", "-n", "--no-verify", "--card", str(card)]) == 0
+    sh = sync_core.shadow_for(lib, cid)
+    assert rel in sh.entries and not sh.meta.get("reread")
+
+
 # ---- the page: start, progress, Stop, summary (fake model) --------------------------------------------------
 def _qt():
     pytest.importorskip("PySide6")
