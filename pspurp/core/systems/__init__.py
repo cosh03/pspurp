@@ -31,11 +31,15 @@ SYSTEMS: dict[str, GameSystem] = {s.id: s for s in (RPGMAKER, GBA, GB, GBC, NES,
 RETRO_IDS = ("gba", "gb", "gbc", "nes")
 MANIFEST_KINDS = {s.manifest_kind: s.id for s in SYSTEMS.values()}   # "game" → rpgmaker, "gba" → gba …
 
+# what PSPURP takes, in one sentence (Library's empty state, Add game): experimental systems come last, marked so
+SUPPORTED_GAMES = ("RPG Maker 2000/2003 games, Game Boy / Game Boy Color / Game Boy Advance and NES ROMs, PICO-8 and "
+                   "TIC-80 carts, Bitsy and Adventure Game Studio (AGS) games, and (experimentally) LÖVE games and "
+                   "Ren'Py visual novels")
 NO_GAME_MSG = ("No game PSPURP knows was found here. It takes RPG Maker 2000/2003 games (RPG_RT.ldb + "
                "RPG_RT.lmt), Game Boy / Game Boy Color / Game Boy Advance / NES ROMs, PICO-8 carts (.p8 / .p8.png), "
-               "TIC-80 carts (.tic, Lua), Bitsy games (the exported .html page), LÖVE games (.love, a folder with main.lua, or the game's .exe) "
-               "and Adventure Game Studio games (the game's .exe or .ags with its files). With Settings › "
-               "Experimental engines on: Ren'Py visual novels (the downloaded game).")
+               "TIC-80 carts (.tic, Lua), Bitsy games (the exported .html page), LÖVE games (.love, a folder with main.lua, or the game's .exe), "
+               "Adventure Game Studio games (the game's .exe or .ags with its files) and, unless Settings › Ren'Py "
+               "visual novels is turned off, Ren'Py visual novels (the downloaded game).")
 
 
 def get(system_id: str) -> GameSystem:
@@ -110,7 +114,7 @@ def single_file_extensions() -> tuple:
 
 
 __all__ = ["SYSTEMS", "RETRO_IDS", "RPGMAKER", "GBA", "GB", "GBC", "NES", "PICO8", "TIC80", "BITSY", "LOVE", "AGS", "RENPY", "GameSystem",
-           "Detected", "Prepared", "SaveFile", "CardFolderInfo", "LAUNCH_FILE", "CARD_EXTRAS", "EXPERIMENTAL_NOTE",
+           "Detected", "Prepared", "SaveFile", "CardFolderInfo", "LAUNCH_FILE", "CARD_EXTRAS", "EXPERIMENTAL_NOTE", "SUPPORTED_GAMES",
            "get", "by_manifest_kind", "labels", "detect", "detect_from_names", "detect_card_folder",
            "single_file_extensions", "bundled_runtime", "humanise_name", "read_launch_file", "walk_files",
            "RetroSystem", "LoveSystem", "AgsSystem", "RenpySystem", "Pico8System", "Tic80System", "BitsySystem", "RpgMakerSystem"]

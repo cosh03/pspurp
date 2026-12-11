@@ -118,10 +118,7 @@ def scale_cropped(pm: QPixmap, size: QSize, dpr: float) -> QPixmap:
 
 
 def set_empty_text(empty: EmptyState, text: str) -> None:
-    lb = empty.findChild(QLabel, "Subtitle")
-    if lb is not None:
-        lb.setText(text)
-        lb.setMinimumHeight(max(lb.heightForWidth(400), 0))
+    empty.text_label.setText(text)  # refits its wrapped height itself
 
 
 # ---------------------------------------------------------------- covers
@@ -1490,8 +1487,8 @@ class GameDetails(QWidget):
             web_system = self.web_export_system(g)
             if web_system:
                 self.state_chip.set(WEB_EXPORT_CHIP, "info")
-                browser = (f"itch.io only has the browser version. It holds the whole {web_system} game, which RPG "
-                           "Pocket takes out and converts for the PSP.")
+                browser = (f"itch.io only has the browser version. It holds the whole {web_system} game, which PSPURP "
+                           "takes out and converts for the PSP.")
             else:
                 self.state_chip.set("Browser version", "info")
                 browser = ("itch.io only has the browser version of this game. EasyRPG web builds and Bitsy games "

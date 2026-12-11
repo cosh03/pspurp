@@ -17,7 +17,7 @@ from pspurp.core import itch
 from pspurp.core import covers
 
 from .context import AppContext
-from .jobs import Job, guarded
+from .jobs import Job
 from .widgets import button, primary_button, show_error
 
 IMAGE_FILTER = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*)"
@@ -98,14 +98,11 @@ class CoverDialog(QDialog):
             root = gdir / "game" if self.rec.system == "love" else gdir
             self.job = Job(load_choices, self.rec.itch_url, self.rec, ctx.itch_client(), ctx.itch_http, root)
             self.job.finished_ok.connect(self._loaded)
-            self.job.failed.connect(guarded(self, lambda m, _d: self.info.setText(
-                f"The itch.io page couldn't be read ({m}). You can still pick a picture file.")))
+            self.job.failed.connect(self._failed)      # bound: disconnected with the dialog
             self.job.start()
 
     def _loaded(self, ch: CoverChoices) -> None:
         self.choices = ch
-        self.info.setText(ch.note or ("Pick the itch.io cover or a screenshot, or a picture file."
-                                      if ch.files else "This itch.io page has no pictures. Pick a picture file."))
         for i, u in enumerate([ch.cover_url] + ch.screenshots):
             p = ch.files.get(u)
             if not u or p is None:
@@ -118,8 +115,26 @@ class CoverDialog(QDialog):
                                                  Qt.TransformationMode.SmoothTransformation)), label)
             it.setData(Qt.ItemDataRole.UserRole, u)
             self.grid.addItem(it)
+        listed = [u for u in [ch.cover_url] + ch.screenshots if u]
+        if self.grid.count():
+            state = "Pick the itch.io cover or a screenshot, or a picture file."
+        elif listed:   # the page has pictures, but none could be downloaded (offline, blocked) or opened
+            state = "The itch.io page's pictures couldn't be downloaded. Pick a picture file, or try again later."
+        else:
+            state = "This itch.io page has no pictures. Pick a picture file."
+        # the note says why there is no page ("sign in", "no match"); a found page still needs the state
+        self.info.setText(ch.note if ch.note and not listed and ch.matched is None
+                          else (f"{ch.note} {state}" if ch.note else state))
         if self.grid.count():
             self.grid.setCurrentRow(0)
+
+    def _failed(self, message: str, _details: str = "") -> None:
+        # the reason is a sentence of its own ("Couldn't reach itch.io. Check …"), not a bracketed aside
+        reason = message.strip()
+        if reason and reason[-1] not in ".!?…":
+            reason += "."
+        self.info.setText(" ".join(p for p in ("The itch.io page couldn't be read.", reason,
+                                               "You can still pick a picture file.") if p))
 
     def _link_match(self) -> None:
         if self.choices is not None and self.choices.matched is not None and not self.rec.itch_url:

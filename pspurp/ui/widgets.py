@@ -501,6 +501,32 @@ class Card(QFrame):
         self.body.setSpacing(spacing)
 
 
+class FixedWrapLabel(WrapLabel):
+    """Wrapped text at a fixed width in a centred layout (which sizes children by sizeHint, ignoring word wrap):
+    its minimum height is the wrapped height, kept up to date when the font changes. The style sheet sets the
+    real font only when the label is polished (first shown), after the text was measured in the default one."""
+
+    def __init__(self, text: str, width: int, name: str = "Subtitle") -> None:
+        self._fixed_w = 0
+        super().__init__(text, name=name)
+        self._fixed_w = width
+        self.setFixedWidth(width)
+        self._fit()
+
+    def _fit(self) -> None:
+        if self._fixed_w:
+            self.setMinimumHeight(max(self.heightForWidth(self._fixed_w), 0))
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self._fit()
+
+    def changeEvent(self, e) -> None:  # noqa: N802
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()
+
+
 class EmptyState(QWidget):
     """Big friendly placeholder with an icon, a message and an optional action button."""
 
@@ -518,12 +544,8 @@ class EmptyState(QWidget):
         h.setObjectName("Title")
         h.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(h)
-        t = subtitle_label(text)
+        t = self.text_label = FixedWrapLabel(text, 400)
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # A centred layout sizes children by sizeHint, which ignores word wrap: fix the width so the
-        # wrapped height is computed for the width the text really gets
-        t.setFixedWidth(400)
-        t.setMinimumHeight(max(t.heightForWidth(400), 0))
         lay.addWidget(t, 0, Qt.AlignmentFlag.AlignHCenter)
         self.button: QPushButton | None = None
         if action:
