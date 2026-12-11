@@ -89,7 +89,7 @@ def main() -> None:
         if a.seq:
             rt = []
             for _ in range(15):
-                t0 = time.perf_counter(); t.stat([a.root]); rt.append(time.perf_counter() - t0)
+                rt.append(t.ping())   # transport only: a stat costs a FAT lookup (~20 ms) itself
             rtt = sorted(rt)[len(rt) // 2]
             costs = []
             for p, e in rec.items():

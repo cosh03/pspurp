@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """S3: what makes a PSP folder listing cost ~20 ms (depth? path length? long names? entry count?).
-Scratch folders under ms0:/S3DIRTEST (removed at the end); each listed 5x non-recursive, minus the stat round trip.
+Scratch folders under ms0:/S3DIRTEST (removed at the end); each listed 5x non-recursive, minus the ping round trip (transport only).
 
     PSPURP_APP=<checkout> python research/synccheck/dir_cost.py [--port 10008]"""
 from __future__ import annotations
@@ -43,7 +43,7 @@ def main() -> None:
                 assert r.ok, r.errors
         rt = []
         for _ in range(15):
-            t0 = time.perf_counter(); t.stat([R]); rt.append(time.perf_counter() - t0)
+            rt.append(t.ping())   # transport only: a stat costs a FAT lookup (~20 ms) itself
         rtt = statistics.median(rt)
         out = {"rtt_ms": round(rtt * 1000, 1)}
         cases = {k: v[0] for k, v in CASES.items()}
