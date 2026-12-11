@@ -401,6 +401,9 @@ class MainWindow(QMainWindow):
         if getattr(self.ctx, "_pending", None) is not None:
             self.ctx.pending.close()
         self.game_updates.stop()
+        link = getattr(self, "psp_link", None)
+        if link is not None:
+            link.stop()   # also takes back a "storage open" the PSP has not acted on yet
         super().closeEvent(e)
 
     # --- first-run guide ----------------------------------------------------
