@@ -591,6 +591,21 @@ def _fit_file(child, kw, depth):
         if fit == 'scale-up': k = max(k, 1.0)
     return zoom_file(f, k * z) or False
 
+def zoom_layer(f, z):
+    """a layeredimage layer drawn at zoom z: zoom_file, plus image ATL blocks (a copy whose first line sets the
+    zoom; atl_compute bakes static zoom in). Only for layers: screens keep an `at` zoom as an ATL part"""
+    if f is not None and f[0] == 'atlimg' and abs(z - 1) > 1e-6:
+        kids = cv.G.atlimg[f[1]]; z0 = 1.0
+        for k in kids:
+            t = cv.lex(k.text)
+            if not k.kids and t and t[0][0] != 's' and t[0][1] not in ('linear', 'ease', 'easein', 'easeout', 'pause'):
+                m = re.search(r'\bzoom\s+([\d.]+)', k.text)
+                if m: z0 = float(m.group(1)); break
+        cv.G.atlimg.append([cv.Line(0, 'zoom %r' % (z0 * z), 0, 'layer zoom')] + list(kids))
+        return ('atlimg', len(cv.G.atlimg) - 1)
+    return zoom_file(f, z)
+
+
 def zoom_file(f, z):
     """a file tuple drawn at zoom z"""
     if f is None or abs(z - 1) < 1e-6: return f
@@ -926,7 +941,7 @@ def layered_file(ref, depth):
         else:
             if attr not in shown: continue
             f = cv.disp_file(d if d.startswith(('"', "'")) or '(' in d else repr(d), depth + 1) if d else None
-        if f and abs(props.get('zoom', 1.0) - 1.0) > 1e-6: f = zoom_file(f, props['zoom']) or f
+        if f and abs(props.get('zoom', 1.0) - 1.0) > 1e-6: f = zoom_layer(f, props['zoom']) or f
         if f and (props.get('xoffset') or props.get('yoffset')): f = shift_file(f, props.get('xoffset', 0.0), props.get('yoffset', 0.0))
         if f: kids.append((0.0, 0.0, cv.file_id(*f)))
     if not kids: return None
@@ -1046,18 +1061,26 @@ def pattern_images(s, depth):
     plain = re.sub(r'\[[^\]]*\]', '', s)     # (a dotted [persistent.x] part doesn't make it a file name)
     path = '/' in plain or '.' in plain.rsplit('/', 1)[-1]
     names = [n for n in cv.VFSI.names()] if path else [' '.join(w) for w in G.images]
+    sv = {v: var_start(v) for v in vars_}
+    def eq(v, g):
+        """Ren'Py substitutes str(value): a number / bool variable equals the part's number / bool, not its text"""
+        x = sv[v]
+        if isinstance(x, bool): return '%s == %s' % (v, g) if g in ('True', 'False') else None
+        if isinstance(x, int): return '%s == %d' % (v, int(g)) if re.fullmatch(r'-?\d+', g) else None
+        return '%s == %r' % (v, g)
     pairs = []
     for nm in names:
         m = rx.match(nm[7:] if path and nm.startswith('images/') and not s.startswith('images/') else nm)
-        if m: pairs.append((' and '.join('%s == %r' % (v, g) for v, g in zip(vars_, m.groups())), repr(nm)))
+        if m:
+            cs = [eq(v, g) for v, g in zip(vars_, m.groups())]
+            if None not in cs: pairs.append((' and '.join(cs), repr(nm)))
     if not pairs: return None
     if len(pairs) > 64:
         # too many pictures to switch between at run time: the ones the variables' start values name (a character
         # creator shows its default look instead of nothing)
         cv.unsup('image name with [var] (%d candidates, start values only)' % len(pairs), s)
-        sv = {v: var_start(v) for v in vars_}
         if any(x is None for x in sv.values()): return None
-        want = ' and '.join('%s == %r' % (v, str(sv[v])) for v in vars_)
+        want = ' and '.join(eq(v, str(sv[v])) or 'False' for v in vars_)
         pairs = [('True', p[1]) for p in pairs if p[0] == want][:1]     # (shown whatever the values become)
         if not pairs: return None
     return cond_switch(pairs, depth)

@@ -1232,7 +1232,7 @@ def tag_id(tag):
             f = IMG.cond_switch(d[1], 0) if isinstance(d, tuple) else disp_file(repr(d) if not d.startswith(('"', "'")) else d) if d else None
             z = lz * props.get('zoom', 1.0)
             if f is not None and abs(z - 1.0) > 1e-6:     # (a layer kind zoom_file can't scale: drawn unzoomed, reported)
-                f = IMG.zoom_file(f, z) or (unsup('layeredimage zoom: layer kept unzoomed', '%s %s' % (tag, a or d)) or f)
+                f = IMG.zoom_layer(f, z) or (unsup('layeredimage zoom: layer kept unzoomed', '%s %s' % (tag, a or d)) or f)
             dx, dy = props.get('xoffset', 0.0) * lz + lo[0], props.get('yoffset', 0.0) * lz + lo[1]
             if f is not None and (dx or dy): f = IMG.shift_file(f, dx, dy)
             if f is None:
@@ -2526,7 +2526,12 @@ def renpy_call(call, src):
         emit_with(ast.unparse(a[0])); return True
     if fn in ('renpy.show', 'renpy.hide') and a and isinstance(a[0], ast.Constant):
         words = a[0].value.split()
-        if fn == 'renpy.show': emit(OP['SHOW'], tag_id(words[0]), -1, 0, len(words) - 1, *[G.s(w) for w in words[1:]])
+        if fn == 'renpy.show':
+            z = const(kw.get('zorder'), None) if 'zorder' in kw else None
+            if isinstance(z, int) and not isinstance(z, bool) and -32768 <= z < 32768: emit(OP['ZORDER'], z); G.uses_zorder = True
+            elif 'zorder' in kw: unsup('show zorder expression', ast.unparse(kw['zorder']))
+            for k in set(kw) - {'zorder'}: unsup('renpy.show ' + k + ' (ignored)', ast.unparse(kw[k]))
+            emit(OP['SHOW'], tag_id(words[0]), -1, 0, len(words) - 1, *[G.s(w) for w in words[1:]])
         else: emit(OP['HIDE'], tag_id(words[0]), 0)
         return True
     if fn == 'renpy.save':       # the game's own checkpoint saves: the player's last slot (loadable from Load)
