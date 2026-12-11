@@ -3421,7 +3421,13 @@ def inline_pic(name):
     """(RGBA picture, width, height in game px) of an {image=NAME} text tag (an image name or a file), or None"""
     expr = G.images.get(tuple(name.split()))
     m = re.match(r'(?:Transform|At)\(\s*([\'"][^\'"]+[\'"])', expr or '')   # (the size is read below: not "dropped")
+    # build_font runs after convert_assets: file entries disp_file registers now (layered images, zoomed switches)
+    # never get pictures/sizes and break script.bin; only a plain file is used here, so drop any it added
+    n0 = len(G.files)
     src = disp_file(m.group(1) if m else expr) if expr else None
+    if len(G.files) > n0:
+        del G.files[n0:]
+        for k in [k for k, v in G.fidx.items() if v >= n0]: del G.fidx[k]
     if not src:
         n = VFSI.find(name, ('', 'images/'))
         src = ('file', n) if n else None

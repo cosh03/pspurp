@@ -13,6 +13,8 @@ bundled; their own histories live in their repositories. Engine-only updates are
 - File names with accents or kana synced in USB storage mode now open on the PSP (#94): the PSP's FAT driver reads the UTF-8 names PSP programs pass as Shift-JIS ("café" is "cafﾃｩ" on the stick), and USB storage now writes and reads that name like the link does. `pspurp names` lists names an older version or a file manager wrote as themselves in the game folders, `--apply` renames them (identical duplicates dropped, folders merged, differing files kept); the card check counts them. Manage's Add to library, Move to this PC and save backups take a mounted stick's files under the names the PSP gives them.
 
 ### Changed
+- AGS player updated (5adfd8af5): faster script calls and translucent overlays, less memory held by games that use the raycaster plugin, fewer allocations when drawing sprites.
+- Ren'Py converter (f1015e8): inline `{image=...}` pictures that aren't plain files (ATL, composites) no longer break the conversion's file table.
 - WiFi link: turning it Off in the launcher's Settings no longer freezes the PSP when the link is still starting (launcher ac7fac7), and a PSP whose hotspot was switched off and on again rejoins by itself (link c70b514).
 - EasyRPG engine-15 is bundled (was engine-14): Simplified Chinese games draw every character (the built-in WenQuanYi font; the engine grows by about 0.6 MB).
 - TIC-80 player updated (d13c935): drawing commands run much lighter on the PSP (a pinball cart went from 65% to 41% CPU at the same frame rate), and Lua's memory allocator wastes less of the heap.
