@@ -1857,8 +1857,12 @@ class PendingChanges:
                     out.failed.pop("PSP", None)         # each failed file is told on its item's row
             with self._lock:
                 self._deferred = set(blocked_keys)
-                self._overrides = {k: v for k, v in self._overrides.items() if k in blocked_keys}
-                self._remove_ids.clear()
+                # a finished sync goes back to the default ticks; a stopped one keeps the user's ticks / unticks
+                # (and removals) for the next Sync (Street 2026-12-11: a ticked game left out by the space reserve
+                # was not copied by the Sync after a Stop)
+                if not res.cancelled:
+                    self._overrides = {k: v for k, v in self._overrides.items() if k in blocked_keys}
+                    self._remove_ids.clear()
         except Cancelled:
             out.cancelled = True
         except (OSError, PSPURPError) as e:
