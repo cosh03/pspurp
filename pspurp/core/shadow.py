@@ -280,10 +280,24 @@ def _install_chunks(installs, batch: bool):
     return ([cur] if cur else []) + out
 
 
+_MIRRORS: set = set()      # card_root of every ShadowCard made in this process (is_mirror)
+
+
+def _key(p) -> str:
+    return os.path.normcase(os.path.abspath(str(p)))
+
+
+def is_mirror(root) -> bool:
+    """``root`` is a shadow card's mirror folder on this PC (names as PSP programs see them), not a mounted stick
+    (names as the PSP's FAT driver stores them, names.fat_name)."""
+    return _key(root) in _MIRRORS or (Path(root).parent / "shadow.json").is_file()
+
+
 class ShadowCard:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self.card_root = self.root / "card"
+        _MIRRORS.add(_key(self.card_root))
         self.meta_path = self.root / "shadow.json"
         self.lock = threading.RLock()
         self.meta = self._load()

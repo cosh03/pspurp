@@ -9,7 +9,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout,
                                QWidget)
 
-from pspurp.core import Direction, Selection, SyncItem, TwoWayPlan, TwoWayResult, human_size, run_two_way
+from pspurp.core import Direction, Selection, SyncItem, TwoWayPlan, TwoWayResult, human_size
 from pspurp.core import plan_fits, selected_bytes, suggest_unticks
 from pspurp.core.twoway import selected_change
 
@@ -681,7 +681,8 @@ class SyncDialog(QDialog):
         self.stack.setCurrentIndex(1)
         self.progress.reset()
         self.ctx.sync_active = True
-        self.job = Job(run_two_way, self.plan, self.sel, lib=self.ctx.library, work="a sync with the PSP")
+        from pspurp.core import sync_core
+        self.job = Job(sync_core.run_plan, self.plan, self.sel, lib=self.ctx.library, work="a sync with the PSP")
         self.job.progress.connect(self.progress.update_progress)
         self.job.finished_ok.connect(self._done)
         self.job.failed.connect(self._failed)

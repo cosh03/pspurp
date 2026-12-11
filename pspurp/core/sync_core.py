@@ -10,6 +10,7 @@ shadow followed by :meth:`ShadowCard.replay`. Identical for USB storage and pspu
 """
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -40,6 +41,63 @@ def plan(lib: Library, shadow: ShadowCard, layout: Layout, free: Optional[int] =
             p.total_bytes = int(total or p.total_bytes)
         p.shadow_generation = shadow.generation
         return p
+
+
+@dataclass
+class Stick:
+    """A plan made by ``plan_for`` on a mounted stick: its shadow and the stick, for ``run_plan``."""
+    shadow: ShadowCard
+    fs: CardFS
+    layout: Layout
+    home_menu: Optional[bool] = None
+
+
+def plan_for(lib: Library, card_root: Path, layout: Layout, remove_ids=(), home_menu: Optional[bool] = None,
+             label: str = "", **_job) -> twoway.TwoWayPlan:
+    """``twoway.plan_two_way`` for a card folder the UI hands over (the classic Sync / Manage "Update"). A shadow's
+    mirror is planned as it is. A mounted stick is read into its shadow card and planned there, and ``run_plan``
+    replays onto it through MountedCardFS: the files get the names the PSP's FAT driver gives them ("café" is
+    "cafﾃｩ" on the stick, names.fat_name), like every pending / link sync. Writing the stick's folder directly
+    would give a computer's names that no PSP program opens (#94)."""
+    from .cardfs import MountedCardFS
+    from .pending import CHECKED_FIX, card_id_of
+    from .shadow import is_mirror
+    if is_mirror(card_root):
+        return twoway.plan_two_way(lib, Path(card_root), layout, list(remove_ids), home_menu=home_menu)
+    fs = MountedCardFS(Path(card_root), label)
+    cid = card_id_of(fs)
+    if not cid:
+        raise PSPURPError("Couldn't read or write the card's id file (PSP/PSPURP/card-id.txt).")
+    sh = shadow_for(lib, cid)
+    with sh.lock:
+        sh.verify(fs)
+        sh.meta[CHECKED_FIX] = True
+        free = fs.free_bytes()
+        try:
+            total = shutil.disk_usage(card_root).total
+        except OSError:
+            total = free
+        if free is not None:
+            sh.meta["free"], sh.meta["total"] = free, total
+        sh.save()
+    p = plan(lib, sh, layout, free, total, remove_ids, home_menu=home_menu)
+    p.stick = Stick(sh, fs, layout, home_menu)
+    return p
+
+
+def run_plan(p: twoway.TwoWayPlan, sel: twoway.Selection, progress: Optional[ProgressFn] = None,
+             cancel: Optional[CancelToken] = None, lib: Optional[Library] = None) -> twoway.TwoWayResult:
+    """Run a plan from ``plan_for``: on a stick through its shadow + MountedCardFS (failures of the copy onto the
+    stick included in ``failed``), else ``twoway.run_two_way``."""
+    st = getattr(p, "stick", None)
+    if st is None:
+        return twoway.run_two_way(p, sel, progress, cancel, lib=lib)
+    out = run(lib, st.shadow, st.fs, p, sel, progress=progress, cancel=cancel, home_menu=st.home_menu,
+              layout=st.layout, label=st.fs.label)
+    res = out.two_way
+    res.failed = out.failed
+    res.cancelled = out.cancelled
+    return res
 
 
 def protected_dirs(running: Optional[Running]) -> tuple[str, ...]:

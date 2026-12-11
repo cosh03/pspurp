@@ -417,3 +417,39 @@ def test_non_ascii_names_land_under_the_psp_name_over_usb_and_link(lib, card, tm
     game = lambda root: {p.relative_to(root).as_posix() for p in (root / "PSP/GAME").rglob("*")  # noqa: E731
                          if "Kana" in p.relative_to(root).as_posix()}
     assert game(card2) == game(card) and game(card)
+
+
+def _kana_game(lib, tmp_path):
+    from test_twoway import game_src
+    from pspurp.core.importer import import_game
+    src = game_src(tmp_path / "s" / "Kana", "Kana Game")
+    (src / "Sound" / "café.wav").write_bytes((src / "Sound" / "Beep.wav").read_bytes())
+    return import_game(src, lib)
+
+
+def test_plan_for_a_mounted_stick_goes_through_the_shadow(lib, card, tmp_path):
+    # #94: the classic Sync / Manage "Update" hand over the stick's folder: planned on its shadow and replayed
+    # through MountedCardFS, so the file gets the PSP's name; a shadow's mirror is planned as it is
+    from pspurp.core import names, shadow as shadowmod
+    g = _kana_game(lib, tmp_path)
+    assert not shadowmod.is_mirror(card)
+    p = sync_core.plan_for(lib, card, PG)
+    assert p.stick is not None and shadowmod.is_mirror(p.card_root) and p.card_root != card
+    sel = Selection.proposed(p)
+    sel.games = {k: (k == g.id) for k in sel.games}
+    res = sync_core.run_plan(p, sel, lib=lib)
+    assert not res.failed and not res.cancelled, res.failed
+    on_card = {q.name for q in card.rglob("*")}
+    assert names.fat_name("café.wav") in on_card and "café.wav" not in on_card
+    again = sync_core.plan_for(lib, card, PG)                     # read back: nothing left for that game
+    assert not again.get(g.id).game_action
+    mirror = sync_core.plan_for(lib, p.card_root, PG)            # the mirror itself: the classic plan
+    assert getattr(mirror, "stick", None) is None and mirror.card_root == p.card_root
+
+
+def test_classic_run_plan_without_a_stick_is_run_two_way(lib, card, tmp_path):
+    g = _kana_game(lib, tmp_path)
+    p = twoway.plan_two_way(lib, card, PG)
+    res = sync_core.run_plan(p, Selection.proposed(p), lib=lib)
+    assert not res.failed and any(q.name == "café.wav" for q in card.rglob("*"))   # (the old direct write)
+    assert g.id

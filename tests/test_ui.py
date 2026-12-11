@@ -1140,3 +1140,34 @@ def test_sync_dialog_starts_from_the_psp_page_ticks(ctx, qtbot, tmp_path, monkey
     qtbot.addWidget(dlg)
     assert dlg.game_checks[a.id].isChecked() and not dlg.game_checks[b.id].isChecked()
     assert selected_bytes(dlg.plan, dlg.sel) == selected_bytes(plan, page_sel)
+
+
+def test_manage_update_writes_psp_names_on_the_stick(ctx, qtbot, tmp_path, monkeypatch):
+    # #94: Manage → Update plans on the stick's shadow; the dialog's run replays through MountedCardFS
+    from types import SimpleNamespace
+    from pspurp.core import Selection, import_game, names, sync_core
+    from pspurp.ui import manage_dialog, sync_dialog
+    from test_twoway import game_src
+    src = game_src(tmp_path / "s" / "Kana", "Kana Game")
+    (src / "Sound" / "café.wav").write_bytes((src / "Sound" / "Beep.wav").read_bytes())
+    g = import_game(src, ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(card_root))
+    ran = {}
+
+    class Dlg:
+        def __init__(self, c, plan, parent, only_keys=None, **kw):
+            ran["plan"], ran["keys"] = plan, only_keys
+
+        def exec(self):      # what SyncDialog._start runs, with the dialog's selection
+            sel = Selection.proposed(ran["plan"])
+            sel.games = {k: v and k in ran["keys"] for k, v in sel.games.items()}
+            ran["res"] = sync_core.run_plan(ran["plan"], sel, lib=ctx.library)
+    monkeypatch.setattr(sync_dialog, "SyncDialog", Dlg)
+    page = SimpleNamespace(ctx=ctx, reload=lambda: None)
+    manage_dialog.ManageDialog._update(page, SimpleNamespace(game_id=g.id))
+    assert ran["keys"] == {g.id} and getattr(ran["plan"], "stick", None) is not None
+    assert not ran["res"].failed, ran["res"].failed
+    got = {q.name for q in card_root.rglob("*")}
+    assert names.fat_name("café.wav") in got and "café.wav" not in got
