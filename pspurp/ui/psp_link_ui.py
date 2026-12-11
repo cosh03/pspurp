@@ -43,11 +43,14 @@ class PspLinkController(QObject):
         page.open_storage_requested.connect(self.open_storage)
         page.eject_begun.connect(self._eject_begun)
         page.eject_done.connect(self._eject_done)
-        ctx.card_changed.connect(lambda _c: self._emit())   # opened / closed: refresh the sidebar label
+        ctx.card_changed.connect(self._card_changed)   # opened / closed: refresh the sidebar label (bound: no lambda)
         self._polled.connect(self._apply)
         self._thread = threading.Thread(target=self._poll_loop, name="pspurp-link-poll", daemon=True)
         self._thread.start()
         self.destroyed.connect(lambda *_: self._stop.set())
+
+    def _card_changed(self, *_) -> None:
+        self._emit()
 
     # --- polling (own thread) ---
     def _poll_loop(self) -> None:

@@ -50,9 +50,12 @@ class WifiLinkRow(CardFrame):
         row.addWidget(self.state, 1)
         self.body.addLayout(row)
         self.body.addWidget(muted_label(HINT))
-        ctx.card_changed.connect(lambda *_: self.refresh())
-        ctx.card_contents_changed.connect(lambda *_: self.refresh())     # after a sync wrote the switch
+        ctx.card_changed.connect(self._ctx_changed)   # bound slots on ctx: no lambda keeps the row alive
+        ctx.card_contents_changed.connect(self._ctx_changed)     # after a sync wrote the switch
         self._hooked = False
+        self.refresh()
+
+    def _ctx_changed(self, *_) -> None:
         self.refresh()
 
     def refresh(self) -> None:

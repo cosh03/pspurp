@@ -36,8 +36,11 @@ class GameUpdates(QObject):
         self.timer = QTimer(self)
         self.timer.setInterval(TICK_MS)
         self.timer.timeout.connect(self.auto_check)
-        ctx.itch_changed.connect(lambda: QTimer.singleShot(5000, self.auto_check))
+        ctx.itch_changed.connect(self._itch_changed)   # bound slots on ctx: no lambda keeps this alive
         ctx.game_updates = self
+
+    def _itch_changed(self, *_) -> None:
+        QTimer.singleShot(5000, self.auto_check)
 
     def start(self) -> None:
         QTimer.singleShot(START_DELAY_MS, self.auto_check)

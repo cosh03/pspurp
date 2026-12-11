@@ -79,7 +79,7 @@ class LivePspModel(PspModel):
         self._usb_asked = False       # the owner pressed Connect as USB drive (a deliberate switch: no hint)
         self._link_timer = QTimer(self)
         self._link_timer.setSingleShot(True)
-        self._link_timer.timeout.connect(lambda: (self._pull_status(), self.status_changed.emit()))
+        self._link_timer.timeout.connect(self._link_timer_fired)   # bound: no lambda keeps the model alive
         self._ever = seen_before     # a card was known before the live model (old snapshot / last card)
         self._pull_status()
         self._pull_changes()
@@ -87,6 +87,10 @@ class LivePspModel(PspModel):
         self._pull_install()
         if hasattr(core, "on_psp"):
             self._pull_on_psp()
+
+    def _link_timer_fired(self) -> None:
+        self._pull_status()
+        self.status_changed.emit()
 
     # --- core -> model --------------------------------------------------------
     def _core_connection(self, *_) -> None:

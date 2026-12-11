@@ -751,14 +751,23 @@ def _delete_later(w: QWidget) -> None:
 def run_modal(dlg: QDialog) -> int:
     """``dlg.exec()``, then free the dialog: a dialog parented to the window lives as long as the window, so every
     one opened and closed would stay in memory (and keep getting the app's signals). Deleted later (the caller can
-    still read it right after); jobs it holds that still run (attributes) keep it until they finish."""
+    still read it right after); jobs it holds that still run (attributes, or in a list/set/dict attribute) keep it
+    until they finish."""
     try:
         return dlg.exec()
     finally:
         import shiboken6
         if isinstance(dlg, QObject) and shiboken6.isValid(dlg):   # (tests pass stand-in dialogs)
             from .jobs import Job
-            running = [j for j in vars(dlg).values() if isinstance(j, Job) and _job_running(j)]
+            held = []
+            for v in vars(dlg).values():   # jobs as attributes, or in a list / set / dict attribute
+                if isinstance(v, (list, tuple, set, frozenset)):
+                    held.extend(v)
+                elif isinstance(v, dict):
+                    held.extend(v.values())
+                else:
+                    held.append(v)
+            running = [j for j in held if isinstance(j, Job) and _job_running(j)]
             if running:
                 _Reaper(dlg, running)
             else:

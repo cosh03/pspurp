@@ -1202,6 +1202,9 @@ def test_closed_dialog_waits_for_its_running_job(qtbot):
             self.job = Job(lambda progress=None, cancel=None: gate.wait(10) and "done", with_progress=False)
             self.job.finished_ok.connect(self.answered)
             self.job.start()
+            self.more = {"x": Job(lambda: gate.wait(10) and "more", with_progress=False)}   # held in a dict
+            self.more["x"].finished_ok.connect(self.answered)
+            self.more["x"].start()
 
         def answered(self, r):
             got.append(r)
@@ -1214,7 +1217,7 @@ def test_closed_dialog_waits_for_its_running_job(qtbot):
     assert shiboken6.isValid(d) and not got                  # its job still runs: kept
     gate.set()
     qtbot.waitUntil(lambda: not shiboken6.isValid(d), timeout=5000)
-    assert got == ["done"]
+    assert sorted(got) == ["done", "more"]
 
     class Plain(QDialog):
         def exec(self):
@@ -1223,3 +1226,30 @@ def test_closed_dialog_waits_for_its_running_job(qtbot):
     assert run_modal(p) == 1
     qtbot.waitUntil(lambda: not shiboken6.isValid(p), timeout=5000)
     assert run_modal(type("Stub", (), {"exec": lambda self: 3})()) == 3   # stand-ins (tests) are left alone
+
+
+def test_pages_on_app_signals_are_freed(ctx, qtbot):
+    """Widgets listening to the app's signals (ctx) use bound slots: once deleted they are gone, and a later
+    signal reaches nothing (a lambda kept the Python side alive and called into the deleted widget)."""
+    import gc
+    import weakref
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from pspurp.ui.saves_page import SavesPage
+    from pspurp.ui.settings_page import SettingsPage
+    from pspurp.ui.storage_ui import StorageCard
+    from pspurp.ui.wifi_row import WifiLinkRow
+    refs = []
+    for cls in (WifiLinkRow, StorageCard, SavesPage, SettingsPage):
+        w = cls(ctx)
+        refs.append((cls.__name__, weakref.ref(w)))
+        w.deleteLater()
+        del w
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    alive = [n for n, r in refs if r() is not None and shiboken6.isValid(r())]
+    assert not alive
+    ctx.card_changed.emit(None)          # nobody left to answer: no "already deleted" error
+    ctx.card_contents_changed.emit()
+    ctx.library_changed.emit()
+    ctx.settings_changed.emit()

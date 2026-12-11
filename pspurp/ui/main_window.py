@@ -213,7 +213,7 @@ class MainWindow(QMainWindow):
         brand.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
         self.brand_logo = logo   # Settings › Theme › "Show the phoenix logo"; hidden = wordmark alone at the same left edge
         logo.setVisible(ctx.settings.show_logo)
-        ctx.settings_changed.connect(lambda: self.brand_logo.setVisible(self.ctx.settings.show_logo))
+        ctx.settings_changed.connect(self._show_logo)   # bound slots on ctx: no lambda keeps the window alive
         name = QLabel()
         name.setObjectName("AppTitle")
         name.setPixmap(brandmark.wordmark(1))   # brand pixel wordmark (own colours + outline: reads in both themes)
@@ -299,7 +299,7 @@ class MainWindow(QMainWindow):
         self.psp.offline_changed.connect(lambda _p: self._psp_nav())
         for sig in (self.psp_model.status_changed, self.psp_model.changes_changed, self.psp_model.sync_changed,
                     self.psp_model.error_changed, self.psp_model.item_changed):
-            sig.connect(lambda *_: self._psp_nav())
+            sig.connect(self._psp_nav_soon)
         self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
@@ -307,6 +307,12 @@ class MainWindow(QMainWindow):
         self._downloads_badge()
         ctx.rebuilds.drained.connect(self._rebuilds_drained)
         self.show_page(0)
+
+    def _psp_nav_soon(self, *_) -> None:
+        self._psp_nav()
+
+    def _show_logo(self, *_) -> None:
+        self.brand_logo.setVisible(self.ctx.settings.show_logo)
 
     def _link_changed(self, state: str, label: str, icon: str) -> None:
         from pspurp.core import psp_link
