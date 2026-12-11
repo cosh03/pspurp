@@ -22,7 +22,8 @@ from .library_page import LibraryPage
 from .community_page import CommunityPage, SupportPage
 from .lists_page import GameListsPage
 from .lists_ui import MIME as LIST_MIME
-from .psp_hub import PspHubPage
+from .device_live import LiveDeviceModel
+from .device_page import DevicePage
 from .psp_page import PspPage
 from .saves_page import SavesPage
 from .settings_page import SettingsPage
@@ -239,8 +240,11 @@ class MainWindow(QMainWindow):
         self.psp.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)   # never drawn, even if shown
         self.psp.hide()
         self.psp_model = self._make_psp_model()
-        self.psp_hub = PspHubPage(self.psp_model)
-        self.psp_hub.set_device_panel(self.psp.psp_panel)   # the classic page still surveys the PSP; the hub shows it
+        # the PSP page: who the PSP is, how it's connected, what fills its stick, then Changes / On the PSP /
+        # Activity (device_page.py); the classic page's 'Your PSP' survey and WiFi switch are folded into it
+        self.device = LiveDeviceModel(self.psp_model, ctx.pending, self)
+        self.device_page = DevicePage(self.device)
+        self.psp_hub = self.device_page.hub       # renders the Changes / On the PSP / Recent cards the page shows
         self.saves = SavesPage(ctx)
         self.settings = SettingsPage(ctx)
         self.lists = GameListsPage(ctx)
@@ -248,7 +252,7 @@ class MainWindow(QMainWindow):
         self.support = SupportPage(ctx)
         # stack order = page index (show_page): the first five keep their old numbers
         pages = (("Library", "library", self.library), ("Discover", "compass", self.discover),
-                 ("PSP", "psp", self.psp_hub), ("Saves", "save", self.saves),
+                 ("PSP", "psp", self.device_page), ("Saves", "save", self.saves),
                  ("Settings", "gear", self.settings), ("Game lists", "lists", self.lists),
                  ("Community", "users", self.community), ("Support", "help", self.support))
         for text, icon_name, page in pages:
@@ -339,7 +343,20 @@ class MainWindow(QMainWindow):
             "disconnect_link": lambda: self.ctx.pending.disconnect_link(),
             "choose_folder": lambda path: self.psp.use_folder(Path(path)),
             "repair_card": lambda: self.psp._repair(),     # the classic page's fsck / chkdsk flow (USB drive mode)
+            "mod": self._mod_psp,                          # the modding guide / wizard
         }, rebuilds=self.ctx.rebuilds, parent=self)
+
+    def _mod_psp(self) -> None:
+        """The modding wizard writes to the memory stick: it needs the stick open (USB drive mode or a reader)."""
+        panel = self.psp.psp_panel
+        if panel.card_root is None or panel.info is None:
+            from .widgets import show_info
+            show_info(self, "Mod this PSP",
+                      "The modding guide works on the PSP's memory stick. On the PSP, open Settings › USB "
+                      "Connection (no custom firmware needed); once the stick shows up here, press "
+                      "“Mod this PSP…” again.")
+            return
+        panel._open_wizard()
 
     def _rebuilds_drained(self, items: list) -> None:
         """A run of rebuilds ended: one plain summary (each row / game page shows its own result in place)."""

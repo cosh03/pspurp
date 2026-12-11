@@ -596,6 +596,16 @@ class PendingChanges:
             cid = cid if wifi_link.valid_card_id(cid) else wifi_link.card_id_at(sh.card_root)
         return (fs if connected else None), cid, root
 
+    def card_entries(self) -> dict:
+        """A copy of the shadow card's file list (rel -> [size, mtime, sha, real]) of the PSP / stick connected now
+        or last known; {} without one. For the device page's space breakdown (core/card_usage.py)."""
+        with self._lock:
+            sh = self._shadow
+        if sh is None:
+            return {}
+        with sh.lock:
+            return {k: list(v) for k, v in sh.entries.items()}
+
     def usb_ejecting(self) -> None:
         """Called before the stick is unmounted: one last read keeps the shadow true (no link verify needed)."""
         with self._lock:
