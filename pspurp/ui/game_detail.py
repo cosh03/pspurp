@@ -19,7 +19,7 @@ from .image_tools import CropWidget, PspPreview, pil_to_pixmap
 from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
-from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
+from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, fit_to_screen, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, title_label, warn_label)
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
@@ -62,8 +62,8 @@ class GameDetailDialog(QDialog):
         self.rec: GameRecord = self.lib.get(game_id)
         self.removed = False
         self.setWindowTitle(self.rec.title)
-        self.resize(1080, 740)
         self.setMinimumSize(900, 620)
+        fit_to_screen(self, 1080, 740)
         self.current_image: Optional[Image.Image] = None
         self.current_source: str = ""
 

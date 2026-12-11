@@ -18,7 +18,7 @@ from ..core import controls as C
 from ..core.errors import PSPURPError
 from ..core.report import plural
 from . import theme
-from .widgets import button, confirm, muted_label, primary_button, section_label, show_error
+from .widgets import button, confirm, fit_to_screen, muted_label, primary_button, section_label, show_error
 
 ENGINE_NAMES = {"love": "LÖVE", "pico8": "PICO-8", "tic80": "TIC-80", "ags": "AGS", "easyrpg": "EasyRPG (RPG Maker)",
                 "bitsy": "Bitsy", "retro": "RetroArch (GBA / GB / NES)"}
@@ -439,7 +439,7 @@ class ControlsEditorDialog(QDialog):
         self.read_only = self.rec is None and not self.m.id.startswith(C.USER_PREFIX)
         self.labels = C.labels_for(self.rec) if self.rec is not None else {}
         self.setWindowTitle(title)
-        self.resize(1000 if self.rec is None else 1280, 760)
+        fit_to_screen(self, 1000 if self.rec is None else 1280, 760)
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
         head = QHBoxLayout()

@@ -5,7 +5,8 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import (QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QGuiApplication, QPainter, QPainterPath,
+                           QPixmap)
 from PySide6.QtWidgets import (QAbstractButton, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
@@ -253,6 +254,17 @@ class _KeepHeight(QObject):
 
 
 _keep_height: _KeepHeight | None = None
+
+
+def fit_to_screen(w: QWidget, width: int, height: int) -> None:
+    """``w.resize(width, height)``, but no bigger than the screen's free area: a 1280x760 window on a 1366x768
+    laptop put its bottom row (OK / Cancel) under the panel. Never below the widget's minimum size."""
+    scr = w.screen() or QGuiApplication.primaryScreen()
+    if scr is not None:
+        free = scr.availableGeometry()
+        width = min(width, free.width() - 16)
+        height = min(height, free.height() - 40)    # the window manager's title bar comes on top
+    w.resize(max(width, w.minimumWidth()), max(height, w.minimumHeight()))
 
 
 def fit_control(*widgets: QWidget) -> None:
