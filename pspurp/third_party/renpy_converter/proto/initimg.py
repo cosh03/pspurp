@@ -606,7 +606,7 @@ def zoom_file(f, z):
         return _cswitch_rows(rows)
     if kind == 'group':
         w, h, kids = cv.G.groups[src]
-        return group(None if w is None else w * z, None if h is None else h * z,
+        return group(w if w in (None, 'kid') else w * z, h if h in (None, 'kid') else h * z,
                      [(x * z, y * z, cv.file_id(*(zoom_file(_fid_src(fid), z) or null_file()))) for x, y, fid in kids])
     return None
 
@@ -634,6 +634,12 @@ def cond_switch(pairs, depth):
     return _cswitch_rows(rows) if rows else None
 
 
+def shift_file(f, dx, dy):
+    """f drawn dx, dy screen pixels off (an offset): a group as big as f, f inside at (dx, dy), so the
+    placement (anchors) still uses f's size, as Ren'Py applies offsets after placing"""
+    return group('kid', 'kid', [(float(dx), float(dy), cv.file_id(*f))])
+
+
 def group(w, h, kids):
     """children (x, y, file id) drawn in order inside a w x h box (None: the children's size)"""
     gs = cv.G.__dict__.setdefault('groups', []); idx = cv.G.__dict__.setdefault('group_idx', {})
@@ -642,14 +648,20 @@ def group(w, h, kids):
     return ('group', idx[key])
 
 
-def var_rx(name):
-    """the values a variable may take, as a regex: start value "body1" -> "body<digits>" (one family), else any"""
+def var_start(name):
+    """a variable's start value (default / define literal), else None"""
     G = cv.G
     dv = G.vars.get(name, G.defines.get(name))
-    try: dv = ast.literal_eval(dv.strip()) if isinstance(dv, str) else None
-    except Exception: dv = None
+    try: return ast.literal_eval(dv.strip()) if isinstance(dv, str) else None
+    except Exception: return None
+
+
+def var_rx(name):
+    """the values a variable may take, as a regex: start value "body1" -> "body<digits>" (one family), else any
+    (also none when it starts empty: "face[persistent.legacy_version]" names "face" while it is "")"""
+    dv = var_start(name)
     if isinstance(dv, str) and re.fullmatch(r'[A-Za-z_]*\d+', dv): return re.sub(r'\d+', r'\\d+', dv)
-    return '[^/]+?'
+    return '[^/]*?' if dv == '' else '[^/]+?'
 
 
 def pattern_files(path, depth):
@@ -902,20 +914,26 @@ def layered_file(ref, depth):
     named attributes else each group's default"""
     lay = cv.G.layered[ref[0]]
     want = set(ref[1:]); kids = []
-    for attr, grp, d, dflt in lay:
+    shown = set(want)                   # the attributes the layers' conditions see: named + unbanned defaults
+    for attr, grp, d, dflt, props in lay:
+        if attr and dflt and not any(a2 in want for a2, g2, *_ in lay if grp != -1 and g2 == grp and a2 != attr): shown.add(attr)
+    for attr, grp, d, dflt, props in lay:
+        if not cv.layer_cond_ok(props, shown): continue
         if isinstance(d, tuple) and d and d[0] == '__cond__':
             f = cond_switch(d[1], depth)
         elif attr is None:
             f = cv.disp_file(d if d.startswith(('"', "'")) else repr(d), depth + 1) if d else None
         else:
-            same = [a2 for a2, g2, _, _ in lay if grp != -1 and g2 == grp]
-            if not (attr in want or (dflt and not any(a2 in want for a2 in same))): continue
+            if attr not in shown: continue
             f = cv.disp_file(d if d.startswith(('"', "'")) or '(' in d else repr(d), depth + 1) if d else None
+        if f and abs(props.get('zoom', 1.0) - 1.0) > 1e-6: f = zoom_file(f, props['zoom']) or f
+        if f and (props.get('xoffset') or props.get('yoffset')): f = shift_file(f, props.get('xoffset', 0.0), props.get('yoffset', 0.0))
         if f: kids.append((0.0, 0.0, cv.file_id(*f)))
     if not kids: return None
-    lz = cv.layered_zoom(ref[0])
+    lz = cv.layered_zoom(ref[0]); lo = cv.layered_offset(ref[0])
     g = group(None, None, kids)
-    return (zoom_file(g, lz) or g) if lz != 1.0 else g
+    g = (zoom_file(g, lz) or g) if lz != 1.0 else g
+    return shift_file(g, *lo) if lo[0] or lo[1] else g
 
 
 def write_tex_t8(img, path, extra_scale, crop=True):
@@ -1005,6 +1023,7 @@ def group_sizes(sc):
             return max([s[0] for s in ss] + [0]), max([s[1] for s in ss] + [0])
         if f['kind'] == 'group':
             w, h, kids = G.groups[f['src']]
+            if w == 'kid': return size(kids[0][2], d + 1) if kids else (0, 0)
             if w is not None: return round(w * sc), round(h * sc)
             ss = [(x * sc + size(k, d + 1)[0], y * sc + size(k, d + 1)[1]) for x, y, k in kids]
             return max([s[0] for s in ss] + [0]), max([s[1] for s in ss] + [0])
@@ -1024,12 +1043,21 @@ def pattern_images(s, depth):
     vars_ = bits[1::2]
     if not vars_ or not all(re.fullmatch(r'[A-Za-z_][\w.]*', v) for v in vars_): return None
     rx = re.compile('^' + ''.join(re.escape(b) if i % 2 == 0 else '(%s)' % var_rx(b) for i, b in enumerate(bits)) + '$')
-    path = '/' in s or '.' in s.rsplit('/', 1)[-1]
+    plain = re.sub(r'\[[^\]]*\]', '', s)     # (a dotted [persistent.x] part doesn't make it a file name)
+    path = '/' in plain or '.' in plain.rsplit('/', 1)[-1]
     names = [n for n in cv.VFSI.names()] if path else [' '.join(w) for w in G.images]
     pairs = []
     for nm in names:
         m = rx.match(nm[7:] if path and nm.startswith('images/') and not s.startswith('images/') else nm)
         if m: pairs.append((' and '.join('%s == %r' % (v, g) for v, g in zip(vars_, m.groups())), repr(nm)))
     if not pairs: return None
-    if len(pairs) > 64: cv.unsup('image name with [var] (%d candidates)' % len(pairs), s); return None
+    if len(pairs) > 64:
+        # too many pictures to switch between at run time: the ones the variables' start values name (a character
+        # creator shows its default look instead of nothing)
+        cv.unsup('image name with [var] (%d candidates, start values only)' % len(pairs), s)
+        sv = {v: var_start(v) for v in vars_}
+        if any(x is None for x in sv.values()): return None
+        want = ' and '.join('%s == %r' % (v, str(sv[v])) for v in vars_)
+        pairs = [('True', p[1]) for p in pairs if p[0] == want][:1]     # (shown whatever the values become)
+        if not pairs: return None
     return cond_switch(pairs, depth)

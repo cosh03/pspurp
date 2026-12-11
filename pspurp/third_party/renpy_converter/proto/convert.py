@@ -282,6 +282,7 @@ class Game:
         self.images = {}            # tuple(name words) -> displayable text
         self.layered = {}           # tag -> [(attr or None, group, disp, default)]
         self.layered_tf = {}        # tag -> [(property, value source)]: the layeredimage's own transform (zoom, at ...)
+        self.layered_src = {}       # tag -> its block lines (parsed after collect: defines known)
         self.transforms = {}        # name -> placement dict
         self.labels = {}            # name -> Line
         self.code = []; self.exprs = []; self.vars = {}; self.var_init = []
@@ -329,8 +330,8 @@ def collect(lines, in_init=False):
                 if m.group(3) is not None: G.images[name] = m.group(3)
                 elif atl_image_simple(ln.kids): G.images[name] = atl_first_disp(ln.kids)
                 else: G.atlimg.append(ln.kids); G.images[name] = '__atl__%d' % (len(G.atlimg) - 1)
-        elif w == 'layeredimage':
-            parse_layered(t.split()[1].rstrip(':'), ln.kids)
+        elif w == 'layeredimage':         # parsed once every define is known (zoom / offset / if_not names)
+            G.layered[t.split()[1].rstrip(':')] = []; G.layered_src[t.split()[1].rstrip(':')] = ln.kids
         elif w == 'transform':
             m = re.match(r'transform\s+([\w.]+)', t)
             if m:
@@ -417,51 +418,125 @@ def kw_top(toks, word):
         elif d == 0 and t == ('w', word): return True
     return False
 
+LAYER_IF = re.compile(r'\b(if_all|if_any|if_not)\s+(\[[^\]]*\]|"[^"]*"|\'[^\']*\'|[A-Za-z_][\w.]*)')
+LAYER_ZOOM = re.compile(r'(?:^|\s)zoom\s+([\w.]+)(?=\s|:|$)')
+LAYER_OFF = re.compile(r'(?:^|\s)(xoffset|yoffset)\s+(-?\s*[\w.]+)(?=\s|:|$)|(?:^|\s)offset\s+\(([^()]*)\)')
+
+def layer_props(text, props, tag):
+    """a layeredimage line's layer properties into props (if_all / if_any / if_not: lists of attribute names, a
+    string or a define holding a list; zoom: a number or a define); returns the line without them"""
+    def cond(m):
+        v = m.group(2)
+        try: lv = ast.literal_eval(v)
+        except (ValueError, SyntaxError):
+            try: lv = ast.literal_eval(G.defines[v].strip()) if isinstance(G.defines.get(v), str) else G.defines.get(v)
+            except (ValueError, SyntaxError): lv = None
+        if isinstance(lv, str): lv = [lv]
+        if isinstance(lv, (list, tuple, set)) and all(isinstance(x, str) for x in lv): props[m.group(1)] = list(lv)
+        else: unsup('layeredimage condition', '%s: %s %s' % (tag, m.group(1), v))
+        return ' '
+    def zoom(m):
+        z = zoom_value(m.group(1))
+        if z is None: unsup('layeredimage: zoom', '%s: zoom %s' % (tag, m.group(1)))
+        else: props['zoom'] = props.get('zoom', 1.0) * z
+        return ' '
+    def off(m):
+        pairs = [(m.group(1), m.group(2))] if m.group(1) else list(zip(('xoffset', 'yoffset'), m.group(3).split(',')))
+        for k, v in pairs:
+            n = num_value(v.strip())
+            if n is None: unsup('layeredimage: ' + k, '%s: %s %s' % (tag, k, v.strip()))
+            else: props[k] = n
+        return ' '
+    return LAYER_OFF.sub(off, LAYER_ZOOM.sub(zoom, LAYER_IF.sub(cond, text)))
+
+def num_value(v):
+    """a property value: a number, a define holding one, -name; else None"""
+    neg = v.startswith('-')
+    if neg: v = v[1:].strip()
+    e = G.defines.get(v, v) if re.fullmatch(r'[A-Za-z_][\w.]*', v) else v
+    try: n = ast.literal_eval(e.strip()) if isinstance(e, str) else e
+    except (ValueError, SyntaxError): n = None
+    if not isinstance(n, (int, float)) or isinstance(n, bool): return None
+    return -float(n) if neg else float(n)
+
+def zoom_value(v):
+    """`zoom 0.7` / `zoom name` (a define): the number, else None"""
+    z = num_value(v)
+    return z if z is not None and z > 0 else None
+
 def parse_layered(tag, kids):
+    """G.layered[tag] = [(attribute or None, group id or -1, displayable, default, props)]: props = the layer's
+    if_all / if_any / if_not attribute lists (Ren'Py draws the layer only when they hold for the shown attributes,
+    defaults included) and its zoom; a group's properties (header or block lines) apply to its attributes"""
     lay = []
-    def disp_of(ln, toks):
+    def disp_of(toks, kids):
         for i, tk in enumerate(toks):
             if tk[0] == 's': return tk[1]
-        for k in ln.kids:
+        for k in kids:
             kt = lex(k.text)
             if kt and kt[0][0] == 's': return kt[0][1]
         return None
-    def attrs(lines, group, auto=False):
+    def block_props(kids, props):
+        """property lines of a layer / group block (zoom 0.7, if_not "b"); the other lines"""
+        rest = []
+        for k in kids:
+            t = k.text.strip()
+            if re.match(r'(zoom|if_all|if_any|if_not|xoffset|yoffset|offset)\b', t) and not k.kids: layer_props(t, props, tag)
+            else: rest.append(k)
+        return rest
+    def attrs(lines, group, gprops):
         for ln in lines:
-            toks = lex(ln.text)
+            text = ln.text.strip()
+            props = dict(gprops)
+            toks = lex(text)
             if not toks: continue
             kw = toks[0][1]
+            if kw in ('always', 'attribute'):
+                own = {}
+                text = layer_props(text, own, tag); lkids = block_props(ln.kids, own)
+                props.update(own); toks = lex(text)
             if kw == 'always':
-                d = disp_of(ln, toks[1:]); lay.append((None, -1, d, False))
+                d = disp_of(toks[1:], lkids); lay.append((None, -1, d, False, props))
             elif kw == 'attribute':
-                name = toks[1][1].rstrip(':'); default = kw_top(toks[2:], 'default')
+                mn = re.match(r'attribute\s+([^\s:]+)', text.strip())       # (names may hold '-': arms-crossed)
+                name = mn.group(1); rest = lex(text.strip()[mn.end():])
                 # `default` may also stand in the attribute's block, after the displayable: "img.png" default
-                default = default or any(kw_top(lex(k.text), 'default') for k in ln.kids)
-                d = disp_of(ln, toks[2:])
-                m = re.match(r'\s*attribute\s+\w+\s+(?:default\s+)?(\w[\w.]*\(.*\))\s*$', ln.text)
+                default = kw_top(rest, 'default') or any(kw_top(lex(k.text), 'default') for k in lkids)
+                d = disp_of(rest, lkids)
+                m = re.match(r'attribute\s+\S+\s+(?:default\s+)?(\w[\w.]*\(.*\))\s*:?\s*$', text.strip())
                 if m: d = m.group(1)                  # attribute x ConditionSwitch(...) / Transform(...): the expression
-                if d is None: d = f'{tag}_{group[1]}_{name}' if group else f'{tag}_{name}'
-                lay.append((name, group[0] if group else -1, d, default))
+                if d is None and ('w', 'null') in rest: pass          # `attribute towel null`: draws nothing
+                elif d is None: d = f'{tag}_{group[1]}_{name}' if group else f'{tag}_{name}'
+                lay.append((name, group[0] if group else -1, d, default, props))
             elif kw == 'group':
-                gname = toks[1][1].rstrip(':'); gid = len(lay) + 1000
-                attrs(ln.kids, (gid, gname), any(t[1] == 'auto' for t in toks))
+                gname = re.match(r'group\s+([^\s:]+)', text.strip()).group(1); gid = len(lay) + 1000
+                gp = dict(gprops); layer_props(text, gp, tag)
+                gkids = block_props(ln.kids, gp)
+                attrs(gkids, (gid, gname), gp)
             elif kw in ('if', 'elif', 'else'):          # one switch per if/elif/else chain (player: run-time)
-                m = re.match(r'(if|elif)\s+(.+?)\s*:\s*$', ln.text.strip())
+                m = re.match(r'(if|elif)\s+(.+?)\s*:\s*$', text)
                 cond = m.group(2) if m else None
-                if kw != 'if' and lay and isinstance(lay[-1][2], tuple): lay[-1][2][1].append((cond, disp_of(ln, [])))
-                else: lay.append((None, -1, ('__cond__', [(cond, disp_of(ln, []))]), False))
+                if kw != 'if' and lay and isinstance(lay[-1][2], tuple): lay[-1][2][1].append((cond, disp_of([], ln.kids)))
+                else: lay.append((None, -1, ('__cond__', [(cond, disp_of([], ln.kids))]), False, {}))
             elif kw == 'condition':
-                unsup('layeredimage condition', ln.text)
+                unsup('layeredimage condition', text)
             elif kw in ('zoom', 'at') and group is None and len(toks) > 1:     # the whole image's transform (layered_zoom)
-                G.layered_tf.setdefault(tag, []).append((kw, ln.text.strip()[len(kw):].strip()))
+                G.layered_tf.setdefault(tag, []).append((kw, text[len(kw):].strip()))
+            elif kw in ('xoffset', 'yoffset', 'offset') and group is None:   # the whole image shifted (layered_offset)
+                op = {}; layer_props(text, op, tag)
+                for k, v in op.items(): G.layered_tf.setdefault(tag, []).append((k, v))
             elif kw in ('image_format', 'format_function'):
                 pass
-            elif kw in ('xalign', 'yalign', 'align', 'offset', 'xoffset', 'yoffset', 'pos', 'xpos', 'ypos', 'at', 'zoom'):
-                unsup('layeredimage: ' + kw, ln.text)
             else:
-                unsup('layeredimage: ' + kw, ln.text)
-    attrs(kids, None)
+                unsup('layeredimage: ' + kw, text)
+    attrs(kids, None, {})
     G.layered[tag] = lay
+
+def layer_cond_ok(props, attrs):
+    """Ren'Py's Layer.check: every if_all attribute shown, one of if_any (when given), none of if_not"""
+    return (all(a in attrs for a in props.get('if_all', ())) and
+            (not props.get('if_any') or any(a in attrs for a in props['if_any'])) and
+            not any(a in attrs for a in props.get('if_not', ())))
 
 def layered_zoom(tag):
     """the zoom a layeredimage's own properties give every layer (`zoom 0.47`, `zoom sprite_zoom` = a define,
@@ -469,17 +544,20 @@ def layered_zoom(tag):
     z = 1.0
     for kw, v in G.layered_tf.get(tag, []):
         if kw == 'zoom':
-            e = G.defines.get(v, v) if re.fullmatch(r'[A-Za-z_][\w.]*', v) else v
-            try: zv = ast.literal_eval(e.strip()) if isinstance(e, str) else e
-            except (ValueError, SyntaxError): zv = None
-            if isinstance(zv, (int, float)) and not isinstance(zv, bool) and zv > 0: z *= zv
+            zv = zoom_value(v)
+            if zv is not None: z *= zv
             else: unsup('layeredimage: zoom', '%s: zoom %s' % (tag, v))
-        else:
+        elif kw == 'at':
             for nm in re.findall(r'[A-Za-z_][\w.]*', v):
                 tf = G.transforms.get(nm)
                 if tf is None or nm in G.atl_src or set(tf) - {'zoom'}: unsup('layeredimage: at', '%s: at %s' % (tag, v)); continue
                 z *= tf.get('zoom', 1.0)
     return z
+
+def layered_offset(tag):
+    """the layeredimage's own xoffset / yoffset (screen pixels, after its zoom): every layer shifted"""
+    o = {k: v for k, v in G.layered_tf.get(tag, []) if k in ('xoffset', 'yoffset')}
+    return o.get('xoffset', 0.0), o.get('yoffset', 0.0)
 
 # ----------------------------------------------------------------------------------------------- placement (ATL subset)
 BUILTIN_POS = {
@@ -1146,14 +1224,26 @@ def tag_id(tag):
     if tag in G.tagidx: return G.tagidx[tag]
     tid = len(G.tags); G.tagidx[tag] = tid
     ent = []   # (attr sid or -1, group, file id, default)
+    cond = []  # (entry index, if_all, if_any, if_not attribute sids): layers drawn only when these hold
     if tag in G.layered:
-        lz = layered_zoom(tag)
-        for (a, grp, d, dflt) in G.layered[tag]:
-            f = IMG.cond_switch(d[1], 0) if isinstance(d, tuple) else disp_file(repr(d) if d and not d.startswith(('"', "'")) else d)
-            if f is not None and lz != 1.0:     # (a layer kind zoom_file can't scale: drawn unzoomed, reported)
-                f = IMG.zoom_file(f, lz) or (unsup('layeredimage zoom: layer kept unzoomed', '%s %s' % (tag, a or d)) or f)
-            if f is None: continue
+        lz = layered_zoom(tag); lo = layered_offset(tag)
+        lay = G.layered[tag]
+        for (a, grp, d, dflt, props) in lay:
+            f = IMG.cond_switch(d[1], 0) if isinstance(d, tuple) else disp_file(repr(d) if not d.startswith(('"', "'")) else d) if d else None
+            z = lz * props.get('zoom', 1.0)
+            if f is not None and abs(z - 1.0) > 1e-6:     # (a layer kind zoom_file can't scale: drawn unzoomed, reported)
+                f = IMG.zoom_file(f, z) or (unsup('layeredimage zoom: layer kept unzoomed', '%s %s' % (tag, a or d)) or f)
+            dx, dy = props.get('xoffset', 0.0) * lz + lo[0], props.get('yoffset', 0.0) * lz + lo[1]
+            if f is not None and (dx or dy): f = IMG.shift_file(f, dx, dy)
+            if f is None:
+                if a is None: continue
+                f = IMG.null_file()         # `attribute towel null`: still an attribute (replaces its group's others, conditions see it)
+            if any(props.get(k) for k in ('if_all', 'if_any', 'if_not')):
+                cond.append((len(ent),) + tuple([G.s(x) for x in props.get(k, ())] for k in ('if_all', 'if_any', 'if_not')))
             ent.append((G.s(a) if a else -1, grp, file_id(*f), int(dflt)))
+        known = {x[0] for x in lay if x[0]}
+        for x in sorted({n for p in lay for k in ('if_all', 'if_any', 'if_not') for n in p[4].get(k, ())} - known):
+            ent.append((G.s(x), -1, file_id(*IMG.null_file()), 0))   # a condition's attribute no layer declares: shown, draws nothing
     else:
         for name, d in G.images.items():
             if name[0] != tag: continue
@@ -1162,7 +1252,7 @@ def tag_id(tag):
             ent.append((G.s(' '.join(name[1:])), 0, file_id(*f), 0))
     if not ent: unsup('unknown image tag', tag)
     if len(ent) > 65535: unsup('image tag over 65535 variants (rest dropped)', tag); ent = ent[:65535]
-    G.tags.append(dict(name=tag, layered=int(tag in G.layered), ent=ent))
+    G.tags.append(dict(name=tag, layered=int(tag in G.layered), ent=ent, cond=cond))
     return tid
 
 BUILTIN_IMAGES = {('black',): "Solid('#000')", ('white',): "Solid('#fff')"}
@@ -1657,7 +1747,7 @@ def text_clean(s):
 # ----------------------------------------------------------------------------------------------- statement compiler
 OP = dict(SAY=1, SHOW=2, SCENE=3, HIDE=4, WITH=5, PLAY=6, STOP=7, PAUSE=8, MENU=9, JUMP=10, CALL=11, RETURN=12, JMPF=13, SET=14, QUEUE=15, NOP=16,
           MOVIE=17, NVLCLEAR=18, CAMERA=19, INPUT=20,
-          JUMPV=21, LEAVE=22, ARET=23, AUTOSAVE=24, EVAL=25, SETL=26, PRET=27, LOG=28, SCALL=29, FRCLR=30, SAYNW=31)   # AUTOSAVE: renpy.save() -> the last save slot   # pycompile: jump/call to a label named by an expression, leave screen actions       # opcode 64 is reserved for SCREEN (m3-screens)
+          JUMPV=21, LEAVE=22, ARET=23, AUTOSAVE=24, EVAL=25, SETL=26, PRET=27, LOG=28, SCALL=29, FRCLR=30, SAYNW=31, ZORDER=32)   # AUTOSAVE: renpy.save() -> the last save slot   # pycompile: jump/call to a label named by an expression, leave screen actions       # opcode 64 is reserved for SCREEN (m3-screens)
 
 def emit(*a): G.code.extend(a)
 
@@ -1750,12 +1840,26 @@ def call_place(src):
             if abs(v) != 1: out['zoom'] = abs(v)
     return out
 
-def parse_show(toks):
-    """tokens after show/scene -> (tag, attrs, placement-or-None, with-expr, extra)"""
+def rejoin_words(text, words):
+    """image name / attribute words as Ren'Py splits them (on spaces): lex cuts 'arms-crossed' into 'arms', '-crossed'.
+    text = the source from the first word on; words unchanged when its spaces don't line up with them"""
+    out = []; k = 0
+    for r in text.split():
+        if k == len(words): break
+        r = r.rstrip(':,')
+        lx = lex(r)
+        if not lx or any(x[0] != 'w' for x in lx) or [x[1] for x in lx] != words[k:k + len(lx)]: return words
+        out.append(r); k += len(lx)
+    return out if k == len(words) else words
+
+def parse_show(toks, text=None):
+    """tokens after show/scene -> (tag, attrs, placement-or-None, with-expr, extra); text: the same source (words with '-')"""
     words = []; i = 0; at = None; wexpr = None; special = False; layer = 'master'; G.last_anim = []; G.show_as = None; G.show_behind = None
+    G.show_zorder = None
     while i < len(toks) and toks[i][1] not in ('at', 'as', 'behind', 'onlayer', 'zorder', 'with', ':'):
         if toks[i][0] == 's' or toks[i][1] in ('expression', 'image', 'screen'): special = True
         words.append(toks[i][1]); i += 1
+    if text and not special and any(w.startswith('-') for w in words[1:]): words = rejoin_words(text, words)
     while i < len(toks):
         k = toks[i][1]; i += 1
         if k == 'at':
@@ -1799,9 +1903,17 @@ def parse_show(toks):
         elif k == 'as':
             if i < len(toks): G.show_as = toks[i][1]
             i += 1
-        elif k in ('behind', 'zorder'):
-            if k != 'behind': unsup('show ' + k, ' '.join(t[1] for t in toks))
-            elif i < len(toks): G.show_behind = toks[i][1]           # first tag named: drawn below it (player)
+        elif k == 'zorder':                 # a number / a define holding one (player OP_ZORDER before the SHOW)
+            j = i
+            while i < len(toks) and toks[i][1] not in ('at', 'as', 'behind', 'onlayer', 'with', ':'): i += 1
+            src = ' '.join(t[1] for t in toks[j:i]).replace('- ', '-')
+            v = G.defines.get(src, src) if re.fullmatch(r'[A-Za-z_][\w.]*', src) else src
+            try: z = ast.literal_eval(v.strip()) if isinstance(v, str) else v
+            except (ValueError, SyntaxError): z = None
+            if isinstance(z, int) and not isinstance(z, bool) and -32768 <= z < 32768: G.show_zorder = z
+            else: unsup('show zorder expression', ' '.join(t[1] for t in toks))
+        elif k == 'behind':
+            if i < len(toks): G.show_behind = toks[i][1]           # first tag named: drawn below it (player)
             i += 1
             while i < len(toks) and toks[i][1] == ',': i += 2
     return words, at, wexpr, special, layer_z(layer)
@@ -1837,7 +1949,7 @@ def compile_block(lines, ctx):
                 if len(toks) > 1 and toks[1][1] in ('screen', 'layer'):
                     unsup(kw + ' ' + toks[1][1], t); ok = False
                 else:
-                    words, at, wexpr, special, lz = parse_show(toks[1:])
+                    words, at, wexpr, special, lz = parse_show(toks[1:], t.split(None, 1)[1] if len(t.split(None, 1)) > 1 else None)
                     if ln.kids and t.rstrip().endswith(':'):
                         if atl_animated(ln.kids): G.last_anim.append(ln.kids)
                         else: at = atl_place(ln.kids, at or {})
@@ -1861,10 +1973,11 @@ def compile_block(lines, ctx):
                         # old image's state (same tag shown) else 0, never the default transform -> a SET program (player
                         # atl_inherit); the built-in positions set all four and stay static places
                         pl = -2 - atl_program(at, G.last_anim) if G.last_anim or part else place_id(at)     # < -1: ATL program
+                        if G.show_zorder is not None: emit(OP['ZORDER'], G.show_zorder); G.uses_zorder = True
                         emit(OP['SHOW'], tid, pl, layer_word(lz), len(words) - 1, *[G.s(w) for w in words[1:]])
                     if wexpr: emit_with(wexpr)
             elif kw == 'hide':
-                words, at, wexpr, special, lz = parse_show(toks[1:])
+                words, at, wexpr, special, lz = parse_show(toks[1:], t.split(None, 1)[1] if len(t.split(None, 1)) > 1 else None)
                 if words and words[0] != 'screen': emit(OP['HIDE'], tag_id(words[0]), lz)
                 else: unsup('hide screen', t); ok = False
                 if wexpr: emit_with(wexpr)
@@ -1988,7 +2101,10 @@ def label_switch(kw, t):
         rx = re.compile(''.join(re.escape(p_) if p_ is not None else '.+?' for p_ in parts))
         names = [n for n in G.labels if rx.fullmatch(n)]
     else:                              # a value from elsewhere: every label the game spells as a string
-        names = [n for n in G.labels if re.search(r'''["']%s["']''' % re.escape(n), G.all_src)]
+        quoted = G.__dict__.get('quoted_names')
+        if quoted is None or quoted[0] is not G.all_src:      # every quoted "name" in the source, found once (was: one
+            quoted = G.quoted_names = (G.all_src, set(re.findall(r'''(?=["']([\w.]+)["'])''', G.all_src)))   # scan per label per statement: Cryptid Crush > 1 h)
+        names = [n for n in G.labels if n in quoted[1]]
     if not names or len(names) > 96: return False
     start, nfix, before = len(G.code), len(G.fixups), LOG.get('expression', 0)
     ends = []
@@ -2198,6 +2314,7 @@ def compile_say(toks, t):
     elif toks[0][0] == 'w':
         who = ('char', toks[0][1]); i = 1
         while i < len(toks) and toks[i][0] == 'w' and toks[i][1] not in ('with',): attrs.append(toks[i][1]); i += 1
+        if any(a.startswith('-') for a in attrs) and len(t.split(None, 1)) > 1: attrs = rejoin_words(t.split(None, 1)[1], attrs)
     if i >= len(toks) or toks[i][0] != 's': unsup('say form', t); return False
     what = pystr(toks[i][1]); rest = toks[i + 1:]
     sayargs = say_arg_src(t, toks[i][1]) if rest and rest[0][1] == '(' else ''
@@ -3898,6 +4015,7 @@ def main():
     G.trees = trees
     PY.cv = sys.modules[__name__]
     for n, tr in trees.items(): collect(tr)
+    for tag, kids in G.layered_src.items(): parse_layered(tag, kids)
     collect_menu_sets(trees)
     PY.add_prelude(srcs)
     # show <image> as <tag>: the tag's variants are "<image words>" -> the image's displayables
@@ -4013,7 +4131,9 @@ def main():
         if 'image_name' in c: G.s(c['image_name'])
     for n in list(G.label_pc) + list(G.vars) + [t['name'] for t in G.tags]: G.s(n)
     def sect(fmt, rows): return struct.pack('<I', len(rows)) + b''.join(struct.pack(fmt, *r) for r in rows)
-    b = struct.pack('<4sIHHii', b'RVN1', SCRIPT_VERSION, G.screen_w, G.screen_h, mm_id, mmm_id)
+    # a game using OP_ZORDER says format 7, so older players refuse it with "converted for a newer player" instead of
+    # misreading the opcode (the others stay 6: their label fingerprints and old players are unaffected)
+    b = struct.pack('<4sIHHii', b'RVN1', 7 if G.__dict__.get('uses_zorder') else SCRIPT_VERSION, G.screen_w, G.screen_h, mm_id, mmm_id)
     b += struct.pack('<ii', G.label_pc.get('start', 0), G.s(G.name))
     sb = b''.join(struct.pack('<H', len(s.encode('utf-8'))) + s.encode('utf-8') for s in G.strings)
     b += struct.pack('<II', len(G.strings), len(sb)) + sb
@@ -4069,6 +4189,11 @@ def main():
     # sections after LFP1: players before kc-engine stop at LFP1 and ignore them
     b += b'BOOT' + sect('<ii', [(G.label_pc.get('splashscreen', -1), G.label_pc.get('before_main_menu', -1))])   # special labels run before the title
     b += IMG.sections(geom()[0])                                          # GRP1 groups, RCL1 recolour specs
+    # LCN1: layeredimage layer conditions: tag, entry, if_all / if_any / if_not counts, then their attribute sids
+    lc = [(ti, c) for ti, t in enumerate(G.tags) for c in t.get('cond', ())]
+    b += b'LCN1' + struct.pack('<I', len(lc)) + b''.join(
+        struct.pack('<iiiii', ti, e, len(al), len(an), len(no)) + b''.join(struct.pack('<i', x) for x in al + an + no)
+        for ti, (e, al, an, no) in lc)
     (out / 'script.bin').write_bytes(b)
     # data.pak: script, font, images and audio in one file (one file to copy to the card; one open + seek per
     # asset on the PSP instead of a FAT directory scan among thousands of files)
