@@ -197,6 +197,38 @@ def test_check_all_games_message_stays_short_for_a_big_library(ctx, qtbot, monke
     assert name_list(["a", "b"]) == "a, b" and name_list(list("abcd"), limit=2, sep="\n") == "a\nb\n…and 2 more"
 
 
+def test_settings_cancel_buttons_stay_wired_once(ctx, qtbot, monkeypatch):
+    """Every "Check all games" / library move connected its Cancel button again: after a few runs one click cancelled
+    every old job too (and kept them alive). Now Cancel is wired once and stops the job that runs."""
+    import time as _time
+    from PySide6.QtCore import SIGNAL
+    from pspurp.core.importer import FixResult
+    from pspurp.core.jobs import Cancelled
+    from pspurp.ui import settings_page as SP
+    monkeypatch.setattr(SP, "show_info", lambda *a, **k: None)
+    monkeypatch.setattr(SP, "fix_all_rtp", lambda *a, **k: FixResult(fixed=[], failed={}))
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    page = win.settings
+    for _ in range(3):
+        page._fill_rtp_all()
+        qtbot.waitUntil(lambda: page.rtp_job is None)
+    sig = SIGNAL("cancel_requested()")
+    assert page.rtp_progress.receivers(sig) == 1 and page.move_progress.receivers(sig) == 1
+
+    def slow(*a, cancel=None, **k):
+        t0 = _time.monotonic()
+        while not cancel.cancelled and _time.monotonic() - t0 < 10:
+            _time.sleep(0.01)
+        raise Cancelled()
+    monkeypatch.setattr(SP, "fix_all_rtp", slow)
+    page._fill_rtp_all()
+    assert page.rtp_job is not None
+    page.rtp_progress.cancel_requested.emit()
+    qtbot.waitUntil(lambda: page.rtp_job is None, timeout=5000)
+    assert not page.rtp_progress.isVisible()
+
+
 def test_guide_texts_follow_the_library_and_the_engine(ctx, qtbot, tmp_path):
     from pspurp.core import import_game
     from pspurp.ui.settings_page import engine_mb

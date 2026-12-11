@@ -14,7 +14,7 @@ from typing import Iterable, Optional
 
 from PIL import Image
 
-from ..report import CompatReport, Issue, Severity
+from ..report import CompatReport, Issue, Severity, plural
 from . import webexport
 from .base import (TOO_OLD, CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256, folder_game_size,
                    humanise_name, read_launch_file, resolve_card_path, pspurp_player_dir, walk_files, write_launch_file)
@@ -287,7 +287,7 @@ class Pico8System(GameSystem):
                              "itself, so all of them were kept.")
         others = len(carts) - len(group)
         if others:
-            det.notes.append(f"The download held {others} more cart(s) in other folders; add one on its own if you want "
+            det.notes.append(f"The download held {plural(others, 'more cart')} in other folders; add one on its own if you want "
                              "it as a separate game.")
         return det
 
@@ -306,7 +306,7 @@ class Pico8System(GameSystem):
         stem = webexport.png_cart_name(carts[0][0])[:-len(".p8.png")]
         det = Detected(self.id, root, title or humanise_name(stem), main_file, title_auto=not title,
                        extra={"form": form, "carts": carts})
-        det.notes.append(note + (f" It comes with {len(carts) - 1} more cart(s) it loads itself; all were kept."
+        det.notes.append(note + (f" It comes with {plural(len(carts) - 1, 'more cart')} it loads itself; all were kept."
                                  if len(carts) > 1 else ""))
         return det
 
@@ -389,7 +389,7 @@ class Pico8System(GameSystem):
         if inlined:
             notes.append("The carts' #include files were put into the carts.")
         if missing:
-            notes.append("Missing included file(s): " + ", ".join(missing) + ". The download doesn't have them, "
+            notes.append(f"Missing included {'file' if len(missing) == 1 else 'files'}: " + ", ".join(missing) + ". The download doesn't have them, "
                          "so the game can't start; try another download of it.")
         write_launch_file(gdir, self.id, main)
         rep(1.0, "Cart ready.")

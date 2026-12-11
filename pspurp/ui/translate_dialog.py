@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from pspurp.core import translate
+from pspurp.core import plural, translate
 from pspurp.core.translate.providers import (DEFAULT_MODEL, LLMRequest, LLMResponse, ProviderConfig,
                                                  ProviderError, SystemBlock, Usage)
 
@@ -527,7 +527,7 @@ class TranslateDialog(QDialog):
             note.append(cost)
         details = ""
         if result.problems:
-            note.append(f"{len(result.problems)} line(s) may look slightly off on the PSP; the best attempt was kept.")
+            note.append(f"{plural(len(result.problems), 'line')} may look slightly off on the PSP; the best attempt was kept.")
             details = "\n".join(result.problems)
         self._show_done("Translation added", "ok", f"{name} added.",
                         "Pick it when the game starts on your PSP (it shows a language menu).",

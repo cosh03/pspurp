@@ -22,6 +22,7 @@ from typing import Callable, Iterable, Optional
 from . import card as cardmod
 from . import sync
 from .errors import CardError
+from .report import plural
 
 CAUSES = ("This usually happens when the memory stick was unplugged (or USB mode was left) without Eject, "
           "or the PSP was switched off while it was writing.")
@@ -90,20 +91,21 @@ class HealthReport:
             out.append("The computer switched the memory stick to read-only, so nothing can be written to it.")
         errs = [l for l in self.kernel_errors if "not properly unmounted" not in l]
         if errs:
-            out.append(f"The computer reported {len(errs)} file system error(s) on it.")
+            out.append(f"The computer reported {plural(len(errs), 'file system error')} on it.")
         if self.lost:
             out.append(f"About {self.lost_mb} MB of the memory stick is lost (not used by any file).")
         if self.fsck_issues:
-            out.append(f"The read-only FAT check found {len(self.fsck_issues)} problem(s): "
+            out.append(f"The read-only FAT check found {plural(len(self.fsck_issues), 'problem')}: "
                        + "; ".join(self.fsck_issues[:3]) + ("…" if len(self.fsck_issues) > 3 else "") + ".")
         if self.dirty or self.unclean_only:
             out.append("It wasn't removed cleanly the last time it was used.")
         if self.unreadable:
-            out.append(f"{len(self.unreadable)} file(s) can't be read.")
+            out.append(f"{plural(len(self.unreadable), 'file')} can't be read.")
         if self.zero_files or self.zero_manifests:
-            out.append(f"{len(self.zero_files) + len(self.zero_manifests)} game file(s) were emptied (0 bytes).")
+            n = len(self.zero_files) + len(self.zero_manifests)
+            out.append(f"{plural(n, 'game file')} {'was' if n == 1 else 'were'} emptied (0 bytes).")
         if self.missing:
-            out.append(f"{len(self.missing)} game file(s) are missing.")
+            out.append(f"{plural(len(self.missing), 'game file')} {'is' if len(self.missing) == 1 else 'are'} missing.")
         return out
 
 
@@ -171,7 +173,7 @@ def parse_fsck(returncode: int, output: str) -> RepairSummary:
     if returncode == 0:
         text = "No problems were found on the memory stick."
     elif returncode == 1:
-        text = f"The memory stick was repaired ({len(issues)} problem(s) fixed)." if issues else \
+        text = f"The memory stick was repaired ({plural(len(issues), 'problem')} fixed)." if issues else \
             "The memory stick was repaired."
     elif returncode in (126, 127):
         return RepairSummary(False, False, "The repair was cancelled (the password prompt was closed or refused).",

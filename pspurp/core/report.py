@@ -53,6 +53,11 @@ class CompatReport:
                     for i in d.get("issues", [])])
 
 
+def plural(n: int, one: str, many: str = "") -> str:
+    """``plural(1, "file")`` → "1 file", ``plural(3, "file")`` → "3 files" (``many`` for irregular words)."""
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
 def human_size(n: float) -> str:
     for unit in ("bytes", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
@@ -90,15 +95,15 @@ def build_report(game_dir: Path) -> CompatReport:
                 big.append(f"{rel.as_posix()} ({sz[0]}x{sz[1]})")
     if big:
         rep.issues.append(Issue(Severity.WARNING, "big_image",
-                                f"{len(big)} picture(s) are larger than {MAX_TEXTURE} pixels. "
-                                "The PSP shows these as a checkerboard pattern.", big))
+                                f"{plural(len(big), 'picture')} {'is' if len(big) == 1 else 'are'} larger than {MAX_TEXTURE} pixels. "
+                                "The PSP shows pictures that big as a checkerboard pattern.", big))
     if bad_img:
         rep.issues.append(Issue(Severity.WARNING, "unsupported_image",
-                                f"{len(bad_img)} picture(s) use a format the PSP engine can't show "
+                                f"{plural(len(bad_img), 'picture')} {'uses' if len(bad_img) == 1 else 'use'} a format the PSP engine can't show "
                                 "(only PNG, BMP and XYZ work).", bad_img))
     if bad_audio:
         rep.issues.append(Issue(Severity.WARNING, "unsupported_audio",
-                                f"{len(bad_audio)} music or sound file(s) can't be played on the PSP.", bad_audio))
+                                f"{plural(len(bad_audio), 'music or sound file')} can't be played on the PSP.", bad_audio))
     if movies:
         rep.issues.append(Issue(Severity.WARNING, "movie",
                                 "This game has movie files. Movies don't play on the PSP; the game skips them.",

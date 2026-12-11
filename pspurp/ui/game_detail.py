@@ -11,7 +11,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, game_updates, human_size, rtp_install,
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, game_updates, human_size, plural, rtp_install,
                              storage, runlog, translate)
 
 from .context import AppContext
@@ -19,8 +19,8 @@ from .image_tools import CropWidget, PspPreview, pil_to_pixmap
 from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
-from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, hline, muted_label, primary_button, section_label, show_error,
-                      status_chip_kind, subtitle_label, title_label)
+from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, fit_to_screen, hline, muted_label, primary_button, section_label, show_error,
+                      status_chip_kind, subtitle_label, title_label, warn_label)
 from .widgets import run_modal
 
 IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
@@ -63,8 +63,8 @@ class GameDetailDialog(QDialog):
         self.rec: GameRecord = self.lib.get(game_id)
         self.removed = False
         self.setWindowTitle(self.rec.title)
-        self.resize(1080, 740)
         self.setMinimumSize(900, 620)
+        fit_to_screen(self, 1080, 740)
         self.current_image: Optional[Image.Image] = None
         self.current_source: str = ""
 
@@ -205,8 +205,7 @@ class GameDetailDialog(QDialog):
                     self.controls_label = lb
             self.ctl_warn_label: Optional[QLabel] = None
             if has_controls:
-                self.ctl_warn_label = QLabel("")   # "2 game controls not mapped: …" (Controls… → Game controls)
-                self.ctl_warn_label.setWordWrap(True)
+                self.ctl_warn_label = warn_label("")   # "2 game controls not mapped: …" (Controls… → Game controls)
                 self.psp_card.body.addWidget(self.ctl_warn_label)
                 self._fill_ctl_warn()
                 self.controls_btn = button("Controls…", "gear")
@@ -318,10 +317,8 @@ class GameDetailDialog(QDialog):
         if lb is None:
             return
         from ..core import controls
-        from . import theme
         text = controls.game_controls_line(self.lib, self.rec)
         lb.setText(("⚠ " + text + " (Controls… → Game controls)") if text else "")
-        lb.setStyleSheet(f"color: {theme.tokens().warn};")
         lb.setVisible(bool(text))
 
     def _fill_last_run(self) -> None:
@@ -521,9 +518,9 @@ class GameDetailDialog(QDialog):
             else:
                 lay.addWidget(edge_note("neutral", "Not checked for a newer version yet. PSPURP looks once a day "
                                                    "while you're signed in to itch.io.", muted=True))
-            checking = gu is not None and gu.check_job is not None
+            checking = gu is not None and gu.checking       # the quiet daily check gives way to a click
             chk = button("Checking…" if checking else "Check now", "sync")
-            chk.setEnabled(gu is not None and not gu.busy and not busy)
+            chk.setEnabled(gu is not None and gu.can_check and not busy)
             chk.clicked.connect(self._check_update)
             row.addWidget(chk)
         row.addStretch(1)
@@ -569,10 +566,11 @@ class GameDetailDialog(QDialog):
             rows.append(("warn", hint, ""))
             self._rebuild_hint = True
         if rec.audio_failed:
-            rows.append(("warn", f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted; they'll be silent on the PSP.",
+            rows.append(("warn", f"{plural(len(rec.audio_failed), 'music or sound file')} couldn't be converted; "
+                                 f"{'it' if len(rec.audio_failed) == 1 else 'they'}'ll be silent on the PSP.",
                          "\n".join(f"{k}: {v}" for k, v in list(rec.audio_failed.items())[:40])))
         if rec.rtp_added:
-            rows.append(("info", f"{len(rec.rtp_added)} RTP file(s) were added so the game is complete.", "\n".join(rec.rtp_added[:40])))
+            rows.append(("info", f"{plural(len(rec.rtp_added), 'RTP file')} {'was' if len(rec.rtp_added) == 1 else 'were'} added so the game is complete.", "\n".join(rec.rtp_added[:40])))
         mem = self._memory_row()
         if mem is not None and mem[0] != "ok":
             rows.append(mem)

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QPushBut
                                QWidget)
 
 from pspurp.core import Direction, Selection, SyncItem, TwoWayPlan, TwoWayResult, human_size, run_two_way
-from pspurp.core import plan_fits, selected_bytes, suggest_unticks
+from pspurp.core import plan_fits, plural, selected_bytes, suggest_unticks
 from pspurp.core.twoway import selected_change
 
 from .context import AppContext
@@ -695,7 +695,7 @@ class SyncDialog(QDialog):
         if result.cancelled:
             self.done_title.setText("Sync stopped")
             self.banner.show_result("warn", "The sync was stopped",
-                                    f"{n} step(s) finished before stopping. Anything half-copied shows as "
+                                    f"{plural(n, 'step')} finished before stopping. Anything half-copied shows as "
                                     "“needs update” and will be fixed by the next sync.")
         elif result.failed:
             self.done_title.setText("Finished, with problems")
@@ -703,7 +703,7 @@ class SyncDialog(QDialog):
                                     "\n".join(f"• {t}: {m}" for t, m in result.failed.items()))
         else:
             self.done_title.setText("All done")
-            self.banner.show_result("ok", "Your PSP and your library are in step", f"{n} step(s) were made.")
+            self.banner.show_result("ok", "Your PSP and your library are in step", f"{plural(n, 'step')} {'was' if n == 1 else 'were'} made.")
         self.steps.setText("\n".join("✓ " + s for s in result.done))
         self.eject_text.setText(result.eject_hint)
         self.stack.setCurrentIndex(2)

@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QRadioButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from pspurp.core import Layout, export_for_psp, human_size
+from pspurp.core import Layout, export_for_psp, human_size, plural
 
 from .context import AppContext
 from .jobs import Job, guarded
@@ -137,7 +137,7 @@ class ExportDialog(QDialog):
     def _update_summary(self, *_: object) -> None:
         ids = self.selected_ids()
         size = sum(self.ctx.library.get(g).size_bytes for g in ids)
-        self.summary.setText(f"{len(ids)} game(s), about {human_size(size)}" if ids else "No games selected")
+        self.summary.setText(f"{plural(len(ids), 'game')}, about {human_size(size)}" if ids else "No games selected")
         self.go.setEnabled(bool(ids))
 
     def _choose_dest(self) -> None:

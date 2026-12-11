@@ -389,6 +389,67 @@ def test_disabled_danger_button_looks_disabled(qtbot, qapp, dark):
         theme.apply(qapp, dark=False)
 
 
+def test_warning_labels_follow_a_theme_switch(ctx, qtbot, qapp):
+    """The RTP download error (Settings) and the unmapped-controls warning (game details) took the warn colour once
+    from a per-widget style sheet: after a theme switch they kept the old theme's orange."""
+    from PySide6.QtGui import QColor
+    from pspurp.ui.settings_page import SettingsPage
+    from pspurp.ui.widgets import warn_label
+    theme.apply(qapp, dark=False)
+    light = QColor(theme.tokens().warn)
+    lb = warn_label("WARNING WARNING")
+    qtbot.addWidget(lb)
+    lb.resize(lb.sizeHint())
+    lb.show()
+    page = SettingsPage(ctx)
+    qtbot.addWidget(page)
+    assert page.rtp_error.objectName() == "Warn"
+
+    def pixels(want: QColor) -> int:
+        img = lb.grab().toImage()
+        near = lambda c: abs(c.red() - want.red()) + abs(c.green() - want.green()) + abs(c.blue() - want.blue()) < 40
+        return sum(near(img.pixelColor(x, y)) for x in range(img.width()) for y in range(img.height()))
+
+    try:
+        assert pixels(light) > 20
+        theme.apply(qapp, dark=True)
+        dark = QColor(theme.tokens().warn)
+        assert pixels(dark) > 20 and pixels(light) == 0
+    finally:
+        theme.apply(qapp, dark=False)
+
+
+def test_saves_page_empty_states_and_a_removed_last_game(ctx, qtbot, tmp_path):
+    """An empty Backups list said nothing; after the last game was removed the page still pointed at it (its title,
+    an enabled "Back up" with a memory stick); tooltips counted "1 backup(s)" for every game on each reload."""
+    from pspurp.core import import_game
+    from pspurp.ui.saves_page import SavesPage
+    rec = import_game(make_game(tmp_path / "src", "Save Quest"), ctx.library)
+    page = SavesPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(900, 600)
+    page.show()
+    assert page.current == rec.id and page.game_title.text() == "Save Quest"
+    assert page.no_backups.isVisible() and not page.backups.isVisible()
+    assert "Connect the PSP" in page.no_backups.text()
+    item = page.games.item(0)
+    assert item.toolTip() == "Save Quest\nNo backups yet"
+    one = ctx.library.saves_dir(rec.id) / "20261201-101500"
+    one.mkdir(parents=True)
+    (one / "Save01.lsd").write_bytes(b"x")
+    ctx.library_changed.emit()
+    assert page.backups.isVisible() and not page.no_backups.isVisible()
+    assert page.backups.item(0).text().endswith("·   1 file")
+    assert page.games.item(0).toolTip() == "Save Quest\n1 backup"
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(card_root))
+    ctx.library.remove(rec.id)
+    ctx.library_changed.emit()
+    assert page.current is None and page.game_title.text() == "" and page.backups.count() == 0
+    assert not page.backup_btn.isEnabled() and not page.restore_btn.isEnabled()
+
+
 def test_settings_hides_phoenix_logo_live(ctx, qtbot):
     from pspurp.core.settings import Settings
     win = MainWindow(ctx)

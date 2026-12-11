@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
-from pspurp.core import human_size
+from pspurp.core import human_size, plural
 
 from . import theme
 from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel,
@@ -115,7 +115,7 @@ def nav_state(model: PspModel) -> tuple[str, str, str, str]:
     if model.syncing:
         active = [c for c in model.changes if c.state in (WAITING, RUNNING, DONE, FAILED)]
         done = sum(1 for c in active if c.state in (DONE, FAILED))
-        return "Syncing…", "accent", f"{done}/{len(active)}", f"Syncing {len(active)} item(s)"
+        return "Syncing…", "accent", f"{done}/{len(active)}", f"Syncing {plural(len(active), 'item')}"
     sub = {LINK: "Via link", USB: "USB drive"}.get(s.connection, "Plugged in" if s.storage_closed else "Not connected")
     if s.busy:
         sub = s.busy
