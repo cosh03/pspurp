@@ -195,15 +195,65 @@ def _dyadic(expr: str) -> bool:
     """The constant step is exact in binary (0.5, 3/4, 0.125): single and double precision then agree. Unknown
     (an expression this can't evaluate) counts as not exact."""
     from fractions import Fraction
-    try:
-        tokens = re.findall(r"\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|[-+*/()]", expr)
-        if "".join(tokens) != re.sub(r"\s+", "", expr):
-            return False
-        py = "".join(f"Fraction('{t}')" if t[0].isdigit() or t[0] == "." else t for t in tokens)
-        v = eval(py, {"__builtins__": {}, "Fraction": Fraction})   # only numbers and + - * / ( ) reach here
-    except Exception:   # noqa: BLE001 - division by zero, syntax: not exact
+    tokens = re.findall(r"\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|[-+*/()]", expr)
+    if len(expr) > 200 or "".join(tokens) != re.sub(r"\s+", "", expr):
         return False
-    d = Fraction(v).denominator
+    # A tiny parser over + - * / ( ) and numbers (no eval: '**' or 1e999999999 would build huge integers and stall
+    # the import). A number's exponent is capped at 30 and the nesting depth at 20; past either: not exact.
+    pos = 0
+
+    def peek() -> str:
+        return tokens[pos] if pos < len(tokens) else ""
+
+    def atom(depth: int) -> Fraction:
+        nonlocal pos
+        t = peek()
+        if depth > 20 or not t:
+            raise ValueError
+        pos += 1
+        if t in "+-":
+            v = atom(depth + 1)
+            return -v if t == "-" else v
+        if t == "(":
+            v = add(depth + 1)
+            if peek() != ")":
+                raise ValueError
+            pos += 1
+            return v
+        if t in "*/)":
+            raise ValueError
+        m = re.search(r"[eE]([-+]?\d+)$", t)
+        if m and abs(int(m.group(1))) > 30:
+            raise ValueError
+        return Fraction(t)
+
+    def mul(depth: int) -> Fraction:
+        nonlocal pos
+        v = atom(depth)
+        while peek() in ("*", "/"):
+            op = tokens[pos]
+            pos += 1
+            r = atom(depth)
+            v = v * r if op == "*" else v / r
+        return v
+
+    def add(depth: int) -> Fraction:
+        nonlocal pos
+        v = mul(depth)
+        while peek() in ("+", "-"):
+            op = tokens[pos]
+            pos += 1
+            r = mul(depth)
+            v = v + r if op == "+" else v - r
+        return v
+
+    try:
+        v = add(0)
+        if pos != len(tokens):
+            return False
+    except (ValueError, ZeroDivisionError, RecursionError):   # '**', a dangling operator, 1/0, a huge exponent: not exact
+        return False
+    d = v.denominator
     return d & (d - 1) == 0 and d <= 1 << 12
 
 

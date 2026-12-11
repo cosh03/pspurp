@@ -883,6 +883,30 @@ def test_love_exact_float_waits(tmp_path, code, flagged):
         assert hits[0].startswith("src/menu.lua:")
 
 
+@pytest.mark.parametrize("expr,exact", [
+    ("0.5", True), ("3/4", True), ("(1+1)/8", True), ("-.125", True), ("2.5e-1", True), ("1/(2*2)", True),
+    ("0.1", False), ("2/255", False), ("1/0", False), ("1/", False), ("(1", False), ("1)", False),
+    ("9**99999999", False), ("2**3", False),                  # no power operator (eval of 9**99999999 never ends)
+    ("1e999999999", False), ("1e-999999999", False),          # huge exponents: not exact, without building the number
+    ("(" * 400 + "1" + ")" * 400, False),                    # too long / too deep
+])
+def test_love_dyadic_is_safe_and_fast(expr, exact):
+    import time
+    t0 = time.monotonic()
+    assert lovemod._dyadic(expr) is exact
+    assert time.monotonic() - t0 < 0.5
+
+
+def test_love_exact_float_waits_huge_power_does_not_stall(tmp_path):
+    import time
+    game = love_folder(tmp_path / "g", with_wav=False, shader=False)
+    (game / "src").mkdir()
+    (game / "src" / "menu.lua").write_text("x = x + 9**99999999\nif x == 1 then end\ny = y + 1e999999999\nif y == 2 then end\n")
+    t0 = time.monotonic()
+    lovemod.exact_float_waits(game)
+    assert time.monotonic() - t0 < 2
+
+
 def test_love_physics_game_is_accepted(tmp_path, lib):
     """love.physics is in the PSP engine (LÖVE 11.5's module over Box2D): a physics game imports with a note only."""
     game = love_folder(tmp_path / "arr", title="Arr", with_wav=False, shader=False)
