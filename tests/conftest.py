@@ -239,12 +239,46 @@ def pytest_configure(config):
     """Each run gets its own temp folder, .pytest-tmp/run-<pid>: with one fixed --basetemp, two runs in one
     checkout (parallel per-file runs) wiped each other's tmp_path at start-up. An explicit --basetemp wins;
     xdist workers get theirs from the controller."""
+    _scale_qt_waits()
     if config.option.basetemp or hasattr(config, "workerinput"):
         return
     run = TMP_ROOT / f"run-{os.getpid()}"
     TMP_ROOT.mkdir(exist_ok=True)
     prune_tmp_runs(TMP_ROOT, keep=run)
     config.option.basetemp = str(run)
+
+
+# Every qtbot wait gets WAIT_SCALE times its timeout. On a loaded machine (the full suite next to other runs) the
+# UI thread can need seconds to reach a queued signal: a window's first show runs thousands of Python callbacks,
+# each waiting for the GIL (test_psp_page_offers_to_open_unmounted_stick: the mount job's answer came 3-7 s after
+# its work was done, past the 5 s it waited). A wait returns as soon as its condition holds, so only a failing
+# test takes longer.
+WAIT_SCALE = float(os.environ.get("PSPURP_TEST_WAIT_SCALE") or 4)
+
+
+def _scale_qt_waits() -> None:
+    import functools
+    import inspect
+    try:
+        from pytestqt.qtbot import QtBot
+    except ImportError:
+        return
+    if getattr(QtBot, "_pspurp_scaled", False):
+        return
+    for name in ("waitUntil", "waitSignal", "waitSignals", "waitCallback", "waitExposed", "waitActive"):
+        fn = getattr(QtBot, name, None)
+        if fn is None or "timeout" not in inspect.signature(fn).parameters:
+            continue
+
+        def scaled(fn, default):
+            @functools.wraps(fn)
+            def wait(self, *args, timeout=default, **kwargs):
+                if timeout and timeout > 0:      # 0 / -1: no timeout, kept as is
+                    timeout = int(timeout * WAIT_SCALE)
+                return fn(self, *args, timeout=timeout, **kwargs)
+            return wait
+        setattr(QtBot, name, scaled(fn, inspect.signature(fn).parameters["timeout"].default))
+    QtBot._pspurp_scaled = True
 
 
 _exit_status = 0

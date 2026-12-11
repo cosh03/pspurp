@@ -1,4 +1,4 @@
-"""The test suite's own temp folders: one per run, so parallel runs in one checkout don't wipe each other."""
+"""The test suite's own harness: one temp folder per run (parallel runs in one checkout), load-proof Qt waits."""
 import os
 import subprocess
 import sys
@@ -38,7 +38,24 @@ def test_two_runs_in_one_checkout_keep_their_files(tmp_path):
     mark.write_text("x")
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                        "tests/test_pytest_tmp.py::test_prune_frees_finished_runs_only"],
+                        "tests/test_harness.py::test_prune_frees_finished_runs_only"],
                        cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     assert mark.exists()
+
+
+def test_qt_waits_allow_for_a_loaded_machine(qtbot):
+    """A wait's timeout is WAIT_SCALE times what the test asked for (the UI thread is slow under load)."""
+    import time
+    from PySide6.QtCore import QTimer
+    from conftest import WAIT_SCALE
+    assert WAIT_SCALE >= 2
+    done = []
+    QTimer.singleShot(250, lambda: done.append(1))
+    t0 = time.monotonic()
+    qtbot.waitUntil(lambda: bool(done), timeout=150)        # 150 ms asked, ≥ 300 ms given
+    assert time.monotonic() - t0 < 5
+    import pytest
+    from pytestqt.exceptions import TimeoutError as QtTimeout
+    with pytest.raises(QtTimeout):                           # still times out, just later
+        qtbot.waitUntil(lambda: False, timeout=20)
