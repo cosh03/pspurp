@@ -1,0 +1,197 @@
+"""Library page: order, the "Show" filter, space summary and the remembered view (pytest-qt, offscreen)."""
+import os
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("PSPURP_THEME", "light")
+
+from pspurp.core import Library, Settings, import_game  # noqa: E402
+from pspurp.core.sync import SyncState  # noqa: E402
+from pspurp.ui import theme  # noqa: E402
+from pspurp.ui.context import AppContext  # noqa: E402
+
+from conftest import make_game  # noqa: E402
+
+MB = 1 << 20
+
+
+@pytest.fixture
+def ctx(tmp_path, qapp, monkeypatch):
+    monkeypatch.setenv("PSPURP_HOME", str(tmp_path / "home"))
+    theme.apply(qapp, dark=False)
+    s = Settings()
+    s.library_dir = str(tmp_path / "lib")
+    s.check_updates = False
+    s.game_updates = False
+    s.save()
+    return AppContext(s, Library(tmp_path / "lib"))
+
+
+@pytest.fixture
+def games(ctx, tmp_path):
+    """title → record: Bravo (big, old), alpha (small, newest, needs RTP), Charlie (mid, kept on PC only)."""
+    out = {}
+    for i, (title, size, added) in enumerate((("Bravo", 300 * MB, "2023-01-01T10:00:00"),
+                                              ("alpha", 2 * MB, "2025-06-01T10:00:00"),
+                                              ("Charlie", 40 * MB, "2024-03-01T10:00:00"))):
+        r = import_game(make_game(tmp_path / f"src{i}", title), ctx.library)
+        ctx.library.set_title(r.id, title)
+        r = ctx.library.get(r.id)
+        r.size_bytes, r.added = size, added
+        out[title] = r
+    for t, r in out.items():   # the tiny test games reference RTP files: only alpha keeps needing them
+        r.needs_rtp = t == "alpha"
+    out["Charlie"].psp_sync = False
+    ctx.library.save()
+    ctx.library_changed.emit()
+    return out
+
+
+def _page(ctx, qtbot):
+    from pspurp.ui.library_page import LibraryPage
+    page = LibraryPage(ctx)
+    qtbot.addWidget(page)
+    return page
+
+
+def _titles(page):
+    return [page.proxy.index(i, 0).data() for i in range(page.proxy.rowCount())]
+
+
+def test_orders_and_the_order_is_remembered(ctx, qtbot, games):
+    page = _page(ctx, qtbot)
+    assert _titles(page) == ["alpha", "Bravo", "Charlie"]          # default: by name, case aside
+    page.set_order("added")
+    assert _titles(page) == ["alpha", "Charlie", "Bravo"]
+    page.set_order("size")
+    assert _titles(page) == ["Bravo", "Charlie", "alpha"]
+    page.set_order("attention")
+    assert _titles(page)[0] == "alpha"                             # needs RTP files comes first
+    assert page.sort_btn.toolTip() == "Order: Needs attention first"
+    page.set_order("size")
+    assert Settings.load().extra["library_view"]["sort"] == "size"
+    again = _page(ctx, qtbot)
+    assert again.proxy.order == "size" and _titles(again) == ["Bravo", "Charlie", "alpha"]
+    page.set_order("nonsense")                                     # unknown (an old/edited settings file): by name
+    assert page.proxy.order == "name" and _titles(page)[0] == "alpha"
+
+
+def test_order_follows_a_renamed_game(ctx, qtbot, games):
+    page = _page(ctx, qtbot)
+    ctx.library.set_title(games["Charlie"].id, "Aardvark")
+    ctx.library_changed.emit()
+    assert _titles(page) == ["Aardvark", "alpha", "Bravo"]
+
+
+def test_grid_or_list_is_remembered(ctx, qtbot, games):
+    page = _page(ctx, qtbot)
+    page.set_grid(False)
+    assert Settings.load().extra["library_view"]["view"] == "list"
+    again = _page(ctx, qtbot)
+    assert not again.delegate.grid and again.list_btn.isChecked()
+    # a list row is as wide as the list: no sideways scrolling
+    from PySide6.QtWidgets import QStyleOptionViewItem
+    again.resize(800, 600)
+    again.show()
+    w = again.delegate.sizeHint(QStyleOptionViewItem(), again.proxy.index(0, 0)).width()
+    assert w == again.view.viewport().width()
+
+
+def test_show_filter_offers_only_filters_with_games_and_counts_them(ctx, qtbot, games):
+    page = _page(ctx, qtbot)
+    # no card read yet: no PSP filters; nothing liked, no updates: not offered
+    assert page.show_options() == [("", "All games"), ("attention", "Need attention (1)"),
+                                   ("pc_only", "Kept on PC only (1)")]
+    assert not page.show_btn.isChecked()
+    states = {games["Bravo"].id: SyncState.SYNCED, games["alpha"].id: SyncState.OUTDATED,
+              games["Charlie"].id: SyncState.NOT_ON_PSP}
+    page.set_sync_states(states)
+    assert [k for k, _t in page.show_options()] == ["", "psp", "not_psp", "outdated", "attention", "pc_only"]
+    assert page.show_options()[1] == ("psp", "On the PSP (2)")
+    page.set_show("psp")
+    assert page.show_btn.isChecked() and page.show_btn.toolTip() == "Showing: On the PSP"
+    assert _titles(page) == ["alpha", "Bravo"]
+    assert page.search_status.isVisibleTo(page)
+    assert page.search_status_label.text() == "Showing 2 of 3 games: on the PSP · 302.0 MB"
+    assert page.clear_search_btn.text() == "Show all games"
+    page.search.setText("brav")
+    assert _titles(page) == ["Bravo"]
+    assert page.search_status_label.text() == "Showing 1 of 3 games: on the PSP, “brav” · 300.0 MB"
+    page.search.setText("charlie")
+    assert page.stack.currentWidget() is page.no_match
+    assert page.search_status_label.text() == "No games match “charlie” (on the PSP)"
+    page.clear_search_btn.click()
+    assert _titles(page) == ["alpha", "Bravo", "Charlie"] and not page.search_status.isVisibleTo(page)
+    assert not page.show_btn.isChecked()
+    # the chosen filter stays offered while it has no games (a like removed, a sync done), with its 0
+    page.set_show("outdated")
+    page.set_sync_states({gid: SyncState.SYNCED for gid in states})
+    assert ("outdated", "Need an update on the PSP (0)") in page.show_options()
+    assert page.stack.currentWidget() is page.no_match
+    assert page.search_status_label.text() == "Every game on the PSP is up to date"
+
+
+def test_liked_filter_follows_likes(ctx, qtbot, games):
+    from pspurp.core.lists import GameRef
+    page = _page(ctx, qtbot)
+    assert "liked" not in dict(page.show_options())
+    ctx.lists.toggle_like(GameRef.from_record(games["Bravo"]))
+    ctx.lists_changed.emit()
+    assert dict(page.show_options())["liked"] == "Liked (1)"
+    page.set_show("liked")
+    assert _titles(page) == ["Bravo"]
+
+
+def test_subtitle_sums_the_space_and_the_tooltip_breaks_it_down(ctx, qtbot, games):
+    page = _page(ctx, qtbot)
+    assert page.count_label.text() == "3 games · 342.0 MB"
+    assert "3 games take 342.0 MB on this PC." in page.count_label.toolTip()
+    page.set_sync_states({games["Bravo"].id: SyncState.SYNCED, games["alpha"].id: SyncState.NOT_ON_PSP,
+                          games["Charlie"].id: SyncState.NOT_ON_PSP})
+    assert page.count_label.text() == "3 games · 342.0 MB · 1 on the PSP"
+    tip = page.count_label.toolTip()
+    assert "On the PSP: 1 game, 300.0 MB." in tip
+    assert "Not on the PSP yet: 1 game, 2.0 MB" in tip      # Charlie is kept on PC only: not counted as to-copy
+    # the card tooltip names the status (the grid card leaves a plain "Ready" out) and where the game is
+    idx = page.proxy.index(_titles(page).index("Bravo"), 0)
+    from PySide6.QtCore import Qt
+    assert "· Ready\nOn PSP, up to date" in idx.data(Qt.ItemDataRole.ToolTipRole)
+
+
+def test_empty_library_hides_order_and_filters(ctx, qtbot):
+    page = _page(ctx, qtbot)
+    page.show()
+    assert page.count_label.text() == ""
+    assert not page.sort_btn.isVisible() and not page.show_btn.isVisible()
+
+
+def test_show_and_order_menus_pick_with_one_click(ctx, qtbot, games, monkeypatch):
+    from pspurp.ui import library_page
+    page = _page(ctx, qtbot)
+    seen = {}
+
+    def fake_popup(menu, _under):
+        acts = [a for a in menu.actions() if not a.isSeparator()]
+        seen["texts"] = [a.text() for a in acts]
+        seen["checked"] = [a.text() for a in acts if a.isChecked()]
+        seen["disabled"] = [a.text() for a in acts if not a.isEnabled()]
+        pick = next((a for a in acts if a.text().startswith(seen.get("pick", "\0"))), None)
+        if pick is not None:
+            pick.trigger()
+    monkeypatch.setattr(library_page, "_popup", fake_popup)
+    seen["pick"] = "Kept on PC only"
+    page.show_btn.click()
+    assert seen["checked"] == ["All games"]
+    assert seen["disabled"] == ["On the PSP or not: shown once the PSP was connected"]
+    assert _titles(page) == ["Charlie"] and page.show_btn.isChecked()
+    seen["pick"] = "Largest first"
+    page.sort_btn.click()
+    assert seen["texts"] == ["Name", "Recently added", "Largest first", "System", "Needs attention first"]
+    assert seen["checked"] == ["Name"] and page.proxy.order == "size"
+    seen["pick"] = "All games"
+    page.show_btn.click()                               # the click itself doesn't toggle the filter off
+    assert seen["checked"] == ["Kept on PC only (1)"]
+    assert len(_titles(page)) == 3 and not page.show_btn.isChecked()

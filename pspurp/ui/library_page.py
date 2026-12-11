@@ -27,6 +27,38 @@ KEEP_PC_ONLY_TEXT = "Keep on PC only (don't put it on the PSP)"
 # shorter forms for two chips sharing an edge of a narrow card's picture (the tooltip has the full words)
 SHORT_CHIP = {"PSP version only": "PSP only", UPDATE_CHIP: "New version", "Out of memory": "No memory"}
 LIST_TITLE_MIN = 120   # list rows: the title keeps at least this much room; chips that don't fit are left out
+VIEW_KEY = "library_view"   # Settings.extra: {"sort": one of SORTS, "view": "grid" (default) | "list"}
+# the order of the games (remembered); every order ends on the title, so equal games stay A–Z
+SORTS = (("name", "Name"), ("added", "Recently added"), ("size", "Largest first"), ("system", "System"),
+         ("attention", "Needs attention first"))
+# "Show" filter: key, menu text, the phrase in "Showing 3 of 9 games: …", the sentence when it has no games (only
+# the ones with games are offered, plus the chosen one; the PSP ones once a card was read)
+SHOWS = (("", "All games", "", ""),
+         ("psp", "On the PSP", "on the PSP", "None of your games are on the PSP"),
+         ("not_psp", "Not on the PSP", "not on the PSP", "Every game is on the PSP"),
+         ("outdated", "Need an update on the PSP", "need an update on the PSP", "Every game on the PSP is up to date"),
+         ("attention", "Need attention", "need attention", "No game needs attention"),
+         ("update", "New version on itch.io", "new version on itch.io", "No new versions on itch.io"),
+         ("liked", "Liked", "liked", "No liked games"),
+         ("pc_only", "Kept on PC only", "kept on PC only", "No games are kept on PC only"))
+PSP_SHOWS = ("psp", "not_psp", "outdated")
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def _popup(menu: QMenu, under: QWidget) -> None:
+    """Open a toolbar button's menu under it (one place, so tests can pick an entry without a real popup)."""
+    menu.exec(under.mapToGlobal(under.rect().bottomLeft()))
+
+
+def _added_ts(rec: GameRecord) -> float:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(rec.added).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0.0
 
 
 class LibraryModel(QAbstractListModel):
@@ -87,6 +119,52 @@ class LibraryModel(QAbstractListModel):
     def supportedDragActions(self):  # noqa: N802
         return Qt.DropAction.CopyAction
 
+    def attention_rank(self, rec: GameRecord) -> int:
+        """0 = most urgent: the last run on the PSP failed, needs RTP files, the PSP copy is out of date, a newer
+        version on itch.io, compatibility notes; 5 = nothing to do."""
+        if self.last_run_for(rec):
+            return 0
+        if rec.needs_rtp:
+            return 1
+        if self.sync_states.get(rec.id) == SyncState.OUTDATED:
+            return 2
+        if game_updates.available(rec):
+            return 3
+        return 4 if rec.status == GameStatus.WARNINGS else 5
+
+    def matches(self, show: str, rec: GameRecord) -> bool:
+        """Is the game in the "Show" filter ``show`` (SHOWS)?"""
+        if not show:
+            return True
+        sync = self.sync_states.get(rec.id)
+        if show == "psp":
+            return sync in (SyncState.SYNCED, SyncState.OUTDATED, SyncState.ONLY_ON_PSP)
+        if show == "not_psp":
+            return sync == SyncState.NOT_ON_PSP
+        if show == "outdated":
+            return sync == SyncState.OUTDATED
+        if show == "attention":
+            return self.attention_rank(rec) <= 1
+        if show == "update":
+            return bool(game_updates.available(rec))
+        if show == "liked":
+            return self.liked(rec)
+        if show == "pc_only":
+            return not rec.psp_sync
+        return True
+
+    def sort_key(self, order: str, rec: GameRecord) -> tuple:
+        title = game_index.fold(rec.title)
+        if order == "added":
+            return (-_added_ts(rec), title)
+        if order == "size":
+            return (-(rec.size_bytes or 0), title)
+        if order == "system":
+            return (rec.sys.label.lower(), title)
+        if order == "attention":
+            return (self.attention_rank(rec), title)
+        return (title,)
+
     def icon_for(self, rec: GameRecord) -> QPixmap:
         pm = self.icons.get(rec.id)
         if pm is None:
@@ -133,7 +211,10 @@ class LibraryModel(QAbstractListModel):
             freed = (rec.origin or {}).get("freed_bytes")
             files = storage.STATE_CHIP.get(storage.state_of(rec))
             upd = game_updates.available(rec)
-            return f"{rec.title}\n{rec.kind} · {human_size(rec.size_bytes)}" + \
+            sync = self.sync_states.get(rec.id)
+            status = status_text(rec, rec.id in self.ctx.busy)[0]
+            return f"{rec.title}\n{rec.kind} · {human_size(rec.size_bytes)} · {status}" + \
+                (f"\n{sync_chip(sync)[0]}" if sync is not None else "") + \
                 (f"\n{files}" + (f" · {human_size(freed)} freed" if freed else "") if files else "") + \
                 (f"\n{game_updates.describe(upd)}" if upd else "") + \
                 (f"\nLast run on the PSP: {self.last_run_for(rec)}" if self.last_run_for(rec) else "")
@@ -141,14 +222,17 @@ class LibraryModel(QAbstractListModel):
 
 
 class LibraryFilter(QSortFilterProxyModel):
-    """Search text (title) and the chosen system ("" = all systems) together. Like Discover's search: every word
-    must be in the title, case and accents aside ("pokemon" finds "Pokémon", "walk winter" finds "Winter Walk")."""
+    """Search text (title), the chosen system ("" = all systems) and the "Show" filter (SHOWS) together, in the
+    chosen order (SORTS). Like Discover's search: every word must be in the title, case and accents aside
+    ("pokemon" finds "Pokémon", "walk winter" finds "Winter Walk")."""
 
     def __init__(self) -> None:
         super().__init__()
         self.text = ""
         self.words: list[str] = []
         self.system = ""
+        self.show = ""
+        self.order = "name"
 
     def set_text(self, text: str) -> None:
         self.text = (text or "").strip().lower()
@@ -159,11 +243,29 @@ class LibraryFilter(QSortFilterProxyModel):
         self.system = system_id or ""
         self.invalidate()
 
+    def set_show(self, show: str) -> None:
+        self.show = show or ""
+        self.invalidate()
+
+    def set_order(self, order: str) -> None:
+        self.order = order if order in dict(SORTS) else "name"
+        self.invalidate()
+        self.sort(0)
+
+    def lessThan(self, a: QModelIndex, b: QModelIndex) -> bool:  # noqa: N802
+        m = self.sourceModel()
+        ra, rb = a.data(ROLE_RECORD), b.data(ROLE_RECORD)
+        if ra is None or rb is None:
+            return False
+        return m.sort_key(self.order, ra) < m.sort_key(self.order, rb)
+
     def filterAcceptsRow(self, row: int, parent: QModelIndex) -> bool:  # noqa: N802
         rec = self.sourceModel().index(row, 0, parent).data(ROLE_RECORD)
         if rec is None:
             return False
         if self.system and rec.system != self.system:
+            return False
+        if self.show and not self.sourceModel().matches(self.show, rec):
             return False
         if not self.words:
             return True
@@ -247,7 +349,9 @@ class GameDelegate(QStyledItemDelegate):
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:  # noqa: N802
         if self.grid:
             return self.cell
-        return QSize(option.rect.width() or 400, self.ROW_H)
+        view = self.parent()   # a row is as wide as the list (option.rect can be stale: a sideways scroll bar)
+        width = view.viewport().width() if isinstance(view, QListView) else option.rect.width()
+        return QSize(width or 400, self.ROW_H)
 
     def paint(self, p: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         rec: GameRecord = index.data(ROLE_RECORD)
@@ -306,11 +410,16 @@ class GameDelegate(QStyledItemDelegate):
             cfm = QFontMetrics(fchip)
             room = r.right() - 8 - (r.x() + 14)
             # status + system must share the card's width: shorten one, then the other, before giving up
+            # a plain "Ready" says nothing on a card (most games are): its room goes to where the game is (On PSP)
+            if label == "Ready":
+                label = ""
             if cfm.horizontalAdvance(label) + cfm.horizontalAdvance(stext_sys) + 30 > room:
                 stext_sys = stext_sys.split(" (")[0]   # "LÖVE (experimental)" → "LÖVE" (the warn colour says the rest)
             if cfm.horizontalAdvance(label) + cfm.horizontalAdvance(stext_sys) + 30 > room:
                 label = {"Needs RTP files": "Needs RTP", "Ready, with notes": "With notes"}.get(label, label)
-            x = r.x() + 14 + paint_chip(p, r.x() + 14, cy, label, kind, option.font) + 6
+            x = r.x() + 14
+            if label:
+                x += paint_chip(p, x, cy, label, kind, option.font) + 6
             if x + theme.badge_width(stext_sys) <= r.right() - 8:
                 x += paint_chip(p, x, cy, stext_sys, skind_sys, option.font) + 6
             if sync is not None:
@@ -430,6 +539,14 @@ class LibraryPage(QWidget):
         self.system_combo.currentIndexChanged.connect(
             lambda i: self.proxy.set_system(self.system_combo.itemData(i) or ""))
         bar.add(self.system_combo)
+        # "Show" filter and order: icon buttons with a menu (the toolbar stays as narrow as before); the filter
+        # button stays pressed while a filter is on, and the line under the toolbar says which
+        self.show_btn = ToolIconButton("filter", "Show only some games", checkable=True)
+        self.show_btn.clicked.connect(self._show_menu)
+        bar.add(self.show_btn)
+        self.sort_btn = ToolIconButton("sort", "Order: Name")
+        self.sort_btn.clicked.connect(self._sort_menu)
+        bar.add(self.sort_btn)
         self.grid_btn = ToolIconButton("grid", "Show as grid", checkable=True)
         self.list_btn = ToolIconButton("list", "Show as list", checkable=True)
         self.grid_btn.setChecked(True)
@@ -459,8 +576,8 @@ class LibraryPage(QWidget):
         self.add_btn = primary_button("Add game", "plus")
         self.add_btn.clicked.connect(self.add_requested)
         bar.add(self.add_btn, compact=True)
-        fit_control(self.search, self.system_combo, self.grid_btn, self.list_btn, self.more_btn, self.export_btn,
-                    self.add_btn)
+        fit_control(self.search, self.system_combo, self.show_btn, self.sort_btn, self.grid_btn, self.list_btn,
+                    self.more_btn, self.export_btn, self.add_btn)
         lay.addWidget(bar)
         # "Showing 1 of 12 games for “…”" while a search is on, with a way out (same pattern as Discover)
         self.search_status = QWidget()
@@ -486,6 +603,7 @@ class LibraryPage(QWidget):
         self.view.setSelectionMode(QListView.SelectionMode.SingleSelection)
         self.view.setUniformItemSizes(True)
         self.view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)   # cards fit, rows elide
         self.view.setDragEnabled(True)
         self.view.setDragDropMode(QListView.DragDropMode.DragOnly)
         self.view.activated.connect(self._open)
@@ -506,9 +624,12 @@ class LibraryPage(QWidget):
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.no_match)
         lay.addWidget(self.stack, 1)
-        self.set_grid(True)
+        saved = self._saved_view()
+        self.set_grid(saved.get("view") != "list", save=False)
+        self.set_order(saved.get("sort", "name"), save=False)
         self.model.modelReset.connect(self._fill_systems)
         self._fill_systems()
+        self.model.dataChanged.connect(self._update_state)   # the subtitle's "3 on the PSP" after a card read
         self.model.modelReset.connect(self._update_state)
         self.proxy.rowsInserted.connect(self._update_state)
         self.proxy.rowsRemoved.connect(self._update_state)
@@ -556,7 +677,80 @@ class LibraryPage(QWidget):
         if self.ctx.game_updates is not None:
             self.ctx.game_updates.update([game_id], self)
 
-    def set_grid(self, grid: bool) -> None:
+    # --- order, view and the "Show" filter ------------------------------------
+    def _saved_view(self) -> dict:
+        v = (getattr(self.ctx.settings, "extra", None) or {}).get(VIEW_KEY)
+        return v if isinstance(v, dict) else {}
+
+    def _save_view(self, **kw: str) -> None:
+        try:
+            self.ctx.settings.extra[VIEW_KEY] = dict(self._saved_view(), **kw)
+            self.ctx.settings.save()
+        except (OSError, TypeError, AttributeError):
+            pass
+
+    def set_order(self, order: str, save: bool = True) -> None:
+        """Order the games (SORTS key; unknown → by name); remembered."""
+        order = order if order in dict(SORTS) else "name"
+        self.proxy.set_order(order)
+        self.sort_btn.setToolTip(f"Order: {dict(SORTS)[order]}")
+        if save and self._saved_view().get("sort", "name") != order:
+            self._save_view(sort=order)
+
+    def set_show(self, show: str) -> None:
+        """Show only the games of one SHOWS filter ("" = all); not remembered (a forgotten filter hides games)."""
+        show = show if show in {s[0] for s in SHOWS} else ""
+        self.proxy.set_show(show)
+        self.show_btn.setChecked(bool(show))
+        text = next(s[1] for s in SHOWS if s[0] == show)
+        self.show_btn.setToolTip(f"Showing: {text}" if show else "Show only some games")
+        self._update_state()
+
+    def show_counts(self) -> dict[str, int]:
+        """Games in each "Show" filter (SHOWS), whole library; the PSP ones only once a card was read."""
+        recs = self.model.records
+        counts = {"": len(recs)}
+        for key, *_ in SHOWS[1:]:
+            if key in PSP_SHOWS and not self.model.sync_states:
+                continue
+            counts[key] = sum(1 for r in recs if self.model.matches(key, r))
+        return counts
+
+    def show_options(self) -> list[tuple[str, str]]:
+        """The "Show" menu: (key, text) for “All games” and each filter that has games, with its count; the
+        chosen one stays while it is empty (a like removed, a sync done), so the menu shows how to get back."""
+        counts = self.show_counts()
+        return [(key, text if key == "" else f"{text} ({counts.get(key, 0)})") for key, text, *_ in SHOWS
+                if key == "" or counts.get(key) or key == self.proxy.show]
+
+    def _show_menu(self) -> None:
+        self.show_btn.setChecked(bool(self.proxy.show))   # the click toggled it; the menu decides
+        menu = QMenu(self.show_btn)
+        for key, text in self.show_options():
+            act = menu.addAction(text)
+            act.setCheckable(True)
+            act.setChecked(key == self.proxy.show)
+            act.triggered.connect(lambda _c=False, k=key: self.set_show(k))
+            if key == "":
+                menu.addSeparator()
+        if not self.model.sync_states:
+            note = menu.addAction("On the PSP or not: shown once the PSP was connected")
+            note.setEnabled(False)
+        _popup(menu, self.show_btn)
+
+    def _sort_menu(self) -> None:
+        menu = QMenu(self.sort_btn)
+        for key, text in SORTS:
+            act = menu.addAction(text)
+            act.setCheckable(True)
+            act.setChecked(key == self.proxy.order)
+            act.triggered.connect(lambda _c=False, k=key: self.set_order(k))
+        _popup(menu, self.sort_btn)
+
+    def set_grid(self, grid: bool, save: bool = True) -> None:
+        """Grid (covers) or list; remembered."""
+        if save and grid != self.delegate.grid:
+            self._save_view(view="grid" if grid else "list")
         self.delegate.grid = grid
         self.grid_btn.setChecked(grid)
         self.list_btn.setChecked(not grid)
@@ -569,6 +763,7 @@ class LibraryPage(QWidget):
             self.view.setSpacing(0)
         else:
             self.view.setViewMode(QListView.ViewMode.ListMode)
+            self.view.setResizeMode(QListView.ResizeMode.Adjust)   # rows follow the width (a saved list view starts here)
             self.view.setFlow(QListView.Flow.TopToBottom)
             self.view.setWrapping(False)
             self.view.setGridSize(QSize())
@@ -599,28 +794,68 @@ class LibraryPage(QWidget):
     def _clear_filters(self) -> None:
         self.search.clear()
         self.system_combo.setCurrentIndex(0)
+        self.set_show("")
+
+    def _summary(self) -> tuple[str, str]:
+        """Subtitle ("9 games · 604 MB · 3 on the PSP") + its tooltip (where the space goes)."""
+        recs = self.model.records
+        if not recs:
+            return "", ""
+        total = sum(r.size_bytes or 0 for r in recs)
+        text = f"{_count(len(recs), 'game')} · {human_size(total)}"
+        tip = [f"{_count(len(recs), 'game')} {'takes' if len(recs) == 1 else 'take'} {human_size(total)} on this PC."]
+        states = self.model.sync_states
+        if states:
+            on = [r for r in recs if self.model.matches("psp", r)]
+            off = [r for r in recs if self.model.matches("not_psp", r) and r.psp_sync]
+            text += f" · {len(on)} on the PSP"
+            tip.append(f"On the PSP: {_count(len(on), 'game')}, {human_size(sum(r.size_bytes or 0 for r in on))}.")
+            if off:
+                tip.append(f"Not on the PSP yet: {_count(len(off), 'game')}, "
+                           f"{human_size(sum(r.size_bytes or 0 for r in off))} (the next sync copies them).")
+        by_sys: dict[str, list[int]] = {}
+        for r in recs:
+            n_size = by_sys.setdefault(r.sys.label, [0, 0])
+            n_size[0] += 1
+            n_size[1] += r.size_bytes or 0
+        if len(by_sys) > 1:
+            tip.append("")
+            tip += [f"{label}: {_count(n, 'game')}, {human_size(size)}"
+                    for label, (n, size) in sorted(by_sys.items(), key=lambda kv: -kv[1][1])]
+        return text, "\n".join(tip)
 
     def _update_state(self, *_: object) -> None:
         total = self.model.rowCount()
         shown = self.proxy.rowCount()
         q = self.search.text().strip()
         sys_label = self.system_combo.currentText() if self.system_combo.currentData() else ""
-        games = f"{total} game" + ("s" if total != 1 else "")
-        self.count_label.setText("" if not total else games)
-        filtering = bool(q) or bool(sys_label)
+        show = self.proxy.show
+        phrase, none = next((tuple(s[2:]) for s in SHOWS if s[0] == show), ("", "")) if show else ("", "")
+        games = _count(total, "game")
+        text, tip = self._summary()
+        self.count_label.setText(text)
+        self.count_label.setToolTip(tip)
+        filtering = bool(q) or bool(sys_label) or bool(show)
         self.search_status.setVisible(filtering and total > 0)
         if filtering and total:
-            where = (f" for “{q}”" if q else "") + (f" ({sys_label} only)" if sys_label else "")
             if shown:
-                self.search_status_label.setText(f"Showing {shown} of {games}{where}")
-            elif q:
-                self.search_status_label.setText(f"No games in your library match “{q}”"
-                                                 + (f" among the {sys_label} games" if sys_label else ""))
+                parts = [p for p in (phrase, f"{sys_label} only" if sys_label else "", f"“{q}”" if q else "") if p]
+                size = sum((self.proxy.index(i, 0).data(ROLE_RECORD).size_bytes or 0) for i in range(shown))
+                self.search_status_label.setText(f"Showing {shown} of {games}: {', '.join(parts)} · {human_size(size)}")
             else:
-                self.search_status_label.setText(f"No {sys_label} games in your library")
+                narrowed = ", ".join(p for p in (phrase, f"{sys_label} only" if sys_label else "") if p)
+                if q:   # "No games in your library match “zzz”", "No games match “zzz” (on the PSP, GBA only)"
+                    self.search_status_label.setText(f"No games match “{q}” ({narrowed})" if narrowed
+                                                     else f"No games in your library match “{q}”")
+                elif phrase:   # "Every game is on the PSP", "No liked games (GBA only)"
+                    self.search_status_label.setText(none + (f" ({sys_label} only)" if sys_label else ""))
+                else:
+                    self.search_status_label.setText(f"No {sys_label} games in your library")
             self.no_match.button.setText(f"Search “{q}” on itch.io" if q else "Search on itch.io")
-            self.clear_search_btn.setText("Clear search" if q else "Show all systems")
+            self.clear_search_btn.setText("Clear search" if q and not (sys_label or show) else "Show all games")
         self.search.setVisible(total > 0)
+        self.sort_btn.setVisible(total > 1)
+        self.show_btn.setVisible(total > 0)
         self.grid_btn.setVisible(total > 0)
         self.list_btn.setVisible(total > 0)
         self.export_btn.setVisible(total > 0)
