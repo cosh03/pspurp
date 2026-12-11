@@ -210,6 +210,8 @@ def test_move_ends_when_the_page_went_meanwhile(qapp, qtbot, tmp_path, monkeypat
         gate.wait(10)
         return real(self, d, progress=progress, cancel=cancel)
     monkeypatch.setattr(type(ctx.library), "move_to", slow_move)
+    errors = []
+    monkeypatch.setattr(settings_page, "show_error", lambda *a, **k: errors.append((a, k)))
     for outcome in ("ok", "fail"):
         page = settings_page.SettingsPage(ctx)
         if outcome == "fail":
@@ -225,3 +227,8 @@ def test_move_ends_when_the_page_went_meanwhile(qapp, qtbot, tmp_path, monkeypat
         qtbot.waitUntil(lambda: not ctx.library_moving and not job.isRunning(), timeout=10000)
         gate.clear()
         assert ctx.library.root == dest          # moved once; the failed 2nd move leaves it there
+        if outcome == "ok":
+            assert not errors
+    qtbot.waitUntil(lambda: bool(errors), timeout=10000)   # the failed move is told, with no parent
+    (parent, _msg, _details), kw = errors[0]
+    assert parent is None and kw.get("title") == "Couldn't move the library" and len(errors) == 1

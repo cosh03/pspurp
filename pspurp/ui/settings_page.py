@@ -487,9 +487,13 @@ class SettingsPage(QWidget):
         def moved_gone(lib) -> None:
             ctx.replace_library(lib)
             ctx.end_library_move()
+
+        def failed_gone(m, dd) -> None:   # nobody else would tell: the error shows without a parent
+            ctx.end_library_move()
+            show_error(None, m, dd, title="Couldn't move the library")
         self.move_job.finished_ok.connect(guarded(self, self._moved, gone=moved_gone))
         self.move_job.failed.connect(guarded(self, lambda m, dd: self._move_ended(lambda: show_error(self, m, dd)),
-                                             gone=lambda *_: ctx.end_library_move()))
+                                             gone=failed_gone))
         self.move_job.cancelled.connect(guarded(self, self._move_ended, gone=ctx.end_library_move))
         self.move_job.start()
         self._update_move_btn()
