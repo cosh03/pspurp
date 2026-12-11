@@ -10,8 +10,10 @@ if len(sys.argv) > 1 and sys.argv[1] == "--renpy-worker":
     from pspurp.core.renpy_worker import main as renpy_worker
     raise SystemExit(renpy_worker(sys.argv[2:]))
 
-if len(sys.argv) > 1 and sys.argv[1] in ("sync", "card"):
-    # headless command line (no window): pspurp sync [--dry-run] … / pspurp card (core/cli.py)
+from pspurp.core.cli import COMMANDS  # noqa: E402 - light: argparse only
+
+if len(sys.argv) > 1 and sys.argv[1] in COMMANDS:
+    # headless command line (no window): pspurp sync [--dry-run] … / pspurp card / pspurp names (core/cli.py)
     from pspurp.core.cli import main as cli
     raise SystemExit(cli(sys.argv[1:]))
 

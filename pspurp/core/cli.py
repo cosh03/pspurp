@@ -30,6 +30,7 @@ from typing import Callable, Optional
 from .errors import PSPURPError
 
 EXIT_OK, EXIT_ERR, EXIT_NOFIT, EXIT_FAILED = 0, 1, 2, 3
+COMMANDS = ("sync", "card", "names")      # python -m pspurp <command> runs these without the window (__main__)
 
 
 class CliError(PSPURPError):

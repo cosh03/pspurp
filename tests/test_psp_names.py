@@ -185,3 +185,21 @@ def test_cli_names_needs_usb_storage(tmp_path, capsys):
         assert "USB drive" in capsys.readouterr().err
     finally:
         t.close()
+
+
+def test_python_m_pspurp_names_runs_the_command_line(tmp_path):
+    # "pspurp names" must not start the window: __main__ dispatches every cli command (cli.COMMANDS)
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from pspurp.core import cli
+    sub = next(a for a in cli.build_parser()._actions if a.dest == "cmd")
+    assert set(sub.choices) == set(cli.COMMANDS)
+    _bad_card(tmp_path)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+               HOME=str(tmp_path / "home"))
+    r = subprocess.run([sys.executable, "-m", "pspurp", "names", "--json", "--card", str(tmp_path)],
+                       capture_output=True, text=True, timeout=60, env=env, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert len(json.loads(r.stdout)["names"]) == 4
