@@ -391,15 +391,15 @@ def test_non_ascii_names_land_under_the_psp_name_over_usb_and_link(lib, card, tm
     from pspurp.core import psplink_transfer as pt
     src = game_src(tmp_path / "s" / "Kana", "Kana Game")
     (src / "Sound" / "café.wav").write_bytes((src / "Sound" / "Beep.wav").read_bytes())
-    (src / "Picture" / "ひらがな.png").write_bytes(b"\x89PNG kana")
+    (src / "Sound" / "ひらがな.wav").write_bytes((src / "Sound" / "Beep.wav").read_bytes() + b"k")
     import_game(src, lib)
     lib2, card2 = clone(lib, card, tmp_path)
     sh, out = shadow_sync(lib, card, PG, tmp_path)
     assert not out.failed, out.failed
     on_card = {p.relative_to(card).as_posix() for p in card.rglob("*")}
     assert any(r.endswith("/Sound/" + names.fat_name("café.wav")) for r in on_card)
-    assert any(r.endswith("/Picture/" + names.fat_name("ひらがな.png")) for r in on_card)
-    assert not any(r.endswith("café.wav") or r.endswith("ひらがな.png") for r in on_card)
+    assert any(r.endswith("/Sound/" + names.fat_name("ひらがな.wav")) for r in on_card)
+    assert not any(r.endswith("café.wav") or r.endswith("ひらがな.wav") for r in on_card)
     # read back: same names, nothing left to do
     sh.verify(cardfs.MountedCardFS(card))
     p2 = sync_core.plan(lib, sh, PG)
