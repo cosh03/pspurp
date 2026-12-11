@@ -181,3 +181,46 @@ def test_link_card_picks_that_psps_relay_and_port(lib, card, world, settings, ca
     assert code != 0 and "other" in err
     code, out, err = run(capsys, "card", "--link-card", "slimcard", "--card", str(card))
     assert code != 0 and "exclude" in err
+
+
+def test_wifi_link_sync_verifies_by_readback(lib, card, world, settings, capsys, tmp_path, monkeypatch):
+    """Over WiFi (--link-card -> a WiFi relay) every file is read back by the PSP before it gets its name: a card that
+    stores something else fails the sync (exit 3), it is never reported done."""
+    from pspurp.core import psp_link, psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    fake = FakePsp(card)
+    host0 = tmp_path / "run-slim"
+    _hello(host0, 1024)
+    puts = []
+    real_put = fake._put
+
+    def spy(flags, seq, pl):
+        puts.append(flags)
+        return real_put(flags, seq, pl)
+    monkeypatch.setattr(fake, "_put", spy)
+    monkeypatch.setattr(psp_link, "find_relay", lambda cid, proc=None: psp_link.Relay(host0, 10100, True))
+    monkeypatch.setattr(pt, "tcp_connector", lambda host=None, port=None, timeout=3.0: fake.connector)
+    fake.card_rot = 10 ** 6   # every write lands wrong
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, "--link-card", "slimcard")
+    assert code == 3, (out, err)
+    assert puts and all(f & pt.PF_READBACK for f in puts)
+    fake.card_rot = 0
+    puts.clear()
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, "--link-card", "slimcard")
+    assert code == 0, (out, err)
+    assert puts and all(f & pt.PF_READBACK for f in puts)
+    assert any("Beta" in p.name for p in (card / "PSP/GAME").rglob("*") if p.is_dir())
+
+
+def test_usb_link_sync_has_no_readback(lib, card, world, settings, capsys, tmp_path, monkeypatch):
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    fake = FakePsp(card)
+    host0 = tmp_path / "host0"
+    _hello(host0, 1024)
+    puts = []
+    real_put = fake._put
+    monkeypatch.setattr(fake, "_put", lambda flags, seq, pl: (puts.append(flags), real_put(flags, seq, pl))[1])
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, opener=_link_opener(fake, host0))
+    assert code == 0, (out, err)
+    assert puts and not any(f & pt.PF_READBACK for f in puts)
