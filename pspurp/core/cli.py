@@ -320,6 +320,8 @@ def _shadow(lib, conn, verify: bool, say):
         sh.verify(conn.fs)
         from .pending import CHECKED_FIX
         sh.meta[CHECKED_FIX] = True
+    else:
+        sh.reread_deferred(conn.fs)     # folders a stopped sync of the window left: read back before the plan
     if conn.free is not None:
         sh.meta["free"], sh.meta["total"] = conn.free, conn.total
     return sh

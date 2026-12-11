@@ -125,7 +125,13 @@ def test_psp_status_without_the_card(ctx, qtbot, tmp_path):
     ctx.library_changed.emit()
     qtbot.waitUntil(lambda: win.psp.offline_pending.new == ["Beta Game"], timeout=20000)
     assert win.psp.offline.headline.text() == "Next time you plug in: 1 new game."
-    qtbot.waitUntil(lambda: win.nav[2].sub == "1 to sync" and win.nav[2].badge == "1 to sync", timeout=5000)
+    qtbot.waitUntil(lambda: win.nav[2].sub == "1 to sync" and win.nav[2].badge == "1", timeout=5000)
+    # the count shows once; with a big library it still fits next to the badge (was cut to "87 to s…")
+    from PySide6.QtGui import QFontMetrics
+    b = win.nav[2]
+    b.set_badge("87")
+    room = b.width() - b.PAD_X - (b._badge_w() + theme.sp(2)) - b.text_x()
+    assert QFontMetrics(b._fonts()[1]).horizontalAdvance("87 to sync") <= room
 
 
 def test_quiet_daily_check(ctx, qtbot, tmp_path):

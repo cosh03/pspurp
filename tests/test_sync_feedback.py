@@ -42,7 +42,8 @@ def test_meter_counts_files_bytes_current_and_time_left():
     c.t += 1.0
     m.add(10_000)                           # more than announced: capped
     st = m.stats()
-    assert st.bytes_done == 4000 and st.files_done == 3 and st.current == "" and st.fraction == 1.0
+    # every byte is out; the empty save after them is the file in flight until the replay ends
+    assert st.bytes_done == 4000 and st.files_done == 2 and st.current == "S/s.bin" and st.fraction < 1.0
     fin = m.stats(final=True)
     assert fin.eta == 0.0 and fin.files_done == fin.files_total == 3
 
@@ -82,7 +83,7 @@ def test_summary_words():
     assert s.kind == "danger" and s.detail.startswith("0 of 21 files written")
     body = summary_body(s)
     assert "G/x/a.dat: the memory stick is full" in body and "G/x/f3" not in body
-    assert "and 20 more files left out with it" in body
+    assert "and 20 more files not written with it" in body
 
 
 # ---- #83: what the players & launcher item counts -----------------------------------------------------------
@@ -186,7 +187,33 @@ def test_cli_dry_run_lists_the_launcher_and_players(tmp_path, lib, card, launche
     assert cli.main(["sync", "-n", "--card", str(card), "--json"]) == 0
     d = json.loads(capsys.readouterr().out)
     assert d["runtime"] and all(r["bytes"] >= 0 for r in d["runtime"])
-    assert any("player:" not in r["label"] for r in d["runtime"])
+    assert cli.main(["sync", "-n", "--card", str(card), "--json", "--untick", g.id]) == 0
+    off = json.loads(capsys.readouterr().out)
+    # the PICO-8 player comes only with its game: unticked, the list loses that line (the launcher stays)
+    dropped = {r["label"] for r in d["runtime"]} - {r["label"] for r in off["runtime"]}
+    assert off["runtime"] and any("PICO-8" in x for x in dropped), (d["runtime"], off["runtime"])
+
+
+def test_cli_no_verify_reads_back_what_a_stopped_sync_left(tmp_path, lib, card, tu_settings, capsys):
+    """The window stopped a sync early (ShadowCard.defer_reread): `sync --no-verify` reads those folders back
+    before it plans."""
+    from pspurp.core import sync_core
+    f = card / "PSP" / "GAME" / "Other" / "data.bin"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"x" * 100)
+    (card / "PSP" / "PSPURP").mkdir(parents=True, exist_ok=True)
+    (card / "PSP" / "PSPURP" / "card-id.txt").write_text("cliback\n")
+    cid = "cliback"
+    assert cli.main(["sync", "-n", "--card", str(card)]) == 0
+    capsys.readouterr()
+    sh = sync_core.shadow_for(lib, cid)
+    rel = "PSP/GAME/Other/data.bin"
+    assert rel in sh.entries
+    sh.entries.pop(rel)                  # as commit leaves it after a stop before the card was written
+    sh.defer_reread(["PSP/GAME/Other"])
+    assert cli.main(["sync", "-n", "--no-verify", "--card", str(card)]) == 0
+    sh = sync_core.shadow_for(lib, cid)
+    assert rel in sh.entries and not sh.meta.get("reread")
 
 
 # ---- the page: start, progress, Stop, summary (fake model) --------------------------------------------------
@@ -412,7 +439,7 @@ def test_live_summary_lists_files_the_psp_refused(tmp_path, lib, card, qapp, qtb
         assert "files written" in live.summary.detail and not live.error
         body = page.summary_box.body.text()
         assert "t003.wav: path not allowed" in body and "not written" in body
-        assert "t002" not in body and "more files left out with it" in body     # its folder-mates: counted
+        assert "t002" not in body and "more files not written with it" in body     # its folder-mates: counted
         if os.environ.get("PSPURP_SHOT_DIR"):
             page.grab().save(f"{os.environ['PSPURP_SHOT_DIR']}/after-failed-files.png")
         assert g.id
@@ -445,3 +472,161 @@ def test_left_out_note_names_the_player_a_tiny_game_brings(tmp_path, lib, card, 
         assert m.item("players") is not None and player.label not in m.item("players").detail
     finally:
         m.close()
+
+
+# ---- review fixes (REVIEW-S4) -------------------------------------------------------------------------------
+def test_meter_empty_files_count_only_when_their_turn_passed():
+    m = SyncMeter([(f"G/e{i}.txt", 0, "game:a") for i in range(50)])
+    m.start()
+    st = m.stats()
+    assert st.files_done == 0 and st.fraction < 1.0 and st.current == "G/e0.txt"     # not 100% before anything
+    assert m.stats(final=True).files_done == 50
+    m = SyncMeter([("G/a", 100, "g"), ("G/e", 0, "g"), ("G/b", 100, "g")])
+    m.add(100)
+    assert (m.stats().files_done, m.stats().current) == (1, "G/e")
+    m.add(1)
+    assert (m.stats().files_done, m.stats().current) == (2, "G/b")
+
+
+def test_batch_bytes_never_count_a_resend_and_top_up_skipped_files():
+    from pspurp.core.shadow import _BatchBytes
+    got = []
+    b = _BatchBytes(got.append, 300)
+    for _ in range(4):          # the 4th: a file the transport sent again in the same batch
+        b.call(100)
+    b.finish()
+    assert sum(got) == 300
+    got.clear()
+    b = _BatchBytes(got.append, 300)
+    b.call(100)                 # the other two were already there (compare skip): no bytes from the transport
+    b.finish()
+    assert sum(got) == 300
+    _BatchBytes(None, 10).call(5)       # no meter: nothing to do
+
+
+def test_meter_never_runs_past_what_the_sync_writes(lib, card, tmp_path):
+    """A transport that reports every byte twice (resends) or none (skips): the numbers stay within the sync."""
+    from pspurp.core import sync_core
+    _files_game(tmp_path, lib, "Two Times", 12, size=4096)
+    for mult in (2, 0):
+        fs = cardfs.MountedCardFS(card)
+        for name in ("push_batch", "install_folder", "install_folders"):
+            real = getattr(fs, name, None)
+            if real is None:
+                continue
+
+            def wrapped(*a, _real=real, **kw):
+                cb = kw.get("on_bytes")
+                if cb is not None:
+                    kw["on_bytes"] = lambda n: cb(n * mult) if mult else None
+                return _real(*a, **kw)
+            setattr(fs, name, wrapped)
+        sh = sync_core.shadow_for(lib, f"m{mult}")
+        sh.verify(fs)
+        p = sync_core.plan(lib, sh, PG, free=1 << 30, total=2 << 30)
+        seen = []
+        out = sync_core.run(lib, sh, fs, p, twoway.Selection.proposed(p), on_stats=seen.append)
+        assert not out.failed and not out.cancelled, out.failed
+        assert all(s.bytes_done <= s.bytes_total and s.files_done <= s.files_total for s in seen)
+        last_live = seen[-2]          # the last copy update before the final one: every byte accounted for
+        assert last_live.bytes_done == last_live.bytes_total, (mult, last_live)
+        import shutil
+        shutil.rmtree(card / "PSP" / "GAME", ignore_errors=True)    # the next round writes again
+
+
+def _size(text):
+    num, unit = text.split()
+    return float(num) * {"bytes": 1, "KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30}[unit]
+
+
+def test_doesnt_fit_note_counts_the_launcher_and_the_spare(tmp_path, lib, card, launcher):
+    """The verdict counts the launcher + 1 MB spare; the note's numbers must too (it said "needs 2.0 MB, the PSP
+    has 4.0 MB free" for a cart that didn't fit)."""
+    import re
+    from pspurp.core.pending import PendingChanges
+    g = _p8(tmp_path, lib)
+    (card / "PSP" / "GAME").mkdir(parents=True, exist_ok=True)
+    s = Settings()
+    s.layout = TU
+    s.home_menu = None
+    m = PendingChanges(lib, s)
+    try:
+        connect(m, card)
+        p = m.plan
+        base = sum(x.bytes for x in p.runtime_parts if not x.need)
+        player = next(x for x in p.runtime_parts if x.need.startswith("player:"))
+        free_mb = (base + player.bytes + MB) // MB      # cart + player fit in it, not with the launcher + 1 MB spare
+        assert player.bytes < free_mb * MB <= base + player.bytes + MB
+        m.link_hello(hello(card_free_mb=free_mb))
+        m.library_changed()
+        assert m.wait_idle(60)
+        it = m.item(f"game:{g.id}")
+        assert not it.selected and "Doesn't fit" in it.detail, it.detail
+        r = re.search(r"it needs ([\d.]+ \w+).*?there's ([\d.]+ \w+) for it \(([\d.]+ \w+) free, less the rest of "
+                      r"this sync and 1\.0 MB kept spare\)", it.detail)
+        assert r, it.detail
+        need, left, free = (_size(x) for x in r.groups())
+        assert need > left and left < free, it.detail          # the numbers agree with "doesn't fit"
+    finally:
+        m.close()
+
+
+def test_stopping_survives_a_rerender_while_the_page_is_hidden(fake_page, qtbot):
+    m, p = fake_page()
+    m.cancel = lambda: m.calls.append(("cancel",))       # like the live model: stops after the current file
+    p.sync_btn.click()
+    qtbot.waitUntil(lambda: m.syncing, timeout=1000)
+    m.step()
+    p.stop_btn.click()
+    assert p.stop_btn.text() == "Stopping…" and not p.stop_btn.isEnabled()
+    p.hide()                       # the user looks at another page
+    m.changes_changed.emit()       # a re-render while the sync winds down
+    p.show()
+    assert p.stop_btn.text() == "Stopping…" and not p.stop_btn.isEnabled(), p.progress.now.text()
+
+
+def test_live_stop_while_preparing_is_quick_and_says_preparing(tmp_path, lib, card, qapp, qtbot, monkeypatch):
+    """Stop before the first byte went to the PSP (the shadow run, slow under load): idle in <1 s, no read
+    over the link while stopping, the panel never claims a copy; the next sync reads back and finishes."""
+    from PySide6.QtWidgets import QApplication
+    real = twoway.run_two_way
+
+    def slow(p, sel, progress=None, cancel=None, **kw):
+        def prog(f, msg):
+            if progress is not None:
+                progress(f, msg)
+            if msg.startswith("Getting"):
+                time.sleep(0.4)        # a slow shadow run (a loaded PC)
+        return real(p, sel, prog, cancel, **kw)
+    monkeypatch.setattr(twoway, "run_two_way", slow)
+    _files_game(tmp_path, lib, "Many Files", 40)
+    core, live, page, fake, t = _live(lib, card, qtbot, slow_file=0.02)
+    try:
+        page.sync_btn.click()
+        qtbot.waitUntil(lambda: live.syncing and live.progress_message.startswith("Getting"), timeout=10000)
+        assert live.progress_stats is None and "Copying" not in page.progress.now.text(), page.progress.now.text()
+        assert page.progress.now.text() == "Getting “Many Files” ready…"
+        tc = time.perf_counter()
+        page.stop_btn.click()
+        while (live.syncing or core.busy) and time.perf_counter() - tc < 10:
+            QApplication.processEvents()
+            time.sleep(0.005)
+        idle = time.perf_counter() - tc
+        print(f"\nS4 stop while preparing -> idle {idle:.2f}s")
+        assert idle < 1.0
+        o = core.last_outcome
+        assert o.cancelled and o.written == 0 and not o.failed, (o.failed, o.written)
+        assert not list(card.rglob("t000.wav"))                    # nothing reached the card
+        monkeypatch.setattr(twoway, "run_two_way", real)
+        sh = core.core._shadow
+        qtbot.waitUntil(lambda: not sh.meta.get("reread") and not live.planning and page.sync_btn.isVisible()
+                        and page.sync_btn.isEnabled() and any(c.title == "Many Files" for c in live.changes),
+                        timeout=30000)                              # read back (before the next plan)
+        first = core.last_outcome
+        page.sync_btn.click()
+        qtbot.waitUntil(lambda: core.last_outcome is not first and not live.syncing and not core.busy, timeout=60000)
+        assert core.last_outcome.written and not core.last_outcome.failed and not core.last_outcome.cancelled
+        assert len(list(card.rglob("t0*.wav"))) == 40
+    finally:
+        core.close()
+        t.close()

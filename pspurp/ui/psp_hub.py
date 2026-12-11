@@ -123,7 +123,7 @@ def nav_state(model: PspModel) -> tuple[str, str, str, str]:
         sub += f" · {s.battery}%"
     if model.error:
         return sub, "danger", "!", model.error
-    badge = f"{n} to sync" if n else ""
+    badge = str(n) if n else ""   # a bare count (like Discover's): a worded badge squeezes the sub-line
     tip = head + (f" — {n} change{'s' if n != 1 else ''} waiting" if n else "")
     return sub, kind, badge, tip
 
@@ -1086,7 +1086,7 @@ class PspHubPage(QWidget):
             lead = "Untick anything you'd rather leave for later. PSP saves are backed up before anything replaces them."
         self.lead.setText(lead)
         self.lead.setVisible(bool(lead))
-        if running and not self.progress.isVisible():
+        if running and self.progress.isHidden():     # (own flag: isVisible() is False while the page is hidden)
             self.progress.start("Preparing…")
         self.progress.setVisible(running)
         if m.summary is not None and m.summary is not self._shown_summary:

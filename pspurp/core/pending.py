@@ -1250,6 +1250,19 @@ class PendingChanges:
                 if not sh.apply_journal(fs, j, hello.card_id if hello else ""):
                     verify = True          # history lost: read the whole card (the plan below stays usable)
                     break          # entries were lost: read the whole card (the plan below stays usable)
+        if fs is not None and not verify and sh.meta.get("reread"):
+            # a sync stopped before it wrote anything: the folders its shadow run touched, before planning
+            self._set_progress(Progress(Phase.VERIFYING, 0.0, "Checking the memory stick…"))
+            try:
+                sh.reread_deferred(fs)
+            except (OSError, PSPURPError, Cancelled) as e:
+                print(f"pending: re-read after a stopped sync: {e!r}", file=sys.stderr)
+                sh.mark_needs_verify()
+                with self._lock:
+                    self._want_verify = True
+            with self._lock:
+                self._dirty = True
+            self._set_progress(Progress(Phase.IDLE, 0.0, ""))
         if fs is not None and (connecting or self._hello_changed) and not verify:
             self._hello_changed = False
             try:
@@ -1536,13 +1549,14 @@ class PendingChanges:
         now, bare = need(kept), need(set())
         why = {}
         for it in out:
+            # (kind, what it adds, what the rest of the sync takes): the note's numbers are the verdict's
             alone, with_it = need({it.key}), need(kept | {it.key})
             if alone + SPACE_MARGIN > free:
-                why[it.key] = ("nofit", alone - bare)
+                why[it.key] = ("nofit", alone - bare, bare)
             elif with_it + SPACE_MARGIN > free:
-                why[it.key] = ("together", with_it - now)
+                why[it.key] = ("together", with_it - now, now)
             else:
-                why[it.key] = ("reserve", with_it - now)
+                why[it.key] = ("reserve", with_it - now, now)
         self._space_why = why
         return out
 
@@ -1555,10 +1569,13 @@ class PendingChanges:
     def _space_note(self, p: twoway.TwoWayPlan, key: str) -> str:
         """Why a proposed game was left out for space, in numbers (the row's detail)."""
         from .report import human_size
+        from .sync import SPACE_MARGIN
         if key not in getattr(self, "_space_unticked", ()):
             return ""
-        kind, need = getattr(self, "_space_why", {}).get(key, ("reserve", 0))
+        kind, need, rest = getattr(self, "_space_why", {}).get(key, ("reserve", 0, 0))
         free = human_size(p.free_bytes)
+        left = human_size(max(0, p.free_bytes - SPACE_MARGIN - rest))   # what's there for it, as the check counts
+        less = ("the rest of this sync and " if rest > 0 else "") + f"{human_size(SPACE_MARGIN)} kept spare"
         needs = f"it needs {human_size(need)}"
         it = next((x for x in p.items if x.key == key), None)
         part = next((x for x in p.runtime_parts if it is not None and it.runtime_need and x.need == it.runtime_need),
@@ -1566,9 +1583,11 @@ class PendingChanges:
         if part is not None and need > it.space_needed + part.bytes // 2:
             needs += f" with the {part.label} it brings"      # a 174-byte game that needs a 2 MB player
         if kind == "nofit":
-            return f" Doesn't fit: {needs}, the PSP has {free} free. Make room under On your PSP first."
+            return (f" Doesn't fit: {needs}, there's {left} for it ({free} free, less {less}). "
+                    "Make room under On your PSP first.")
         if kind == "together":
-            return f" Left out: {needs}, too much with the other ticked games ({free} free). Untick one to make room."
+            return (f" Left out: {needs}, there's {left} left with the other ticked games ({free} free, less "
+                    f"{human_size(SPACE_MARGIN)} kept spare). Untick one to make room.")
         return f" Left out to keep {human_size(ROOM_LEFT)} free for saves: {needs}. Tick it to copy anyway."
 
     def _apply_overrides(self, p: twoway.TwoWayPlan, sel: Selection) -> Selection:
@@ -1735,9 +1754,11 @@ class PendingChanges:
             if cancel.cancelled:
                 raise Cancelled()
             self._set_progress(Progress(Phase.SYNCING, 0.0, "Preparing…"))
+            reread = sh.reread_deferred(fs)  # a stopped sync's folders not read back yet: before the plan
             # every game's files against its list (a hand edit since the worker last looked is sent now), then
             # the plan: a no-op when nothing changed since the last background plan
-            self._replan(force=bool(originals.check(self.lib, cancel=cancel)))
+            hand = originals.check(self.lib, cancel=cancel)
+            self._replan(force=bool(reread or hand))
             if cancel.cancelled:     # Stop pressed while the plan was brought up to date: nothing was written
                 raise Cancelled()
             p0 = self._plan
@@ -1765,10 +1786,10 @@ class PendingChanges:
                                 home_menu=getattr(self.settings, "home_menu", None), layout=self._layout(),
                                 label=fs.label, on_item=self._item_fn,
                                 extra=self._removal_fn(sh, removals) if removals else None,
-                                on_stats=self._stats_fn)
+                                on_stats=self._stats_fn, defer_reread=True)
             out.stats = res.stats
-            if removals:
-                self._finish_removals(sh, removals, res.extra or {}, out)
+            if removals:      # stopped before the card was written: no removal happened, whatever the shadow says
+                self._finish_removals(sh, removals, {} if res.deferred else (res.extra or {}), out)
             out.done = list(res.two_way.done)
             out.failed = res.failed
             out.cancelled = res.cancelled
@@ -1784,8 +1805,7 @@ class PendingChanges:
                     if t is not None:
                         out.failed.setdefault(t, msg)   # the item that didn't make it, with its own reason
                 if None in per:                         # files of no ticked item (or all of them unknown)
-                    names = ", ".join(r.rsplit("/", 1)[-1] for r in sorted(res.replay.failed)[:3])
-                    out.failed["PSP"] = out.failed.get("PSP", "") + f" ({names})"
+                    out.failed["PSP"] = out.failed.get("PSP", "") + f" ({per[None]})"
                 else:
                     out.failed.pop("PSP", None)         # each failed file is told on its item's row
             with self._lock:
@@ -2046,11 +2066,13 @@ def _failed_per_item(shadow, failed_files: dict, titles: dict, file_keys: Option
         by.setdefault(titles.get(k), []).append((rel, why))
     out = {}
     for t, files in by.items():
-        if t is None:
-            out[None] = ""
+        if t is None:       # the caller tells these under "PSP": their names
+            out[None] = ", ".join(r.rsplit("/", 1)[-1] for r, _w in sorted(files)[:3])
             continue
-        real = [f for f in files if f[1] != "not written"] or files
-        rel, why = real[0]
+        real = [f for f in files if f[1] != "not written"]
+        rel, why = (real or files)[0]
+        if not real:        # only folder-mates of a file of another item: no reason of their own
+            why = "its folder couldn't be put in place"
         n = len(files)
         out[t] = (f"{n} file{'s' if n != 1 else ''} weren't written ({rel.rsplit('/', 1)[-1]}: {why}). "
                   "Sync again to retry." if n != 1 else f"{rel.rsplit('/', 1)[-1]} wasn't written: {why}. "

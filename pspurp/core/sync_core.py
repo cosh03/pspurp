@@ -76,6 +76,7 @@ class CoreResult:
     extra: object = None                           # what run()'s ``extra`` returned
     stats: Optional[SyncStats] = None              # the copy's last numbers (run(on_stats=…))
     file_keys: dict = field(default_factory=dict)  # card path -> pending item key of each file it meant to write
+    deferred: list = field(default_factory=list)   # folders left for ShadowCard.reread_deferred (stopped early)
 
     @property
     def failed(self) -> dict:
@@ -92,17 +93,29 @@ class CoreResult:
         return self.two_way.cancelled or (self.replay.cancelled and not self.replay.error)
 
 
+def preparing_text(message: str) -> str:
+    """The shadow run's own words ("Copying “X”…", "Finishing writing to the memory stick…") would claim a copy
+    to the PSP that hasn't started: while it runs, the sync is getting ready."""
+    if message.startswith("Copying “") and message.endswith("”…"):
+        return f"Getting {message[len('Copying '):-1]} ready…"
+    return "Preparing…"
+
+
 def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel: twoway.Selection,
         running: Optional[Running] = None, progress: Optional[ProgressFn] = None,
         cancel: Optional[CancelToken] = None, home_menu: Optional[bool] = None,
         layout: Optional[Layout] = None, label: str = "",
         on_item: Optional[Callable[[str, float], None]] = None,
         extra: Optional[Callable[[Path], object]] = None,
-        on_stats: Optional[Callable[[SyncStats], None]] = None) -> CoreResult:
+        on_stats: Optional[Callable[[SyncStats], None]] = None,
+        defer_reread: bool = False) -> CoreResult:
     """``on_item(key, fraction)``: progress per pending item ("game:<id>", "save:<id>", "players") while the
     replay writes (files are written in the order of the ops, so the running byte count tells the file).
     ``on_stats(SyncStats)``: files x of y, bytes, rate, time left and the file being written, per write and once
-    more at the end (``CoreResult.stats`` keeps the last)."""
+    more at the end (``CoreResult.stats`` keeps the last).
+    ``defer_reread``: stopped before anything reached the card, the folders the shadow run touched are read back
+    later (``CoreResult.deferred``; the caller runs ShadowCard.reread_deferred before its next plan) and no
+    snapshot is recorded (the card didn't change), so Stop is quick whatever the phase."""
     rep = Reporter(progress)
     out = CoreResult()
     prot = protected_dirs(running)
@@ -118,7 +131,10 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         before = shadow.walk()
         free = p.free_bytes
         with shadow.capture(free, p.total_bytes or free, launcher_running=bool(running and running.kind == "launcher")) as rec:
-            out.two_way = twoway.run_two_way(p, sel, rep.sub(0.0, 0.08), cancel, lib=lib)
+            prep = rep.sub(0.0, 0.08)
+            # (with a layout, record_snapshot below says "last synced", once the card has the files)
+            out.two_way = twoway.run_two_way(p, sel, lambda f, m: prep(f, preparing_text(m)), cancel, lib=lib,
+                                             mark_synced=layout is None)
             if extra is not None and not out.two_way.cancelled:
                 out.extra = extra(shadow.card_root)      # more card work in the same replay (removals)
         after = shadow.walk()
@@ -142,20 +158,27 @@ def run(lib: Library, shadow: ShadowCard, fs: CardFS, p: twoway.TwoWayPlan, sel:
         if meter is not None:
             meter.start()
             on_stats(meter.stats())          # "0 of N files" at once: the count is known before the first byte
-        out.replay = shadow.replay(fs, out.ops, prot, on_bytes,
-                                   cancelled=(lambda: bool(cancel and cancel.cancelled)))
+        if cancel is not None and cancel.cancelled:
+            out.replay = ReplayResult(cancelled=True)       # stopped while preparing: nothing goes to the card
+        else:
+            out.replay = shadow.replay(fs, out.ops, prot, on_bytes,
+                                       cancelled=(lambda: bool(cancel and cancel.cancelled)))
         track.finish(out.replay)
         if meter is not None:
             out.stats = meter.stats(final=not out.replay.cancelled and not out.replay.error
                                     and not out.replay.failed)
             on_stats(out.stats)
         out.reread = shadow.commit(out.ops, out.replay)
-        if out.reread:
+        untouched = defer_reread and out.cancelled and not out.replay.written
+        if out.reread and untouched:
+            out.deferred = list(out.reread)
+            shadow.defer_reread(out.reread)
+        elif out.reread:
             try:
                 shadow.verify(fs, out.reread, full=False)
             except (OSError, PSPURPError, Cancelled):
                 shadow.mark_needs_verify()
-        if layout is not None:
+        if layout is not None and not untouched:
             record_snapshot(lib, shadow, layout, home_menu, label or fs.label, synced=not out.cancelled)
     rep(1.0, "Sync finished." if not out.cancelled else "Sync cancelled.")
     return out

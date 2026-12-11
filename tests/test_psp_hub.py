@@ -178,9 +178,10 @@ def test_helpers():
 def test_nav_state_follows_model(qapp):
     from pspurp.ui.psp_hub import nav_state
     m = FakePspModel(linked(), demo_changes(), auto_timer=False)
-    assert nav_state(m)[:3] == ("Via link", "ok", "5 to sync")
+    assert nav_state(m)[:3] == ("Via link", "ok", "5")
+    assert nav_state(m)[3].endswith("5 changes waiting")
     m.set_selected("g:yume", False)
-    assert nav_state(m)[2] == "4 to sync"
+    assert nav_state(m)[2] == "4"
     m.sync()
     assert nav_state(m)[1] == "accent" and nav_state(m)[2] == "0/4"
     m.cancel()
