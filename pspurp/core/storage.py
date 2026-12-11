@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from .errors import PSPURPError
+from .shadow import placeholder_info
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, hash_index, index_dir, now_iso, rmtree_force
 
@@ -243,6 +244,53 @@ def free_up(lib: Library, game_id: str, level: str, progress: Optional[ProgressF
     lib.save()
     rep(1.0, "Done.")
     return freed
+
+
+# ---- repair: games that came in as shadow placeholders --------------------------------------------------------
+def placeholder_files(lib: Library, game_id: str) -> list[Path]:
+    """Files of a library game that are shadow placeholders (markers of files on the PSP, see ``shadow.py``) instead
+    of the files: a game copied off the shadow card before its files were fetched. Any engine."""
+    from .shadow import find_placeholders
+    rec = lib.get(game_id)
+    if state_of(rec) == NONE:
+        return []
+    entry = lib.entry_dir(game_id)
+    return find_placeholders(lib.game_dir(game_id)) + find_placeholders(entry / "card")
+
+
+def mark_placeholder_games(lib: Library, progress: Optional[ProgressFn] = None,
+                           cancel: Optional[CancelToken] = None) -> list[str]:
+    """Every library game holding placeholders loses its (unusable) files and becomes "not on this PC"
+    (``files_state`` none): it no longer counts as complete, is never copied to the PSP from these markers, and
+    its files come back with "Copy back from PSP", "Download again" or "Locate files…". The record, saves, cover,
+    notes and controls stay. Returns the titles changed."""
+    rep = Reporter(progress)
+    games = list(lib.games())
+    out: list[str] = []
+    for i, rec in enumerate(games):
+        check(cancel)
+        rep(i / max(1, len(games)), "Checking the game files…")
+        bad = placeholder_files(lib, rec.id)
+        if not bad:
+            continue
+        entry, gdir = lib.entry_dir(rec.id), lib.game_dir(rec.id)
+        rec.files_state = NONE      # the state first: an interrupted repair never leaves a "complete" game
+        lib.save()
+        for p in bad:
+            p.unlink(missing_ok=True)
+        keep_language(gdir, entry)  # its real translation files (markers are gone already)
+        for name in ("game", "card"):
+            if (entry / name).exists():
+                rmtree_force(entry / name)
+        for n in EBOOT_CACHE:
+            (entry / n).unlink(missing_ok=True)
+        rec.audio_failed = {}       # ffmpeg failed on the markers, not on the game's audio
+        rec.origin = dict(rec.origin or {})
+        rec.origin["placeholders_removed"] = len(bad)
+        lib.save()
+        out.append(rec.title)
+    rep(1.0, "Done.")
+    return out
 
 
 def free_many(lib: Library, items: list[tuple[str, str]], progress: Optional[ProgressFn] = None,
@@ -476,6 +524,8 @@ def restore_from_card(lib: Library, game_id: str, card_root: Path, progress: Opt
             dst = stage / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
+            if placeholder_info(dst) is not None:
+                raise PSPURPError(f"“{rel}” hasn't been copied from the PSP yet. Connect the PSP and try again.")
             if v and len(v) > 1 and v[1] and file_sha256(dst) != v[1]:
                 raise PSPURPError(f"“{rel}” on the memory stick is damaged (its checksum is wrong).")
             done += v[0] if v else 0

@@ -535,6 +535,29 @@ def test_move_to_pc_adds_then_queues_the_removal(lib, card, world, model):
     assert not (card / "PSP/GAME/Stranger").exists()
 
 
+@pytest.mark.parametrize("via", ["link", "usb"])
+def test_add_to_library_fetches_big_files_first(lib, card, world, model, via):
+    """The game is read from the shadow card over both connections: its placeholders are fetched, never imported
+    (USB storage once skipped the fetch: the library got the markers and marked the game complete)."""
+    import os
+    from pspurp.core.shadow import find_placeholders
+    data = os.urandom(2 << 20)
+    (world["sd"] / "Movie").mkdir()
+    (world["sd"] / "Movie" / "Intro.dat").write_bytes(data)
+    if via == "link":
+        connect(model, card)
+    else:
+        model.usb_connected(card, "STICK")
+        assert model.wait_idle()
+    stranger = next(g for g in model.on_psp if g.title == "Stranger")
+    assert find_placeholders(model._shadow.path(stranger.key + "/Movie/Intro.dat"))
+    assert model.add_to_library(stranger.key)
+    assert model.wait_idle(60) and not model.card_op_error, model.card_op_error
+    rec = next(r for r in lib.games() if r.title == "Stranger")
+    assert (lib.game_dir(rec.id) / "Movie" / "Intro.dat").read_bytes() == data
+    assert not find_placeholders(lib.game_dir(rec.id))
+
+
 def test_live_page_model_gets_on_psp_rows_and_queues_removals(lib, card, world, qapp, qtbot):
     from pspurp.ui.pending_model import PendingChangesModel
     from pspurp.ui.psp_live import LivePspModel
