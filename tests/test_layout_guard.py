@@ -9,7 +9,9 @@ pytest.importorskip("pytestqt")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PSPURP_THEME", "light")
 
-from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QComboBox, QLabel, QLineEdit, QScrollArea  # noqa: E402
+from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QApplication, QComboBox, QLabel,  # noqa: E402
+                               QLineEdit, QScrollArea)
 
 from pspurp.core import ItchGame, Library, Settings, import_game  # noqa: E402
 from pspurp.ui import theme  # noqa: E402
@@ -74,7 +76,12 @@ def layout_problems(root) -> list[str]:
 
 
 def _settle(qtbot, w, ms=150):
+    """Let timers/jobs run, then apply every layout they asked for: a size hint changed in the wait's last
+    event pass only posts a LayoutRequest, which would otherwise be measured stale (flaky under load)."""
     qtbot.wait(ms)
+    for _ in range(5):   # nested layouts post their parents' requests while being applied
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+    QApplication.processEvents()
     w.repaint()
 
 
@@ -101,6 +108,35 @@ def test_main_pages_at_minimum_size(ctx, qtbot):
         problems["library-nomatch"] = layout_problems(win)
     win.library.search.clear()
     assert not problems, problems
+
+
+def test_sidebar_psp_entry_has_its_state_line_before_show(ctx, qtbot):
+    """The PSP entry's sub-line ("Not connected", …) is there at construction, so the sidebar doesn't grow
+    (34 -> 46 px) when the first status event lands after the window is shown."""
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    b = win.nav[2]
+    assert b.sub
+    win.show()   # polishes the style sheet font, so measure after it, before any event ran
+    win.resize(*MIN_SIZE)
+    before = b.sizeHint().height()
+    _settle(qtbot, win, 400)
+    assert b.sizeHint().height() == before
+    assert b.height() >= b.sizeHint().height() - 1
+
+
+def test_settle_applies_a_late_size_hint_change(ctx, qtbot):
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    win.resize(*MIN_SIZE)
+    _settle(qtbot, win)
+    b = win.nav[0]
+    b.set_sub("Grown late")   # only posts a LayoutRequest
+    assert b.height() < b.sizeHint().height() - 1
+    _settle(qtbot, win, 0)
+    assert b.height() >= b.sizeHint().height() - 1
+    assert not layout_problems(win), layout_problems(win)
 
 
 def test_discover_details_panel_never_scrolls_sideways(ctx, qtbot):
