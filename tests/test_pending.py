@@ -1,4 +1,5 @@
 """Live pending-changes model over a fake pspurp-link (and USB storage): instant plan, journal, running game."""
+import os
 import time
 from pathlib import Path
 
@@ -411,6 +412,36 @@ def test_sync_waiting_for_the_worker_can_be_cancelled(lib, card, world, model, m
     assert not model._sync_thread.is_alive() and not ran
     with model._lock:
         model._working = False
+
+
+def _hand_edit(lib, gid):
+    p = lib.game_dir(gid) / "Music" / "Theme.mid"
+    b = bytearray(p.read_bytes())
+    b[-1] ^= 0xFF
+    p.write_bytes(bytes(b))
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+    return bytes(b)
+
+
+def test_worker_finds_a_hand_edited_game_by_itself(lib, card, world, model):
+    connect(model, card)
+    a = world["a"]
+    assert f"game:{a.id}" not in keys(model, Group.UPDATES)
+    _hand_edit(lib, a.id)
+    end = time.monotonic() + 30
+    while f"game:{a.id}" not in keys(model, Group.UPDATES) and time.monotonic() < end:
+        time.sleep(0.1)
+    assert f"game:{a.id}" in keys(model, Group.UPDATES)
+
+
+def test_sync_sends_a_hand_edit_the_worker_has_not_seen_yet(lib, card, world, model, monkeypatch):
+    monkeypatch.setattr(pending.originals, "scan_some", lambda lib, budget=0: [])
+    connect(model, card)
+    a = world["a"]
+    data = _hand_edit(lib, a.id)
+    assert model.sync(via_usb=False) and model.wait_idle(60)
+    assert (world["ad"] / "Music" / "Theme.mid").read_bytes() == data
 
 
 def test_item_progress_reports_each_row(lib, card, world, model):

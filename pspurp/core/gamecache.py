@@ -11,6 +11,7 @@ A result is reused while its signature is unchanged:
 * The original game files in ``game/`` count by their folders only (a file added, removed or renamed changes its
   folder's times): what changes them in place is the app, and it rewrites ``files.json`` with them (the file list
   every sync trusts, see ``Library.file_index``); stat'ing each of them was most of a replan (20k files, 0.07 s).
+  Hand edits are found apart from the plan (core/originals.py), which rewrites ``files.json`` too.
   A folder's listing is remembered while its times stay, so an unchanged ``game/`` costs one stat per folder.
 * the outside files the caller names (the player EBOOT, a cover picture outside the library);
 * the game's record (every field) and the caller's key (layout, engine).
