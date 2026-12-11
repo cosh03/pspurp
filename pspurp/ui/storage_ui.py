@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QRadioButton, QSpinBox,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from pspurp.core import PSPURPError, backup, human_size, storage
+from pspurp.core import PSPURPError, backup, human_size, plural, storage
 
 from .context import AppContext
 from .jobs import Job
@@ -430,7 +430,7 @@ class StorageCard(Card):
         what = ("Only the PSP versions are kept: the games still sync to your PSP." if self.level.currentData() ==
                 storage.PSP_ONLY else "The games' files are deleted. Covers, saves, notes and lists stay; copies on "
                 "your PSP are never removed.")
-        if not confirm(self, f"Free up {human_size(total)}?", f"{len(sel)} game(s). {what}", "Free up space",
+        if not confirm(self, f"Free up {human_size(total)}?", f"{plural(len(sel), 'game')}. {what}", "Free up space",
                        destructive=self.level.currentData() == storage.NONE):
             return
         self.progress.setVisible(True)
@@ -458,7 +458,7 @@ class StorageCard(Card):
 
     def _itch_all(self) -> None:
         ids = self._linked_not_on_pc()
-        if ids and confirm(self, "Download again from itch?", f"{len(ids)} game(s) are downloaded again, one after "
+        if ids and confirm(self, "Download again from itch?", f"{plural(len(ids), 'game')} {'is' if len(ids) == 1 else 'are'} downloaded again, one after "
                            "the other, in the background.", "Download"):
             redownload_all(self.ctx, ids, self)
 

@@ -11,7 +11,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, game_updates, human_size, rtp_install,
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, fill_rtp_for, game_updates, human_size, plural, rtp_install,
                              storage, runlog, translate)
 
 from .context import AppContext
@@ -567,10 +567,11 @@ class GameDetailDialog(QDialog):
             rows.append(("warn", hint, ""))
             self._rebuild_hint = True
         if rec.audio_failed:
-            rows.append(("warn", f"{len(rec.audio_failed)} music or sound file(s) couldn't be converted; they'll be silent on the PSP.",
+            rows.append(("warn", f"{plural(len(rec.audio_failed), 'music or sound file')} couldn't be converted; "
+                                 f"{'it' if len(rec.audio_failed) == 1 else 'they'}'ll be silent on the PSP.",
                          "\n".join(f"{k}: {v}" for k, v in list(rec.audio_failed.items())[:40])))
         if rec.rtp_added:
-            rows.append(("info", f"{len(rec.rtp_added)} RTP file(s) were added so the game is complete.", "\n".join(rec.rtp_added[:40])))
+            rows.append(("info", f"{plural(len(rec.rtp_added), 'RTP file')} {'was' if len(rec.rtp_added) == 1 else 'were'} added so the game is complete.", "\n".join(rec.rtp_added[:40])))
         mem = self._memory_row()
         if mem is not None and mem[0] != "ok":
             rows.append(mem)

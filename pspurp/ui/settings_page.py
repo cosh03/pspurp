@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
 from PySide6.QtCore import QUrl
 
 from pspurp.core.version import APP_FULL_NAME, APP_VERSION, GITHUB_URL
-from pspurp.core import EngineConfig, Layout, PSPURPError, fix_all_rtp, human_size, rtp_install, systems, translate
+from pspurp.core import EngineConfig, Layout, PSPURPError, fix_all_rtp, human_size, plural, rtp_install, systems, translate
 from pspurp.core.translate.providers import DEFAULT_MODEL, ProviderConfig
 from pspurp.core import rtp as rtpmod
 from pspurp.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
@@ -406,7 +406,7 @@ class SettingsPage(QWidget):
         s = self.ctx.settings
         self.lib_path.setText(str(self.ctx.library.root))
         games = self.ctx.library.games()
-        self.lib_size.setText(f"{len(games)} game(s), {human_size(sum(g.size_bytes for g in games))}")
+        self.lib_size.setText(f"{plural(len(games), 'game')}, {human_size(sum(g.size_bytes for g in games))}")
         self.auto_rtp_cb.blockSignals(True)
         self.auto_rtp_cb.setChecked(s.auto_rtp)
         self.auto_rtp_cb.blockSignals(False)
@@ -448,7 +448,7 @@ class SettingsPage(QWidget):
         busy = getattr(self, "rtp_job", None) is not None
         self.rtp_fill_btn.setEnabled(not busy and bool(games))
         if needing:
-            self.rtp_fill_btn.setText(f"Add missing files to {len(needing)} game(s)")
+            self.rtp_fill_btn.setText(f"Add missing files to {plural(len(needing), 'game')}")
             self.rtp_fill_note.setText("These games are waiting for RTP files." + (
                 " Every other game is checked too." if len(needing) < len(games) else ""))
         else:

@@ -34,7 +34,7 @@ from ..errors import PSPURPError, UnsupportedGameError
 from ..jobs import check
 from . import webexport
 from .base import file_sha256
-from ..report import CompatReport, Issue, Severity
+from ..report import CompatReport, Issue, Severity, plural
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, folder_game_size,
                    humanise_name, walk_files)
 
@@ -815,7 +815,8 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
     notes: list[str] = []
     pcms = _card_sounds(gdir, cd, meta, cancel)
     if pcms:
-        notes.append(f"{pcms} short sound(s) go to the PSP decoded, so playing them costs the game no time.")
+        notes.append(f"{plural(pcms, 'short sound')} {'goes' if pcms == 1 else 'go'} to the PSP decoded, so playing "
+                     f"{'it' if pcms == 1 else 'them'} costs the game no time.")
     lines = ["-- images stored smaller for the PSP (pspurp card copy): path -> original width, height", "return {"]
     lines += [f"  [{lua_quote(k)}] = {{ {v[0]}, {v[1]} }}," for k, v in sorted(sizes.items())]
     lines.append("}")
@@ -836,10 +837,11 @@ def make_card_copy(gdir: Path, cancel=None) -> list[str]:
     meta["atlases"] = {"card_size": aside.stat().st_size, "sha": file_sha256(aside)}
     (cd / CARD_META).write_text(json.dumps(meta), encoding="utf-8")
     if atlases:
-        notes.insert(0, f"{len(atlases)} sprite atlas(es) go to the PSP cut into frames at screen size.")
+        notes.insert(0, f"{plural(len(atlases), 'sprite atlas', 'sprite atlases')} {'goes' if len(atlases) == 1 else 'go'} to the PSP "
+                        "cut into frames at screen size.")
     if sizes:
-        notes.insert(0, f"{len(sizes)} large picture(s) go to the PSP stored smaller (the library keeps the originals); "
-                        f"the game still sees their original size.")
+        notes.insert(0, f"{plural(len(sizes), 'large picture')} {'goes' if len(sizes) == 1 else 'go'} to the PSP stored smaller "
+                        f"(the library keeps the originals); the game still sees the original size.")
     return notes
 
 
@@ -1442,7 +1444,7 @@ class LoveSystem(GameSystem):
             left = unconverted_audio(game_dir)
             if left:
                 rep.issues.append(Issue(Severity.WARNING, "love_audio",
-                                        f"{len(left)} sound file(s) couldn't be converted to MP3; they'll be silent.", left))
+                                        f"{plural(len(left), 'sound file')} couldn't be converted to MP3; {'it' if len(left) == 1 else 'they'}'ll be silent.", left))
         return rep
 
     def pickable_images(self, gdir: Path) -> list[Path]:

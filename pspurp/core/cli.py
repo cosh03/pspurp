@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .errors import PSPURPError
+from .report import plural
 
 EXIT_OK, EXIT_ERR, EXIT_NOFIT, EXIT_FAILED = 0, 1, 2, 3
 
@@ -271,7 +272,7 @@ def print_plan(d: dict, out=None) -> None:
             bits.append("saves → PSP" if i["saves"] == "to_psp" else "saves → PC")
         print(f"  {i['title'][:44]:44}  {'; '.join(bits)}  [{i['game_id'] or _short_key(i['key'])}]", file=out)
     if d["unticked_proposals"]:
-        print(f"  (not this time: {len(d['unticked_proposals'])} other game(s) the PSP page would offer)", file=out)
+        print(f"  (not this time: {plural(len(d['unticked_proposals']), 'other game')} the PSP page would offer)", file=out)
     print(f"Needs {_mb(d['need_bytes'])}, frees {_mb(d['freed_bytes'])}, free {_mb(d['free_bytes'])}"
           f" of {_mb(d['total_bytes'])}" + ("" if d["fits"] else "  — DOESN'T FIT"), file=out)
 
@@ -388,7 +389,7 @@ def cmd_sync(args, opener=open_card) -> int:
         else:
             for t, m in r.failed.items():
                 print(f"FAILED {t}: {m}")
-            print("Sync finished." if not r.failed else f"Sync finished with {len(r.failed)} failure(s).")
+            print("Sync finished." if not r.failed else f"Sync finished with {plural(len(r.failed), 'failure')}.")
         return EXIT_FAILED if (r.failed or r.cancelled) else EXIT_OK
     finally:
         if not args.dry_run:

@@ -16,6 +16,7 @@ from typing import Optional
 from . import card as cardmod
 from . import detect, importer, plancache, runlog, saves as savesmod, sync
 from .errors import PSPURPError
+from .report import plural
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library
 from .settings import Layout
@@ -138,7 +139,7 @@ def delete_card_game(cg: CardGame, card_root: Path, lib: Optional[Library] = Non
         b = savesmod.backup_saves(lib, cg.game_id, card_root)
         res.saves_backed_up = len(b.files) if b else 0
         if res.saves_backed_up:
-            res.notes.append(f"{res.saves_backed_up} save file(s) backed up to this PC")
+            res.notes.append(f"{plural(res.saves_backed_up, 'save file')} backed up to this PC")
     before = folder_size(folder)
     if keep_saves and save_files:
         kept = {p.name for p in save_files} | {sf.label.split("/", 1)[0] for sf in cg.save_files()}
@@ -152,7 +153,7 @@ def delete_card_game(cg: CardGame, card_root: Path, lib: Optional[Library] = Non
             else:
                 p.unlink()
         res.saves_kept = True
-        res.notes.append(f"{len(kept)} save file(s) kept on the memory stick")
+        res.notes.append(f"{plural(len(kept), 'save file')} kept on the memory stick")
         res.freed_bytes = before - folder_size(folder)
         if getattr(cg, "in_pspurp", False):
             sync.refresh_pspurp_index(lib, card_root)
@@ -199,6 +200,6 @@ def move_to_pc(cg: CardGame, card_root: Path, lib: Library, progress: Optional[P
     res = delete_card_game(cg, card_root, lib, backup_saves=False)
     res.moved_to_pc = rec
     if n_saves:
-        res.notes.insert(0, f"{n_saves} save file(s) are now a backup on this PC")
+        res.notes.insert(0, f"{plural(n_saves, 'save file')} {'is' if n_saves == 1 else 'are'} now a backup on this PC")
     rep(1.0, "Done.")
     return res

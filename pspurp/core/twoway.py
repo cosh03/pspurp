@@ -23,6 +23,7 @@ from typing import Optional
 from . import card as cardmod
 from . import importer, paths, plancache, saves as savesmod, sync, sync_report
 from .errors import Cancelled, PSPURPError
+from .report import plural
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import Library
 from .settings import Layout
@@ -160,7 +161,7 @@ class SyncItem:
         d = direction or self.save_action
         if self.saves_with_game:
             n = self.psp_saves.count if self.psp_saves else 0
-            return f"{n} save file(s) come along with the game" if n else ""
+            return f"{plural(n, 'save file')} {'comes' if n == 1 else 'come'} along with the game" if n else ""
         if d is None:
             if self.psp_saves is not None and self.pc_saves is not None:
                 return "Saves are the same on both sides"
@@ -173,10 +174,10 @@ class SyncItem:
                 return what + (" (PSP saves are backed up first)" if d == Direction.TO_PSP else "")
         if d == Direction.TO_PC:
             if pc is None:
-                return f"Back up {psp.count} save file(s) from the PSP ({_when(psp.newest)})"
+                return f"Back up {plural(psp.count, 'save file')} from the PSP ({_when(psp.newest)})"
             return f"PSP saves are newer: PSP {_when(psp.newest)} · PC {_when(pc.newest)}"
         if psp is None:
-            return f"Put {pc.count} save file(s) from the PC backup ({_when(pc.newest)}) on the PSP"
+            return f"Put {plural(pc.count, 'save file')} from the PC backup ({_when(pc.newest)}) on the PSP"
         return f"PC saves are newer: PC {_when(pc.newest)} · PSP {_when(psp.newest)} (PSP saves are backed up first)"
 
 

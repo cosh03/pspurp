@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from ..core import controls as C
 from ..core.errors import PSPURPError
+from ..core.report import plural
 from . import theme
 from .widgets import button, confirm, muted_label, primary_button, section_label, show_error
 
@@ -862,7 +863,7 @@ class PresetsPanel(QWidget):
             self.tree.addTopLevelItem(g)
             for p in items:
                 n = use.get(p.id, 0)
-                it = QTreeWidgetItem([p.name, ENGINE_NAMES.get(p.engine, p.engine), f"{n} game(s)" if n else ""])
+                it = QTreeWidgetItem([p.name, ENGINE_NAMES.get(p.engine, p.engine), plural(n, "game") if n else ""])
                 it.setData(0, Qt.ItemDataRole.UserRole, ("preset", p.id))
                 g.addChild(it)
             g.setExpanded(True)
@@ -875,7 +876,7 @@ class PresetsPanel(QWidget):
             what = "Auto" if a.get("auto") else (base.name if base else a["preset"])
             ov = a.get("overrides") or {}
             it = QTreeWidgetItem([rec.title, ENGINE_NAMES.get(C.engine_for_system(rec.system), ""),
-                                  what + (f" + {len(ov)} change(s)" if ov and not a.get("auto") else "")])
+                                  what + (f" + {plural(len(ov), 'change')}" if ov and not a.get("auto") else "")])
             it.setData(0, Qt.ItemDataRole.UserRole, ("game", rec.id))
             g.addChild(it)
         g.setExpanded(True)
