@@ -274,15 +274,15 @@
     "974e637c2cbbda1eedcb8a6d7ca7d8adf1c9cbc047c49c337136ef4fd1aff287"
    ],
    "pspurp_link.prx": [
-    120170,
-    "224b772d717a2ac81e25b2fe666c138e76b23fda2fad5d7eb9571ec2ff65b429"
+    120450,
+    "b860fbe91e46ae59b15bdaf6b66b702081f5c6027a937782a85f7d356b465201"
    ],
    "pspurp_wnet.prx": [
     124842,
     "10c36ba2130a82a8aeaed9c437eaedb6a5cbcba081e5f3adfd469cda0f3cd70c"
    ]
   },
-  "version": "224b772d717a"
+  "version": "b860fbe91e46"
  },
  "love-precise": {
   "files": {
