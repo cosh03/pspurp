@@ -213,3 +213,15 @@ def test_translate_dialog_small_size_scrolls_instead_of_squashing(ctx, qtbot):
     assert dlg.estimate.heightForWidth(dlg.estimate.width()) <= dlg.estimate.height() + 1
     # the Start/Cancel row stays pinned inside the dialog
     assert dlg.start_btn.mapTo(dlg, dlg.start_btn.rect().bottomLeft()).y() <= dlg.height()
+
+
+def test_psp_entry_shows_the_device_page(ctx, qtbot):
+    """The PSP entry is the one device page (device_page.py over device_live.py): the WiFi switch is its
+    Connection card's, the hub only renders the cards it hosts, the modding guide is one action away."""
+    from pspurp.ui.device_page import DevicePage
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    assert isinstance(win.device_page, DevicePage) and win.stack.indexOf(win.device_page) >= 0
+    assert win.psp_hub is win.device_page.hub and win.stack.indexOf(win.psp_hub) < 0
+    assert win.device_page.isAncestorOf(win.device_page.conn.wifi_box)
+    assert win.device.can("mod")

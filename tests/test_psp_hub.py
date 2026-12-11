@@ -354,6 +354,7 @@ def test_device_panel_sits_below_connection_and_keeps_the_wizard(page_for, tmp_p
     p = page_for(FakePspModel(linked(), demo_changes()))
     panel = YourPspPanel(None)
     p.set_device_panel(panel)
+    assert not visible(panel)                      # nothing reported yet: no empty card with a blank chip
     lay = p._lay
     assert lay.indexOf(panel) == lay.indexOf(p.status_card) + 1
     panel.show_info(None, None, Connection())
