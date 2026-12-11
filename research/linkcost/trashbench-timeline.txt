@@ -1,0 +1,66 @@
+# street-v5-bd classic n=300 2026-12-11 10:51:18: 19 calls
+      0.8 sh._reclaim_for  0.0 ms
+      0.8 sh._trash_folders  0.1 ms
+      0.9 sh._replay_stream  10742.5 ms
+      0.9   fs.push_stream [0] 10742.4 ms
+      1.6     l.push_stream [4] 10740.9 ms
+      2.2       t.push_batch [300] 10740.2 ms
+      2.7         t.statfs  20.8 ms
+  10743.5 fs.push_batch [0] 0.0 ms
+  10743.5 fs.push_batch [0] 0.0 ms
+  10743.6 fs.rmdirs [2] 825.0 ms
+  10743.6   l.rmdirs [2] 825.0 ms
+  10743.6     t.manifest ms0:/PSP/GAME/S2TRASHTEST/data 94.2 ms
+  10837.8     t.delete_batch [1] 103.8 ms
+  10941.6     t.manifest ms0:/PSP/GAME/S2TRASHTEST 22.1 ms
+  10963.8     t.delete_batch [1] 604.8 ms
+  11568.6 fs.flush  20.8 ms
+  11568.6   l.flush  20.8 ms
+  11568.6     t.sync  20.8 ms
+  11589.6 sh.commit  1.0 ms
+
+# street-v5-bd trash n=300 2026-12-11 10:51:52: 13 calls
+      0.6 sh._reclaim_for  0.0 ms
+      0.6 sh._trash_folders  238.0 ms
+      0.7   fs.rename PSP/GAME/S2TRASHTEST 230.3 ms
+      0.7     l.rename ms0:/PSP/GAME/S2TRASHTEST 230.3 ms
+      0.7       l._rename_or_fail ms0:/PSP/GAME/S2TRASHTEST 208.7 ms
+      0.7         t.rename_batch [1] 208.6 ms
+    209.4       t.stat [1] 21.6 ms
+    238.7 fs.push_batch [0] 0.1 ms
+    238.8 fs.push_batch [0] 0.0 ms
+    238.8 fs.flush  21.6 ms
+    238.8   l.flush  21.6 ms
+    238.8     t.sync  21.6 ms
+    260.5 sh.commit  0.5 ms
+
+# street-v5-bd trash2 n=300 2026-12-11 10:52:38: 13 calls
+      0.6 sh._reclaim_for  0.0 ms
+      0.6 sh._trash_folders  237.1 ms
+      0.7   fs.rename PSP/GAME/S2TRASHTEST 229.3 ms
+      0.7     l.rename ms0:/PSP/GAME/S2TRASHTEST 229.3 ms
+      0.7       l._rename_or_fail ms0:/PSP/GAME/S2TRASHTEST 207.8 ms
+      0.7         t.rename_batch [1] 207.7 ms
+    208.5       t.stat [1] 21.5 ms
+    237.8 fs.push_batch [0] 0.1 ms
+    237.8 fs.push_batch [0] 0.0 ms
+    237.8 fs.flush  20.9 ms
+    237.9   l.flush  20.9 ms
+    237.9     t.sync  20.9 ms
+    258.9 sh.commit  0.7 ms
+
+# street-v5-bd trash3 n=300 2026-12-11 10:53:23: 13 calls
+      0.8 sh._reclaim_for  0.0 ms
+      0.8 sh._trash_folders  1435.4 ms
+      1.0   fs.rename PSP/GAME/S2TRASHTEST 1427.3 ms
+      1.0     l.rename ms0:/PSP/GAME/S2TRASHTEST 1427.3 ms
+      1.0       l._rename_or_fail ms0:/PSP/GAME/S2TRASHTEST 619.6 ms
+      1.0         t.rename_batch [1] 619.6 ms
+    620.6       t.stat [1] 807.6 ms
+   1436.3 fs.push_batch [0] 0.1 ms
+   1436.3 fs.push_batch [0] 0.0 ms
+   1436.4 fs.flush  21.5 ms
+   1436.4   l.flush  21.5 ms
+   1436.4     t.sync  21.5 ms
+   1458.0 sh.commit  0.6 ms
+
