@@ -8,8 +8,8 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, game_updates, human_size, runlog, storage,
-                             systems, translate)
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, game_index, game_updates, human_size, runlog,
+                         storage, systems, translate)
 from pspurp.core.lists import GameRef
 
 from . import icons, theme
@@ -24,6 +24,9 @@ ROLE_RECORD = Qt.ItemDataRole.UserRole + 2
 PC_ONLY_CHIP = "PC only"
 UPDATE_CHIP = "Update available"     # a newer version is on itch.io (core/game_updates.py)
 KEEP_PC_ONLY_TEXT = "Keep on PC only (don't put it on the PSP)"
+# shorter forms for two chips sharing an edge of a narrow card's picture (the tooltip has the full words)
+SHORT_CHIP = {"PSP version only": "PSP only", UPDATE_CHIP: "New version", "Out of memory": "No memory"}
+LIST_TITLE_MIN = 120   # list rows: the title keeps at least this much room; chips that don't fit are left out
 
 
 class LibraryModel(QAbstractListModel):
@@ -132,20 +135,24 @@ class LibraryModel(QAbstractListModel):
             upd = game_updates.available(rec)
             return f"{rec.title}\n{rec.kind} · {human_size(rec.size_bytes)}" + \
                 (f"\n{files}" + (f" · {human_size(freed)} freed" if freed else "") if files else "") + \
-                (f"\n{game_updates.describe(upd)}" if upd else "")
+                (f"\n{game_updates.describe(upd)}" if upd else "") + \
+                (f"\nLast run on the PSP: {self.last_run_for(rec)}" if self.last_run_for(rec) else "")
         return None
 
 
 class LibraryFilter(QSortFilterProxyModel):
-    """Search text (title) and the chosen system ("" = all systems) together."""
+    """Search text (title) and the chosen system ("" = all systems) together. Like Discover's search: every word
+    must be in the title, case and accents aside ("pokemon" finds "Pokémon", "walk winter" finds "Winter Walk")."""
 
     def __init__(self) -> None:
         super().__init__()
         self.text = ""
+        self.words: list[str] = []
         self.system = ""
 
     def set_text(self, text: str) -> None:
         self.text = (text or "").strip().lower()
+        self.words = game_index.fold(self.text).split()
         self.invalidate()
 
     def set_system(self, system_id: str) -> None:
@@ -158,7 +165,10 @@ class LibraryFilter(QSortFilterProxyModel):
             return False
         if self.system and rec.system != self.system:
             return False
-        return not self.text or self.text in rec.title.lower()
+        if not self.words:
+            return True
+        title = game_index.fold(rec.title)
+        return all(w in title for w in self.words)
 
 
 def system_chip(rec: GameRecord) -> tuple[str, str]:
@@ -198,6 +208,34 @@ class GameDelegate(QStyledItemDelegate):
     def card_height(cls, card_w: int) -> int:
         return cls.GRID.height() - theme.GRID_GAP - cls.ICON.height() + cls.icon_h(card_w)
 
+    @staticmethod
+    def corner_pair(left: str, right: str, room: int) -> tuple[str, str]:
+        """Two chips on one edge of the picture (4 px in from each corner, ``room`` = picture width): the full words
+        when both fit, else their short forms, else the right one elided, so they never overlap."""
+        def fits(a: str, b: str) -> bool:
+            return theme.badge_width(a) + theme.badge_width(b) + 12 <= room
+        if not left or not right or fits(left, right):
+            return left, right
+        left, right = SHORT_CHIP.get(left, left), SHORT_CHIP.get(right, right)
+        if not fits(left, right):
+            fm = QFontMetrics(theme.pixel_font())
+            right = fm.elidedText(right, Qt.TextElideMode.ElideRight, max(room - theme.badge_width(left) - 24, 16))
+        return left, right
+
+    @staticmethod
+    def list_chips(chips: list[tuple[str, str]], right: int, left_limit: int) -> tuple[list[tuple[str, str, int]], int]:
+        """List row: chips laid right to left from ``right`` in priority order, (text, kind, x) each, and the x the
+        title must end before. The first two (status, system) always show; a later chip that would come closer
+        than ``left_limit`` is left out (with the ones after it)."""
+        out, cx = [], right
+        for i, (text, kind) in enumerate(chips):
+            w = theme.badge_width(text)
+            if i >= 2 and cx - w < left_limit:
+                break
+            out.append((text, kind, cx - w))
+            cx -= w + 8
+        return out, cx
+
     def card_rect(self, cell: QRect) -> QRect:
         """The card inside its grid cell: flush with the cell's top-left (so the grid lines up with the page's
         left edge) and the gap on the right / bottom, which gives equal gaps across and down."""
@@ -232,18 +270,21 @@ class GameDelegate(QStyledItemDelegate):
             ir = QRect(r.x() + self.PAD, r.y() + 12, r.width() - 2 * self.PAD, self.icon_h(r.width()))
             files = storage.state_of(rec)
             self._draw_icon(p, icon, ir, files)
-            if files in storage.STATE_CHIP:   # files freed: over the icon's bottom-left corner
-                ftext = storage.STATE_CHIP[files]
-                paint_chip(p, ir.x() + 4, ir.bottom() - QFontMetrics(theme.pixel_font()).height() - 10, ftext,
-                           "neutral", option.font)
-            if crash:   # over the icon's top-right corner, where the chip row has no room left
-                paint_chip(p, ir.right() - theme.badge_width(crash) - 4, ir.y() + 4, crash,
+            # corner chips over the picture: "Keep on PC only" top-left, a failed last run top-right, files freed
+            # bottom-left, a newer itch.io version bottom-right (each pair shortened so it never overlaps)
+            pc_only, crash_text = self.corner_pair("" if rec.psp_sync else PC_ONLY_CHIP, crash, ir.width())
+            ftext, utext = self.corner_pair(storage.STATE_CHIP.get(files, ""),
+                                            UPDATE_CHIP if game_updates.available(rec) else "", ir.width())
+            bottom_y = ir.bottom() - QFontMetrics(theme.pixel_font()).height() - 10
+            if ftext:
+                paint_chip(p, ir.x() + 4, bottom_y, ftext, "neutral", option.font)
+            if crash_text:
+                paint_chip(p, ir.right() - theme.badge_width(crash_text) - 4, ir.y() + 4, crash_text,
                            "danger", option.font)
-            if not rec.psp_sync:   # "Keep on PC only": over the icon's top-left corner
-                paint_chip(p, ir.x() + 4, ir.y() + 4, PC_ONLY_CHIP, "neutral", option.font)
-            if game_updates.available(rec):   # a newer version on itch.io: over the icon's bottom-right corner
-                paint_chip(p, ir.right() - theme.badge_width(UPDATE_CHIP) - 4,
-                           ir.bottom() - QFontMetrics(theme.pixel_font()).height() - 10, UPDATE_CHIP, "accent", option.font)
+            if pc_only:
+                paint_chip(p, ir.x() + 4, ir.y() + 4, pc_only, "neutral", option.font)
+            if utext:
+                paint_chip(p, ir.right() - theme.badge_width(utext) - 4, bottom_y, utext, "accent", option.font)
             font.setPointSizeF(option.font.pointSizeF() + 0.5)
             font.setBold(True)
             p.setFont(font)
@@ -289,49 +330,34 @@ class GameDelegate(QStyledItemDelegate):
             fm = QFontMetrics(font)
             paint_heart(p, self.heart_rect(option.rect), self.model.liked(rec), hover)
             tx = ir.right() + 14 + HEART + 10
-            tw = r.width() - (tx - r.x()) - 440
-            p.drawText(QRect(tx, r.y() + 10, max(tw, 80), fm.height()), Qt.AlignmentFlag.AlignLeft,
-                       fm.elidedText(rec.title, Qt.TextElideMode.ElideRight, max(tw, 80)))
+            # the chips first (right to left, by priority), then the title and its line get the room they leave
+            chips = [(label, kind), system_chip(rec)]
+            if sync is not None:
+                chips.append(sync_chip(sync))
+            if crash:
+                chips.append((crash, "danger"))
+            if game_updates.available(rec):
+                chips.append((UPDATE_CHIP, "accent"))
+            if files in storage.STATE_CHIP:
+                chips.append((storage.STATE_CHIP[files], "neutral"))
+            if not rec.psp_sync:
+                chips.append((PC_ONLY_CHIP, "neutral"))
+            if langs:
+                chips.append((langs, "accent"))
+            placed, cx = self.list_chips(chips, r.right() - 14, tx + LIST_TITLE_MIN)
+            tw = max(cx - tx, 40)
+            p.drawText(QRect(tx, r.y() + 10, tw, fm.height()), Qt.AlignmentFlag.AlignLeft,
+                       fm.elidedText(rec.title, Qt.TextElideMode.ElideRight, tw))
             sub = QFont(option.font)
             sub.setPointSizeF(option.font.pointSizeF() - 1)
             p.setFont(sub)
             p.setPen(QColor(t.text_muted))
-            p.drawText(QRect(tx, r.y() + 12 + fm.height(), 400, 16), Qt.AlignmentFlag.AlignLeft,
-                       f"{rec.kind} · {human_size(rec.size_bytes)}")
-            cx = r.right() - 14
-            fchip = theme.pixel_font()
-            cw = theme.badge_width(label)
-            cy = r.y() + (r.height() - (QFontMetrics(fchip).height() + 6)) // 2
-            paint_chip(p, cx - cw, cy, label, kind, option.font)
-            cx -= cw + 8
-            stext_sys, skind_sys = system_chip(rec)
-            sysw = theme.badge_width(stext_sys)
-            paint_chip(p, cx - sysw, cy, stext_sys, skind_sys, option.font)
-            cx -= sysw + 8
-            if sync is not None:
-                stext, skind = sync_chip(sync)
-                sw = theme.badge_width(stext)
-                paint_chip(p, cx - sw, cy, stext, skind, option.font)
-                cx -= sw + 8
-            if files in storage.STATE_CHIP:
-                fw = theme.badge_width(storage.STATE_CHIP[files])
-                paint_chip(p, cx - fw, cy, storage.STATE_CHIP[files], "neutral", option.font)
-                cx -= fw + 8
-            if game_updates.available(rec):
-                uw = theme.badge_width(UPDATE_CHIP)
-                paint_chip(p, cx - uw, cy, UPDATE_CHIP, "accent", option.font)
-                cx -= uw + 8
-            if not rec.psp_sync:
-                pw = theme.badge_width(PC_ONLY_CHIP)
-                paint_chip(p, cx - pw, cy, PC_ONLY_CHIP, "neutral", option.font)
-                cx -= pw + 8
-            if crash:
-                kw = theme.badge_width(crash)
-                paint_chip(p, cx - kw, cy, crash, "danger", option.font)
-                cx -= kw + 8
-            if langs:
-                lw = theme.badge_width(langs)
-                paint_chip(p, cx - lw, cy, langs, "accent", option.font)
+            p.drawText(QRect(tx, r.y() + 12 + fm.height(), tw, 16), Qt.AlignmentFlag.AlignLeft,
+                       QFontMetrics(sub).elidedText(f"{rec.kind} · {human_size(rec.size_bytes)}",
+                                                    Qt.TextElideMode.ElideRight, tw))
+            cy = r.y() + (r.height() - (QFontMetrics(theme.pixel_font()).height() + 6)) // 2
+            for text, ckind, x in placed:
+                paint_chip(p, x, cy, text, ckind, option.font)
         p.restore()
 
     on_heart = False   # the last press was on a ♥ (the click likes, it doesn't open the game)
@@ -467,9 +493,8 @@ class LibraryPage(QWidget):
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._context_menu)
         self.empty = EmptyState("library", "No games yet",
-                                "Add a game and PSPURP will prepare it for your PSP: RPG Maker 2000/2003, "
-                                "Game Boy / GBC / GBA and NES ROMs, PICO-8 carts, Bitsy games, and (experimentally) "
-                                "TIC-80 carts, LÖVE and AGS games and Ren'Py visual novels. You can also drop a game file, folder or archive anywhere in this window.",
+                                f"Add a game and PSPURP will prepare it for your PSP: {systems.SUPPORTED_GAMES}. "
+                                "You can also drop a game file, folder or archive anywhere in this window.",
                                 "Add game")
         self.empty.button.clicked.connect(self.add_requested)
         self.no_match = EmptyState("search", "Nothing matches", "Try another word, or clear the search. "

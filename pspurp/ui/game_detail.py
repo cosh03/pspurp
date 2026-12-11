@@ -1,12 +1,13 @@
 """Game detail dialog: title, icon & background with crop + PSP preview, compatibility notes, notes, remove."""
 from __future__ import annotations
 
+import html
 from pathlib import Path
 from typing import Optional
 
 import shiboken6
 from PIL import Image
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
@@ -148,7 +149,7 @@ class GameDetailDialog(QDialog):
         self.use_bg = button("Use as background")
         self.use_bg.clicked.connect(self._apply_background)
         act.addWidget(self.use_bg)
-        reset = button("Reset box", kind="Flat")
+        reset = self.reset_box_btn = button("Reset box", kind="Flat")
         reset.clicked.connect(self.crop.reset_box)
         act.addWidget(reset)
         act.addStretch(1)
@@ -230,7 +231,13 @@ class GameDetailDialog(QDialog):
         self.notes = QPlainTextEdit(self.rec.notes)
         self.notes.setPlaceholderText("Anything you want to remember about this game (where you got it, cheats, progress…)")
         self.notes.setMinimumHeight(110)
+        # saved when typing pauses (each save writes the whole library file) and when the dialog closes
+        self._notes_timer = QTimer(self)
+        self._notes_timer.setSingleShot(True)
+        self._notes_timer.setInterval(600)
+        self._notes_timer.timeout.connect(self._save_notes)
         self.notes.textChanged.connect(self._notes_changed)
+        self.finished.connect(lambda *_: self._save_notes())
         rl.addWidget(self.notes)
         rl.addStretch(1)
         right.setWidget(rw)
@@ -264,9 +271,10 @@ class GameDetailDialog(QDialog):
                  GameStatus.WARNINGS: "Ready, with notes"}[self.rec.status]
         self.status_chip.set(label, status_chip_kind(self.rec.status))
         added = self.rec.added[:10] if self.rec.added else ""
-        self.meta.setText(f"{self.rec.kind} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
-                          + (f" · from “{self.rec.source}”" if self.rec.source else "")
-                          + (f' · <a href="{self.rec.itch_url}">Open on itch.io</a>' if self.rec.itch_url
+        esc = html.escape   # a rich-text line: "<", "&" in a file name are text, not markup
+        self.meta.setText(f"{esc(self.rec.kind)} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
+                          + (f" · from “{esc(self.rec.source)}”" if self.rec.source else "")
+                          + (f' · <a href="{esc(self.rec.itch_url)}">Open on itch.io</a>' if self.rec.itch_url
                              else f' · <a href="{LINK_ITCH}">Link to itch.io page…</a>')
                           + (f" · <b>{storage.STATE_CHIP[storage.state_of(self.rec)]}</b>"
                              if storage.state_of(self.rec) in storage.STATE_CHIP else ""))
@@ -667,7 +675,17 @@ class GameDetailDialog(QDialog):
         if it.game_id == self.gid:
             self._show_rebuild(it)
 
+    def _picture_actions(self) -> None:
+        """Use as icon / background and Reset box work on a loaded picture: off (with the reason) without one."""
+        have = self.current_image is not None
+        for b in (self.use_icon, self.use_bg, self.reset_box_btn):
+            b.setEnabled(have)
+            b.setToolTip("" if have else "Pick a picture first: the Picture list or Choose a file…")
+        if not have:
+            self.icon_preview.clear()
+
     def _fill_sources(self) -> None:
+        self.current_image, self.current_source = None, ""
         self.source_combo.blockSignals(True)
         self.source_combo.clear()
         gdir = self.lib.game_dir(self.gid)
@@ -683,12 +701,14 @@ class GameDetailDialog(QDialog):
         if current and idx < 0 and Path(current).is_absolute():
             self.source_combo.insertItem(0, Path(current).name, current)
             idx = 0
+        if self.source_combo.count():   # picked with signals off: the picture loads once, as the initial one
+            self.source_combo.setCurrentIndex(max(idx, 0))
         self.source_combo.blockSignals(False)
         if self.source_combo.count():
-            self.source_combo.setCurrentIndex(max(idx, 0))
             self._source_changed(max(idx, 0), initial=True)
         else:
             self.crop.set_image(None)
+        self._picture_actions()
 
     def _source_changed(self, index: int, initial: bool = False) -> None:
         src = self.source_combo.itemData(index)
@@ -697,11 +717,17 @@ class GameDetailDialog(QDialog):
         try:
             img = self.lib.load_cover(self.gid, src)
         except (OSError, ValueError, PSPURPError):
-            show_error(self, "That picture can't be opened.")
+            # opening the details with a picture that's gone (a moved file): no error box, just nothing picked
+            if not initial:
+                show_error(self, "That picture can't be opened.")
+            self.current_image, self.current_source = None, ""
+            self.crop.set_image(None)
+            self._picture_actions()
             return
         self.current_image, self.current_source = img, str(src)
         box = tuple(self.rec.icon_box) if (initial and self.rec.icon_box and src == self.rec.icon_source) else None
         self.crop.set_image(img, box)
+        self._picture_actions()
 
     def _choose_file(self) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "", IMAGE_FILTER)
@@ -738,7 +764,13 @@ class GameDetailDialog(QDialog):
         self.ctx.library_changed.emit()
 
     def _notes_changed(self) -> None:
-        self.lib.set_notes(self.gid, self.notes.toPlainText())
+        self._notes_timer.start()
+
+    def _save_notes(self) -> None:
+        self._notes_timer.stop()
+        text = self.notes.toPlainText()
+        if self.gid in self.lib and self.lib.get(self.gid).notes != text:
+            self.lib.set_notes(self.gid, text)
 
     def _apply_icon(self) -> None:
         if self.current_image is None:
