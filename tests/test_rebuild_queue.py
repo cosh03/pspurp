@@ -89,7 +89,7 @@ def test_failed_plan_is_retried_when_the_library_changed_meanwhile(tmp_path, mon
     monkeypatch.setattr(pc, "_set_progress", progress.append, raising=False)
 
     class Sh:
-        verified_ts, generation, meta = 1.0, 1, {}
+        verified_ts, generation, meta, entries = 1.0, 1, {}, {}
     pc._shadow, pc._plan, pc._plan_key, pc._remove_ids = Sh(), None, None, set()
     pc._stale_games = set()
     pc._conn = type("C", (), {"hello": None, "state": None})()
