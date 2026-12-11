@@ -39,6 +39,34 @@ def test_shutdown_all_is_bounded_and_detaches(qtbot):
     assert j.wait(5000)                  # let it end for the test run
 
 
+def test_shutdown_all_skips_jobs_whose_widget_is_gone(qtbot):
+    """A finished job deleted with its parent stays in Job._live until its cleanup timer runs: quit must not trip
+    over it (it raised, so the running jobs were never cancelled and Qt aborted destroying them)."""
+    import shiboken6
+    from PySide6.QtCore import QObject
+    from pspurp.ui.jobs import Job
+
+    parent = QObject()
+    done = Job(lambda: None, with_progress=False)
+    done.setParent(parent)
+    done.start()
+    assert done.wait(5000)
+    shiboken6.delete(parent)                      # its C++ Job goes too; the wrapper is still in Job._live
+    assert done in Job._live and not shiboken6.isValid(done)
+
+    def until_cancelled(progress=None, cancel=None):
+        while True:
+            cancel.check()
+            time.sleep(0.01)
+
+    j = Job(until_cancelled)
+    j.start()
+    qtbot.waitUntil(j.isRunning, timeout=2000)
+    assert Job.shutdown_all(3000) == [] and not j.isRunning()
+    assert done not in Job._live
+    assert Job.library_work() == []
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="relay is Linux only")
 def test_sigterm_stops_only_our_relay(monkeypatch):
     from pspurp.core import link_relay
