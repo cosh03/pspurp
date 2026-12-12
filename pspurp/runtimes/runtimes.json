@@ -204,15 +204,15 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    777227,
-    "469057b8a91f0dc89c67359b2b182d1f309a50b645c6b73adb9aad6a23f721af"
+    778331,
+    "f3e94cea29bce08fc28be7a98e1fc54a0dc1898ed4cad594b15fa028ecceb29c"
    ],
    "kernel_functions.prx": [
     2274,
     "74941468747eb0ff3af4efed885d5dd23d61ea0f5f782f65a47102aa8c5b2e0a"
    ]
   },
-  "version": "2249a2f1eba1"
+  "version": "b2323da290f4"
  },
  "tic80": {
   "files": {
