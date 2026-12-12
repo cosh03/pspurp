@@ -239,11 +239,11 @@
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    144686,
-    "3a1a8339fcc36ad87e0166cda233e29975a1cc3b2b285187a8ab99a61411203b"
+    160374,
+    "f383af606239bcd8a79877d02e255fb6045def2bd86efa6fa025c76303d1e67a"
    ]
   },
-  "version": "3a1a8339fcc3"
+  "version": "f383af606239"
  },
  "love-physics": {
   "files": {
