@@ -144,8 +144,11 @@ def _part_bytes(name: str, sjis: bool = True) -> Optional[bytes]:
         raw = name.encode("cp932")
     except UnicodeEncodeError:
         return None
-    if _as_sjis(raw) != name or _ext_kanji(raw):   # a character the PSP refuses, one cp932 maps to another
-        return None                                 # ("¬" -> "￢"), or an extension kanji (two codes each)
+    if _as_sjis(raw) != name or _ext_kanji(raw) or b"\\" in raw or b"|" in raw:
+        # a character the PSP refuses, one cp932 maps to another ("¬" -> "￢"), an extension kanji (two codes each),
+        # or a trail byte 0x5C / 0x7C ("十", "表", "ソ"): the link refuses "\\" in paths (HW 2026-12-12: "十.txt"
+        # 8F580001) and the PSP's driver is unverified for both
+        return None
     try:
         raw.decode("utf-8")
         return None                  # it would read back as UTF-8: another name
