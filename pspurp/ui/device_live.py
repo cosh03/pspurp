@@ -116,7 +116,7 @@ def outside_shadow(fs) -> dict:
             else:
                 out[rel] = v
     for d in tops:
-        out.update(_manifest(fs, d))
+        out.update((r, v) for r, v in _manifest(fs, d).items() if not getattr(v, "is_dir", False))
     return out
 
 
