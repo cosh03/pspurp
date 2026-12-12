@@ -558,7 +558,7 @@ def test_classic_run_plan_without_a_stick_is_run_two_way(lib, card, tmp_path):
 
 @pytest.mark.parametrize("backend", ["mounted", "link"])
 def test_removing_a_game_whose_folder_holds_unopenable_names_says_so(lib, card, world, tmp_path, backend):
-    # REVIEW-N94: a computer copied "naïve.wav" / "日本語.txt" into a game folder as themselves; no PSP program (the
+    # REVIEW-N94: a computer copied "naïve.wav" / "Ó fond.txt" into a game folder as themselves; no PSP program (the
     # link included) can delete them, so removing the game leaves the folder: the sync reports it, pointing at
     # USB drive mode / Fix names, instead of saying nothing
     from pspurp.core import psplink_transfer as pt
@@ -567,7 +567,7 @@ def test_removing_a_game_whose_folder_holds_unopenable_names_says_so(lib, card, 
     (ad / "Save01.lsd").unlink()
     (ad / "naïve.wav").write_bytes(b"n")
     (ad / "Music").mkdir(exist_ok=True)
-    (ad / "Music" / "日本語.txt").write_bytes(b"j")
+    (ad / "Music" / "Ó fond.txt").write_bytes(b"j")
     t = None
     if backend == "mounted":
         fs = cardfs.MountedCardFS(card)
@@ -579,7 +579,7 @@ def test_removing_a_game_whose_folder_holds_unopenable_names_says_so(lib, card, 
     try:
         sh = sync_core.shadow_for(lib, backend)
         sh.verify(fs)
-        assert not any("naïve" in r or "日本語" in r for r in sh.entries), sorted(sh.entries)
+        assert not any("naïve" in r or "Ó fond" in r for r in sh.entries), sorted(sh.entries)
         fs.manifest(ad.relative_to(card).as_posix())
         assert len(fs.foreign_names) == 2, fs.foreign_names
         lib.set_psp_sync(a.id, False)               # "Keep on PC only", then remove it from the PSP
