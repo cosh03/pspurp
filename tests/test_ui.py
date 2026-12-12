@@ -1267,6 +1267,16 @@ def test_sync_dialog_starts_from_the_psp_page_ticks(ctx, qtbot, tmp_path, monkey
     qtbot.addWidget(dlg)
     assert dlg.game_checks[a.id].isChecked() and not dlg.game_checks[b.id].isChecked()
     assert selected_bytes(dlg.plan, dlg.sel) == selected_bytes(plan, page_sel)
+    assert dlg.battery_warning() == ""                 # no link hello: nothing known about the battery
+    # the PSP's link hello says 12 % on battery power: the dialog warns, its Start stays usable
+    from pspurp.core.link_state import Hello
+    from PySide6.QtWidgets import QLabel
+    ctx._pending = SimpleNamespace(connection=SimpleNamespace(hello=Hello(battery=12)),
+                                   selection_for=lambda p: page_sel)
+    dlg = SyncDialog(ctx, plan, None, selection=page_sel)
+    qtbot.addWidget(dlg)
+    assert "12%" in dlg.battery_warning() and dlg.start_btn.isEnabled()
+    assert any("12%" in lb.text() for lb in dlg.findChildren(QLabel))
 
 
 def test_theme_apply_only_restyles_on_a_change(qapp):

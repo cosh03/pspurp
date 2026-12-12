@@ -216,6 +216,15 @@ def test_general_failure_is_an_error_and_auto_sync_setting(setup, qapp):
     assert "Writing to the PSP failed" in m.error
     m.retry("")
     assert m.error == "" and ("replan",) in core.calls
+    # stopped by itself on a low battery: the summary says why, not the plain "stopped", and it's no error
+    m.sync()
+    flush(qapp)
+    core.last_outcome = Outcome(cancelled=True)
+    core.last_outcome.stop_reason = "The PSP's battery is down to 5% and it isn't charging, so the sync stopped."
+    core.on_change("result")
+    flush(qapp)
+    assert m.summary.headline == "Battery low: sync stopped" and "down to 5%" in m.summary.detail
+    assert m.error == ""
     m.set_auto_sync(True)
     assert s.auto_sync_on_connect is True
     m.check_card()

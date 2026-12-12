@@ -1,6 +1,7 @@
 """Headless command line: pspurp sync / pspurp card (core/cli.py) on a mounted card and over the fake link."""
 import json
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -94,10 +95,10 @@ def test_keep_pc_only_marks_the_library(lib, card, world, settings, capsys):
     assert items(d)["Alpha Game"]["game"] is None       # not offered back
 
 
-def _hello(host0: Path, free_mb: int, cid="cardX"):
+def _hello(host0: Path, free_mb: int, cid="cardX", extra: str = ""):
     host0.mkdir(parents=True, exist_ok=True)
     (host0 / "pspurp-hello").write_text(f"pspurp-hello=1\ncard_id={cid}\ncard_free_mb={free_mb}\n"
-                                        f"card_total_mb=4000\nrunning=launcher\n")
+                                        f"card_total_mb=4000\nrunning=launcher\n{extra}")
 
 
 def _link_opener(fake, host0):
@@ -117,6 +118,62 @@ def test_over_the_link(lib, card, world, settings, capsys, tmp_path):
     code, out, err = run(capsys, "sync", "--only", world["b"].id, opener=op)
     assert code == 0, (out, err)
     assert any("Beta" in p.name for p in (card / "PSP/GAME").rglob("*") if p.is_dir())
+
+
+def _beta_on(card) -> bool:
+    return any("Beta" in p.name for p in (card / "PSP/GAME").rglob("*") if p.is_dir())
+
+
+def test_low_battery_warns_but_syncs(lib, card, world, settings, capsys, tmp_path):
+    """<= 20 % and not charging: the plan says so (text and --json), the sync still runs; charging: no warning."""
+    from pspurp.core.psplink_fake import FakePsp
+    host0 = tmp_path / "host0"
+    _hello(host0, 1024, extra="battery=15\ncharging=0\nac=0\n")
+    op = _link_opener(FakePsp(card), host0)
+    code, d, _ = jrun(capsys, "sync", "-n", "--only", world["b"].id, opener=op)
+    assert code == 0 and d["battery"]["percent"] == 15 and "15%" in d["battery"]["warning"]
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, opener=op)
+    assert code == 0, (out, err)
+    assert "Warning: The PSP's battery is at 15%" in out and "Sync finished." in out and _beta_on(card)
+    _hello(host0, 1024, extra="battery=15\ncharging=1\nac=1\n")
+    code, d, _ = jrun(capsys, "sync", "-n", opener=op)
+    assert d["battery"]["charging"] and d["battery"]["warning"] == ""
+    code, out, _ = run(capsys, "sync", "-n", opener=op)
+    assert "Warning" not in out
+
+
+def test_battery_at_stop_level_stops_the_sync(lib, card, world, settings, capsys, tmp_path, monkeypatch):
+    """<= 5 % on battery power: the sync stops (between files, nothing written when it starts there) with the
+    reason, exit 3; it stops too when the level drops there mid-sync; --ignore-battery runs it anyway."""
+    from pspurp.core import sync_core
+    from pspurp.core.psplink_fake import FakePsp
+    host0 = tmp_path / "host0"
+    _hello(host0, 1024, extra="battery=4\ncharging=0\n")
+    op = _link_opener(FakePsp(card), host0)
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, opener=op)
+    assert code == cli.EXIT_FAILED, (out, err)
+    assert "Sync stopped. The PSP's battery is down to 4%" in out and not _beta_on(card)
+    code, d, _ = jrun(capsys, "sync", "--only", world["b"].id, opener=op)
+    assert code == cli.EXIT_FAILED and d["cancelled"] and "4%" in d["stopped"]
+    # starts at 30 %, drops to 5 % while it runs: the watch cancels the run's token
+    _hello(host0, 1024, extra="battery=30\ncharging=0\n")
+    monkeypatch.setattr(cli, "BATTERY_POLL_S", 0.01)
+    real_run = sync_core.run
+
+    def run_draining(*a, **k):
+        _hello(host0, 1024, extra="battery=5\ncharging=0\n")
+        end = time.monotonic() + 5
+        while not k["cancel"].cancelled and time.monotonic() < end:
+            time.sleep(0.01)
+        assert k["cancel"].cancelled
+        return real_run(*a, **k)
+    monkeypatch.setattr(sync_core, "run", run_draining)
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, opener=op)
+    assert code == cli.EXIT_FAILED and "down to 5%" in out and not _beta_on(card), (out, err)
+    monkeypatch.setattr(sync_core, "run", real_run)
+    _hello(host0, 1024, extra="battery=4\ncharging=0\n")
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, "--ignore-battery", opener=op)
+    assert code == 0 and _beta_on(card), (out, err)
 
 
 def test_does_not_fit_suggests_removals(lib, card, world, settings, capsys, tmp_path):

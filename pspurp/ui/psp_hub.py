@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxL
                                QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size, plural
+from pspurp.core.battery import low_warning as low_battery_warning
 
 from . import theme
 from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel,
@@ -684,6 +685,9 @@ class PspHubPage(QWidget):
         self.changes_card.body.addWidget(self.summary_box)
         self.lead = muted_label("")
         self.changes_card.body.addWidget(self.lead)
+        self.battery_note = edge_note("warn", "")       # the PSP's battery low before / while a sync (core/battery)
+        self.battery_note.hide()
+        self.changes_card.body.addWidget(self.battery_note)
         self.error = QWidget()
         erow = QHBoxLayout(self.error)
         erow.setContentsMargins(0, 0, 0, 0)
@@ -1129,6 +1133,9 @@ class PspHubPage(QWidget):
             lead = "Untick anything you'd rather leave for later. PSP saves are backed up before anything replaces them."
         self.lead.setText(lead)
         self.lead.setVisible(bool(lead))
+        bw = low_battery_warning(s.battery, s.charging, s.ac) if connected and (changes or running) else ""
+        self.battery_note.label.setText(bw)
+        self.battery_note.setVisible(bool(bw))
         if running and self.progress.isHidden():     # (own flag: isVisible() is False while the page is hidden)
             self.progress.start("Preparing…")
         self.progress.setVisible(running)

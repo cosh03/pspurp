@@ -5,7 +5,7 @@ the selection starts from the page's proposal and is narrowed by the flags, and 
 CardFS: the pspurp-link USB tunnel (PSP in developer mode / PSPLink) or a mounted memory stick (USB storage).
 
     pspurp sync [--dry-run] [--only ID,..] [--untick ID,..] [--remove ID,..] [--keep-pc-only ID,..] [--json]
-                [--card PATH | --link] [--force]
+                [--card PATH | --link] [--force] [--ignore-battery]
     pspurp card [--json] [--card PATH | --link]
     pspurp names [--apply] [--json] [--card PATH]
 
@@ -14,7 +14,9 @@ IDs are library game ids (``pspurp card`` lists them), card keys (``card:<path>`
 "Keep on PC only" in the library so later syncs leave it off. Unticked games never get saves pushed to the PSP.
 ``names`` lists file names in the game folders of a mounted stick that a computer wrote in a form PSP programs can't
 open ("café" instead of the PSP's "cafﾃｩ"); ``--apply`` renames them (``card_names``).
-Exit codes: 0 done / plan fits, 1 error, 2 doesn't fit (removals suggested), 3 some items failed.
+Over the link the PSP's battery is checked (its hello): at 20 % or less and not charging the plan carries a warning
+(never a block); at 5 % or less during the sync it stops between files with a message (``--ignore-battery``: don't).
+Exit codes: 0 done / plan fits, 1 error, 2 doesn't fit (removals suggested), 3 some items failed or the sync stopped.
 """
 from __future__ import annotations
 
@@ -27,10 +29,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from .battery import STOP_PCT
 from .errors import PSPURPError
 from .report import plural
 
 EXIT_OK, EXIT_ERR, EXIT_NOFIT, EXIT_FAILED = 0, 1, 2, 3
+BATTERY_POLL_S = 5.0      # how often a sync over the link re-reads the hello's battery level
 COMMANDS = ("sync", "card", "names")      # python -m pspurp <command> runs these without the window (__main__)
 
 
@@ -50,6 +54,17 @@ class Conn:
     running: object = None          # link_state.Running (link only)
     hello: object = None
     close: Callable[[], None] = field(default=lambda: None)
+    hello_path: Optional[Path] = None   # link: host0:/pspurp-hello, re-read during a sync (battery)
+
+    def fresh_hello(self):
+        """The PSP's latest hello (the launcher rewrites it every 10 s); the one read at connect without a link."""
+        if self.hello_path is None:
+            return self.hello
+        from .link_state import parse_hello
+        try:
+            return parse_hello(self.hello_path.read_bytes(), now=time.time())
+        except OSError:
+            return None
 
 
 def _hello_path(host0: Optional[Path]) -> Optional[Path]:
@@ -87,7 +102,7 @@ def open_link(host0: Optional[Path] = None, connect=None, link_card: Optional[st
             t.close()
         except Exception:  # noqa: BLE001 - closing a dead session
             pass
-    return Conn(fs, "link", "PSP (link)", cid, hello.free_bytes, hello.total_bytes, hello.running, hello, close)
+    return Conn(fs, "link", "PSP (link)", cid, hello.free_bytes, hello.total_bytes, hello.running, hello, close, hp)
 
 
 def open_mounted(root: Optional[Path] = None, write: bool = True) -> Conn:
@@ -335,7 +350,7 @@ def _shadow(lib, conn, verify: bool, say):
 def cmd_sync(args, opener=open_card) -> int:
     from .settings import Settings
     from .library import Library
-    from . import sync_core, sync, twoway
+    from . import battery, sync_core, sync, twoway
     say = (lambda m: print(m, file=sys.stderr)) if not args.json else (lambda m: None)
     if not args.dry_run and not args.force and (pid := other_app_running()):
         raise CliError(f"The PSPURP window is open (pid {pid}) and syncs the same card. Close it, or pass --force.")
@@ -389,6 +404,10 @@ def cmd_sync(args, opener=open_card) -> int:
                                "game": None, "remove": True, "saves": None, "detail": "", "space_needed": 0,
                                "remove_bytes": 0, "pc_only": False})
         d["card"] = {"kind": conn.kind, "label": conn.label, "card_id": conn.card_id}
+        h = conn.fresh_hello() or conn.hello
+        if h is not None and getattr(h, "battery", None) is not None:      # a warning, never a block
+            d["battery"] = {"percent": h.battery, "charging": bool(h.charging or h.ac),
+                            "warning": battery.hello_warning(h)}
         if not d["fits"]:
             d["suggest_remove"] = [{"key": it.key, "game_id": it.game_id, "title": it.title, "bytes": b}
                                    for b, it in removal_candidates(p, sel)]
@@ -397,6 +416,8 @@ def cmd_sync(args, opener=open_card) -> int:
             print(json.dumps(d, indent=1))
         elif not args.json:
             print_plan(d)
+        if not args.json and d.get("battery", {}).get("warning"):
+            print(f"Warning: {d['battery']['warning']}")
         if not d["fits"]:
             if not args.json:
                 print("Not enough space. Take games off the PSP with --remove ID (biggest first):")
@@ -415,11 +436,19 @@ def cmd_sync(args, opener=open_card) -> int:
             if f < 0 or f - last[0] >= 0.05 or f >= 1.0:
                 last[0] = f
                 print(f"{max(f, 0) * 100:5.1f}% {m}", file=sys.stderr, flush=True)
-        r = sync_core.run(lib, sh, conn.fs, p, sel, running=conn.running, progress=progress,
-                          home_menu=settings.home_menu, layout=layout, label=conn.label)
+        from .jobs import CancelToken
+        cancel = CancelToken()
+        # the battery at STOP_PCT on battery power stops the sync between files (cancel), with a message
+        watch = battery.BatteryWatch(conn.fresh_hello if not args.ignore_battery else (lambda: None), cancel,
+                                     every=BATTERY_POLL_S)
+        with watch:
+            r = sync_core.run(lib, sh, conn.fs, p, sel, running=conn.running, progress=progress,
+                              home_menu=settings.home_menu, layout=layout, label=conn.label, cancel=cancel)
         from .pending import failed_file_reason
         res = {"failed": r.failed, "cancelled": r.cancelled, "plan": d,
                "failed_files": {rel: failed_file_reason(m) for rel, m in sorted(r.replay.failed.items())}}
+        if watch.reason:
+            res["stopped"] = watch.reason
         if args.json:
             print(json.dumps(res, indent=1, default=str))
         else:
@@ -427,7 +456,11 @@ def cmd_sync(args, opener=open_card) -> int:
                 print(f"FAILED {t}: {m}")
             for rel, m in sorted(r.replay.failed.items()):      # each file the PSP didn't take, and why
                 print(f"  not written: {rel}: {failed_file_reason(m)}")
-            print("Sync finished." if not r.failed else f"Sync finished with {plural(len(r.failed), 'failure')}.")
+            if r.cancelled:
+                print("Sync stopped. " + (watch.reason or "The rest goes with the next sync."))
+            else:
+                print("Sync finished." if not r.failed else
+                      f"Sync finished with {plural(len(r.failed), 'failure')}.")
         return EXIT_FAILED if (r.failed or r.cancelled) else EXIT_OK
     finally:
         if not args.dry_run:
@@ -528,6 +561,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--keep-pc-only", default="", metavar="ID,..",
                    help="mark 'Keep on PC only' and take them off the PSP")
     s.add_argument("--force", action="store_true", help="run even while the PSPURP window is open")
+    s.add_argument("--ignore-battery", action="store_true",
+                   help=f"don't stop when the PSP's battery reaches {STOP_PCT}%% while it isn't charging")
     c = sub.add_parser("card", help="list the games on the PSP")
     common(c)
     n = sub.add_parser("names", help="find (and with --apply rename) file names PSP games can't open")
