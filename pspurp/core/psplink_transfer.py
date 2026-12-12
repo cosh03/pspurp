@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence, Union
 
+from pspurp.core import names
 from pspurp.core.errors import Cancelled, PSPURPError
 
 TUNNEL_HOST = "127.0.0.1"
@@ -319,14 +320,19 @@ class _Wire:
         return typ, flags, seq, pl
 
 
+# Paths go over the link as the bytes PSP programs use (names.link_bytes: UTF-8, or Shift-JIS for kanji, #94);
+# names the PSP lists come back through names.from_psp_bytes.
+_wire = names.link_bytes
+
+
 def _result(payload: bytes):
     st, crc, n, ms = _RESULT.unpack_from(payload)
-    return st & 0xFFFFFFFF, crc, n, ms, payload[_RESULT.size:].decode("utf-8", "replace")
+    return st & 0xFFFFFFFF, crc, n, ms, names.from_psp_bytes(payload[_RESULT.size:])
 
 
 def _entry(payload: bytes) -> Entry:
     st, mode, size, mtime, crc = _ENTRY.unpack_from(payload)
-    return Entry(payload[_ENTRY.size:].decode("utf-8", "replace"), bool(mode & 1), size, mtime, crc, st & 0xFFFFFFFF)
+    return Entry(names.from_psp_bytes(payload[_ENTRY.size:]), bool(mode & 1), size, mtime, crc, st & 0xFFFFFFFF)
 
 
 def file_crc(path: Path, chunk: int = 1 << 20) -> int:
@@ -516,7 +522,7 @@ class PspTransfer:
     def _batched_paths(self, paths: Sequence[str]) -> Iterable[list]:
         cur, size = [], 0
         for p in paths:
-            b = len(p.encode()) + 1
+            b = len(_wire(p)) + 1
             if cur and size + b > MAX_PAYLOAD:
                 yield cur
                 cur, size = [], 0
@@ -615,7 +621,7 @@ class PspTransfer:
         out: dict = {}
         for group in self._batched_paths(list(paths)):
             seq = self._next()
-            self._w.send(T_STAT, seq, b"\0".join(p.encode() for p in group), MF_HASH if hashes else 0)
+            self._w.send(T_STAT, seq, b"\0".join(_wire(p) for p in group), MF_HASH if hashes else 0)
             while True:
                 typ, _, s, pl = self._w.recv(None if hashes else -1)
                 if s != seq:
@@ -669,7 +675,7 @@ class PspTransfer:
                 if f.endswith(":"):
                     f += "/"
                 seq = self._next()
-                self._w.send(T_MANIFEST, seq, f.encode(), 0)
+                self._w.send(T_MANIFEST, seq, _wire(f), 0)
                 seqs[seq] = d
         out: dict = {d: {} for d in folders}
         ask()
@@ -698,7 +704,7 @@ class PspTransfer:
         if folder.endswith(":"):
             folder += "/"                     # the device root: the PSP side only takes "ms0:/…" paths
         seq = self._next()
-        self._w.send(T_MANIFEST, seq, folder.encode(),
+        self._w.send(T_MANIFEST, seq, _wire(folder),
                      (MF_RECURSIVE if recursive else 0) | (MF_HASH if hashes else 0))
         out: dict = {}
         while True:
@@ -745,14 +751,14 @@ class PspTransfer:
         for p in paths:
             check_dest(p)
             self._check_busy(p)
-        return self._simple_batch(T_DELETE, [(DF_RECURSIVE if recursive else 0, p.encode(), p) for p in paths], 300)
+        return self._simple_batch(T_DELETE, [(DF_RECURSIVE if recursive else 0, _wire(p), p) for p in paths], 300)
 
     @_session
     def mkdirs(self, paths: Sequence[str]) -> list:
         for p in paths:
             check_dest(p)
             self._check_busy(p)
-        return self._simple_batch(T_MKDIR, [(0, p.encode(), p) for p in paths])
+        return self._simple_batch(T_MKDIR, [(0, _wire(p), p) for p in paths])
 
     @_session
     def rename_batch(self, pairs: Sequence[tuple], overwrite: bool = False) -> list:
@@ -765,7 +771,7 @@ class PspTransfer:
                 self._check_busy(p)
             if a.rstrip("/").rpartition("/")[0].lower() != b.rstrip("/").rpartition("/")[0].lower():
                 raise TransferError(f"{a} -> {b}: {status_text(XE_XDIR)}", XE_XDIR, a)
-        return self._simple_batch(T_RENAME, [(RF_OVERWRITE if overwrite else 0, a.encode() + b"\0" + b.encode(), a)
+        return self._simple_batch(T_RENAME, [(RF_OVERWRITE if overwrite else 0, _wire(a) + b"\0" + _wire(b), a)
                                              for a, b in pairs])
 
     @_session
@@ -773,7 +779,7 @@ class PspTransfer:
         """Remove leftover *.part files under folder (never in the busy folder). Returns how many."""
         check_dest(folder)
         seq = self._next()
-        self._w.send(T_CLEAN, seq, folder.rstrip("/").encode())
+        self._w.send(T_CLEAN, seq, _wire(folder.rstrip("/")))
         st, _, n, _, _ = self._wait_result(seq, 300)
         if st and st != 0x80010002:
             raise TransferError(f"clean {folder}: {status_text(st)}", st, folder)
@@ -908,7 +914,7 @@ class PspTransfer:
             it, size, mtime, crc, _ = prep[i]
             if it.remove:
                 continue
-            p = it.dest.encode()
+            p = _wire(it.dest)
             fl = (JF_DIRECT if i in direct else 0) | (JF_KEEP if keep else 0)
             jl += _JENTRY.pack(size, (crc or 0) & 0xFFFFFFFF, mtime & 0xFFFFFFFF, fl, len(p)) + p
         seq = self._next()
@@ -954,7 +960,7 @@ class PspTransfer:
                     if i in direct and e is not None and not e.is_dir:
                         drop.append(dest)
         if drop:
-            self._simple_batch(T_DELETE, [(0, p.encode(), p) for p in drop], 60)
+            self._simple_batch(T_DELETE, [(0, _wire(p), p) for p in drop], 60)
 
     def _commit(self) -> None:
         """SCOMMIT (v4): the batch is checked, its journal goes. A failure only leaves a journal the next batch
@@ -1048,14 +1054,14 @@ class PspTransfer:
                     if it.remove:              # a delete at this point of the stream (answered like a PUT)
                         seq = self._next()
                         seqmap[seq] = (i, 0)
-                        self._w.send(T_DELETE, seq, it.dest.encode(), 0)
+                        self._w.send(T_DELETE, seq, _wire(it.dest), 0)
                         continue
                     if crc is None:
                         crc = prep[i][3] = file_crc(it.src)
                     seq = self._next()
                     seqmap[seq] = (i, off)
                     current[0] = it.dest
-                    self._w.send(T_PUT, seq, _PUT.pack(size, off, crc, mtime) + it.dest.encode(),
+                    self._w.send(T_PUT, seq, _PUT.pack(size, off, crc, mtime) + _wire(it.dest),
                                  flags | (PF_NEW if it.dest in self._missing else 0) | (PF_DIRECT if i in to_direct else 0)
                                  | (PF_READBACK if _verified(it) else 0)
                                  | (PF_IFOK if it.ifok and (self.hello.version or 0) >= IFOK_VERSION else 0))
@@ -1165,7 +1171,7 @@ class PspTransfer:
         def ask() -> None:          # at most WINDOW files asked ahead (see _simple_batch): no hang on big pulls
             while len(seqs) < len(pairs) and len(seqs) - k < self.WINDOW:
                 seq = self._next()
-                self._w.send(T_GET, seq, _GET.pack(0, 0) + pairs[len(seqs)][0].encode())
+                self._w.send(T_GET, seq, _GET.pack(0, 0) + _wire(pairs[len(seqs)][0]))
                 seqs.append(seq)
         done = k = 0
         pairs = list(pairs)

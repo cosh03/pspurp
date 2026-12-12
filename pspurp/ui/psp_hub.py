@@ -880,7 +880,7 @@ class PspHubPage(QWidget):
         text = ("A computer copied these files into the game folders under names PSP games can't open. Renaming "
                 "gives them the names the PSP looks for; on a computer they look garbled (the PSP stores "
                 "“café” as “cafﾃｩ”).\n\n" + "\n".join(lines)
-                + (f"\n\n{stuck} name{'s' if stuck != 1 else ''} the PSP can't store at all (most kanji) "
+                + (f"\n\n{stuck} name{'s' if stuck != 1 else ''} the PSP can't store at all (e.g. accented letters next to kanji) "
                    "stay as they are." if stuck else ""))
         if not self._confirm(f"Rename {len(fixable)} file name{'s' if len(fixable) != 1 else ''}?", text, "Rename"):
             return

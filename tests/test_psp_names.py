@@ -2,19 +2,25 @@ from pspurp.core import names
 
 
 def test_psp_storable_matches_hardware():
-    # Street PSP over the link, 2026-12-10: these were created / refused by the PSP's FAT driver
+    # Street PSP over the link, 2026-12-10: created / refused by the PSP's FAT driver as UTF-8 bytes
     for ok in ("ascii.txt", "för.txt", "café é.txt", "ひらがな.txt"):
-        assert names.psp_storable("PSP/GAME/x/" + ok)
-    for bad in ("f排 x.txt", "Minuit ﾐ.txt", "日本語.txt", "Music/OFF - Minuit Ó fond la caisse.wav"):
+        assert names.psp_storable("PSP/GAME/x/" + ok) and names.psp_storable(ok, sjis=False)
+    for utf8_bad in ("f排 x.txt", "Minuit ﾐ.txt", "日本語.txt"):
+        assert not names.psp_storable(utf8_bad, sjis=False)
+        assert names.psp_storable(utf8_bad)                     # #94: they go as Shift-JIS bytes instead
+    for bad in ("Music/OFF - Minuit Ó fond la caisse.wav", "café日本語.txt", "Ó fond.txt"):
         assert not names.psp_storable(bad)
 
 
 def test_sync_leaves_out_unstorable_names():
     from pspurp.core import sync
-    files = {"game/main.lua": 1, "game/libs/README (Konfliktkopia f排 Simon).md": 2, "Music/för.wav": 3}
-    kept, dropped = sync.drop_unstorable(files)
+    files = {"game/main.lua": 1, "game/libs/README (Konfliktkopia f排 Simon).md": 2, "Music/för.wav": 3,
+             "Music/OFF - Minuit Ó fond.wav": 4}
+    kept, dropped = sync.drop_unstorable(files, sjis=False)       # a LÖVE game: its engine opens UTF-8 names only
     assert kept == {"game/main.lua": 1, "Music/för.wav": 3}
-    assert dropped == ["game/libs/README (Konfliktkopia f排 Simon).md"]
+    assert dropped == ["Music/OFF - Minuit Ó fond.wav", "game/libs/README (Konfliktkopia f排 Simon).md"]
+    kept, dropped = sync.drop_unstorable(files)                    # EasyRPG: Shift-JIS names too
+    assert dropped == ["Music/OFF - Minuit Ó fond.wav"] and len(kept) == 3
     assert sync.drop_unstorable({"a": 1})[0] == {"a": 1}
 
 
@@ -32,15 +38,37 @@ def test_fat_name_is_the_utf8_bytes_read_as_shift_jis():
     assert names.fat_name("café.wav") == "cafﾃｩ.wav"
     assert names.fat_name("ひらがな.txt") == "縺ｲ繧峨′縺ｪ.txt"
     assert names.fat_name("Save01.lsd") == "Save01.lsd"
-    assert names.fat_name("日本語.txt") is None                       # the PSP can't hold it
     for s in ("café é.txt", "för.txt", "ひらがな.txt", "a~b-c_d.txt"):
         assert names.psp_name(names.fat_name(s)) == s
     assert names.psp_name("café.wav") is None                         # a computer's own name: no PSP program opens it
-    assert names.psp_name("日本語.txt") is None
-    assert names.fat_rel("Music/café.wav") == "Music/cafﾃｩ.wav" and names.fat_rel("x/日本語") is None
+    assert names.psp_name("ひらがな.txt") is None                       # its PSP name is the UTF-8 form
+    assert names.fat_rel("Music/café.wav") == "Music/cafﾃｩ.wav" and names.fat_rel("x/Ó fond") is None
     assert names.psp_rel("Music/cafﾃｩ.wav") == "Music/café.wav" and names.psp_rel("Music/café.wav") is None
     assert names.repaired_name("café.wav") == "cafﾃｩ.wav"
-    assert names.repaired_name("cafﾃｩ.wav") is None and names.repaired_name("日本語.txt") is None
+    assert names.repaired_name("cafﾃｩ.wav") is None and names.repaired_name("Ó fond.txt") is None
+    assert names.repaired_name("ひらがな.txt") == "縺ｲ繧峨′縺ｪ.txt"
+
+
+def test_names_without_a_utf8_form_go_as_shift_jis():
+    # #94: kanji / kana whose UTF-8 the PSP refuses are passed as their Shift-JIS bytes: on the stick they have their
+    # real name, the link sends those bytes, the EasyRPG player converts them (player psp_names.cpp)
+    cases = {"日本語": b"\x93\xfa\x96{\x8c\xea", "カナ.txt": b"\x83J\x83i.txt", "ゲーム.dat": b"\x83Q\x81[\x83\x80.dat",
+             "ｶﾅ半角.txt": b"\xb6\xc5\x94\xbc\x8ap.txt", "十.txt": b"\x8f\\.txt", "f排 x": b"f\x94r x"}
+    for name, raw in cases.items():
+        assert names.psp_bytes(name) == raw, name
+        assert names.fat_name(name) == name and names.psp_name(name) == name          # the real name on the stick
+        assert names.from_psp_bytes(raw) == name and not names.link_unopenable(name)
+    # UTF-8 first: what every engine opens (unchanged for names the PSP took before #94)
+    assert names.psp_bytes("café/ひらがな") == "café/ひらがな".encode()
+    assert names.psp_bytes("データ/セーブ.bin") == "データ".encode("cp932") + b"/" + "セーブ.bin".encode("cp932")
+    assert names.psp_bytes("ファイル.png") == "ファイル.png".encode()        # mixed: each part its own form
+    # no form at all: a character outside Shift-JIS next to bytes that aren't Shift-JIS as UTF-8
+    for bad in ("Ó fond", "café日本語", "\ue000漢", "纊"):    # 纊: an extension kanji (two cp932 codes)
+        assert names.psp_bytes(bad) is None and names.fat_name(bad) is None
+    # "ひらがな" as Shift-JIS (a computer wrote it as itself): its PSP name is the UTF-8 form, so no program opens these
+    assert names.link_unopenable(names.from_psp_bytes("ひらがな".encode("cp932")))
+    assert names.link_bytes("ms0:/PSP/GAME/日本語/a.txt") == b"ms0:/PSP/GAME/\x93\xfa\x96{\x8c\xea/a.txt"
+    assert names.link_bytes("ms0:/x/Ó fond") == "ms0:/x/Ó fond".encode()  # the PSP refuses it, as before
 
 
 def test_mounted_card_writes_the_psp_name_and_reads_it_back(tmp_path):
@@ -94,6 +122,16 @@ def test_link_and_usb_storage_agree_on_names(tmp_path):
         assert {f"{GAME}/Music/café.wav", f"{GAME}/Music/ひらがな.wav"} <= set(got)
         assert link.read_bytes(f"{GAME}/Music/ひらがな.wav") == b"U"
         assert set(usb.manifest("PSP/GAME/G")) == set(got)
+        # #94: kanji go as Shift-JIS bytes and have their real name on the stick, both ways
+        assert link.push_batch([cardfs.PushItem(f"{GAME}/漢字/カナ.txt", b"K")]).ok
+        assert (card / GAME / "漢字/カナ.txt").read_bytes() == b"K"
+        assert usb.read_bytes(f"{GAME}/漢字/カナ.txt") == b"K"
+        assert usb.push_batch([cardfs.PushItem(f"{GAME}/日本語/ｶﾅ半角.txt", b"J")]).ok
+        assert (card / GAME / "日本語/ｶﾅ半角.txt").read_bytes() == b"J"
+        got = link.manifest("PSP/GAME/G")
+        assert {f"{GAME}/漢字/カナ.txt", f"{GAME}/日本語/ｶﾅ半角.txt"} <= set(got)
+        assert link.read_bytes(f"{GAME}/日本語/ｶﾅ半角.txt") == b"J" and link.foreign_names == []
+        assert set(usb.manifest("PSP/GAME/G")) == set(got)
     finally:
         t.close()
 
@@ -103,7 +141,7 @@ def _bad_card(root):
     g = root / GAME
     (g / "Music").mkdir(parents=True)
     (g / "Music/café.wav").write_bytes(b"cafe")                 # fixable file
-    (g / "Music/日本語.wav").write_bytes(b"jp")                   # the PSP can't hold this name at all
+    (g / "Music/Ó fond.wav").write_bytes(b"jp")                   # the PSP can't hold this name at all
     (g / "Thé").mkdir()
     (g / "Thé/ré.txt").write_bytes(b"re")                        # fixable file in a fixable folder
     (g / "Save01.lsd").write_bytes(b"save")                      # fine already
@@ -115,22 +153,22 @@ def test_scan_lists_names_and_apply_renames_them(tmp_path):
     g = _bad_card(tmp_path)
     fixes = card_names.scan(tmp_path)
     by = {f.old: f for f in fixes}
-    assert set(by) == {f"{GAME}/Music/café.wav", f"{GAME}/Music/日本語.wav", f"{GAME}/Thé", f"{GAME}/Thé/ré.txt"}
+    assert set(by) == {f"{GAME}/Music/café.wav", f"{GAME}/Music/Ó fond.wav", f"{GAME}/Thé", f"{GAME}/Thé/ré.txt"}
     assert by[f"{GAME}/Music/café.wav"].new == f"{GAME}/Music/cafﾃｩ.wav"
     assert by[f"{GAME}/Thé/ré.txt"].new == f"{GAME}/{names.fat_name('Thé')}/{names.fat_name('ré.txt')}"
-    assert by[f"{GAME}/Thé"].is_dir and not by[f"{GAME}/Music/日本語.wav"].fixable
+    assert by[f"{GAME}/Thé"].is_dir and not by[f"{GAME}/Music/Ó fond.wav"].fixable
     assert "3 can be renamed, 1 can't" in card_names.summary(fixes)
     before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before   # scan is a dry run
     card_names.apply(tmp_path, fixes)
     assert by[f"{GAME}/Music/café.wav"].result == "renamed" and by[f"{GAME}/Thé"].result == "renamed"
-    assert by[f"{GAME}/Music/日本語.wav"].result.startswith("skipped")
+    assert by[f"{GAME}/Music/Ó fond.wav"].result.startswith("skipped")
     fs = cardfs.MountedCardFS(tmp_path)
     m = fs.manifest("PSP")
     assert fs.read_bytes(f"{GAME}/Music/café.wav") == b"cafe" and fs.read_bytes(f"{GAME}/Thé/ré.txt") == b"re"
     assert f"{GAME}/Save01.lsd" in m and f"{GAME}/Music/café.mid" in m
-    assert fs.foreign_names == [f"{GAME}/Music/日本語.wav"]                   # left as it was
-    assert [f.old for f in card_names.scan(tmp_path)] == [f"{GAME}/Music/日本語.wav"]
+    assert fs.foreign_names == [f"{GAME}/Music/Ó fond.wav"]                   # left as it was
+    assert [f.old for f in card_names.scan(tmp_path)] == [f"{GAME}/Music/Ó fond.wav"]
 
 
 def test_apply_when_the_right_name_exists_already(tmp_path):
@@ -206,22 +244,26 @@ def test_python_m_pspurp_names_runs_the_command_line(tmp_path):
 
 
 def test_bytes_python_cp932_takes_but_the_psp_refuses():
-    # HW 2026-12-11: "ゲーム" (UTF-8 ends in 0xA0 -> U+F8F0 in Python's cp932) can't be opened on the PSP
-    for s in ("ゲーム.txt", "x\u0080y", "😀.png"):
+    # HW 2026-12-11: "ゲーム" (UTF-8 ends in 0xA0 -> U+F8F0 in Python's cp932) can't be opened on the PSP as UTF-8;
+    # #94: it goes as Shift-JIS instead
+    for s in ("x\u0080y", "😀.png", "\uf8f0.txt"):
         assert not names.psp_storable(s) and names.fat_name(s) is None, s
-    assert names.psp_name("a") is None and names.repaired_name("ゲーム.txt") is None
+    assert not names.psp_storable("ゲーム.txt", sjis=False)
+    assert names.fat_name("ゲーム.txt") == "ゲーム.txt" and names.psp_name("\uf8f0") is None
+    assert names.repaired_name("ゲーム.txt") is None                 # a computer's "ゲーム" is the PSP's name already
     assert names.fat_name("café") == "cafﾃｩ"                      # unchanged for what the PSP takes
     from pspurp.core import sync
-    assert sync.drop_unstorable({"Music/ゲーム.wav": 1, "a": 2})[1] == ["Music/ゲーム.wav"]
+    assert sync.drop_unstorable({"Music/ゲーム.wav": 1, "a": 2}) == ({"Music/ゲーム.wav": 1, "a": 2}, [])
+    assert sync.drop_unstorable({"Music/ゲーム.wav": 1, "a": 2}, sjis=False)[1] == ["Music/ゲーム.wav"]
 
 
 def test_link_unopenable_and_unstorable_pushes_fail(tmp_path):
     assert names.link_unopenable("PSP/GAME/G/��.txt") and names.link_unopenable("PSP/GAME/G/na?ve.wav")
     assert not names.link_unopenable("PSP/GAME/G/café.wav")
     fs = cardfs.MountedCardFS(tmp_path)
-    r = fs.push_batch([cardfs.PushItem(f"{GAME}/日本語.txt", b"j"), cardfs.PushItem(f"{GAME}/ok.txt", b"o")])
-    assert r.done == [f"{GAME}/ok.txt"] and "can't store" in r.failed[f"{GAME}/日本語.txt"]
-    assert not (tmp_path / GAME / "日本語.txt").exists()
+    r = fs.push_batch([cardfs.PushItem(f"{GAME}/Ó fond.txt", b"j"), cardfs.PushItem(f"{GAME}/ok.txt", b"o")])
+    assert r.done == [f"{GAME}/ok.txt"] and "can't store" in r.failed[f"{GAME}/Ó fond.txt"]
+    assert not (tmp_path / GAME / "Ó fond.txt").exists()
 
 
 def test_save_backup_off_a_mounted_stick_takes_the_psp_names(tmp_path, monkeypatch):
