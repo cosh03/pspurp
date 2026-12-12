@@ -404,7 +404,14 @@ exactly what the engine's language picker loads). No review step; every model st
   `--remove` = off the PSP this sync only (saves backed up, `psp_sync` restored after); `--keep-pc-only` also keeps it
   off later. Unticked games never push saves (PSP saves are still backed up to the PC). Refuses to run while the
   window is open (`other_app_running`, `--force`). Exit 0 ok, 1 error, 2 doesn't fit (`suggest_remove`, biggest card
-  games not being synced, and `suggest_untick`), 3 items failed. Dry runs write nothing to the card (not even the id).
+  games not being synced, and `suggest_untick`), 3 items failed or the sync stopped. Dry runs write nothing to the
+  card (not even the id). Over the link the plan carries `battery` {percent, charging, warning} from the hello
+  (text: a `Warning:` line); a `battery.BatteryWatch` re-reads the hello every `BATTERY_POLL_S` and stops the run at
+  `battery.STOP_PCT` on battery power (`stopped` in --json; `--ignore-battery` turns it off).
+- `battery`: `low_warning` / `hello_warning` (<= 20 % not charging/ac: a warning, never a block), `too_low` (<= 5 %),
+  `stop_message`, `BatteryWatch`. The window: `PendingChanges._battery_stop` on each hello during a sync (and at its
+  start) cancels it like Stop, `SyncOutcome.stop_reason` → `make_summary(stop_reason=)`; the hub's `battery_note` and
+  `SyncDialog.battery_warning()` show the warning.
 - `pspurp card [--json]`: `manage.list_card_games` with sizes and state. Card: `--card PATH`, else the link when the
   PSP is on USB as PSPLink (`psp_link.usb_mode() == "link"`, hello from host0), else the only mounted stick.
 

@@ -138,6 +138,7 @@ class LivePspModel(PspModel):
             connection=conn, ever_connected=self._ever, last_seen=c.last_seen or None,
             battery=hello.battery if hello is not None else None,
             charging=bool(hello.charging) if hello is not None else False,
+            ac=bool(getattr(hello, "ac", False)) if hello is not None else False,
             free_bytes=free, total_bytes=total,
             running=self._running_title(running),
             card_label=c.label or "",
@@ -364,7 +365,7 @@ class LivePspModel(PspModel):
         self.summary = make_summary(done_t, failed_t, sorted(ff.items()), waiting, out.cancelled,
                                     getattr(out, "stats", None),
                                     (out.finished_at - started) if started and out.finished_at else 0.0, err,
-                                    out.finished_at or time.time())
+                                    out.finished_at or time.time(), getattr(out, "stop_reason", "") or "")
         self.progress_stats, self.progress_message = None, ""
         n_done = sum(1 for k, v in self._run.items() if v == DONE)
         if n_done or out.failed or out.cancelled:

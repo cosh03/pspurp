@@ -415,6 +415,47 @@ def test_sync_waiting_for_the_worker_can_be_cancelled(lib, card, world, model, m
         model._working = False
 
 
+def test_battery_at_stop_level_stops_the_sync_with_its_reason(lib, card, world, model):
+    """Already at <= 5 % on battery power when Sync is pressed: stopped before anything is written, the outcome
+    says why (the summary shows it); on the charger the same level syncs."""
+    connect(model, card, battery=4)
+    assert model.sync(via_usb=False) and model.wait_idle(60)
+    out = model.last_outcome
+    assert out.cancelled and "4%" in out.stop_reason and not out.failed
+    assert not (card / "PSP/GAME/BetaGame/RPG_RT.ldb").exists()
+    model.link_hello(hello(battery=4, charging=1))
+    assert model.sync(via_usb=False) and model.wait_idle(60)
+    out = model.last_outcome
+    assert not out.cancelled and not out.stop_reason and (card / "PSP/GAME/BetaGame/RPG_RT.ldb").is_file()
+
+
+def test_battery_dropping_mid_sync_stops_it(lib, card, world, model, monkeypatch):
+    """A hello at <= 5 % (not charging) while the sync runs cancels it like Stop, with the reason; 15 % doesn't."""
+    connect(model, card, battery=30)
+    seen = []
+
+    def fake_run(*a, **k):
+        cancel = a[7]
+        model.link_hello(hello(battery=15))
+        seen.append(cancel.cancelled)
+        model.link_hello(hello(battery=5))
+        seen.append(cancel.cancelled)
+        raise pending.Cancelled()
+    monkeypatch.setattr(pending.sync_core, "run", fake_run)
+    assert model.sync(via_usb=False) and model.wait_idle(60)
+    assert seen == [False, True]
+    out = model.last_outcome
+    assert out.cancelled and "5%" in out.stop_reason
+    # a plain Stop keeps no battery reason
+    def stopped(*a, **k):
+        a[7].cancel()
+        raise pending.Cancelled()
+    monkeypatch.setattr(pending.sync_core, "run", stopped)
+    model.link_hello(hello(battery=30))
+    assert model.sync(via_usb=False) and model.wait_idle(60)
+    assert model.last_outcome.cancelled and model.last_outcome.stop_reason == ""
+
+
 def _hand_edit(lib, gid):
     p = lib.game_dir(gid) / "Music" / "Theme.mid"
     b = bytearray(p.read_bytes())

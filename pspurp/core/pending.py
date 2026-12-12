@@ -203,6 +203,7 @@ class SyncOutcome:
     failed_files: dict = field(default_factory=dict)  # card path -> why it wasn't written (the done summary lists them)
     stats: Optional[SyncStats] = None                 # the copy's last numbers: files / bytes written, rate
     keys: list = field(default_factory=list)          # the pending items this sync ran
+    stop_reason: str = ""                             # why a sync stopped by itself (battery), "" = Stop / none
 
 
 def _go_storage(card_root: Path, usb_root: Optional[Path] = None) -> tuple[bool, str]:
@@ -351,6 +352,7 @@ class PendingChanges:
         self._stop = False
         self._sync_thread: Optional[threading.Thread] = None
         self._cancel: Optional[CancelToken] = None
+        self._stop_reason = ""          # set when the sync stopped itself (the PSP's battery ran low)
         self._last_fp: tuple = ()
         self._stale_games: set[str] = set()   # games with hand-edited files (originals.scan_some): hashed at the replan
         self._working = False
@@ -524,6 +526,8 @@ class PendingChanges:
                 self._cv.notify_all()
             if hello.free_bytes is not None and self._plan is not None:
                 self._plan.free_bytes = hello.free_bytes + self._trash_bytes()
+            if self._sync_thread is not None and self._sync_thread.is_alive():
+                self._battery_stop(hello)
             run_deferred = quit_game and bool(self._deferred) and not self.busy
         self.on_change("connection")
         self.on_change("items")
@@ -1037,11 +1041,26 @@ class PendingChanges:
                 return True
             self._usb_sync = None
             self._cancel = CancelToken()
+            self._stop_reason = ""
+            if self._conn.state == ConnState.LINK:
+                self._battery_stop(self._conn.hello)   # already at the stop level: stops before writing anything
             self._sync_thread = threading.Thread(target=self._run_sync, args=(keys, self._cancel),
                                                  name="pspurp-sync", daemon=True)
             self._set_progress(Progress(Phase.SYNCING, 0.0, "Starting…"))
             self._sync_thread.start()
             return True
+
+    def _battery_stop(self, hello: Optional[Hello]) -> None:
+        """The PSP on battery power at battery.STOP_PCT or less: stop the running sync between files (like Stop),
+        with the reason for the summary, before the PSP switches itself off mid-write. Caller holds the lock."""
+        from . import battery
+        tok = self._cancel
+        if tok is None or tok.cancelled or self._stop_reason or not battery.hello_too_low(hello):
+            return
+        self._stop_reason = battery.stop_message(hello.battery)
+        self._set_progress(Progress(Phase.SYNCING, self._progress.fraction,
+                                    f"Stopping: the PSP's battery is at {hello.battery}%…"))
+        tok.cancel()
 
     def cancel(self) -> None:
         if self._usb_sync is not None:
@@ -1873,6 +1892,8 @@ class PendingChanges:
             traceback.print_exc()
             out.failed["Sync"] = f"The sync stopped on an error ({e!r}). Sync again; if it keeps failing, tell us."
         out.finished_at = time.time()
+        if out.cancelled:
+            out.stop_reason = self._stop_reason      # stopped by itself (battery), not by Stop
         self.last_outcome = out
         if fs is not None and sh is not None:
             self._mark_space(sh, fs)            # the next connect compares its free space with this
@@ -1886,7 +1907,8 @@ class PendingChanges:
             self._dirty = True
             self._plan_key = ()
             self._cv.notify_all()
-        self._set_progress(Progress(Phase.IDLE, 1.0, "Sync cancelled." if out.cancelled else "Sync finished."))
+        self._set_progress(Progress(Phase.IDLE, 1.0, "Sync stopped: the PSP's battery is low." if out.stop_reason
+                                    else "Sync cancelled." if out.cancelled else "Sync finished."))
         self.on_change("result")
         self.on_change("items")
         if self._usb_sync_eject:

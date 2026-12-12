@@ -39,6 +39,7 @@ class PspStatus:
     last_seen: Optional[float] = None  # epoch seconds the PSP was last connected
     battery: Optional[int] = None     # percent; None = unknown (card reader)
     charging: bool = False
+    ac: bool = False                  # on the charger (charging or full)
     free_bytes: int = 0
     total_bytes: int = 0
     running: str = ""                 # title running on the PSP ("" = home screen or unknown)
@@ -151,8 +152,10 @@ class SyncSummary:
 
 
 def make_summary(done: list, failed: list, failed_files: list = (), waiting: list = (), stopped: bool = False,
-                 stats=None, seconds: float = 0.0, error: str = "", when: float = 0.0) -> SyncSummary:
-    """The done box's words from what a sync did (live and fake models share them)."""
+                 stats=None, seconds: float = 0.0, error: str = "", when: float = 0.0,
+                 stop_reason: str = "") -> SyncSummary:
+    """The done box's words from what a sync did (live and fake models share them). ``stop_reason``: the sync
+    stopped by itself (the PSP's battery ran low), said instead of the plain "stopped"."""
     from pspurp.core.report import human_size
 
     def n_items(n: int) -> str:
@@ -178,8 +181,14 @@ def make_summary(done: list, failed: list, failed_files: list = (), waiting: lis
         head = (f"Sync stopped after {n_items(len(done))}" if done else
                 f"Sync stopped after {took}" if took and not bits else "Sync stopped")
         nums = detail if bits else ""
-        detail = (f"{nums}. " if nums else "") + ("The rest goes with the next sync. Nothing half-copied is "
-                                                  "left behind as a working game.")
+        if stop_reason:
+            head = (f"Battery low: sync stopped after {n_items(len(done))}" if done else
+                    "Battery low: sync stopped")
+            detail = (f"{nums}. " if nums else "") + stop_reason + " Nothing half-copied is left behind as a " \
+                "working game."
+        else:
+            detail = (f"{nums}. " if nums else "") + ("The rest goes with the next sync. Nothing half-copied is "
+                                                      "left behind as a working game.")
     elif failed or error:
         if done:
             kind, head = "warn", f"Synced {n_items(len(done))}, {len(failed) or 1} didn't"

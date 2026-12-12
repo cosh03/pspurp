@@ -66,6 +66,23 @@ def test_connected_groups_rows_and_sync_button(page_for):
     assert visible(p.usb_btn) and p.eject_btn.text() == "Disconnect"
 
 
+def test_low_battery_note_before_the_sync(page_for):
+    """<= 20 % on battery power: a warning by the Sync button (the sync still starts); none on the charger."""
+    m = FakePspModel(linked(battery=72), demo_changes())
+    p = page_for(m)
+    assert not visible(p.battery_note)
+    m.status = linked(battery=14)
+    m.status_changed.emit()
+    assert visible(p.battery_note) and "14%" in p.battery_note.label.text() and visible(p.sync_btn)
+    assert p.sync_btn.isEnabled()
+    m.status = linked(battery=14, charging=True)
+    m.status_changed.emit()
+    assert not visible(p.battery_note)
+    m.status = linked(battery=14, ac=True)
+    m.status_changed.emit()
+    assert not visible(p.battery_note)
+
+
 def test_unticking_updates_model_and_button_live(page_for):
     m = FakePspModel(linked(), demo_changes())
     p = page_for(m)

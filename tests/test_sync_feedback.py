@@ -78,6 +78,9 @@ def test_summary_words():
     st = SyncStats(12, 117, MB, 5 * MB)
     s = make_summary(["A"], [], stopped=True, stats=st, seconds=3)
     assert s.headline == "Sync stopped after 1 item" and s.detail.startswith("12 of 117 files copied · 1.0 MB")
+    s = make_summary(["A"], [], stopped=True, stats=st, seconds=3, stop_reason="The PSP's battery is down to 5%.")
+    assert s.kind == "warn" and s.headline == "Battery low: sync stopped after 1 item"
+    assert s.detail.startswith("12 of 117 files copied") and "down to 5%" in s.detail and "The rest goes" not in s.detail
     ff = [("G/x/a.dat", "the memory stick is full")] + [(f"G/x/f{i}", "not written") for i in range(20)]
     s = make_summary([], [("Big", "21 files weren't written")], ff, stats=SyncStats(21, 21, 10, 10), seconds=1)
     assert s.kind == "danger" and s.detail.startswith("0 of 21 files written")

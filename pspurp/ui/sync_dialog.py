@@ -259,6 +259,11 @@ class SyncDialog(QDialog):
         kept = self.kept_items()
         if kept:
             self.il.addWidget(self._kept_section(kept))
+        bw = self.battery_warning()
+        if bw:
+            lbl = WrapLabel("⚠ " + bw)
+            lbl.setStyleSheet("color: palette(highlight);")
+            self.il.addWidget(lbl)
         for w in getattr(self.plan, "warnings", []):
             lbl = muted_label("⚠ " + w)
             lbl.setWordWrap(True)
@@ -269,6 +274,16 @@ class SyncDialog(QDialog):
         self.il.activate()
         self.inner.adjustSize()
         self._refresh_headers()
+
+    def battery_warning(self) -> str:
+        """The PSP's battery low and not charging (its link hello; unknown over USB drive mode): a warning, the
+        sync still runs and stops by itself at battery.STOP_PCT."""
+        from pspurp.core.battery import hello_warning
+        pending = getattr(self.ctx, "_pending", None)
+        try:
+            return hello_warning(pending.connection.hello) if pending is not None else ""
+        except AttributeError:
+            return ""
 
     def _section(self, d: Direction, items: list[SyncItem]) -> Card:
         heading, blurb = SECTION_TEXT[d]
