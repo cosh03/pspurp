@@ -27,7 +27,7 @@ from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE
 from .psp_hub import PspHubPage, StatusDot, ago
 from .psp_model import NOT_CONNECTED
 from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, chip_colors, edge_note, muted_label,
-                      primary_button, section_label)
+                      primary_button, run_modal, section_label)
 
 WIDE = 980          # at least this wide: Connection and Storage side by side
 
@@ -270,7 +270,7 @@ class StorageCard(Card):
         self.as_of.setVisible(bool(self.as_of.text()))
 
     def open_other(self) -> None:
-        OtherContentDialog(self.dev, self).exec()
+        run_modal(OtherContentDialog(self.dev, self))
 
 
 class OtherContentDialog(QDialog):

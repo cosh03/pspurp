@@ -1,6 +1,6 @@
 """The device page's live model: ``DeviceModel`` (device_model.py) over the app's ``LivePspModel`` (psp_live.py)
 and the pending-changes core (``ctx.pending``): who the PSP is (device.json on the stick + the link's hello), how
-it's connected, what fills its memory stick (core/card_usage.py over the shadow card, plus ISO/ read over the
+it's connected, what fills its memory stick (core/card_usage.py over the shadow card, plus ISO/, VIDEO/… read over the
 link), its other content (#81: review and remove) and the remote actions it takes.
 
 Remote actions the PSP side doesn't offer yet (launch / quit / screenshot / restart) stay hidden: the hello lists
@@ -97,8 +97,8 @@ class LiveDeviceModel(DeviceModel):
         self._log_cid = None                    # the card whose log self.log holds
         self._logged_summary = None
         self._usage: Optional[card_usage.CardUsage] = None
-        self._extra: dict[str, dict] = {}       # card id -> manifest of ISO/ (outside the shadow's prefixes)
-        self._job: Optional[Job] = None         # the ISO/ listing
+        self._extra: dict[str, dict] = {}       # card id -> what's outside the shadow's prefixes (ISO/, VIDEO/…)
+        self._job: Optional[Job] = None         # that listing
         self._rm_job: Optional[Job] = None      # a removal (#81)
         self._since = 0.0
         self._prev = T_NONE
@@ -194,12 +194,12 @@ class LiveDeviceModel(DeviceModel):
         self._fetch_extra()
 
     def _fetch_extra(self) -> None:
-        """ISO/ isn't in the shadow card: list it once per card over the open connection."""
+        """ISO/, VIDEO/, MUSIC/… aren't in the shadow card: list them once per card over the open connection."""
         fs, cid, _root = self._card()
         if fs is None or not cid or cid in self._extra or self._job is not None or self.psp.syncing:
             return
         self._extra[cid] = {}
-        self._job = Job(_manifest, fs, "ISO", with_progress=False)
+        self._job = Job(card_usage.outside_shadow, fs, with_progress=False)
 
         def done(m, cid=cid) -> None:
             self._job = None

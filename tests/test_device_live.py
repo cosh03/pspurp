@@ -171,3 +171,73 @@ def test_log_persists_per_card_and_records_sync_outcomes(live):
     assert sum(1 for t in texts if t == "Ib: card full") == 1
     dev2, _p, _s = live()                            # a restart: the card's history comes back
     assert [e.text for e in dev2.log][:len(texts)] == texts
+
+
+def test_outside_shadow_lists_every_top_folder_and_loose_file(tmp_path):
+    """#81: the Slim's 1 GB of VIDEO/ and MUSIC/ (top of the card, outside PSP/) were never shown: the root is
+    listed once, then each top folder other than PSP/ and SEPLUGINS/, plus loose files there."""
+    from pspurp.core.cardfs import MountedCardFS
+    from pspurp.core.card_usage import classify
+    from pspurp.core.card_usage import outside_shadow
+    root = tmp_path / "stick"
+    for rel, n in {"VIDEO/clip.mp4": 3000, "MUSIC/a/song.mp3": 2000, "ISO/LCS.iso": 5000,
+                   "FOUND.000/FILE0000.CHK": 700, "atpro.log": 90, "PSP/GAME/X/EBOOT.PBP": 10,
+                   "SEPLUGINS/GAME.TXT": 5}.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * n)
+    fs = MountedCardFS(root)
+    top = fs.manifest("", recursive=False)
+    assert top["VIDEO"].is_dir and "VIDEO/clip.mp4" not in top          # recursive=False: one level only
+    got = outside_shadow(fs)
+    assert set(got) == {"VIDEO/clip.mp4", "MUSIC/a/song.mp3", "ISO/LCS.iso", "FOUND.000/FILE0000.CHK", "atpro.log"}
+    by = {i.path: i for i in classify(got).items}
+    assert by["VIDEO"].size_bytes == 3000 and by["MUSIC"].size_bytes == 2000 and by["ISO/LCS.iso"].kind == "iso"
+    assert "card check" in by["FOUND.000"].label and by["atpro.log"].size_bytes == 90
+    assert not any(i.protected for i in by.values())
+
+
+def test_outside_shadow_without_a_root_listing_reads_the_psp_folders():
+    from pspurp.core.card_usage import OUTSIDE_TOPS, outside_shadow
+    asked = []
+
+    class OldFS:                       # a CardFS whose manifest has no recursive flag
+        def manifest(self, prefix="PSP"):
+            asked.append(prefix)
+            return {f"{prefix}/f": FileInfo(1, 0)} if prefix == "VIDEO" else {}
+    assert outside_shadow(OldFS()) == {"VIDEO/f": FileInfo(1, 0)}
+    assert asked == list(OUTSIDE_TOPS)
+
+
+def test_usage_counts_video_and_music_outside_psp(live, qtbot):
+    dev, pend, psp = live()
+
+    def manifest(prefix="PSP", recursive=True):
+        if prefix == "":
+            return {"VIDEO": FileInfo(0, 0, True), "PSP": FileInfo(0, 0, True), "MUSIC": FileInfo(0, 0, True)}
+        return {"VIDEO": {"VIDEO/a.mp4": FileInfo(661 * MB, 1.6e9)},
+                "MUSIC": {"MUSIC/b.mp3": FileInfo(346 * MB, 1.6e9)}}.get(prefix, {})
+    pend.core.fs.manifest = manifest
+    dev.refresh_usage()
+    qtbot.waitUntil(lambda: any(o.path == "VIDEO" for o in dev.other), timeout=3000)
+    by = {o.path: o for o in dev.other}
+    assert by["VIDEO"].size_bytes == 661 * MB and by["MUSIC"].size_bytes == 346 * MB
+    assert by["VIDEO"].kind == "media" and not by["VIDEO"].protected
+
+
+def test_link_lists_the_card_root_as_ms0_dot():
+    """The link refuses "ms0:/" (too short for its path check); "ms0:/." lists the root [PSP 2026-12-12]."""
+    from pspurp.core.cardfs import LinkCardFS
+    from pspurp.core.card_usage import outside_shadow
+    asked = []
+
+    class T:
+        def manifest(self, path, recursive=True):
+            asked.append((path, recursive))
+            if path == "ms0:/.":
+                return {"ms0:/./VIDEO": {"size": 0, "dir": True}, "ms0:/./PSP": {"size": 0, "dir": True},
+                        "ms0:/./atpro.log": {"size": 9}}
+            return {"ms0:/VIDEO/a.mp4": {"size": 7}} if path == "ms0:/VIDEO" else {}
+    got = outside_shadow(LinkCardFS(T()))
+    assert asked == [("ms0:/.", False), ("ms0:/VIDEO", True)]
+    assert {k: v.size for k, v in got.items()} == {"atpro.log": 9, "VIDEO/a.mp4": 7}
