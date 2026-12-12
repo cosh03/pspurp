@@ -6,8 +6,11 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-12
+
 ### Added
 - Japanese file names on the PSP (#94): kanji, kana and half-width katakana names the PSP refused as UTF-8 are stored under their Shift-JIS bytes, so on the stick they show their real names. Sync and USB storage mode now copy them for RPG Maker games instead of leaving them out, and the bundled EasyRPG engine-16 (pspurp-easyrpg b4736622a) opens them, including files a computer copied in USB storage mode. Other engines still only open UTF-8 names, so for their games such files are left out as before. Still unsupported: names containing a kanji whose Shift-JIS code includes a backslash byte (十, 表, ソ, ...) or an NEC/IBM extension kanji.
+- More memory for big games on 64 MB PSPs (Slim and later) whose custom firmware leaves games only 24 MB (e.g. ARK-4 cIPL): the HOME menu (pspurp-menu 2a557d9) gives a game that asks for 64 MB the rest of the RAM at its start. On a Slim the AGS player's heap went from 9.2 to 35.8 MB (Ladies of Sorrow runs) and TIC-80's Lua heap to 34.7 MB. On by default; `ms0:/PSP/PSPURP/xmem-off.txt` turns it off.
 - pspurp-link over WiFi (developer feature, off by default): with `wifi=1` in PSP/GAME/PSPURPLINK/link.ini the launcher joins a WLAN profile and links to the PC relay over TCP (pspurp-link WIFI.md); for a PSP without the cable. The app installs the new `pspurp_wnet.prx` next to the link. Secured: the PC relay listens only on the hotspot address (10.42.0.1) and drops other subnets; each PSP gets its own random key (synced to the card as wifi.key) and must pass an HMAC challenge-response before any traffic; host0: stays restricted as over USB. Switches: launcher Settings > "WiFi link (cable out)" On/Off (live, no reboot) and a per-PSP checkbox on the app's PSP page. Fixed: turning the WiFi link Off froze the PSP (wnet's module_stop was not exported). The WiFi link no longer drops a slow transfer: the link watchdog gives a blocked send 20 s, and drops and slow sends are logged. Over WiFi the PSP's launcher now serves the app's hello/status/remote input/launch like over USB (launcher b9f55aa, wnet up flag), the WiFi link is stopped on every exit and before a dev restart, and a PSP away from the hotspot rescans every 3 s (battery) and re-inits the network after 20 misses.
 
 - Low PSP battery and syncs: at 20 % or less and not charging, the PSP page (next to Sync), the sync dialog and `pspurp sync` warn before the sync (it still runs); at 5 % or less on battery power a running sync stops between files like Stop and says why ("Battery low: sync stopped"), instead of the PSP switching off mid-write (a Slim died at 0 % during a WiFi sync). `pspurp sync --ignore-battery` skips the stop.
@@ -505,7 +508,8 @@ rebuild; the converter's output did not change.
   for the PSP, RTP filling, per-game EBOOTs with icons, memory stick sync, save backups, export for PSP, update
   check, Windows exe and Linux AppImage built by CI.
 
-[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.5.9...HEAD
+[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/cosh03/pspurp/compare/v0.5.9...v0.6.0
 [0.5.9]: https://github.com/cosh03/pspurp/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/cosh03/pspurp/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/cosh03/pspurp/compare/v0.5.6...v0.5.7
