@@ -303,7 +303,7 @@ class MountedCardFS:
                 nxt = hit
         return nxt
 
-    def manifest(self, prefix: str = "PSP") -> dict[str, FileInfo]:
+    def manifest(self, prefix: str = "PSP", recursive: bool = True) -> dict[str, FileInfo]:
         out: dict[str, FileInfo] = {}
         top = self._path(prefix)
         if not top.is_dir():
@@ -329,7 +329,8 @@ class MountedCardFS:
                     continue
                 if e.is_dir(follow_symlinks=False):
                     out[r] = FileInfo(0, st.st_mtime - self.clock_corr_s, True)
-                    stack.append((Path(e.path), r))
+                    if recursive:
+                        stack.append((Path(e.path), r))
                 elif e.is_file(follow_symlinks=False) and not e.name.endswith(PART_SUFFIX):
                     out[r] = FileInfo(st.st_size, st.st_mtime - self.clock_corr_s)
         self.foreign_names = sorted(foreign)
