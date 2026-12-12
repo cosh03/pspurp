@@ -1133,7 +1133,8 @@ class PspHubPage(QWidget):
             lead = "Untick anything you'd rather leave for later. PSP saves are backed up before anything replaces them."
         self.lead.setText(lead)
         self.lead.setVisible(bool(lead))
-        bw = low_battery_warning(s.battery, s.charging, s.ac) if connected and (changes or running) else ""
+        bw = low_battery_warning(s.battery, s.charging, s.ac, 0 if running else nbytes, s.wifi) \
+            if connected and (changes or running) else ""
         self.battery_note.label.setText(bw)
         self.battery_note.setVisible(bool(bw))
         if running and self.progress.isHidden():     # (own flag: isVisible() is False while the page is hidden)

@@ -276,12 +276,13 @@ class SyncDialog(QDialog):
         self._refresh_headers()
 
     def battery_warning(self) -> str:
-        """The PSP's battery low and not charging (its link hello; unknown over USB drive mode): a warning, the
-        sync still runs and stops by itself at battery.STOP_PCT."""
+        """The PSP's battery low and not charging, or too low for this sync's size over WiFi (its link hello;
+        unknown over USB drive mode): a warning, the sync still runs and stops by itself at battery.STOP_PCT."""
         from pspurp.core.battery import hello_warning
         pending = getattr(self.ctx, "_pending", None)
         try:
-            return hello_warning(pending.connection.hello) if pending is not None else ""
+            return hello_warning(pending.connection.hello, selected_bytes(self.plan, self.sel)) \
+                if pending is not None else ""
         except AttributeError:
             return ""
 

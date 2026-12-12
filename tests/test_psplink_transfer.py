@@ -1214,3 +1214,29 @@ def test_trash_folder_is_one_rename_and_reclaim_frees_it_in_steps(tmp_path: Path
             assert steps < 10
         assert steps == 2 and not (tmp_path / "card" / rel).exists()           # 7 files: 3 + 3 + 1, then the folders
         assert cardfs.reclaim_step(fs, rel)                                      # gone: done at once
+
+
+def test_own_files_go_the_part_way_and_are_read_back(tmp_path: Path, monkeypatch) -> None:
+    """PSPURP's own files (the link here; self_files) and items asked to verify: never straight to their final name,
+    the PSP reads them back before the rename; other new files still go direct."""
+    fake = FakePsp(tmp_path / "card")
+    items = mk(tmp_path, n=3, size=900)
+    f = tmp_path / "src" / "pspurp_link.prx"
+    f.write_bytes(os.urandom(1500))
+    items.append(pt.PushItem(f, "ms0:/PSP/GAME/PSPURPLINK/pspurp_link.prx"))
+    items[0].verify = True
+    flags_of: dict = {}
+    real_put = FakePsp._put
+
+    def put(self, flags, seq, pl):
+        flags_of[pl[24:].decode()] = flags
+        return real_put(self, flags, seq, pl)
+    monkeypatch.setattr(FakePsp, "_put", put)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.push_batch(items).ok
+    for it in items:
+        assert _card(fake, it.dest).read_bytes() == it.src.read_bytes()
+    checked = {items[0].dest, items[3].dest}
+    for d, fl in flags_of.items():
+        assert bool(fl & pt.PF_READBACK) == (d in checked) and bool(fl & pt.PF_DIRECT) == (d not in checked), d
+    _no_leftovers(fake)

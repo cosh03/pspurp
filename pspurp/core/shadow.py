@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import cardfs as cfs
+from . import self_files
 from .cardfs import BatchResult, CardFS, FileInfo, PushItem, card_rel
 from .errors import Cancelled, PSPURPError
 
@@ -263,8 +264,9 @@ class WritePlan:
 def plan_writes(ops: "Ops", entries: dict, blocked, staging: bool) -> WritePlan:
     """Split the replay's writes: whole folders (new ones, or ones rewritten completely: nothing of the old folder
     stays) go through staging when the backend can; the rest file by file."""
-    link_first = lambda o: not any(o.rel.lower().startswith(d + "/") for d in NO_SWAP)   # noqa: E731
-    wp = WritePlan(pushes=sorted((o for o in ops.pushes if not blocked(o.rel)), key=link_first),
+    # PSPURP's own files (link, launcher, menu plugin) last, in boot order: a sync cut off (battery, cable) leaves
+    # the old ones in place, never a PSP without its link (self_files)
+    wp = WritePlan(pushes=sorted((o for o in ops.pushes if not blocked(o.rel)), key=lambda o: self_files.rank(o.rel)),
                    finals=[o for o in ops.finals if not blocked(o.rel)],
                    deletes=[o for o in ops.deletes if not blocked(o.rel)],
                    mkdirs=[o for o in ops.mkdirs if not blocked(o.rel)])
@@ -1277,7 +1279,9 @@ class ShadowCard:
             sysm = systems.get(str(m.get("system", "rpgmaker")))
             for o in pushes:
                 r = o.rel[len(folder) + 1:] if o.rel.startswith(folder + "/") else None
-                if r and r in m["files"] and not sync.is_save(r) and not sysm.is_user_file(r) and o.rel in self.entries:
+                # never our own files: the old link / launcher stays until its replacement is complete
+                if r and r in m["files"] and not sync.is_save(r) and not sysm.is_user_file(r) and o.rel in self.entries \
+                        and not self_files.is_self(o.rel):
                     free_first.append(o.rel)
         if (not wp.installs and not wp.mkdirs and (prov or pushes or finals or deletes or free_first) and not stop()
                 and getattr(fs, "can_stream", None) is not None and fs.can_stream()):

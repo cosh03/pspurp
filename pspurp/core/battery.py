@@ -8,11 +8,16 @@ files, like Stop) once the battery reaches STOP_PCT on battery power.
 """
 from __future__ import annotations
 
+import math
 import threading
 from typing import Callable, Optional
 
 WARN_PCT = 20       # at or below (and not charging): warn before the sync
 STOP_PCT = 5        # at or below (and not charging): stop the running sync
+# a big WiFi sync: about how much battery it takes (HW Slim 2026-12-12: 15 % -> 0 % in ~6 min of a WiFi sync;
+# WiFi link pushes 100-214 KB/s, FINDINGS/hardware.md). Warned when the level would reach STOP_PCT before the end.
+WIFI_BPS = 150_000
+WIFI_DRAIN_PCT_PER_MIN = 2.5
 
 
 def _on_battery(battery: Optional[int], charging: bool = False, ac: bool = False) -> Optional[int]:
@@ -22,11 +27,29 @@ def _on_battery(battery: Optional[int], charging: bool = False, ac: bool = False
     return int(battery)
 
 
-def low_warning(battery: Optional[int], charging: bool = False, ac: bool = False) -> str:
-    """The warning to show before a sync ("" = none)."""
+def wifi_need_pct(nbytes: int) -> int:
+    """About how many percent of the PSP's battery a WiFi sync of nbytes takes (0 for nothing to send)."""
+    if nbytes <= 0:
+        return 0
+    return int(math.ceil(nbytes / WIFI_BPS / 60.0 * WIFI_DRAIN_PCT_PER_MIN))
+
+
+def low_warning(battery: Optional[int], charging: bool = False, ac: bool = False, nbytes: int = 0,
+                wifi: bool = False) -> str:
+    """The warning to show before a sync ("" = none). nbytes + wifi: a sync that big over the WiFi link also warns
+    above WARN_PCT when the battery would run down to STOP_PCT before it ends."""
     b = _on_battery(battery, charging, ac)
-    if b is None or b > WARN_PCT:
+    if b is None:
         return ""
+    need = wifi_need_pct(nbytes) if wifi else 0
+    if b > WARN_PCT:
+        if not need or b - need > STOP_PCT:
+            return ""
+        from . import human_size
+        mins = max(1, int(round(nbytes / WIFI_BPS / 60.0)))
+        return (f"This sync sends {human_size(nbytes)} over WiFi (about {mins} min), which takes about {need}% of "
+                f"the PSP's battery; it has {b}% and isn't charging. Plug in the charger (or use the USB cable), "
+                f"or the sync stops by itself at {STOP_PCT}% and the rest goes with the next one.")
     if b <= STOP_PCT:
         return (f"The PSP's battery is at {b}% and it isn't charging: the sync will stop right away. "
                 "Plug in the charger first.")
@@ -45,11 +68,14 @@ def stop_message(battery: Optional[int]) -> str:
             "switches off. Plug in the charger and sync again: the rest goes then.")
 
 
-def hello_warning(hello) -> str:
+def hello_warning(hello, nbytes: int = 0) -> str:
+    """low_warning from the launcher's hello; nbytes: the sync's size (its WiFi estimate when the hello says the
+    link runs over WiFi)."""
     if hello is None:
         return ""
+    from .link_watch import hello_via_wifi
     return low_warning(getattr(hello, "battery", None), bool(getattr(hello, "charging", False)),
-                       bool(getattr(hello, "ac", False)))
+                       bool(getattr(hello, "ac", False)), nbytes, hello_via_wifi(hello))
 
 
 def hello_too_low(hello) -> bool:

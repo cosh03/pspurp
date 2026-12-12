@@ -407,7 +407,7 @@ def cmd_sync(args, opener=open_card) -> int:
         h = conn.fresh_hello() or conn.hello
         if h is not None and getattr(h, "battery", None) is not None:      # a warning, never a block
             d["battery"] = {"percent": h.battery, "charging": bool(h.charging or h.ac),
-                            "warning": battery.hello_warning(h)}
+                            "warning": battery.hello_warning(h, d["need_bytes"])}
         if not d["fits"]:
             d["suggest_remove"] = [{"key": it.key, "game_id": it.game_id, "title": it.title, "bytes": b}
                                    for b, it in removal_candidates(p, sel)]
