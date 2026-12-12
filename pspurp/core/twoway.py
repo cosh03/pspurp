@@ -737,19 +737,34 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
 
 
 def _launcher_parts(a, live_players: set) -> list:
-    """The launcher action split up: the launcher itself (plus the players of games already on the stick: every
-    sync brings those) and, per player only new games use, a part that comes only when such a game is ticked."""
+    """The launcher action split up: the launcher itself, an update part per player games already on the stick
+    use (every sync brings those; #94: ``sync -n`` names which player updates, not just "the launcher") and, per
+    player only new games use, a part that comes only when such a game is ticked."""
     tp = a.pspurp_plan
     per: dict[str, list] = {}
     for rel, sf in tp.files.items():
         bits = rel.split("/")
         p = bits[1] if len(bits) >= 3 and bits[0] == pspurp_mod.PLAYERS_DIR else ""
-        per.setdefault("" if p in live_players else p, []).append(sf)
+        per.setdefault(p, []).append(sf)
     own = per.pop("", [])
+    live = {p: per.pop(p) for p in sorted(per) if p in live_players}
     out = []
-    if own or tp.remove or tp.index_stale or not per:
-        w = sum(sf.size for sf in own)
-        out.append(RuntimePart(a.title, max(0, w - tp.bytes_freed) + tp.headroom_bytes, w, len(own)))
+    w_own = sum(sf.size for sf in own)
+    w_live = {p: sum(sf.size for sf in files) for p, files in live.items()}
+    # the space these parts need together, as before the split: net growth + room for the biggest replaced file;
+    # each player update counts its bytes, the first part (the launcher, if any) carries the rest
+    total = max(0, w_own + sum(w_live.values()) - tp.bytes_freed) + tp.headroom_bytes
+    rest = max(0, total - sum(w_live.values()))
+    if own or tp.remove or tp.index_stale or not (per or live):
+        title = a.title if own or not live else (
+            "Update the PSPURP game list" if tp.index_stale and not tp.remove else "Update the PSPURP launcher")
+        out.append(RuntimePart(title, rest, w_own, len(own)))
+        rest = None
+    for i, (p, files) in enumerate(live.items()):
+        have = (pspurp_mod.card_dir(Path(tp.card_root)) / pspurp_mod.PLAYERS_DIR / p).is_dir()
+        need = w_live[p] if rest is None or i else max(0, total - sum(w for q, w in w_live.items() if q != p))
+        out.append(RuntimePart(f"{'Update' if have else 'Install'} the {pspurp_mod.player_label(p)}", need,
+                               w_live[p], len(files)))
     for p in sorted(per):
         w = sum(sf.size for sf in per[p])
         out.append(RuntimePart(pspurp_mod.player_label(p), w, w, len(per[p]), f"player:{p}"))
