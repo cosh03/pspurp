@@ -432,7 +432,7 @@ def test_fix_names_lists_confirms_and_renames(page_for, monkeypatch):
     assert visible(p.health_names) and not visible(p.health_fix)
     m.fake_name_fixes = [NameFix("PSP/GAME/G/café.wav", "PSP/GAME/G/cafﾃｩ.wav", False),
                          NameFix("PSP/GAME/G/Thé", "PSP/GAME/G/Thﾃｩ", True),
-                         NameFix("PSP/GAME/G/日本語.wav", None, False)]
+                         NameFix("PSP/GAME/G/Ó fond.wav", None, False)]
     asked, told = [], []
     monkeypatch.setattr(p, "_confirm", lambda title, text, ok: asked.append((title, text)) or False)
     monkeypatch.setattr(widgets, "show_info", lambda parent, title, msg: told.append((title, msg)))

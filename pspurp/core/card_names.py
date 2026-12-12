@@ -106,7 +106,7 @@ def apply(root: Path, fixes: list[NameFix]) -> list[NameFix]:
     root = Path(root)
     for f in sorted(fixes, key=lambda f: f.old.count("/"), reverse=True):
         if f.new is None:
-            f.result = "skipped: the PSP can't hold this name (kanji / half-width katakana it can't store)"
+            f.result = "skipped: the PSP can't hold this name (no Shift-JIS form: e.g. accented letters next to kanji)"
             continue
         src = root / f.old
         dst = src.with_name(f.new.rsplit("/", 1)[-1])
