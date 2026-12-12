@@ -633,3 +633,26 @@ def test_live_stop_while_preparing_is_quick_and_says_preparing(tmp_path, lib, ca
     finally:
         core.close()
         t.close()
+
+
+def test_player_update_for_games_on_the_stick_is_named(tmp_path, lib, card, launcher, tu_settings, capsys):
+    """#94: a newer player for games already on the stick shows as "Update the PICO-8 player" (in sync -n too),
+    not as a launcher update; the space it needs stays the same as before the split."""
+    g = _p8(tmp_path, lib)
+    plan = twoway.plan_two_way(lib, card, TU)
+    assert not twoway.run_two_way(plan, twoway.Selection.proposed(plan), lib=lib).failed
+    pdir = _base(card) / "players"
+    p8 = next(d for d in pdir.iterdir() if d.is_dir())
+    f = next(x for x in p8.rglob("*") if x.is_file())
+    f.write_bytes(f.read_bytes() + b"old build")                  # the stick has an older player build
+    plan = twoway.plan_two_way(lib, card, TU)
+    sel = twoway.Selection.proposed(plan)
+    labels = [p.label for p in twoway.runtime_parts_for(plan, sel)]
+    assert any(x.startswith("Update the ") and "player" in x for x in labels), labels
+    assert not any("launcher" in x.lower() for x in labels), labels
+    part = next(p for p in plan.runtime_parts if "player" in p.label)
+    assert part.write_bytes > 0 and part.need == ""                   # goes with any sync
+    assert twoway.runtime_bytes_for(plan, sel) == sum(p.bytes for p in plan.runtime_parts if not p.need)
+    assert cli.main(["sync", "-n", "--card", str(card), "--untick", g.id]) == 0
+    out = capsys.readouterr().out
+    assert "Update the " in out and "player" in out, out

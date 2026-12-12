@@ -303,7 +303,7 @@ class MountedCardFS:
                 nxt = hit
         return nxt
 
-    def manifest(self, prefix: str = "PSP") -> dict[str, FileInfo]:
+    def manifest(self, prefix: str = "PSP", recursive: bool = True) -> dict[str, FileInfo]:
         out: dict[str, FileInfo] = {}
         top = self._path(prefix)
         if not top.is_dir():
@@ -329,7 +329,8 @@ class MountedCardFS:
                     continue
                 if e.is_dir(follow_symlinks=False):
                     out[r] = FileInfo(0, st.st_mtime - self.clock_corr_s, True)
-                    stack.append((Path(e.path), r))
+                    if recursive:
+                        stack.append((Path(e.path), r))
                 elif e.is_file(follow_symlinks=False) and not e.name.endswith(PART_SUFFIX):
                     out[r] = FileInfo(st.st_size, st.st_mtime - self.clock_corr_s)
         self.foreign_names = sorted(foreign)
@@ -581,7 +582,9 @@ class LinkCardFS:
         return res
 
     def manifest(self, prefix: str = "PSP", recursive: bool = True) -> dict[str, FileInfo]:
-        raw = (self.t.manifest(ms0(prefix)) if recursive else self.t.manifest(ms0(prefix), recursive=False)) or {}
+        # the card's root: the link refuses "ms0:/" (path_ok wants 6+ chars), "ms0:/." lists it [PSP 2026-12-12]
+        path = ms0(prefix) if card_rel(prefix) else "ms0:/."
+        raw = (self.t.manifest(path) if recursive else self.t.manifest(path, recursive=False)) or {}
         out = {}
         foreign = []
         for p, v in raw.items():
