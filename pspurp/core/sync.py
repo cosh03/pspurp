@@ -108,10 +108,11 @@ def prepare_card_copies(lib: Library, game_ids: Optional[Iterable[str]] = None, 
             gamecache.touched(lib, rec.id)    # it may have written card copies: planning walks the entry again
 
 
-def drop_unstorable(files: dict) -> tuple[dict, list]:
-    """Files whose names the PSP can't hold (names.psp_storable): no PSP program could open them either, so they are
-    left out instead of failing (and showing as missing or damaged) at every sync. Returns (kept, dropped)."""
-    bad = sorted(rel for rel in files if not names.psp_storable(rel))
+def drop_unstorable(files: dict, sjis: bool = True) -> tuple[dict, list]:
+    """Files whose names the PSP can't hold (names.psp_storable; ``sjis`` False: the game's engine only opens names
+    as UTF-8): no PSP program could open them either, so they are left out instead of failing (and showing as
+    missing or damaged) at every sync. Returns (kept, dropped)."""
+    bad = sorted(rel for rel in files if not names.psp_storable(rel, sjis))
     return ({r: v for r, v in files.items() if r not in set(bad)} if bad else files), bad
 
 
@@ -139,7 +140,7 @@ def _staged_files(lib: Library, rec: GameRecord, layout: Layout, engine: Optiona
         out["EBOOT.PBP"] = StagedFile(eb, eb.stat().st_size, _cached_sha(eb))
     elif gl == Layout.PSPURP:
         out = pspurp.game_files(rec.system, out)     # the shared player has the rest (LÖVE wrapper)
-    out, bad = drop_unstorable(out)
+    out, bad = drop_unstorable(out, rec.system in names.SJIS_NAME_SYSTEMS)
     if bad:
         log.warning("%s: %d file name(s) the PSP can't store (characters its memory stick can't hold), left out: %s",
                     rec.title, len(bad), ", ".join(bad[:5]))

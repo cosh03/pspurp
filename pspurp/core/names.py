@@ -95,42 +95,130 @@ def _as_sjis(raw: bytes) -> Optional[str]:
     return None if _NOT_ON_PSP.search(s) else s
 
 
-def psp_storable(rel: str) -> bool:
-    """The PSP's FAT driver reads file names as Shift-JIS bytes while every PSP program (the link, the engines) passes
-    UTF-8: a name exists on the PSP only when its UTF-8 bytes also form valid Shift-JIS. Accents and kana pass; most
-    kanji and half-width katakana don't (HW 2026-12-10: "f\u6392", "\u65e5\u672c\u8a9e", "\uff90" -> 80010002/80010016)."""
-    return _as_sjis(rel.encode("utf-8")) is not None
+# ---- the bytes a name has on the PSP (#94) ----------------------------------------------------------------------
+# The PSP's FAT driver takes the bytes a program passes as Shift-JIS and stores their Unicode in the long name; bytes
+# that aren't Shift-JIS it refuses (80010002). A name part (str) is passed as one of two byte forms:
+#   1. its UTF-8 bytes, when they also form Shift-JIS the PSP takes: ASCII, accents, most kana ("café" -> on the
+#      stick "cafﾃｩ"). Engines that don't convert names (they all pass UTF-8) open these, so this form comes first.
+#   2. else its Shift-JIS (cp932) bytes, when the name has them and they aren't UTF-8: kanji, half-width katakana,
+#      kana whose UTF-8 isn't Shift-JIS ("日本語" -> on the stick "日本語", the real name). The EasyRPG player and
+#      the link convert these (player src/platform/psp/psp_names.cpp: the same rules).
+# Reading bytes back: UTF-8 when they are UTF-8, else Shift-JIS, so the two forms never collide. A name with neither
+# form ("café日本", "€") can't be stored. ``psp_bytes`` / ``from_psp_bytes`` are the PSP side (the link);
+# ``fat_name`` / ``psp_name`` the same names as a computer sees them on the mounted stick.
+
+# Systems whose PSP player converts names (form 2); the other engines pass UTF-8 only, so for their games a name
+# without form 1 is as good as unstorable (sync leaves it out).
+SJIS_NAME_SYSTEMS = frozenset({"rpgmaker"})
+
+
+def _ext_kanji(raw: bytes) -> bool:
+    """Shift-JIS bytes holding an NEC-selected / IBM extension kanji (lead 0xED-0xEE, 0xFA-0xFC): cp932 has two codes
+    for each and the converters disagree on which one to write (Python ED40, ICU FA5C for "纊"), and the PSP's table
+    is unverified for them, so form 2 leaves them out."""
+    i = 0
+    while i < len(raw):
+        c = raw[i]
+        if c < 0x80 or 0xA1 <= c <= 0xDF:
+            i += 1
+            continue
+        if 0xED <= c <= 0xEE or 0xFA <= c <= 0xFC:
+            return True
+        i += 2
+    return False
+
+
+def _part_bytes(name: str, sjis: bool = True) -> Optional[bytes]:
+    """The bytes one name part (no "/") has on the PSP; None when it can't have any (``sjis`` False: form 1 only)."""
+    if name.isascii():
+        return name.encode()
+    try:
+        raw = name.encode("utf-8")
+    except UnicodeEncodeError:       # lone surrogates (a name that wasn't text)
+        return None
+    if _as_sjis(raw) is not None:
+        return raw
+    if not sjis:
+        return None
+    try:
+        raw = name.encode("cp932")
+    except UnicodeEncodeError:
+        return None
+    if _as_sjis(raw) != name or _ext_kanji(raw):   # a character the PSP refuses, one cp932 maps to another
+        return None                                 # ("¬" -> "￢"), or an extension kanji (two codes each)
+    try:
+        raw.decode("utf-8")
+        return None                  # it would read back as UTF-8: another name
+    except UnicodeDecodeError:
+        return raw
+
+
+def psp_bytes(rel: str) -> Optional[bytes]:
+    """The bytes PSP programs pass for ``rel`` (a name or a "/" path); None when some part can't be stored."""
+    parts = [_part_bytes(p) for p in rel.split("/")]
+    return None if None in parts else b"/".join(parts)
+
+
+def link_bytes(path: str) -> bytes:
+    """The bytes the link sends for a PSP path ("ms0:/PSP/GAME/日本語/a.txt"); a part the PSP can't store goes as its
+    UTF-8 (the PSP then refuses it, as it always did)."""
+    if path.isascii():
+        return path.encode()
+    return b"/".join(_part_bytes(p) or p.encode("utf-8", "surrogateescape") for p in path.split("/"))
+
+
+def _part_name(raw: bytes) -> Optional[str]:
+    """The name of one part from its PSP bytes; None when no name has these bytes (a computer wrote a name that isn't
+    in its PSP form: "ひらがな" as itself where programs use its UTF-8, or Shift-JIS the player can't read)."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    name = _as_sjis(raw)
+    return name if name is not None and _part_bytes(name) == raw else None
+
+
+def from_psp_bytes(raw: bytes) -> str:
+    """A name / path as the PSP lists it (bytes) -> the name programs open it by. Bytes no name has come back with
+    U+FFFD (link_unopenable), as before #94."""
+    return "/".join(n if n is not None else p.decode("utf-8", "replace")
+                    for p in raw.split(b"/") for n in (_part_name(p),))
+
+
+def psp_storable(rel: str, sjis: bool = True) -> bool:
+    """The PSP can hold ``rel`` under a name PSP programs open (psp_bytes; ``sjis`` False: as UTF-8, for engines that
+    don't convert names). HW 2026-12-10, as UTF-8: "f排", "日本語", "ﾐ" -> 80010002/80010016 (form 2 takes them)."""
+    return all(_part_bytes(p, sjis) is not None for p in rel.split("/"))
 
 
 # ---- names as the PC sees them on the stick ---------------------------------------------------------------------
-# The PSP's FAT driver takes the bytes a program passes as Shift-JIS and stores their Unicode in the long name. Every
-# PSP program (the engines, the link) passes UTF-8, so "café" is written as "cafﾃｩ": that is the name a computer sees
-# in USB storage mode. A file a computer writes as "café" is out of every PSP program's reach (the PSP hands its
-# Shift-JIS bytes, not the UTF-8 the program asks for). ``fat_name`` / ``psp_name`` convert one name part each way.
+# The FAT driver stores the Unicode of the PSP bytes read as Shift-JIS: "café" (UTF-8 bytes) is "cafﾃｩ" on the stick,
+# "日本語" (Shift-JIS bytes) is "日本語". A file a computer writes as "café" is out of every PSP program's reach (the
+# PSP hands its Shift-JIS bytes, which aren't the name's PSP bytes). ``fat_name`` / ``psp_name`` convert one part.
 
 def fat_name(name: str) -> Optional[str]:
-    """The name a computer must use on the mounted stick for a file PSP programs open as ``name`` (UTF-8); None when
-    the PSP can't hold the name at all (see psp_storable)."""
+    """The name a computer must use on the mounted stick for a file PSP programs open as ``name``; None when the PSP
+    can't hold the name at all (see psp_storable)."""
     if name.isascii():
         return name
-    try:
-        return _as_sjis(name.encode("utf-8"))
-    except UnicodeEncodeError:       # lone surrogates (a name that wasn't text)
-        return None
+    raw = _part_bytes(name)
+    return None if raw is None else _as_sjis(raw)
 
 
 def psp_name(fat: str) -> Optional[str]:
-    """The name PSP programs see for a name read off the mounted stick; None when it isn't UTF-8 for them: a name a
-    computer wrote as itself ("café", "日本語"), which no PSP program can open by that name."""
+    """The name PSP programs see for a name read off the mounted stick; None when no program opens it by a name: a
+    name a computer wrote as itself where the PSP name differs ("café", "ひらがな": programs pass their UTF-8)."""
     if fat.isascii():
         return fat
     if _NOT_ON_PSP.search(fat):
         return None
     for enc in ("cp932", "shift_jis"):     # the PSP's table may map a few symbols (〜 ∥ －) the JIS way
         try:
-            return fat.encode(enc).decode("utf-8")
-        except (UnicodeEncodeError, UnicodeDecodeError):
+            name = _part_name(fat.encode(enc))
+        except UnicodeEncodeError:
             continue
+        if name is not None:
+            return name
     return None
 
 
@@ -155,7 +243,7 @@ def psp_rel(rel: str) -> Optional[str]:
 
 def repaired_name(fat: str) -> Optional[str]:
     """For a name a computer wrote as itself (psp_name is None): the name it must get so PSP programs find it under
-    the same name; None when the PSP can't hold that name (most kanji, half-width katakana)."""
+    the same name; None when the PSP can't hold that name (psp_storable)."""
     if psp_name(fat) is not None:
         return None
     return fat_name(fat)

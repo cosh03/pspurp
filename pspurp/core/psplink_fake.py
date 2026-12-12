@@ -24,7 +24,10 @@ import zlib
 from pathlib import Path
 from typing import Optional
 
+from pspurp.core import names
 from pspurp.core import psplink_transfer as pt
+
+_p = names.from_psp_bytes     # a path as the PSP gets it (bytes, names.link_bytes) -> the name programs use
 
 
 class FakePsp:
@@ -64,7 +67,6 @@ class FakePsp:
     def local(self, p: str) -> Path:
         rel = p.split(":/", 1)[1]
         if self.fat_names:
-            from pspurp.core import names
             rel = "/".join(names.fat_name(s) or s for s in rel.split("/"))
         return self.root / rel
 
@@ -72,7 +74,6 @@ class FakePsp:
         """A listed name as PSP programs get it (fat_names: the Shift-JIS bytes of the on-stick name)."""
         if not self.fat_names:
             return rel
-        from pspurp.core import names
         return "/".join(names.psp_name(s) or s.encode("cp932", "replace").decode("utf-8", "replace")
                         for s in rel.split("/"))
 
@@ -126,7 +127,7 @@ class FakePsp:
             size, _crc, mtime, fl, pn = pt._JENTRY.unpack_from(data, pos)
             if not pn or pn > 239 or len(data) - pos < pt._JENTRY.size + pn:
                 break
-            p = data[pos + pt._JENTRY.size: pos + pt._JENTRY.size + pn].decode()
+            p = _p(data[pos + pt._JENTRY.size: pos + pt._JENTRY.size + pn])
             pos += pt._JENTRY.size + pn
             if not self._ok(p):
                 continue
@@ -179,7 +180,7 @@ class FakePsp:
                 pl = self._read(plen) if plen else b""
                 if pl is None:
                     break
-                self.log.append((typ, pl[24:].decode() if typ == pt.T_PUT else pl.decode(errors="replace")))
+                self.log.append((typ, _p(pl[24:]) if typ == pt.T_PUT else pl.decode(errors="replace")))
                 if self._cmd(typ, flags, seq, pl) == "stop":
                     break
                 if typ == pt.T_PUT and self.reply_every:
@@ -220,11 +221,11 @@ class FakePsp:
             self.out.clear()
 
     def _result(self, seq: int, st: int, crc: int = 0, n: int = 0, path: str = "") -> None:
-        self._msg(pt.R_RESULT, seq, pt._RESULT.pack(pt.s32(st & 0xFFFFFFFF) if st else 0, crc, n, 0) + path.encode())
+        self._msg(pt.R_RESULT, seq, pt._RESULT.pack(pt.s32(st & 0xFFFFFFFF) if st else 0, crc, n, 0) + names.link_bytes(path))
 
     def _entry(self, seq: int, st: int, isdir: bool, size: int, mtime: int, crc: int, name: str) -> None:
         self._msg(pt.R_ENTRY, seq, pt._ENTRY.pack(pt.s32(st & 0xFFFFFFFF) if st else 0, 1 if isdir else 0, size,
-                                                  mtime, crc) + name.encode())
+                                                  mtime, crc) + names.link_bytes(name))
 
     def _cmd(self, typ, flags, seq, pl):
         if typ == pt.T_HELLO:
@@ -260,7 +261,7 @@ class FakePsp:
         elif typ == pt.T_PUT:
             return self._put(flags, seq, pl)
         elif typ == pt.T_DELETE:
-            p = pl.decode()
+            p = _p(pl)
             st, n = 0, 0
             if not self._ok(p):
                 st = pt.XE_PATH
@@ -297,13 +298,13 @@ class FakePsp:
                         st = 0x80010002
             self._result(seq, st, 0, n, p)
         elif typ == pt.T_MKDIR:
-            p = pl.decode()
+            p = _p(pl)
             st = pt.XE_PATH if not self._ok(p) else pt.XE_BUSY if self._busy(p) else 0
             if not st:
                 self.local(p).mkdir(parents=True, exist_ok=True)
             self._result(seq, st, 0, 0, p)
         elif typ == pt.T_RENAME:
-            a, b = pl.decode().split("\0", 1)
+            a, b = (_p(x) for x in pl.split(b"\0", 1))
             st = pt.XE_PATH if not (self._ok(a) and self._ok(b)) else pt.XE_BUSY if self._busy(a) or self._busy(b) else 0
             if not st:
                 la, lb = self.local(a), self.local(b)
@@ -319,7 +320,7 @@ class FakePsp:
                     la.rename(lb)
             self._result(seq, st, 0, 0, a)
         elif typ == pt.T_MANIFEST:
-            p = pl.decode()
+            p = _p(pl)
             lp = self.local(p)
             n = 0
             if lp.is_dir():
@@ -344,7 +345,7 @@ class FakePsp:
             self._msg(pt.R_DONE, seq, pt._DONE.pack(pt.s32(st), n))
         elif typ == pt.T_STAT:
             n = 0
-            for p in pl.decode().split("\0"):
+            for p in (_p(x) for x in pl.split(b"\0")):
                 if not p:
                     continue
                 lp = self.local(p) if self._ok(p) else None
@@ -358,7 +359,7 @@ class FakePsp:
             self._msg(pt.R_DONE, seq, pt._DONE.pack(0, n))
         elif typ == pt.T_GET:
             off, ln = pt._GET.unpack_from(pl)
-            p = pl[pt._GET.size:].decode()
+            p = _p(pl[pt._GET.size:])
             lp = self.local(p) if self._ok(p) else None
             if lp is None or not lp.is_file():
                 st = pt.XE_PATH if lp is None else 0x80010002
@@ -372,7 +373,7 @@ class FakePsp:
         elif typ == pt.T_SYNC:
             self._result(seq, 0)
         elif typ == pt.T_CLEAN:
-            p = pl.decode()
+            p = _p(pl)
             n = 0
             for f in self.local(p).rglob("*.part"):
                 if not self._busy("ms0:/" + f.relative_to(self.root).as_posix()):
@@ -427,7 +428,7 @@ class FakePsp:
         if self.stall_puts:
             time.sleep(self.stall_puts)
         size, off, want, mtime = pt._PUT.unpack_from(pl)
-        p = pl[pt._PUT.size:].decode()
+        p = _p(pl[pt._PUT.size:])
         left = size - off if off <= size else 0
         err = 0
         if off > size:
