@@ -181,13 +181,18 @@ def test_does_not_fit_suggests_removals(lib, card, world, settings, capsys, tmp_
     host0 = tmp_path / "host0"
     _hello(host0, 0)
     op = _link_opener(FakePsp(card), host0)
+    (card / "VIDEO").mkdir()
+    (card / "VIDEO" / "clip.mp4").write_bytes(b"v" * 5000)          # #81: not PSPURP's, outside PSP/
+    (card / "MEMSTICK.IND").write_bytes(b"")
     before = tree(card)
     code, d, _ = jrun(capsys, "sync", "--only", world["b"].id, opener=op)
     assert code == cli.EXIT_NOFIT and not d["fits"]
     assert d["suggest_remove"] and d["suggest_remove"][0]["bytes"] > 0
+    assert [(o["path"], o["bytes"]) for o in d["other_content"]] == [("VIDEO", 5000)]
     assert tree(card) == before
     code, out, _ = run(capsys, "sync", "--only", world["b"].id, opener=op)
     assert code == cli.EXIT_NOFIT and "--remove" in out
+    assert "Free up space" in out and "[VIDEO]" in out
 
 
 def test_refuses_while_the_window_is_open(lib, card, world, settings, capsys, monkeypatch):
