@@ -1,7 +1,7 @@
 """pspurp-link on the stick: installed with the launcher, kept up to date, link.ini kept, the folder never swapped."""
 from pathlib import Path
 
-from pspurp.core import cardfs, link_runtime, sync_core, twoway
+from pspurp.core import cardfs, link_runtime, self_files, sync_core, twoway
 from pspurp.core.settings import Layout
 from pspurp.core.twoway import Selection
 
@@ -42,8 +42,9 @@ def test_per_game_stick_without_the_launcher_gets_no_link(lib, card, world):
     assert not (card / LINK).exists()
 
 
-def test_link_folder_is_never_swapped_and_goes_first(lib, card, world, monkeypatch, tmp_path):
-    """Over the link: an update of the loaded link's files happens in place, before the launcher's files."""
+def test_link_folder_is_never_swapped_and_goes_last(lib, card, world, monkeypatch, tmp_path):
+    """Over the link: an update of the loaded link's files happens in place, after every other file (a sync cut
+    off half-way keeps the old link) and before the launcher's own files."""
     plan = twoway.plan_two_way(lib, card, LA)
     twoway.run_two_way(plan, Selection.proposed(plan), lib=lib)
     (card / LINK / "link.ini").unlink()                 # every file of the folder gets rewritten
@@ -64,8 +65,8 @@ def test_link_folder_is_never_swapped_and_goes_first(lib, card, world, monkeypat
     assert not any(c[0] == "install" and "PSPURPLINK" in c[1] for c in calls)        # no swap of the folder
     assert (card / LINK / "pspurp_link.prx").read_bytes() == b"newer link" and (card / LINK / "link.ini").is_file()
     data = next(c[1] for c in calls if c[0] == "push" and any(r.endswith("pspurp_link.prx") for r in c[1]))
-    first_other = next(i for i, r in enumerate(data) if "PSPURPLINK" not in r)
-    assert all("PSPURPLINK" in r for r in data[:first_other]) and first_other >= 2      # the link's files first
+    ranks = [self_files.rank(r) for r in data]
+    assert ranks == sorted(ranks) and ranks.count(self_files.RANK_LINK) >= 2 and ranks[0] == 0  # the link's files last
 
 
 def test_new_users_first_usb_drive_sync_sets_up_the_user_mode_link(lib, card, world):
@@ -88,3 +89,44 @@ def test_new_users_first_usb_drive_sync_sets_up_the_user_mode_link(lib, card, wo
     # nothing turns the link off: no launcher state (link_auto defaults to on), no developer mode
     assert not (card / "PSP/GAME/PSPURP/state.txt").exists() and not (card / "PSP/GAME/PSPURP/dev.txt").exists()
     assert not link_runtime.plan(card).needed
+
+
+def test_link_update_over_the_link_never_frees_the_old_link_first(lib, card, world, monkeypatch, tmp_path):
+    """The Slim's 02:33 WiFi sync (2026-12-12): the old pspurp_link.prx was deleted at the start of the stream (as a
+    "replaced file in a folder under a provisional manifest") and the battery died before the new one came, so the
+    PSP had no link. Now the old file stays until the new one is complete: no delete of it, the new one written
+    after every game file, through .part, read back by the PSP before the rename."""
+    from pspurp.core import psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    plan = twoway.plan_two_way(lib, card, LA)
+    assert not twoway.run_two_way(plan, Selection.proposed(plan), lib=lib).failed
+    new = tmp_path / "pspurp_link.prx"
+    new.write_bytes(b"newer link build " * 64)
+    src = link_runtime.bundled()
+    monkeypatch.setattr(link_runtime, "bundled", lambda: {**src, "pspurp_link.prx": new})
+    fake = FakePsp(card)
+    assert fake.version >= pt.IFOK_VERSION                  # the one-stream path (shadow._replay_stream)
+    flags_of: dict = {}
+    real_put = FakePsp._put
+
+    def put(self, flags, seq, pl):
+        flags_of[pl[24:].decode()] = flags
+        return real_put(self, flags, seq, pl)
+    monkeypatch.setattr(FakePsp, "_put", put)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        fs = cardfs.link_cardfs(t)
+        sh = sync_core.shadow_for(lib, "slim")
+        sh.verify(fs)
+        p = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
+        out = sync_core.run(lib, sh, fs, p, Selection.proposed(p))
+    assert not out.failed, (out.failed, out.replay.failed)
+    prx = "ms0:/PSP/GAME/PSPURPLINK/pspurp_link.prx"
+    assert (card / LINK / "pspurp_link.prx").read_bytes() == new.read_bytes()
+    assert not any(ty == pt.T_DELETE and "PSPURPLINK" in d for ty, d in fake.log)       # never freed first
+    puts = [d for ty, d in fake.log if ty == pt.T_PUT]
+    assert prx in puts
+    f = flags_of[prx]
+    assert f & pt.PF_READBACK and not f & pt.PF_DIRECT                  # .part, read back, then the rename
+    later = puts[puts.index(prx) + 1:]
+    assert all(self_files.is_self(d) or d.lower().endswith("/pspurp.json") or d.lower().endswith("index.json")
+               or d.lower().endswith("last_sync.json") for d in later), later    # only our files / manifests after it

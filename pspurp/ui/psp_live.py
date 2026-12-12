@@ -17,6 +17,8 @@ from typing import Callable, Optional
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
+from pspurp.core.link_watch import hello_via_wifi
+
 from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HealthView,
                         HistoryEntry, InstallView, OnPspRow, PspModel, PspStatus, make_summary)
 
@@ -139,6 +141,7 @@ class LivePspModel(PspModel):
             battery=hello.battery if hello is not None else None,
             charging=bool(hello.charging) if hello is not None else False,
             ac=bool(getattr(hello, "ac", False)) if hello is not None else False,
+            wifi=conn == LINK and hello_via_wifi(hello),
             free_bytes=free, total_bytes=total,
             running=self._running_title(running),
             card_label=c.label or "",

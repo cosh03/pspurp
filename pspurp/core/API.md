@@ -412,6 +412,12 @@ exactly what the engine's language picker loads). No review step; every model st
   `stop_message`, `BatteryWatch`. The window: `PendingChanges._battery_stop` on each hello during a sync (and at its
   start) cancels it like Stop, `SyncOutcome.stop_reason` → `make_summary(stop_reason=)`; the hub's `battery_note` and
   `SyncDialog.battery_warning()` show the warning.
+  `low_warning(..., nbytes, wifi)` / `hello_warning(hello, nbytes)` (WiFi from the hello's `link_via`) also warn
+  when a WiFi sync of nbytes needs more than the level above `STOP_PCT` (`wifi_need_pct`: `WIFI_BPS`,
+  `WIFI_DRAIN_PCT_PER_MIN`); `PspStatus.wifi` feeds the hub's note.
+- `self_files`: `rank(path)` / `is_self(path)`: PSPURP's own card files (link 1, launcher boot files incl. pending/ 2,
+  menu PRX 3, plugin lists 4). The shadow replay writes them last in that order and never frees them first
+  (`free_first`); `psplink_transfer` sends them (and `PushItem.verify` items) with PF_READBACK, never PF_DIRECT.
 - `pspurp card [--json]`: `manage.list_card_games` with sizes and state. Card: `--card PATH`, else the link when the
   PSP is on USB as PSPLink (`psp_link.usb_mode() == "link"`, hello from host0), else the only mounted stick.
 

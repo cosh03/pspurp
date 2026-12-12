@@ -46,3 +46,21 @@ def test_watch_stops_at_once_and_never_on_the_charger():
         with battery.BatteryWatch(read, tok, every=0.01) as w:
             time.sleep(0.05)
         assert not tok.cancelled and not w.reason
+
+
+def test_big_wifi_sync_warns_above_the_low_level():
+    """A WiFi sync that would run the battery down to STOP_PCT before it ends warns even at 50 %; the same size over
+    USB, a small one, or on the charger doesn't."""
+    big = 120 << 20                                   # ~14 min over WiFi: ~35 %
+    need = battery.wifi_need_pct(big)
+    assert 30 <= need <= 40 and battery.wifi_need_pct(0) == 0
+    w = battery.low_warning(need + battery.STOP_PCT, nbytes=big, wifi=True)
+    assert "WiFi" in w and f"{need}%" in w and "charger" in w
+    assert battery.low_warning(need + battery.STOP_PCT + 1, nbytes=big, wifi=True) == ""
+    assert battery.low_warning(30, nbytes=big) == ""                         # USB link: only the 20 % rule
+    assert battery.low_warning(30, nbytes=1 << 20, wifi=True) == ""
+    assert battery.low_warning(30, ac=True, nbytes=big, wifi=True) == ""
+    assert "20%" in battery.low_warning(20, nbytes=big, wifi=True)           # the low-level text stays
+    wifi = Hello(battery=30, raw={"link_via": "wifi"})
+    assert "WiFi" in battery.hello_warning(wifi, big) and battery.hello_warning(wifi) == ""
+    assert battery.hello_warning(Hello(battery=30), big) == ""

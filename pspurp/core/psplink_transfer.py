@@ -178,6 +178,19 @@ class PushItem:
     ifok: bool = False       # link v5+: written only when no file before it in this batch failed (else XE_SKIP)
     remove: bool = False     # not a file: dest is deleted at this point of the stream (src ignored; missing = ok)
     force: bool = False      # always sent: the caller knows the card holds other content (same size + mtime or not)
+    verify: bool = False     # the PSP reads the written file back and checks its CRC before the rename, and it always
+    #                          goes the .part way (also when new). PSPURP's own files get it anyway (_verified)
+
+
+def _verified(it: "PushItem") -> bool:
+    """Read back + never straight to its final name: asked for, or one of PSPURP's own files (the link, the
+    launcher, the menu plugin: self_files), whose loss mid-write would cut the PSP off from the PC."""
+    if it.remove:
+        return False
+    if it.verify:
+        return True
+    from .self_files import is_self
+    return is_self(it.dest)
 
 
 @dataclass
@@ -889,7 +902,7 @@ class PspTransfer:
         that may go straight to their final name (new files with an mtime: the mtime, set last, marks them
         complete for a recovery); empty when the PSP could not keep a journal (it then uses .part for all)."""
         direct = {i for i, off in plan.items() if set_mtime and not keep and off == 0 and prep[i][2] > 0
-                  and not prep[i][0].remove and prep[i][0].dest in self._missing}
+                  and not prep[i][0].remove and prep[i][0].dest in self._missing and not _verified(prep[i][0])}
         jl = bytearray()
         for i in plan:
             it, size, mtime, crc, _ = prep[i]
@@ -1044,6 +1057,7 @@ class PspTransfer:
                     current[0] = it.dest
                     self._w.send(T_PUT, seq, _PUT.pack(size, off, crc, mtime) + it.dest.encode(),
                                  flags | (PF_NEW if it.dest in self._missing else 0) | (PF_DIRECT if i in to_direct else 0)
+                                 | (PF_READBACK if _verified(it) else 0)
                                  | (PF_IFOK if it.ifok and (self.hello.version or 0) >= IFOK_VERSION else 0))
                     if data is not None:
                         self._w.send_raw(memoryview(data)[off:])

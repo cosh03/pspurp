@@ -83,6 +83,23 @@ def test_low_battery_note_before_the_sync(page_for):
     assert not visible(p.battery_note)
 
 
+def test_big_wifi_sync_battery_note(page_for):
+    """Over WiFi a sync too big for the battery left warns above 20 %; the same over the USB link doesn't."""
+    from pspurp.core import battery
+    changes = demo_changes()
+    nbytes = sum(c.size_bytes for c in changes if c.selected and not c.blocked)
+    need = battery.wifi_need_pct(nbytes)
+    level = max(battery.WARN_PCT + 1, need + battery.STOP_PCT)
+    if need + battery.STOP_PCT < level:          # demo changes too small to matter: make one big
+        changes[0].size_bytes += int((level - battery.STOP_PCT) * 60 * battery.WIFI_BPS / battery.WIFI_DRAIN_PCT_PER_MIN)
+    m = FakePspModel(linked(battery=level), changes)
+    p = page_for(m)
+    assert not visible(p.battery_note)
+    m.status = linked(battery=level, wifi=True)
+    m.status_changed.emit()
+    assert visible(p.battery_note) and "WiFi" in p.battery_note.label.text() and p.sync_btn.isEnabled()
+
+
 def test_unticking_updates_model_and_button_live(page_for):
     m = FakePspModel(linked(), demo_changes())
     p = page_for(m)

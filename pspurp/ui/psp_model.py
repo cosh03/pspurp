@@ -40,6 +40,7 @@ class PspStatus:
     battery: Optional[int] = None     # percent; None = unknown (card reader)
     charging: bool = False
     ac: bool = False                  # on the charger (charging or full)
+    wifi: bool = False                # the link runs over WiFi (its hello's link_via): big syncs drain the battery
     free_bytes: int = 0
     total_bytes: int = 0
     running: str = ""                 # title running on the PSP ("" = home screen or unknown)
