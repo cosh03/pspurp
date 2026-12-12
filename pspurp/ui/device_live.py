@@ -1,6 +1,6 @@
 """The device page's live model: ``DeviceModel`` (device_model.py) over the app's ``LivePspModel`` (psp_live.py)
 and the pending-changes core (``ctx.pending``): who the PSP is (device.json on the stick + the link's hello), how
-it's connected, what fills its memory stick (core/card_usage.py over the shadow card, plus ISO/ read over the
+it's connected, what fills its memory stick (core/card_usage.py over the shadow card, plus ISO/, VIDEO/… read over the
 link), its other content (#81: review and remove) and the remote actions it takes.
 
 Remote actions the PSP side doesn't offer yet (launch / quit / screenshot / restart) stay hidden: the hello lists
@@ -86,6 +86,40 @@ def _manifest(fs, prefix: str) -> dict:
         return {}
 
 
+# top folders the PSP itself makes outside PSP/ (listed when a CardFS can't list the card's root on its own)
+OUTSIDE_TOPS = ("ISO", "MUSIC", "VIDEO", "PICTURE", "MP_ROOT")
+
+
+def outside_shadow(fs) -> dict:
+    """Everything on the stick outside the shadow card's folders (PSP/, SEPLUGINS/): ISO/, MUSIC/, VIDEO/,
+    PICTURE/, a card check's FOUND.000/, loose files at the top (#81: the owner's Slim had 1 GB of video and
+    music there). One listing of the card's root, then one per other top folder."""
+    from pspurp.core.shadow import PREFIXES
+    keep = {p.upper() for p in PREFIXES}
+    try:
+        top = fs.manifest("", recursive=False)
+    except TypeError:                         # a CardFS without the flag: the folders the PSP makes
+        top = None
+    except (OSError, ValueError):
+        return {}
+    out: dict = {}
+    if top is None:
+        tops = list(OUTSIDE_TOPS)
+    else:
+        tops = []
+        for rel, v in top.items():
+            rel = str(rel).replace("\\", "/").strip("/")
+            if not rel or "/" in rel or rel.upper() in keep:
+                continue
+            if getattr(v, "is_dir", False):
+                tops.append(rel)
+            else:
+                out[rel] = v
+    for d in tops:
+        out.update(_manifest(fs, d))
+    return out
+
+
 class LiveDeviceModel(DeviceModel):
     def __init__(self, psp, pending, parent: QObject | None = None, link_log: Optional[LinkLog] = None) -> None:
         """``psp``: the app's LivePspModel; ``pending``: ctx.pending (PendingChangesModel; its ``core`` is
@@ -97,8 +131,8 @@ class LiveDeviceModel(DeviceModel):
         self._log_cid = None                    # the card whose log self.log holds
         self._logged_summary = None
         self._usage: Optional[card_usage.CardUsage] = None
-        self._extra: dict[str, dict] = {}       # card id -> manifest of ISO/ (outside the shadow's prefixes)
-        self._job: Optional[Job] = None         # the ISO/ listing
+        self._extra: dict[str, dict] = {}       # card id -> what's outside the shadow's prefixes (ISO/, VIDEO/…)
+        self._job: Optional[Job] = None         # that listing
         self._rm_job: Optional[Job] = None      # a removal (#81)
         self._since = 0.0
         self._prev = T_NONE
@@ -194,12 +228,12 @@ class LiveDeviceModel(DeviceModel):
         self._fetch_extra()
 
     def _fetch_extra(self) -> None:
-        """ISO/ isn't in the shadow card: list it once per card over the open connection."""
+        """ISO/, VIDEO/, MUSIC/… aren't in the shadow card: list them once per card over the open connection."""
         fs, cid, _root = self._card()
         if fs is None or not cid or cid in self._extra or self._job is not None or self.psp.syncing:
             return
         self._extra[cid] = {}
-        self._job = Job(_manifest, fs, "ISO", with_progress=False)
+        self._job = Job(outside_shadow, fs, with_progress=False)
 
         def done(m, cid=cid) -> None:
             self._job = None

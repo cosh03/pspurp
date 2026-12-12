@@ -26,6 +26,7 @@ MEDIA_DIRS = {"PSP/MUSIC": "Music", "PSP/VIDEO": "Videos", "PSP/PHOTO": "Photos"
 # custom firmware, its loader / installers and its own save folder: a PSP can stop booting without them
 CFW_GAME_DIR = re.compile(r"^(ark(\d|[_ -]|$)|fasterark|customipl|proupdate|fastrecovery|.*cipl)", re.I)
 CFW_SAVE_DIR = re.compile(r"^ark_", re.I)
+FOUND_DIR = re.compile(r"^FOUND\.\d{3}$", re.I)       # fsck / chkdsk put recovered cluster chains there
 SYSTEM_DIRS = {"PSP/SYSTEM": "PSP system settings", "PSP/COMMON": "PSP system files", "PSP/LICENSE": "PSP licenses"}
 
 
@@ -122,6 +123,8 @@ def other_key(rel: str) -> tuple[str, str, str, bool]:
         return "/".join(parts[:2]), parts[1], K_OTHER, False
     if len(parts) == 1:
         return rel, rel, K_OTHER, False
+    if FOUND_DIR.match(parts[0]):
+        return parts[0], f"{parts[0]} (pieces a card check recovered)", K_OTHER, False
     return parts[0], parts[0], K_OTHER, False
 
 
