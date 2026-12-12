@@ -178,7 +178,7 @@ def test_outside_shadow_lists_every_top_folder_and_loose_file(tmp_path):
     listed once, then each top folder other than PSP/ and SEPLUGINS/, plus loose files there."""
     from pspurp.core.cardfs import MountedCardFS
     from pspurp.core.card_usage import classify
-    from pspurp.ui.device_live import outside_shadow
+    from pspurp.core.card_usage import outside_shadow
     root = tmp_path / "stick"
     for rel, n in {"VIDEO/clip.mp4": 3000, "MUSIC/a/song.mp3": 2000, "ISO/LCS.iso": 5000,
                    "FOUND.000/FILE0000.CHK": 700, "atpro.log": 90, "PSP/GAME/X/EBOOT.PBP": 10,
@@ -198,7 +198,7 @@ def test_outside_shadow_lists_every_top_folder_and_loose_file(tmp_path):
 
 
 def test_outside_shadow_without_a_root_listing_reads_the_psp_folders():
-    from pspurp.ui.device_live import OUTSIDE_TOPS, outside_shadow
+    from pspurp.core.card_usage import OUTSIDE_TOPS, outside_shadow
     asked = []
 
     class OldFS:                       # a CardFS whose manifest has no recursive flag
@@ -228,7 +228,7 @@ def test_usage_counts_video_and_music_outside_psp(live, qtbot):
 def test_link_lists_the_card_root_as_ms0_dot():
     """The link refuses "ms0:/" (too short for its path check); "ms0:/." lists the root [PSP 2026-12-12]."""
     from pspurp.core.cardfs import LinkCardFS
-    from pspurp.ui.device_live import outside_shadow
+    from pspurp.core.card_usage import outside_shadow
     asked = []
 
     class T:

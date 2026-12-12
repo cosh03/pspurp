@@ -86,40 +86,6 @@ def _manifest(fs, prefix: str) -> dict:
         return {}
 
 
-# top folders the PSP itself makes outside PSP/ (listed when a CardFS can't list the card's root on its own)
-OUTSIDE_TOPS = ("ISO", "MUSIC", "VIDEO", "PICTURE", "MP_ROOT")
-
-
-def outside_shadow(fs) -> dict:
-    """Everything on the stick outside the shadow card's folders (PSP/, SEPLUGINS/): ISO/, MUSIC/, VIDEO/,
-    PICTURE/, a card check's FOUND.000/, loose files at the top (#81: the owner's Slim had 1 GB of video and
-    music there). One listing of the card's root, then one per other top folder."""
-    from pspurp.core.shadow import PREFIXES
-    keep = {p.upper() for p in PREFIXES}
-    try:
-        top = fs.manifest("", recursive=False)
-    except TypeError:                         # a CardFS without the flag: the folders the PSP makes
-        top = None
-    except (OSError, ValueError):
-        return {}
-    out: dict = {}
-    if top is None:
-        tops = list(OUTSIDE_TOPS)
-    else:
-        tops = []
-        for rel, v in top.items():
-            rel = str(rel).replace("\\", "/").strip("/")
-            if not rel or "/" in rel or rel.upper() in keep:
-                continue
-            if getattr(v, "is_dir", False):
-                tops.append(rel)
-            else:
-                out[rel] = v
-    for d in tops:
-        out.update((r, v) for r, v in _manifest(fs, d).items() if not getattr(v, "is_dir", False))
-    return out
-
-
 class LiveDeviceModel(DeviceModel):
     def __init__(self, psp, pending, parent: QObject | None = None, link_log: Optional[LinkLog] = None) -> None:
         """``psp``: the app's LivePspModel; ``pending``: ctx.pending (PendingChangesModel; its ``core`` is
@@ -233,7 +199,7 @@ class LiveDeviceModel(DeviceModel):
         if fs is None or not cid or cid in self._extra or self._job is not None or self.psp.syncing:
             return
         self._extra[cid] = {}
-        self._job = Job(outside_shadow, fs, with_progress=False)
+        self._job = Job(card_usage.outside_shadow, fs, with_progress=False)
 
         def done(m, cid=cid) -> None:
             self._job = None

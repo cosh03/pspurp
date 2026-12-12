@@ -2,7 +2,7 @@
 everything else (#81: ISOs, other homebrew, music, other games' saves) as a list the user can review and prune.
 
 Pure: works on card-relative file listings (the shadow card's ``entries``: rel -> [size, mtime, sha, real], or a
-CardFS manifest: rel -> FileInfo) and never touches the card. Firmware / custom-firmware files (PSP/SYSTEM,
+CardFS manifest: rel -> FileInfo) and never touches the card; only :func:`outside_shadow` reads one (a CardFS). Firmware / custom-firmware files (PSP/SYSTEM,
 SEPLUGINS, the ARK loader and its save) are listed as protected: shown, never offered for removal.
 """
 from __future__ import annotations
@@ -207,3 +207,41 @@ def removal_plan(items: Iterable[OtherEntry], paths: Iterable[str]) -> tuple[lis
     # the PSP's own top folders stay (emptied): other games' saves, music / video / photo
     keep = {"PSP/SAVEDATA", *MEDIA_DIRS}
     return files, sorted((d for d in dirs if d.upper() not in keep), key=lambda d: (-d.count("/"), d))
+
+
+# top folders the PSP itself makes outside PSP/ (listed when a CardFS can't list the card's root on its own)
+OUTSIDE_TOPS = ("ISO", "MUSIC", "VIDEO", "PICTURE", "MP_ROOT")
+
+
+def outside_shadow(fs) -> dict:
+    """Everything on the stick outside the shadow card's folders (PSP/, SEPLUGINS/): ISO/, MUSIC/, VIDEO/,
+    PICTURE/, a card check's FOUND.000/, loose files at the top (#81: the owner's Slim had 1 GB of video and
+    music there). One listing of the card's root, then one per other top folder."""
+    from .shadow import PREFIXES
+    keep = {p.upper() for p in PREFIXES}
+    try:
+        top = fs.manifest("", recursive=False)
+    except TypeError:                         # a CardFS without the flag: the folders the PSP makes
+        top = None
+    except (OSError, ValueError):
+        return {}
+    out: dict = {}
+    if top is None:
+        tops = list(OUTSIDE_TOPS)
+    else:
+        tops = []
+        for rel, v in top.items():
+            rel = str(rel).replace("\\", "/").strip("/")
+            if not rel or "/" in rel or rel.upper() in keep:
+                continue
+            if getattr(v, "is_dir", False):
+                tops.append(rel)
+            else:
+                out[rel] = v
+    for d in tops:
+        try:
+            m = fs.manifest(d)
+        except (OSError, ValueError):
+            continue
+        out.update((r, v) for r, v in m.items() if not getattr(v, "is_dir", False))
+    return out

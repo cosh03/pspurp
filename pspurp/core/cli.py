@@ -286,6 +286,18 @@ def describe(plan, sel) -> dict:
                                    if twoway.Selection.proposed(plan).game_on(it) and not sel.game_on(it)]}
 
 
+def other_content(fs, n: int = 6) -> list:
+    """#81: the biggest removable things outside PSP/ (ISO/, VIDEO/, MUSIC/, FOUND.000, loose files) for the
+    'doesn't fit' advice; [] when the card can't be listed."""
+    from .card_usage import classify, outside_shadow
+    try:
+        items = classify(outside_shadow(fs)).items
+    except Exception:  # noqa: BLE001 - only advice: a listing problem never fails the plan
+        return []
+    return [{"path": i.path, "label": i.label, "kind": i.kind, "bytes": i.size_bytes}
+            for i in items if not i.protected and i.size_bytes > 0][:n]
+
+
 def _mb(n: int) -> str:
     from .report import human_size
     return human_size(n)
@@ -412,6 +424,7 @@ def cmd_sync(args, opener=open_card) -> int:
             d["suggest_remove"] = [{"key": it.key, "game_id": it.game_id, "title": it.title, "bytes": b}
                                    for b, it in removal_candidates(p, sel)]
             d["suggest_untick"] = [it.key for it in twoway.suggest_unticks(p, sel)]
+            d["other_content"] = other_content(conn.fs)
         if args.json and (args.dry_run or not d["fits"]):
             print(json.dumps(d, indent=1))
         elif not args.json:
@@ -425,6 +438,11 @@ def cmd_sync(args, opener=open_card) -> int:
                     print(f"  {_mb(s['bytes']):>9}  {s['title'][:44]}  [{s['game_id'] or _short_key(s['key'])}]")
                 if d["suggest_untick"]:
                     print("or sync fewer games: --untick " + ",".join(d["suggest_untick"]))
+                if d["other_content"]:
+                    print("Not PSPURP's, at the top of the memory stick (remove what you don't need in the PSPURP "
+                          "window under Free up space, or by hand):")
+                    for o in d["other_content"]:
+                        print(f"  {_mb(o['bytes']):>9}  {o['label'][:44]}  [{o['path']}]")
             return EXIT_NOFIT
         if args.dry_run:
             return EXIT_OK
