@@ -223,3 +223,21 @@ def test_usage_counts_video_and_music_outside_psp(live, qtbot):
     by = {o.path: o for o in dev.other}
     assert by["VIDEO"].size_bytes == 661 * MB and by["MUSIC"].size_bytes == 346 * MB
     assert by["VIDEO"].kind == "media" and not by["VIDEO"].protected
+
+
+def test_link_lists_the_card_root_as_ms0_dot():
+    """The link refuses "ms0:/" (too short for its path check); "ms0:/." lists the root [PSP 2026-12-12]."""
+    from pspurp.core.cardfs import LinkCardFS
+    from pspurp.ui.device_live import outside_shadow
+    asked = []
+
+    class T:
+        def manifest(self, path, recursive=True):
+            asked.append((path, recursive))
+            if path == "ms0:/.":
+                return {"ms0:/./VIDEO": {"size": 0, "dir": True}, "ms0:/./PSP": {"size": 0, "dir": True},
+                        "ms0:/./atpro.log": {"size": 9}}
+            return {"ms0:/VIDEO/a.mp4": {"size": 7}} if path == "ms0:/VIDEO" else {}
+    got = outside_shadow(LinkCardFS(T()))
+    assert asked == [("ms0:/.", False), ("ms0:/VIDEO", True)]
+    assert {k: v.size for k, v in got.items()} == {"atpro.log": 9, "VIDEO/a.mp4": 7}

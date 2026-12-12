@@ -81,3 +81,18 @@ def test_removal_plan_skips_protected_and_lists_folders_deepest_first():
     assert dirs.index("PSP/GAME/CWCHEAT/db") < dirs.index("PSP/GAME/CWCHEAT")
     assert "PSP/SAVEDATA" not in dirs and "PSP/SAVEDATA/ULUS10391" in dirs
     assert "PSP/MUSIC/b" in dirs and "PSP/MUSIC" not in dirs and "PSP/GAME" not in dirs   # XMB folders stay
+
+
+def test_card_top_level_items():
+    """#81: what sits at the card's top: media folders, a card check's FOUND.000, loose files; the stick's own
+    marker files and Windows' folder are listed but protected."""
+    u = classify({"VIDEO/a.mp4": [5, 0], "MUSIC/x/b.mp3": [4, 0], "FOUND.000/FILE0000.CHK": [3, 0],
+                  "atpro.log": [2, 0], "MEMSTICK.IND": [0, 0], "System Volume Information/IndexerVolumeGuid": [1, 0]})
+    by = {i.path: i for i in u.items}
+    assert by["VIDEO"].kind == K_MEDIA and by["MUSIC"].size_bytes == 4 and not by["VIDEO"].protected
+    assert "card check" in by["FOUND.000"].label and not by["FOUND.000"].protected
+    assert by["atpro.log"].size_bytes == 2 and not by["atpro.log"].protected
+    assert by["MEMSTICK.IND"].protected and by["System Volume Information"].protected
+    assert "keep" in by["System Volume Information"].note
+    files, dirs = removal_plan(u.items, ["VIDEO", "FOUND.000", "MEMSTICK.IND"])
+    assert sorted(files) == ["FOUND.000/FILE0000.CHK", "VIDEO/a.mp4"] and dirs == ["FOUND.000"]   # VIDEO/ stays

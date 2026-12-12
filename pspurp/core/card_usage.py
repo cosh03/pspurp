@@ -27,6 +27,9 @@ MEDIA_DIRS = {"PSP/MUSIC": "Music", "PSP/VIDEO": "Videos", "PSP/PHOTO": "Photos"
 CFW_GAME_DIR = re.compile(r"^(ark(\d|[_ -]|$)|fasterark|customipl|proupdate|fastrecovery|.*cipl)", re.I)
 CFW_SAVE_DIR = re.compile(r"^ark_", re.I)
 FOUND_DIR = re.compile(r"^FOUND\.\d{3}$", re.I)       # fsck / chkdsk put recovered cluster chains there
+# files the PSP / a PC keep at the card's top: listed, never offered for removal
+ROOT_SYSTEM = {"MEMSTICK.IND": "Memory stick marker", "MSTK_PRO.IND": "Memory stick marker",
+               "SYSTEM VOLUME INFORMATION": "Windows folder"}
 SYSTEM_DIRS = {"PSP/SYSTEM": "PSP system settings", "PSP/COMMON": "PSP system files", "PSP/LICENSE": "PSP licenses"}
 
 
@@ -121,6 +124,8 @@ def other_key(rel: str) -> tuple[str, str, str, bool]:
             return "/".join(parts[:n]), label, K_MEDIA, False
     if up[0] == "PSP" and len(parts) >= 3:
         return "/".join(parts[:2]), parts[1], K_OTHER, False
+    if up[0] in ROOT_SYSTEM:
+        return parts[0], f"{ROOT_SYSTEM[up[0]]} ({parts[0]})", K_SYSTEM, True
     if len(parts) == 1:
         return rel, rel, K_OTHER, False
     if FOUND_DIR.match(parts[0]):
@@ -169,6 +174,8 @@ def classify(*listings: Mapping[str, object]) -> CardUsage:
 
 def _note(it: OtherEntry, n_games: int) -> str:
     if it.protected:
+        if it.kind == K_SYSTEM and not it.path.upper().startswith("PSP/"):
+            return "Made by the PSP or a computer for the stick itself: keep"
         return {K_PLUGIN: "Used by the custom firmware: keep", K_SYSTEM: "The PSP's own files: keep"}.get(
             it.kind, "Starts or configures the custom firmware: keep")
     bits = []

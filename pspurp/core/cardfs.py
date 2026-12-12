@@ -582,7 +582,9 @@ class LinkCardFS:
         return res
 
     def manifest(self, prefix: str = "PSP", recursive: bool = True) -> dict[str, FileInfo]:
-        raw = (self.t.manifest(ms0(prefix)) if recursive else self.t.manifest(ms0(prefix), recursive=False)) or {}
+        # the card's root: the link refuses "ms0:/" (path_ok wants 6+ chars), "ms0:/." lists it [PSP 2026-12-12]
+        path = ms0(prefix) if card_rel(prefix) else "ms0:/."
+        raw = (self.t.manifest(path) if recursive else self.t.manifest(path, recursive=False)) or {}
         out = {}
         foreign = []
         for p, v in raw.items():
