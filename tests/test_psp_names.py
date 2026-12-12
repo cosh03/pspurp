@@ -53,7 +53,7 @@ def test_names_without_a_utf8_form_go_as_shift_jis():
     # #94: kanji / kana whose UTF-8 the PSP refuses are passed as their Shift-JIS bytes: on the stick they have their
     # real name, the link sends those bytes, the EasyRPG player converts them (player psp_names.cpp)
     cases = {"日本語": b"\x93\xfa\x96{\x8c\xea", "カナ.txt": b"\x83J\x83i.txt", "ゲーム.dat": b"\x83Q\x81[\x83\x80.dat",
-             "ｶﾅ半角.txt": b"\xb6\xc5\x94\xbc\x8ap.txt", "十.txt": b"\x8f\\.txt", "f排 x": b"f\x94r x"}
+             "ｶﾅ半角.txt": b"\xb6\xc5\x94\xbc\x8ap.txt", "f排 x": b"f\x94r x"}
     for name, raw in cases.items():
         assert names.psp_bytes(name) == raw, name
         assert names.fat_name(name) == name and names.psp_name(name) == name          # the real name on the stick
@@ -63,7 +63,8 @@ def test_names_without_a_utf8_form_go_as_shift_jis():
     assert names.psp_bytes("データ/セーブ.bin") == "データ".encode("cp932") + b"/" + "セーブ.bin".encode("cp932")
     assert names.psp_bytes("ファイル.png") == "ファイル.png".encode()        # mixed: each part its own form
     # no form at all: a character outside Shift-JIS next to bytes that aren't Shift-JIS as UTF-8
-    for bad in ("Ó fond", "café日本語", "\ue000漢", "纊"):    # 纊: an extension kanji (two cp932 codes)
+    # 纊: an extension kanji (two cp932 codes); 十 (8F 5C), 構 (8D 5C): a "\\" trail byte the link refuses
+    for bad in ("Ó fond", "café日本語", "\ue000漢", "纊", "十.txt", "構"):
         assert names.psp_bytes(bad) is None and names.fat_name(bad) is None
     # "ひらがな" as Shift-JIS (a computer wrote it as itself): its PSP name is the UTF-8 form, so no program opens these
     assert names.link_unopenable(names.from_psp_bytes("ひらがな".encode("cp932")))
