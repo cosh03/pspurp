@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pspurp.ui import theme  # noqa: E402
 from pspurp.ui.psp_hub import PspHubPage, ago, duration  # noqa: E402
-from pspurp.ui.psp_model import (DONE, FAILED, LINK, USB, FakePspModel, HistoryEntry, PspStatus,  # noqa: E402
+from pspurp.ui.psp_model import (DONE, FAILED, LINK, NOT_CONNECTED, USB, FakePspModel, HistoryEntry, PspStatus,  # noqa: E402
                                  demo_changes)
 
 GB = 1024 ** 3
@@ -230,7 +230,7 @@ def test_plugged_in_with_closed_stick(page_for):
     p = page_for(m)
     assert not visible(p.howto) and p.conn.text() == "PSP plugged in"
     assert visible(p.usb_btn) and p.usb_btn.text() == "Open memory stick" and not visible(p.pick_btn)
-    assert "Open the PSP's memory stick" in p.lead.text()
+    assert p.lead.text().startswith("Open PSPURP on the PSP")           # no "(button above)": the PSP page has none
 
 
 def test_clock_line_fix_notice_and_zone_question(page_for):
@@ -457,3 +457,74 @@ def test_fix_names_lists_confirms_and_renames(page_for, monkeypatch):
     m.set_status(connection=LINK)
     m.set_health(bad_names=1)
     assert not visible(p.health_names)                                  # renaming needs USB drive mode
+
+
+def test_nav_state_names_the_transport_like_the_page(qapp):
+    from pspurp.ui.psp_hub import nav_state
+    m = FakePspModel(linked(), [], auto_timer=False)
+    assert nav_state(m)[0].startswith("Via link")
+    assert nav_state(m, "WiFi link")[0] == "WiFi link · 72%"
+    m.set_status(connection=NOT_CONNECTED, ever_connected=True)
+    assert nav_state(m, "USB link")[0] == "Not connected"          # no connection: the transport isn't named
+
+
+def test_remove_many_from_psp_confirm_is_capped(page_for, monkeypatch):
+    """Removing a big pick from the PSP: the confirm lists NAME_LINES games, then "…and N more"."""
+    from pspurp.ui.psp_model import OnPspRow
+    m = FakePspModel(linked(), [])
+    p = page_for(m)
+    rows = [OnPspRow(f"PSP/GAME/PSPURP/games/g{i}", f"Game {i}", size_bytes=1024, removal_note="Saves kept")
+            for i in range(p.NAME_LINES + 3)]
+    m.set_on_psp(rows)
+    asked = []
+    monkeypatch.setattr(p, "_confirm", lambda title, text, ok: asked.append((title, text)) or False)
+    p._ask_remove([r.key for r in rows])
+    title, text = asked[-1]
+    assert title == f"Remove {len(rows)} games from the PSP?"
+    assert text.count("• ") == p.NAME_LINES and text.endswith("…and 3 more")
+
+
+def test_fix_names_that_all_stay_say_no_names_changed(page_for, monkeypatch):
+    from pspurp.core.card_names import NameFix
+    from pspurp.ui import widgets
+    m = FakePspModel(linked(), [])
+    p = page_for(m)
+    m.set_status(connection=USB, card_folder="/run/media/psp")
+    m.fake_name_fixes = [NameFix(f"PSP/GAME/G/é{i}.wav", f"PSP/GAME/G/ﾃｩ{i}.wav", False)
+                         for i in range(p.NAME_LINES + 2)]
+
+    def keep_all(fixes):
+        for f in fixes:
+            f.result = "kept: differs"
+        return fixes
+    monkeypatch.setattr(m, "fix_names", keep_all)
+    monkeypatch.setattr(p, "_confirm", lambda title, text, ok: True)
+    told = []
+    monkeypatch.setattr(widgets, "show_info", lambda parent, title, msg: told.append((title, msg)))
+    p._fix_names()
+    title, msg = told[-1]
+    assert title == "No names changed" and msg.startswith("0 names fixed.")
+    assert msg.count("• ") == p.NAME_LINES and msg.endswith("…and 2 more")
+
+
+def test_repair_running_shows_in_the_health_row(page_for):
+    """A memory stick repair (classic page's fsck) shows on the PSP page; Repair… hides meanwhile."""
+    m = FakePspModel(linked(), [])
+    p = page_for(m)
+    m.set_status(connection=USB, card_folder="/run/media/psp")
+    m.set_health(kind="warn", text="The memory stick has file system errors.", can_repair=True)
+    assert visible(p.health_fix)
+    p.set_repairing(True)
+    assert not visible(p.health_fix) and "Repairing" in p.health_note.label.text()
+    m.set_status(connection=NOT_CONNECTED)                            # fsck closes the stick: still shown
+    assert visible(p.health_row)
+    m.set_status(connection=USB)
+    p.set_repairing(False)
+    assert visible(p.health_fix) and "file system errors" in p.health_note.label.text()
+
+
+def test_plugged_in_lead_names_no_missing_button(page_for):
+    """Plugged in, stick closed: the lead says what to do on the PSP (the PSP page shows no "Open" button)."""
+    m = FakePspModel(PspStatus(storage_closed=True), demo_changes()[:1], auto_timer=False)
+    p = page_for(m)
+    assert p.lead.text() == "Open PSPURP on the PSP and these are ready to sync."

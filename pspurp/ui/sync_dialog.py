@@ -16,7 +16,7 @@ from pspurp.core.twoway import selected_change
 from .context import AppContext
 from .jobs import Job
 from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label, pixmap_from_file,
-                      primary_button, subtitle_label, title_label)
+                      primary_button, subtitle_label, title_label, warn_label)
 
 SECTION_TEXT = {
     Direction.TO_PSP: ("PC → PSP", "Copy and update games on the memory stick, put save backups on it."),
@@ -126,7 +126,7 @@ class SyncDialog(QDialog):
         col.setSpacing(2)
         col.addWidget(title_label("Here's what will happen"))
         col.addWidget(subtitle_label("Tick what to copy in each direction. Saves on the PSP are backed up into the library "
-                                     "before anything replaces them, and nothing is ever deleted."))
+                                     "before anything replaces them. Nothing is removed unless you tick it."))
         head.addLayout(col, 1)
         self.all_saves = QCheckBox("Include save data")
         self.all_saves.setTristate(True)
@@ -143,8 +143,7 @@ class SyncDialog(QDialog):
         self.space = SpaceBar()
         pl.addWidget(self.space)
         self.warn_box = Card(margin=12, spacing=6)
-        self.warn = WrapLabel("")
-        self.warn.setStyleSheet("color: palette(highlight);")
+        self.warn = warn_label("")
         self.warn_box.body.addWidget(self.warn)
         wrow = QHBoxLayout()
         wrow.setSpacing(16)
@@ -152,7 +151,7 @@ class SyncDialog(QDialog):
         self.untick_btn.clicked.connect(self._apply_unticks)
         wrow.addWidget(self.untick_btn, 0, Qt.AlignmentFlag.AlignLeft)
         manage = link_button("Manage games on the memory stick…")
-        manage.setToolTip("See every game on the card and delete or move some to make room")
+        manage.setToolTip("See every game on the memory stick and delete or move some to make room")
         manage.clicked.connect(self._open_manage)
         wrow.addWidget(manage, 0, Qt.AlignmentFlag.AlignLeft)
         wrow.addStretch(1)
@@ -514,9 +513,9 @@ class SyncDialog(QDialog):
             return "The whole game is written to the memory stick."
         parts = [f"Only files that differ are written: {it.game_files} of {it.game_files_total}."]
         if it.game_net_bytes < 0:
-            parts.append(f"The card ends up with {human_size(-it.game_net_bytes)} more free space.")
+            parts.append(f"The memory stick ends up with {human_size(-it.game_net_bytes)} more free space.")
         elif it.game_net_bytes:
-            parts.append(f"The card ends up with {human_size(it.game_net_bytes)} less free space.")
+            parts.append(f"The memory stick ends up with {human_size(it.game_net_bytes)} less free space.")
         if it.game_headroom:
             parts.append(f"While copying, one file ({human_size(it.game_headroom)}) sits next to its old version.")
         return " ".join(parts)
@@ -674,11 +673,12 @@ class SyncDialog(QDialog):
             self.untick_btn.setVisible(True)
         elif self.suggested:
             self.warn.setText(f"There isn't enough free space on the memory stick: {short} short. Even one of these "
-                              "games on its own doesn't fit — make room first by removing something from the card.")
+                              "games on its own doesn't fit — make room first by removing something from the memory "
+                              "stick.")
             self.untick_btn.setVisible(False)
         else:
             self.warn.setText(f"There isn't enough free space on the memory stick: {short} short. Unticking games "
-                              "isn't enough — make room first by removing something from the card.")
+                              "isn't enough — make room first by removing something from the memory stick.")
             self.untick_btn.setVisible(False)
 
     def _apply_unticks(self) -> None:
@@ -734,7 +734,7 @@ class SyncDialog(QDialog):
         self.done_title.setText("The sync couldn't run")
         self.banner.show_result("danger", msg, details)
         self.steps.setText("")
-        self.eject_text.setText("Nothing was changed on the memory stick.")
+        self.eject_text.setText("Anything half-copied shows as “needs update”; the next sync fixes it.")
         self.stack.setCurrentIndex(2)
         self.ctx.refresh_card()
 

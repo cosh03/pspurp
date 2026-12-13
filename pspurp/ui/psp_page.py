@@ -124,6 +124,9 @@ class PspPage(QWidget):
     eject_begun = Signal()
     eject_done = Signal(bool)          # True: ejected
     open_storage_requested = Signal()  # "Open storage" (the PSP over PSPLink, developer mode)
+    survey_ready = Signal()            # psp_panel knows how the open stick is connected (PSP over USB / reader)
+    repair_started = Signal()          # a memory stick repair (fsck / chkdsk) runs: don't unplug
+    repair_ended = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -402,7 +405,8 @@ class PspPage(QWidget):
         self.mount_job = None
         if find_psp_dir(Path(root)) is None:
             show_error(self, "This drive opened, but it has no PSP folder, so it doesn't look like a PSP memory "
-                             f"stick:\n{root}\n\nIf it is a freshly formatted card, use “Choose location…” to set it up.",
+                             f"stick:\n{root}\n\nIf it is a freshly formatted memory stick, use “Choose card folder…” "
+                             "and pick its top folder to set it up.",
                        title="Not a PSP memory stick")
         self.unmounted = [d for d in self.unmounted if d.device != self._mounting]
         self._update_mount_ui()
@@ -666,6 +670,7 @@ class PspPage(QWidget):
             return
         self.ctx.psp_info = info
         self.psp_panel.show_info(root, info, conn)
+        self.survey_ready.emit()
         if warnings:
             names = ", ".join(t for t, _ in warnings[:4]) + (" …" if len(warnings) > 4 else "")
             self.psp_panel.line3.setText(self.psp_panel.line3.text() + f"  May run out of memory on this "
@@ -811,12 +816,14 @@ class PspPage(QWidget):
         self.repair_job.finished_ok.connect(self._repaired)
         self.repair_job.failed.connect(self._repair_failed)
         self.repair_job.start()
+        self.repair_started.emit()
 
     def _repair_ui_done(self) -> None:
         self.repair_job = None
         self.timer.start()
         self.repair_btn.setEnabled(True)
         self.repair_btn.setText("Repair")
+        self.repair_ended.emit()
 
     def _repair_failed(self, msg: str, details: str) -> None:
         self._repair_ui_done()
@@ -883,7 +890,7 @@ class PspPage(QWidget):
         remove = [gid for gid, cb in self.remove_checks.items() if cb.isChecked()]
         if remove and not confirm(self, "Remove games from the memory stick?",
                                   f"{plural(len(remove), 'game')} will be removed from the PSP. "
-                                  f"{'Its' if len(remove) == 1 else 'Their'} saves stay on the card.",
+                                  f"{'Its' if len(remove) == 1 else 'Their'} saves stay on the memory stick.",
                                   "Remove them", destructive=True):
             return
         self.sync_btn.setEnabled(False)

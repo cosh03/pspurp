@@ -241,3 +241,34 @@ def test_link_lists_the_card_root_as_ms0_dot():
     got = outside_shadow(LinkCardFS(T()))
     assert asked == [("ms0:/.", False), ("ms0:/VIDEO", True)]
     assert {k: v.size for k, v in got.items()} == {"atpro.log": 9, "VIDEO/a.mp4": 7}
+
+
+def test_remove_other_waits_for_a_running_copy(live, qtbot, tmp_path):
+    """"Copy to PC first…" then Remove: nothing is deleted while the copy still reads the files."""
+    import threading
+    dev, pend, psp = live()
+    release = threading.Event()
+    pend.core.fs.pull = lambda rels, dest: (release.wait(5), BatchResult(done=list(rels)))[1]
+    dev.refresh_usage()
+    dev.copy_other(["PSP/GAME/CWCHEAT"], str(tmp_path / "keep"))
+    assert not dev.can("remove_other")
+    dev.remove_other(["PSP/GAME/CWCHEAT"])
+    assert pend.core.fs.deleted == []
+    release.set()
+    qtbot.waitUntil(lambda: dev.can("remove_other"), timeout=3000)
+    assert dev.log[-1].text.startswith("Copied 1 of 1 file to")
+
+
+def test_card_reader_is_not_the_usb_drive(live):
+    """A stick in a card reader (or a folder picked by hand) shows as "Card reader": Eject, no "Back to link"."""
+    from pspurp.ui.device_model import T_READER
+    dev, pend, psp = live(conn=USB)
+    assert dev.link.transport == T_USB_DRIVE and dev.log[-1].text == "Opened as USB drive"
+    assert dev.can("back_to_link")
+    dev.reader_check = lambda: True
+    psp.set_status(connection=NOT_CONNECTED)
+    psp.set_status(connection=USB)
+    assert dev.link.transport == T_READER and dev.log[-1].text == "Card reader opened"
+    assert dev.can("eject") and not dev.can("back_to_link")
+    dev.reader_check = lambda: 1 / 0                 # a broken probe reads as the PSP's own USB drive
+    assert dev.transport() == T_USB_DRIVE

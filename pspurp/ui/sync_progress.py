@@ -164,15 +164,21 @@ class SyncSummaryBox(QWidget):
 
     def show_summary(self, s) -> None:
         self.kind = s.kind
-        fg, _bg = chip_colors(s.kind)
-        self.edge.setStyleSheet(f"background: {fg};")
-        self.icon.setPixmap(icons.pixmap({"ok": "check", "warn": "warning", "danger": "cross"}.get(s.kind, "info"),
-                                         18, fg))
+        self.retheme()
         self.headline.setText(s.headline)
         self.detail.setText(s.detail)
         self.detail.setVisible(bool(s.detail))
         self.body.setText(summary_body(s))
         self.body.setVisible(bool(self.body.text()))
+
+    def retheme(self) -> None:
+        """The edge and icon in the result's colour (again after theme.retheme_all: the Theme setting changed)."""
+        if not self.kind:
+            return
+        fg, _bg = chip_colors(self.kind)
+        self.edge.setStyleSheet(f"background: {fg};")
+        self.icon.setPixmap(icons.pixmap({"ok": "check", "warn": "warning", "danger": "cross"}.get(self.kind, "info"),
+                                         18, fg))
 
 
 def summary_body(s) -> str:
