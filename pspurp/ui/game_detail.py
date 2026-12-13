@@ -607,8 +607,8 @@ class GameDetailDialog(QDialog):
             issues = [i for i in issues if not getattr(i, "code", "").endswith("_experimental")]
         if rec.needs_rtp and is_rpgmaker:
             rows.append(("warn", "This game needs the free RPG Maker RTP files (shared pictures and music it doesn't "
-                                 "include). Press “Add RTP files” below; PSPURP downloads the standard files if "
-                                 "they aren't on this computer yet.", ""))
+                                 "include). The RTP button below adds them; PSPURP downloads the standard files "
+                                 "first if they aren't on this computer yet.", ""))
         for issue in issues:
             kind = "warn" if issue.severity.value == "warning" else "info"
             rows.append((kind, issue.message, "\n".join(issue.files[:40]) + ("\n…" if len(issue.files) > 40 else "")))
