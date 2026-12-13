@@ -357,3 +357,16 @@ def test_game_page_is_not_kept_alive_by_its_own_rows(ctx, tmp_path, qtbot):
     ctx.rebuilds.cancel(a)                 # first, so a failure doesn't leave the worker thread running at exit
     qtbot.waitUntil(lambda: ctx.rebuilds.job is None, timeout=3000)
     assert not alive
+
+
+def test_rebuild_summary_lists_a_few_names_then_how_many_more(monkeypatch):
+    """A rebuild of the whole library: "Rebuilt: A, B, … and 14 more", never one name per game in the box."""
+    from types import SimpleNamespace
+    from pspurp.ui import widgets
+    from pspurp.ui.main_window import MainWindow
+    shown = []
+    monkeypatch.setattr(widgets, "show_info", lambda _p, title, text: shown.append((title, text)))
+    items = [SimpleNamespace(state=RQ.DONE, title=f"Game {i}", message="", error="", details="") for i in range(20)]
+    MainWindow._rebuilds_drained(None, items)
+    assert shown[0][0] == "Rebuild finished"
+    assert shown[0][1].startswith("Rebuilt: Game 0, Game 1") and "and 14 more." in shown[0][1]

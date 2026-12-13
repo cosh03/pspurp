@@ -347,7 +347,7 @@ class GameControlsPanel(QWidget):
             self.summary.setStyleSheet(f"color: {t.text_muted};")
         elif bad:
             n = len(bad)
-            self.summary.setText(f"⚠ {n} control{'s' if n != 1 else ''} the game uses "
+            self.summary.setText(f"⚠ {plural(n, 'control')} the game uses "
                                  f"{'have' if n != 1 else 'has'} no PSP button.")
             self.summary.setStyleSheet(f"color: {t.warn};")
         else:
