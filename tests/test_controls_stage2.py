@@ -188,6 +188,11 @@ def test_vocabulary_and_labels():
     assert C.value_label("pad:a key:z", {"key:z": "jump"}) == "jump (Pad A · Z)"
     assert ("Select+R", "Virtual mouse on/off") in C.reserved_shortcuts("love")
     assert C.action_label("pad2:a") == "Gamepad 2 A" and C.action_label("axis2:leftx-", True) == "Axis2 leftx-"
+    # EasyRPG actions by their names, not their ids ("Fast forward a")
+    assert C.action_label("rpg:fast_forward_a") == "Fast forward" and C.action_label("rpg:settings_menu") == "Settings menu"
+    assert C.action_label("rpg:cancel") == "Cancel / open menu" and C.action_label("rpg:cancel", True) == "Cancel"
+    assert C.action_label("rpg:n1") == "Num 1" and C.action_label("rpg:page_up") == "Page up"
+    assert all(C.action_label(a)[-2:] not in (" a", " b") for a in C.actions_for("easyrpg"))
     assert "pad2:dpup" in C.actions_for("love") and "pad2:a" not in C.actions_for("tic80")
 
 
