@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout,
+from PySide6.QtWidgets import (QDialog, QFileDialog, QLabel, QStackedWidget, QVBoxLayout,
                                QWidget)
 
 from pspurp.core import GameRecord, GameStatus, import_game, plural
@@ -13,8 +13,8 @@ from pspurp.core.systems import EXPERIMENTAL_NOTE, SUPPORTED_GAMES
 
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, muted_label, primary_button, dialog_layout, subtitle_label,
-                      title_label)
+from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, cancel_button, dialog_footer,
+                      dialog_header, muted_label, primary_button, dialog_layout, subtitle_label, title_label)
 
 def _archive_filter() -> str:
     """File-dialog filter: every archive / installer PSPURP unpacks and every game file one of its systems takes."""
@@ -75,9 +75,8 @@ class AddGameDialog(QDialog):
         pl = QVBoxLayout(pick)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(12)
-        pl.addWidget(title_label("Add a game"))
-        pl.addWidget(subtitle_label(f"PSPURP takes {SUPPORTED_GAMES}, prepares them for the PSP and adds them to your "
-                                    "library. The original is never changed."))
+        pl.addLayout(dialog_header("Add a game", f"PSPURP takes {SUPPORTED_GAMES}, prepares them for the PSP and adds "
+                                   "them to your library. The original is never changed."))
         self.zone = DropZone()
         self.zone.dropped.connect(self.start)
         bf = button("Browse file…", "file")
@@ -87,12 +86,7 @@ class AddGameDialog(QDialog):
         self.zone.buttons.addWidget(bf)
         self.zone.buttons.addWidget(bd)
         pl.addWidget(self.zone, 1)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        close = button("Close")
-        close.clicked.connect(self.reject)
-        row.addWidget(close)
-        pl.addLayout(row)
+        pl.addLayout(dialog_footer(cancel=cancel_button(self, "Close")))
         self.stack.addWidget(pick)
 
         # page 1: progress
@@ -127,15 +121,11 @@ class AddGameDialog(QDialog):
         self.res_layout.addStretch(1)
         self.scroll = VScrollArea(self.res_body)
         rl.addWidget(self.scroll, 1)
-        row = QHBoxLayout()
         self.again = button("Add another", "plus")
         self.again.clicked.connect(self._reset)
-        row.addWidget(self.again)
-        row.addStretch(1)
         self.done_btn = primary_button("Done")
         self.done_btn.clicked.connect(self.accept)
-        row.addWidget(self.done_btn)
-        rl.addLayout(row)
+        rl.addLayout(dialog_footer(self.done_btn, left=[self.again]))
         self.stack.addWidget(res)
 
         if paths:

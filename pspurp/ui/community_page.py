@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 import shiboken6
 from PySide6.QtCore import QEvent, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
+from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
@@ -27,7 +27,7 @@ from .context import AppContext
 from .jobs import guarded, run_job
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       name_list, section_label, show_error, subtitle_label, title_label)
-from .widgets import dialog_layout, run_modal
+from .widgets import cancel_button, dialog_footer, dialog_header, dialog_layout, run_modal
 
 VIEW_KEY = "community_lists_view"   # Settings.extra: "grid" (default) or "list", for the lists and inside a list
 
@@ -864,11 +864,10 @@ class ShareDialog(QDialog):
         self.setWindowTitle("Share list")
         self.setMinimumWidth(440)
         lay = dialog_layout(self, spacing=10)
-        lay.addWidget(section_label(f"Share “{gl.name}”"))
         self.n_ok = n_ok = len(community.publishable_games(gl))
         skipped = len(gl.games) - n_ok
         self.text = subtitle_label("Checking…")
-        lay.addWidget(self.text)
+        lay.addLayout(dialog_header(f"Share “{gl.name}”", self.text, wrap=True))
         bits = f"{plural(n_ok, 'itch.io game')} will be shared"
         if skipped:
             bits += f"; {skipped} game" + (" isn't" if skipped == 1 else "s aren't") + " on itch.io and stay private"
@@ -885,20 +884,15 @@ class ShareDialog(QDialog):
         self.auto.setChecked(share.auto if share else True)
         self.auto.toggled.connect(lambda on: self.sync.sharing.is_shared(gl.id) and self.sync.set_auto(gl.id, on))
         lay.addWidget(self.auto)
-        row = QHBoxLayout()
         self.publish_btn = primary_button("Publish", "users")
         self.publish_btn.clicked.connect(self.publish)
         self.publish_btn.setEnabled(False)
-        row.addWidget(self.publish_btn)
         self.unpublish_btn = button("Unpublish", "cross", kind="Danger")
         self.unpublish_btn.clicked.connect(self.unpublish)
         self.unpublish_btn.hide()
-        row.addWidget(self.unpublish_btn)
-        row.addStretch(1)
         close = button("Close")
         close.clicked.connect(self.accept)
-        row.addWidget(close)
-        lay.addLayout(row)
+        lay.addLayout(dialog_footer(self.publish_btn, cancel=close, left=[self.unpublish_btn]))
         self.check()
 
     def _fail(self, msg: str) -> None:
@@ -1069,7 +1063,8 @@ class ReportPreview(QDialog):
         self.setWindowTitle("What will be sent")
         self.resize(720, 520)
         lay = dialog_layout(self)
-        lay.addWidget(muted_label("This is everything the report contains. Nothing else from your PC is sent."))
+        lay.addLayout(dialog_header("What will be sent",
+                                    "This is everything the report contains. Nothing else from your PC is sent."))
         txt = QPlainTextEdit()
         txt.setReadOnly(True)
         parts = [f"Message:\n{message or '(none)'}"]
@@ -1079,9 +1074,7 @@ class ReportPreview(QDialog):
             parts.append(bundle.logs)
         txt.setPlainText("\n\n".join(parts))
         lay.addWidget(txt, 1)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        lay.addLayout(dialog_footer(cancel=cancel_button(self, "Close")))
 
 
 class SupportPage(QWidget):

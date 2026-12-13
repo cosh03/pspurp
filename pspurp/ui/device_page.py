@@ -14,7 +14,7 @@ import time
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter
-from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QMenu, QPushButton, QSizePolicy, QStackedWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -26,8 +26,9 @@ from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE
                            FakeDeviceModel)
 from .psp_hub import PspHubPage, StatusDot, ago, sync_space
 from .psp_model import NOT_CONNECTED
-from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, chip_colors, dialog_layout, edge_note,
-                      muted_label, primary_button, run_modal, section_label)
+from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, cancel_button, chip_colors, dialog_footer,
+                      dialog_header, dialog_layout, edge_note, flash_text, muted_label, primary_button, run_modal,
+                      section_label)
 
 WIDE = 980          # at least this wide: Connection and Storage side by side
 
@@ -189,7 +190,7 @@ class StorageCard(Card):
         lr.setContentsMargins(0, 0, 0, 0)
         self.low_note = edge_note("warn", "")
         lr.addWidget(self.low_note, 1)
-        self.low_btn = button("Free up space…", "trash")
+        self.low_btn = button("Make room on the stick…", "trash")   # "Free up space" is the PC library's
         self.low_btn.clicked.connect(self.open_other)
         lr.addWidget(self.low_btn, 0, Qt.AlignmentFlag.AlignTop)
         self.body.addWidget(self.low)
@@ -298,8 +299,9 @@ class OtherContentDialog(QDialog):
         self.setWindowTitle("Other content on the memory stick")
         self.resize(620, 460)
         lay = dialog_layout(self)
-        lay.addWidget(WrapLabel("These weren't put there by PSPURP. Removing them frees space for your games; it "
-                                "can't be undone, so copy anything you want to keep first."))
+        lay.addLayout(dialog_header("Other content on the memory stick",
+                                    "These weren't put there by PSPURP. Removing them frees space for your games; it "
+                                    "can't be undone, so copy anything you want to keep first."))
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Item", "Kind", "Size", "Note"])
         self.tree.setRootIsDecorated(False)
@@ -321,16 +323,11 @@ class OtherContentDialog(QDialog):
         lay.addWidget(self.total)
         self.busy = muted_label("")         # a copy / sync / removal runs: Remove waits for it
         lay.addWidget(self.busy)
-        bb = QDialogButtonBox()
         self.copy_btn = button("Copy to PC first…", "download")
         self.copy_btn.clicked.connect(self._copy)
-        bb.addButton(self.copy_btn, QDialogButtonBox.ButtonRole.ActionRole)
         self.rm_btn = button("Remove", "trash", kind="Danger")
         self.rm_btn.clicked.connect(self._confirm_remove)
-        bb.addButton(self.rm_btn, QDialogButtonBox.ButtonRole.AcceptRole)
-        bb.addButton(QDialogButtonBox.StandardButton.Close)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        lay.addLayout(dialog_footer(self.rm_btn, cancel=cancel_button(self, "Close"), left=[self.copy_btn]))
         dev.log_changed.connect(self._sum)       # busy_action set / cleared (copy, removal)
         dev.psp.sync_changed.connect(self._sum)
         self._sum()
@@ -452,26 +449,23 @@ class ConnectionCard(Card):
         self.drive = ConnRow("USB drive")
         for r in (self.usb, self.wifi, self.drive):
             self.body.addWidget(r)
-        # one control type on every row: a button (WiFi's is checkable: allowed or not; in use shows in its line)
+        # actions are buttons; WiFi's on/off is a checkbox like Auto-sync below (allowed or not; in use shows in
+        # its line). USB drive mode is left with the hero's one button ("Back to link" / "Eject").
         self.usb_btn = button("Disconnect")
         self.usb_btn.setToolTip("End the link; PSPURP on the PSP keeps running and reconnects when you sync")
         self.usb_btn.clicked.connect(lambda: self.dev.act("disconnect"))
         self.usb.action_host.addWidget(self.usb_btn)
-        self.wifi_box = button("Allowed", "check")
-        self.wifi_box.setCheckable(True)
+        self.wifi_box = QCheckBox("Allow WiFi link")
         self.wifi_box.setToolTip("Let this PSP connect over WiFi (this PC's WiFi hotspot) when the cable is out")
         self.wifi_box.toggled.connect(self._wifi_toggled)
-        self.wifi.action_host.addWidget(self.wifi_box)
+        self.wifi.action_host.addWidget(self.wifi_box, 0, Qt.AlignmentFlag.AlignVCenter)
         self.drive_btn = button("Open as USB drive", "card")
         self.drive_btn.setToolTip("The PSP shows its memory stick to this PC: for big copies, repairs and other tools. "
                                   "Games and the launcher pause meanwhile.")
         self.drive_btn.clicked.connect(lambda: self.dev.act("usb_drive"))
-        self.back_btn = button("Back to link", "sync")
-        self.back_btn.clicked.connect(lambda: self.dev.act("back_to_link"))
         self.drive.action_host.addWidget(self.drive_btn)
-        self.drive.action_host.addWidget(self.back_btn)
-        w = max(b.sizeHint().width() for b in (self.usb_btn, self.wifi_box, self.drive_btn, self.back_btn))
-        for b in (self.usb_btn, self.wifi_box, self.drive_btn, self.back_btn):
+        w = max(b.sizeHint().width() for b in (self.usb_btn, self.drive_btn))
+        for b in (self.usb_btn, self.drive_btn):
             b.setMinimumWidth(w)          # one right-hand column of equal buttons
         foot = QHBoxLayout()
         foot.setContentsMargins(0, theme.sp(2), 0, 0)
@@ -544,8 +538,6 @@ class ConnectionCard(Card):
         self.wifi_box.blockSignals(True)
         self.wifi_box.setChecked(bool(allowed))
         self.wifi_box.blockSignals(False)
-        self.wifi_box.setText("Allowed" if allowed else "Allow")
-        self.wifi_box.setIcon(icons.icon("check" if allowed else "plus", 18))
         self.wifi_box.setEnabled(allowed is not None and link)
         drive_line = ("Open" + (f" · {s.card_folder}" if s.card_folder else "") if t in (T_USB_DRIVE, T_READER) else
                       "For big copies and repairs; the PSP pauses meanwhile" if link else
@@ -553,7 +545,6 @@ class ConnectionCard(Card):
         self.drive.set(t in (T_USB_DRIVE, T_READER), drive_line, "" if link else "Default", "accent")
         self.drive.name.setText("Card reader" if t == T_READER else "USB drive")
         self.drive_btn.setVisible(self.dev.can("usb_drive"))
-        self.back_btn.setVisible(self.dev.can("back_to_link"))
 
 
 # ------------------------------------------------------------------------------------------------ hero
@@ -649,10 +640,66 @@ class ConnectSteps(QWidget):
         self.live.set_kind("ok" if self._on else "neutral")
 
     def _choose_folder(self) -> None:
-        from PySide6.QtWidgets import QFileDialog
-        d = QFileDialog.getExistingDirectory(self, "Pick the top folder of the memory stick")
-        if d:
-            self.dev.choose_folder(d)
+        choose_stick_folder(self, self.dev)
+
+
+def choose_stick_folder(parent: QWidget, dev: DeviceModel) -> None:
+    """"Choose memory stick folder…" (the first-connection steps and More, at any time): a stick on a mount
+    PSPURP didn't spot, or a copy of one."""
+    from PySide6.QtWidgets import QFileDialog
+    d = QFileDialog.getExistingDirectory(parent, "Pick the top folder of the memory stick")
+    if d:
+        dev.choose_folder(d)
+
+
+def choose_model(parent: QWidget, dev: DeviceModel) -> None:
+    """"Set model…" in Details: the hidden page's model picker, saved on the stick through the device model."""
+    from .modding_dialog import ModelDialog
+    from pspurp.core import psp_device
+    current = next((m for m in psp_device.MODELS if m.name == dev.info.model), None)
+    run_modal(ModelDialog(None, current, dev.info.firmware, parent, save=dev.set_model))
+
+
+class DriveFound(QWidget):
+    """A drive plugged in but not opened (a memory stick in a card reader the desktop didn't mount): "Found
+    <drive>, not opened [Open]". Nothing opens by itself: only PSPs in USB mode are auto-opened."""
+
+    def __init__(self, dev: DeviceModel, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.dev = dev
+        row = QHBoxLayout(self)
+        row.setContentsMargins(48 + theme.sp(4), 0, 0, 0)
+        row.setSpacing(theme.sp(3))
+        self.note = edge_note("info", "")
+        row.addWidget(self.note, 1)
+        self.open_btn = button("Open", "card")
+        self.open_btn.setToolTip("Open this drive as the memory stick")
+        self.open_btn.clicked.connect(self._open)
+        row.addWidget(self.open_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.device = ""
+        dev.drives_changed.connect(self.render)
+        dev.link_changed.connect(self.render)
+        self.render()
+
+    def render(self) -> None:
+        drives = self.dev.unmounted() if self.dev.link.transport == T_NONE else []
+        self.setVisible(bool(drives))
+        if not drives:
+            self.device = ""
+            return
+        d = drives[0]
+        self.device = d.device
+        more = f" (and {len(drives) - 1} more)" if len(drives) > 1 else ""
+        self.note.label.setText(f"Found {d.title}, {human_size(d.size_bytes)}{more}: not opened.")
+        self.note.setToolTip(d.device)
+        busy = self.dev.drive_busy()
+        self.open_btn.setEnabled(not busy)
+        self.open_btn.setText("Opening…" if busy else "Open")
+
+    def _open(self) -> None:
+        if self.device:
+            self.dev.open_drive(self.device)
+            self.render()
 
 
 class DeviceHero(Card):
@@ -688,7 +735,8 @@ class DeviceHero(Card):
         self.more = button("More", "psp")           # a QPushButton menu: its arrow is laid out, never clipped
         self.more.setStyleSheet("QPushButton { padding-right: 26px; } "
                                 "QPushButton::menu-indicator { subcontrol-position: right center; right: 8px; }")
-        self.more.setToolTip("Start or quit a game, screenshot, restart PSPURP, USB drive, card check, clock")
+        self.more.setToolTip("What this PSP can do over this connection (USB drive, card check, clock), and "
+                             "choosing the memory stick folder by hand")
         self.menu = QMenu(self.more)
         self.menu.aboutToShow.connect(self._fill_menu)
         self.more.setMenu(self.menu)
@@ -711,6 +759,8 @@ class DeviceHero(Card):
         # never connected: how to connect
         self.howto = ConnectSteps(dev, hub)
         self.body.addWidget(self.howto)
+        self.found = DriveFound(dev)         # a card reader's stick the desktop didn't open: one click opens it
+        self.body.addWidget(self.found)
         # the hub's notes that need the user (clock, card health, no link yet): right under the facts
         self.notes_host = QWidget()          # hidden before the first connection: the steps say it all then
         self.notes = QVBoxLayout(self.notes_host)
@@ -737,6 +787,10 @@ class DeviceHero(Card):
         self.guide.setToolTip("What your PSP runs and what each modding step does")
         self.guide.clicked.connect(lambda: self.dev.act("mod"))
         lr.addWidget(self.guide)
+        self.set_model = link_button("Set model…")
+        self.set_model.setToolTip("The PSP hasn't said which model it is: pick it (saved on the memory stick)")
+        self.set_model.clicked.connect(lambda: choose_model(self, self.dev))
+        lr.addWidget(self.set_model)
         self.copy = link_button("Copy details")
         self.copy.clicked.connect(self._copy)
         lr.addWidget(self.copy)
@@ -772,6 +826,7 @@ class DeviceHero(Card):
     def _copy(self) -> None:
         from PySide6.QtWidgets import QApplication
         QApplication.clipboard().setText("\n".join(f"{k}: {v}" for k, v in self._rows()))
+        flash_text(self.copy)
 
     def render(self) -> None:
         d, s, L = self.dev, self.dev.psp.status, self.dev.link
@@ -815,10 +870,10 @@ class DeviceHero(Card):
         self.howto.setVisible(never)
         self.howto.watch(never)
         self.notes_host.setVisible(not never)
-        # the one visible action: whatever moves the user on from this state
+        # the one visible action: whatever moves the user on from this state (USB drive mode has only this one)
         if L.transport == T_USB_DRIVE:
-            self.primary.setText("Eject")
-            self.primary.setIcon(icons.icon("eject", 18, t.accent_text))
+            self.primary.setText("Back to link")
+            self.primary.setIcon(icons.icon("sync", 18, t.accent_text))
             self.primary.setToolTip("Close the memory stick and go back to the USB link")
             self.primary.setVisible(True)
         elif L.transport == T_READER:
@@ -828,7 +883,8 @@ class DeviceHero(Card):
             self.primary.setVisible(True)
         else:
             self.primary.setVisible(False)
-        self.more.setVisible(connected)
+        self.more.setVisible(not never)       # "Choose memory stick folder…" lives there at any time
+        self.set_model.setVisible(not d.info.model and d.can("set_model"))
         if not self.details.isHidden():
             while self.grid.count():
                 w = self.grid.takeAt(0).widget()
@@ -851,24 +907,31 @@ class DeviceHero(Card):
         self.dev.act("eject" if self.dev.link.transport == T_READER else "back_to_link")
 
     def _fill_menu(self) -> None:
+        """Only what works now (no greyed entries that can never work): the launcher's remote commands once the
+        PSP side has them, the connection's actions, and "Choose memory stick folder…" at any time."""
         m, d = self.menu, self.dev
         m.clear()
-        launch = m.addMenu("Start a game")
-        for r in sorted(d.psp.on_psp, key=lambda r: r.title.lower()):
-            a = launch.addAction(r.title)
-            a.triggered.connect(lambda _c=False, t=r.title: d.act("launch", t))
-        launch.setEnabled(d.can("launch") and bool(d.psp.on_psp))
-        for key, text in (("quit", "Quit the game"), ("screenshot", "Take a screenshot"),
-                          ("restart", "Restart PSPURP on the PSP")):
-            a = m.addAction(text)
-            a.setEnabled(d.can(key))
-            a.triggered.connect(lambda _c=False, k=key: d.act(k))
-        m.addSeparator()
-        for key, text in (("usb_drive", "Open as USB drive"), ("check", "Check the memory stick"),
-                          ("fix_clock", "Set the PSP clock to this PC's time")):
-            a = m.addAction(text)
-            a.setEnabled(d.can(key))
-            a.triggered.connect(lambda _c=False, k=key: d.act(k))
+        if d.can("launch") and d.psp.on_psp:
+            launch = m.addMenu("Start a game")
+            for r in sorted(d.psp.on_psp, key=lambda r: r.title.lower()):
+                a = launch.addAction(r.title)
+                a.triggered.connect(lambda _c=False, t=r.title: d.act("launch", t))
+        groups = ((("quit", "Quit the game"), ("screenshot", "Take a screenshot"),
+                   ("restart", "Restart PSPURP on the PSP")),
+                  (("usb_drive", "Open as USB drive"), ("check", "Check the memory stick"),
+                   ("fix_clock", "Set the PSP clock to this PC's time")))
+        for group in groups:
+            keys = [(k, text) for k, text in group if d.can(k)]
+            if keys and m.actions():
+                m.addSeparator()
+            for key, text in keys:
+                a = m.addAction(text)
+                a.triggered.connect(lambda _c=False, k=key: d.act(k))
+        if m.actions():
+            m.addSeparator()
+        a = m.addAction("Choose memory stick folder…")
+        a.setToolTip("A memory stick on a drive PSPURP didn't spot, or a copy of one")
+        a.triggered.connect(lambda _c=False: choose_stick_folder(self, d))
 
 
 # ------------------------------------------------------------------------------------------------ activity
@@ -916,6 +979,7 @@ class ActivityView(QWidget):
         QApplication.clipboard().setText("\n".join(
             f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e.when))} {e.level} {e.text} | {e.detail}"
             for e in sorted(self.dev.log, key=lambda e: e.when)))
+        flash_text(self.copy)
 
     def render(self) -> None:
         while self.rows.count():

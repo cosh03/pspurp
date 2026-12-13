@@ -243,6 +243,38 @@ def dialog_layout(dlg: QWidget, spacing: int = 12) -> QVBoxLayout:
     return lay
 
 
+def dialog_header(title: str | QLabel, subtitle: str | QLabel | None = None, wrap: bool = False) -> QVBoxLayout:
+    """A dialog's heading, the same in every dialog: the title, then a muted line saying what the dialog does.
+    ``wrap`` for a title that holds a name (a game or list title)."""
+    col = QVBoxLayout()
+    col.setContentsMargins(0, 0, 0, 0)
+    col.setSpacing(theme.TITLE_GAP)
+    col.addWidget(title_label(title, wrap=wrap) if isinstance(title, str) else title)
+    if subtitle is not None:
+        col.addWidget(subtitle_label(subtitle) if isinstance(subtitle, str) else subtitle)
+    return col
+
+
+def cancel_button(dlg: QDialog, text: str = "Cancel") -> QPushButton:
+    """The dialog's way out (Cancel / Close): rejects the dialog; goes first in dialog_footer."""
+    b = button(text)
+    b.clicked.connect(dlg.reject)
+    return b
+
+
+def dialog_footer(*main: QWidget, cancel: QWidget | None = None, left: Sequence[QWidget] = ()) -> QHBoxLayout:
+    """A dialog's button row, the same in every dialog: Cancel / Close on the left (then any side actions), the
+    main button(s) on the right."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    for w in ((cancel,) if cancel is not None else ()) + tuple(left):
+        row.addWidget(w)
+    row.addStretch(1)
+    for w in main:
+        row.addWidget(w)
+    return row
+
+
 def title_block(title: str | QLabel, subtitle: str | QLabel | None = None) -> QVBoxLayout:
     """Page title with its subtitle under it, at the same distance on every page."""
     col = QVBoxLayout()
@@ -280,6 +312,25 @@ def fit_to_screen(w: QWidget, width: int, height: int) -> None:
         width = min(width, free.width() - 16)
         height = min(height, free.height() - 40)    # the window manager's title bar comes on top
     w.resize(max(width, w.minimumWidth()), max(height, w.minimumHeight()))
+
+
+FLASH_MS = 1500
+
+
+def flash_text(btn: QPushButton, text: str = "Copied ✓", ms: int = FLASH_MS) -> None:
+    """Show ``text`` on ``btn`` for ``ms``, then its own text again ("Copy log" → "Copied ✓"): a click that
+    leaves no other trace gets one. A second click meanwhile restarts the wait and keeps the original text."""
+    timer = getattr(btn, "_flash_timer", None)
+    if timer is None:
+        timer = QTimer(btn)
+        timer.setSingleShot(True)
+        btn._flash_timer = timer
+        btn._flash_orig = btn.text()
+        timer.timeout.connect(lambda: btn.setText(btn._flash_orig))
+    elif not timer.isActive():
+        btn._flash_orig = btn.text()
+    btn.setText(text)
+    timer.start(ms)
 
 
 def fit_control(*widgets: QWidget) -> None:
