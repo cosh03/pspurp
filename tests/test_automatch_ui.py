@@ -64,3 +64,15 @@ def test_automatch_notice_review_undo(ctx, qtbot, monkeypatch):  # noqa: F811
     assert len(undo) == 1
     undo[0].click()
     assert rec.itch_url == "" and rec.itch_auto.get("off") and am.auto_linked(ctx.library) == []
+
+
+def test_link_itch_dialog_shows_why_it_failed(ctx, qtbot):  # noqa: F811
+    from pspurp.ui.itch_automatch_ui import LinkItchDialog
+    dlg = LinkItchDialog(ctx, "g2")
+    qtbot.addWidget(dlg)
+    dlg.url.setText("https://b.itch.io/beta-saga")
+    assert dlg.ok.isEnabled() and dlg.info.text() == ""
+    dlg._failed("itch.io says this page doesn't exist.", "")
+    assert dlg.info.text() == "itch.io says this page doesn't exist." and dlg.ok.isEnabled()
+    dlg.url.setText("https://b.itch.io/beta-saga2")  # editing the link clears the old reason
+    assert dlg.info.text() == ""
