@@ -332,6 +332,11 @@ def test_community_page_offline_is_friendly(ctx, server, qtbot):
     page.show()
     qtbot.waitUntil(lambda: page.notice.isVisible(), timeout=5000)
     assert "internet" in page.notice.text.text() and page.notice.retry.isVisible()
+    assert page.notice.chip.text() == "OFFLINE"
+    page.notice.show_msg("Slow down a little: try again in a minute.", "warn")   # a server answer isn't offline
+    assert page.notice.chip.text() == "PROBLEM" and page.notice.chip.kind == "warn"
+    page.notice.show_msg(community.OFFLINE_MSG, "warn", retry=True)
+    assert page.notice.chip.text() == "OFFLINE"
     server.offline = False
     page.notice.retry.click()
     qtbot.waitUntil(lambda: not page.notice.isVisible() and page.status.text() == "", timeout=5000)

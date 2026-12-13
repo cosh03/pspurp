@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, Q
                                QInputDialog, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from pspurp.core import community
+from pspurp.core import community, itch
 from pspurp.core.community import CommunityError, ReportBundle, RoadmapItem, SharedList
 from pspurp.core.lists import GameList, ListError
 from pspurp.core.version import GITHUB_URL
@@ -76,7 +76,12 @@ class NoticeBar(QWidget):
         self.hide()
 
     def show_msg(self, text: str, kind: str = "warn", retry: bool = False) -> None:
-        self.chip.set({"warn": "OFFLINE?", "danger": "PROBLEM", "ok": "DONE", "info": "NOTE"}.get(kind, "NOTE"), kind)
+        # "warn" is every failure (a server answer like a rate limit as much as no internet): OFFLINE only when it is
+        if kind in ("warn", "danger") and text in (community.OFFLINE_MSG, itch.OFFLINE_MSG):
+            chip = "OFFLINE"
+        else:
+            chip = {"warn": "PROBLEM", "danger": "PROBLEM", "ok": "DONE", "info": "NOTE"}.get(kind, "NOTE")
+        self.chip.set(chip, kind)
         self.text.setText(text)
         self.retry.setVisible(retry)
         self.show()
@@ -207,7 +212,6 @@ class _PageCoverTask(QRunnable):
         self.setAutoDelete(True)
 
     def run(self) -> None:
-        from pspurp.core import itch
         cover = itch.page_cover_url(self.url, self.src.http)
         try:
             self.src.found.emit(self.url, cover)
@@ -467,7 +471,6 @@ class CommunityPage(QWidget):
 
     # --- covers -------------------------------------------------------------
     def cover_path(self, url: str):
-        from pspurp.core import itch
         p = itch.cover_path(url)
         if p.is_file():
             return p
@@ -484,7 +487,6 @@ class CommunityPage(QWidget):
     def ref_cover(self, ref):
         """A shared-list game's picture if it's here already (itch cover, else the library icon); otherwise the
         itch cover is looked up / downloaded and the tiles repaint when it lands. None = placeholder for now."""
-        from pspurp.core import itch
         url = ref.cover_url
         if not url and ref.itch_url:
             url = itch.known_page_cover(ref.itch_url)
