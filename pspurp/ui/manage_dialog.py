@@ -2,7 +2,7 @@
 Update per game, multi-select delete, and a confirmation that says what happens to the saves."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
@@ -17,7 +17,7 @@ from pspurp.core import systems
 from .jobs import Job, guarded
 from .widgets import (Card, Chip, EmptyState, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, dialog_layout,
                       name_list, primary_button, show_error, subtitle_label, title_label)
-from .widgets import run_modal
+from .widgets import cancel_button, dialog_footer, dialog_header, run_modal
 
 ICON_W = 54
 
@@ -56,11 +56,11 @@ class DeleteConfirm(QDialog):
         self.setWindowTitle("Delete from the memory stick?")
         self.setFixedWidth(540)      # plain wrapped labels at a known width: the dialog grows to fit its text
         lay = dialog_layout(self)
-        lay.addWidget(title_label(f"Delete {plural(n, 'game')} from the memory stick?"
-                                  if n != 1 else f"Delete “{entries[0].title}” from the memory stick?"))
+        title = _wrapped(f"Delete {plural(n, 'game')} from the memory stick?"
+                         if n != 1 else f"Delete “{entries[0].title}” from the memory stick?")
+        title.setObjectName("Title")
         lines = [f"• {e.title} — {human_size(e.size_bytes)}" + (f", {plural(e.saves, 'save file')}" if e.saves else "")
                  for e in entries]
-        lay.addWidget(_wrapped(name_list(lines, 8, "\n")))     # 40 games must not make it taller than the screen
         what = f"The game files are deleted from the memory stick, freeing {human_size(total)}. "
         if strangers:
             names = name_list([f"“{e.title}”" for e in strangers], 6)
@@ -68,7 +68,10 @@ class DeleteConfirm(QDialog):
                      "so you can put it back later.") if len(strangers) == 1 else (
                      f"{names} are not in your library yet: the safe choice is to move them to this PC first, "
                      "so you can put them back later.")
-        lay.addWidget(_wrapped(what, muted=True))
+        sub = _wrapped(what)
+        sub.setObjectName("Subtitle")
+        lay.addLayout(dialog_header(title, sub))
+        lay.addWidget(_wrapped(name_list(lines, 8, "\n")))     # 40 games must not make it taller than the screen
         self.backup = QCheckBox("Back up saves to this PC first")
         self.backup.setChecked(True)
         self.keep = QCheckBox("Keep the saves on the memory stick")
@@ -82,24 +85,18 @@ class DeleteConfirm(QDialog):
                                        "the game to this PC first.", muted=True))
         else:
             self.backup.setChecked(False)
-        row = QHBoxLayout()
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
-        row.addWidget(cancel)
-        row.addStretch(1)
         if strangers:
             anyway = button("Delete anyway", "trash", kind="Danger")
             anyway.setToolTip("Delete without copying anything to this PC — the game and its saves are gone")
             anyway.clicked.connect(lambda: self._pick("delete"))
-            row.addWidget(anyway)
             move = primary_button("Move to PC, then delete", "library")
             move.clicked.connect(lambda: self._pick("move"))
-            row.addWidget(move)
+            row = dialog_footer(move, cancel=cancel_button(self), left=[anyway])
         else:
             delete = primary_button("Delete", "trash")
             delete.setObjectName("Danger")
             delete.clicked.connect(lambda: self._pick("delete"))
-            row.addWidget(delete)
+            row = dialog_footer(delete, cancel=cancel_button(self))
         lay.addLayout(row)
         self.adjustSize()
         self.setMinimumHeight(max(self.sizeHint().height(), lay.heightForWidth(self.width())))   # never squashed
@@ -136,9 +133,12 @@ def _run_batch(entries: list[CardEntry], card_root, lib, choice: str, backup: bo
 
 
 class ManageDialog(QDialog):
-    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None,
+                 on_sync: Optional[Callable[[list], None]] = None) -> None:
+        """``on_sync(game_ids)``: "Update" syncs on the PSP page (main window) instead of the old sync dialog."""
         super().__init__(parent)
         self.ctx = ctx
+        self.on_sync = on_sync
         self.entries: list[CardEntry] = []
         self.checks: dict[str, QCheckBox] = {}
         self.empty: EmptyState | None = None    # "No games on this memory stick" (a read stick with none)
@@ -156,9 +156,8 @@ class ManageDialog(QDialog):
         pl = QVBoxLayout(page)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(10)
-        pl.addWidget(title_label("Games on the memory stick"))
-        pl.addWidget(subtitle_label("Every game PSPURP can see on this memory stick. Other homebrew isn't listed "
-                                    "and is never touched. Deleting frees space right away."))
+        pl.addLayout(dialog_header("Games on the memory stick", "Every game PSPURP can see on this memory stick. "
+                                   "Other homebrew isn't listed and is never touched. Deleting frees space right away."))
         self.space = SpaceBar()
         pl.addWidget(self.space)
         self.inner = QWidget()
@@ -168,18 +167,11 @@ class ManageDialog(QDialog):
         pl.addWidget(VScrollArea(self.inner, frame=True), 1)
         self.note = WrapLabel("", name="Muted")
         pl.addWidget(self.note)
-        row = QHBoxLayout()
-        close = button("Close")
-        close.clicked.connect(self.reject)
-        row.addWidget(close)
-        row.addStretch(1)
         self.all_cb = QCheckBox("Select all")
         self.all_cb.clicked.connect(self._select_all)
-        row.addWidget(self.all_cb)
         self.delete_btn = button("Delete selected", "trash", kind="Danger")
         self.delete_btn.clicked.connect(self._delete_selected)
-        row.addWidget(self.delete_btn)
-        pl.addLayout(row)
+        pl.addLayout(dialog_footer(self.all_cb, self.delete_btn, cancel=cancel_button(self, "Close")))
         self.stack.addWidget(page)
 
         # page 1: progress
@@ -212,12 +204,9 @@ class ManageDialog(QDialog):
         self.steps = WrapLabel()
         self.steps.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         dl.addWidget(VScrollArea(self.steps), 1)
-        row = QHBoxLayout()
-        row.addStretch(1)
         back = primary_button("Back to the list")
         back.clicked.connect(self.reload)
-        row.addWidget(back)
-        dl.addLayout(row)
+        dl.addLayout(dialog_footer(back))
         self.stack.addWidget(done)
         self.reload()
 
@@ -366,6 +355,10 @@ class ManageDialog(QDialog):
     def _update(self, e: CardEntry) -> None:
         card = self.ctx.card
         if card is None:
+            return
+        if self.on_sync is not None:          # one sync UI: the PSP page, just this game ticked
+            self.accept()
+            self.on_sync([e.game_id])
             return
         from .sync_dialog import SyncDialog
         try:

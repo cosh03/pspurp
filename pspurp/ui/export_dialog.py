@@ -12,8 +12,8 @@ from pspurp.core import Layout, export_for_psp, human_size, plural, storage
 
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, ProgressPanel, ResultBanner, button, dialog_layout, muted_label, pixmap_from_file, primary_button,
-                      subtitle_label, title_label)
+from .widgets import (Card, ProgressPanel, ResultBanner, button, cancel_button, dialog_footer, dialog_header, dialog_layout,
+                      muted_label, pixmap_from_file, primary_button, title_label)
 
 
 class ExportDialog(QDialog):
@@ -34,9 +34,8 @@ class ExportDialog(QDialog):
         pl = QVBoxLayout(pick)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(10)
-        pl.addWidget(title_label("Export for PSP"))
-        pl.addWidget(subtitle_label("Use this when you'd rather copy the games yourself: PSPURP writes a ready-made "
-                                    "PSP folder (or a zip of it) that you copy to the memory stick."))
+        pl.addLayout(dialog_header("Export for PSP", "Use this when you'd rather copy the games yourself: PSPURP "
+                                   "writes a ready-made PSP folder (or a zip of it) that you copy to the memory stick."))
         self.list = QListWidget()
         self.list.setIconSize(pixmap_from_file(Path("/nonexistent")).size().scaled(72, 40, Qt.AspectRatioMode.KeepAspectRatio))
         for rec in ctx.library.games():
@@ -81,15 +80,9 @@ class ExportDialog(QDialog):
         layout_note = ("Each game gets its own icon on the PSP." if ctx.layout == Layout.PER_GAME
                        else "Games go inside one “PSPURP” entry on the PSP (you pick the game by its cover).")
         pl.addWidget(muted_label(layout_note + " You can change this in Settings."))
-        row = QHBoxLayout()
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
-        row.addWidget(cancel)
-        row.addStretch(1)
         self.go = primary_button("Choose where to save…", "export")
         self.go.clicked.connect(self._choose_dest)
-        row.addWidget(self.go)
-        pl.addLayout(row)
+        pl.addLayout(dialog_footer(self.go, cancel=cancel_button(self)))
         self.stack.addWidget(pick)
 
         # page 1: progress
@@ -122,16 +115,12 @@ class ExportDialog(QDialog):
         self.steps.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         dl.addWidget(self.steps)
         dl.addStretch(1)
-        row = QHBoxLayout()
         self.back_btn = button("Back")       # after a failure: fix the choice and try again
         self.back_btn.clicked.connect(lambda: self.stack.setCurrentIndex(0))
         self.back_btn.setVisible(False)
-        row.addWidget(self.back_btn)
-        row.addStretch(1)
         ok = primary_button("Done")
         ok.clicked.connect(self.accept)
-        row.addWidget(ok)
-        dl.addLayout(row)
+        dl.addLayout(dialog_footer(ok, left=[self.back_btn]))
         self.stack.addWidget(done)
         self._update_summary()
 

@@ -43,11 +43,11 @@ def test_every_state_renders(page, state):
     assert visible(p.hub.progress) == (state == "syncing")
 
 
-def test_connection_rows_follow_the_transport(page):
+def test_connection_rows_follow_the_transport(page, qtbot):
     dev, p = page("usb-link")
     c = p.conn
     assert dev.link.transport == T_USB_LINK and c.usb.dot.on and not c.wifi.dot.on
-    assert visible(c.drive_btn) and not visible(c.back_btn)
+    assert visible(c.drive_btn)
     assert c.wifi_box.isChecked()
     c.wifi_box.setChecked(False)
     assert dev.link.wifi_enabled is False and "off" in dev.log[-1].text
@@ -56,21 +56,138 @@ def test_connection_rows_follow_the_transport(page):
     assert "Playing" in p.hero.c_run.text()
     dev.set_state("usb-drive")
     assert dev.link.transport == T_USB_DRIVE and c.drive.dot.on
-    assert visible(c.back_btn) and not visible(c.drive_btn)
+    assert not visible(c.drive_btn)
+    # USB drive mode: one button, the hero's ("Back to link" for a PSP), none in the Connection row
+    assert not hasattr(c, "back_btn")
+    assert visible(p.hero.primary) and p.hero.primary.text() == "Back to link"
+    p.hero.primary.click()
+    qtbot.waitUntil(lambda: dev.link.transport == T_USB_LINK, timeout=3000)
+
+
+def test_hero_button_ejects_a_card_reader(page):
+    from pspurp.ui.device_model import T_READER
+    dev, p = page("usb-link")
+    dev.choose_folder("/media/reader")
+    assert dev.link.transport == T_READER
     assert visible(p.hero.primary) and p.hero.primary.text() == "Eject"
+    assert not visible(p.conn.drive_btn)
+
+
+def menu_texts(p):
+    p.hero._fill_menu()
+    return {a.text(): a for a in p.hero.menu.actions() if a.text()}
 
 
 def test_more_menu_offers_only_what_the_connection_can(page):
     dev, p = page("usb-link")
-    p.hero._fill_menu()
-    acts = {a.text(): a for a in p.hero.menu.actions() if a.text()}
-    assert acts["Take a screenshot"].isEnabled()
-    assert not acts["Quit the game"].isEnabled()           # nothing running
-    assert acts["Start a game"].menu().actions()
+    acts = menu_texts(p)
+    # the launcher's remote commands can't be sent yet: no dead entries
+    assert not {"Start a game", "Quit the game", "Take a screenshot", "Restart PSPURP on the PSP"} & set(acts)
+    assert {"Open as USB drive", "Check the memory stick", "Set the PSP clock to this PC's time",
+            "Choose memory stick folder…"} <= set(acts)
+    assert all(a.isEnabled() for a in acts.values())
+    dev.remote = {"screenshot", "launch"}                    # once the PSP side has them, they show
+    acts = menu_texts(p)
+    assert acts["Take a screenshot"].isEnabled() and acts["Start a game"].menu().actions()
+    assert "Quit the game" not in acts                       # nothing running
     dev.set_state("usb-drive")
-    p.hero._fill_menu()
-    acts = {a.text(): a for a in p.hero.menu.actions() if a.text()}
-    assert not acts["Take a screenshot"].isEnabled() and not acts["Start a game"].isEnabled()
+    acts = menu_texts(p)
+    assert "Take a screenshot" not in acts and "Start a game" not in acts and "Open as USB drive" not in acts
+    assert "Check the memory stick" in acts and "Choose memory stick folder…" in acts
+
+
+def test_choose_folder_stays_in_more_after_the_first_connection(page, monkeypatch):
+    from pspurp.ui import device_page
+    dev, p = page("offline")
+    assert visible(p.hero.more)                               # not connected, but seen before
+    acts = menu_texts(p)
+    assert list(acts) == ["Choose memory stick folder…"]
+    picked = []
+    monkeypatch.setattr(device_page, "choose_stick_folder", lambda parent, d: picked.append(d))
+    acts["Choose memory stick folder…"].trigger()
+    assert picked == [dev]
+    dev2, p2 = page("never")
+    assert not visible(p2.hero.more) and visible(p2.hero.howto.pick)   # the steps carry it before
+
+
+def test_set_model_when_the_psp_didnt_say(page, monkeypatch):
+    from pspurp.core import psp_device
+    from pspurp.ui import device_page
+    dev, p = page("usb-link")
+    p.hero.details_btn.click()
+    assert not visible(p.hero.set_model)                      # known model: no link
+    dev.info.model = ""
+    dev.device_changed.emit()
+    assert visible(p.hero.set_model)
+    assert dict(p.hero._rows())["Model"] == "Unknown"
+    asked = []
+    monkeypatch.setattr(device_page, "choose_model", lambda parent, d: asked.append(d))
+    p.hero.set_model.click()
+    assert asked == [dev]
+    dev.set_model(psp_device.model_by_key("3000"), "6.61")
+    assert not visible(p.hero.set_model) and dict(p.hero._rows())["Model"].startswith(dev.info.model)
+    assert "3000" in dev.info.model and "Model set" in dev.log[-1].text
+    dev.set_state("offline")
+    dev.info.model = ""
+    dev.device_changed.emit()
+    assert not visible(p.hero.set_model)                      # nothing to write to while not connected
+
+
+def test_model_dialog_saves_through_the_callback(qapp, qtbot):
+    from pspurp.core import psp_device
+    from pspurp.ui.modding_dialog import ModelDialog
+    got = []
+    dlg = ModelDialog(None, psp_device.model_by_key("2000"), "6.60", None, save=lambda m, fw: got.append((m, fw)))
+    qtbot.addWidget(dlg)
+    dlg._save()
+    assert got == [(psp_device.model_by_key("2000"), "6.60")] and dlg.result() == dlg.DialogCode.Accepted
+
+
+def test_found_drive_not_opened_offers_open(page):
+    from pspurp.core.card import UnmountedDrive
+    dev, p = page("offline")
+    f = p.hero.found
+    assert not visible(f)
+    dev.drives = [UnmountedDrive("/dev/sdc1", "MS32", 32 * 1024 ** 3, "vfat")]
+    dev.drives_changed.emit()
+    assert visible(f) and "MS32" in f.note.label.text() and "not opened" in f.note.label.text()
+    f.open_btn.click()
+    assert not visible(f) and dev.link.transport != T_USB_LINK and dev.psp.status.card_folder.endswith("sdc1")
+    dev3, p3 = page("never")                                  # before the first connection too
+    dev3.drives = [UnmountedDrive("/dev/sdd1", "", 2 * 1024 ** 3, "vfat"), UnmountedDrive("/dev/sde1", "X", 1, "vfat")]
+    dev3.drives_changed.emit()
+    assert visible(p3.hero.found) and "and 1 more" in p3.hero.found.note.label.text()
+    dev4, p4 = page("usb-link")                               # connected: nothing to say
+    dev4.drives = [UnmountedDrive("/dev/sdc1", "MS32", 1, "vfat")]
+    dev4.drives_changed.emit()
+    assert not visible(p4.hero.found)
+
+
+def test_copy_buttons_say_copied(page, qtbot):
+    from PySide6.QtWidgets import QApplication
+    from pspurp.ui import widgets
+    dev, p = page("error")
+    p.hero.details_btn.click()
+    p.hero.copy.click()
+    assert p.hero.copy.text() == "Copied ✓" and "Model:" in QApplication.clipboard().text()
+    p.tabs.setCurrentIndex(2)
+    p.activity.copy.click()
+    assert p.activity.copy.text() == "Copied ✓"
+    qtbot.waitUntil(lambda: p.hero.copy.text() == "Copy details" and p.activity.copy.text() == "Copy log",
+                    timeout=widgets.FLASH_MS + 2000)
+
+
+def test_flash_text_twice_keeps_the_own_text(qapp, qtbot):
+    from PySide6.QtWidgets import QPushButton
+    from pspurp.ui.widgets import flash_text
+    b = QPushButton("Copy log")
+    qtbot.addWidget(b)
+    flash_text(b, ms=50)
+    flash_text(b, ms=50)                                      # a second click meanwhile
+    assert b.text() == "Copied ✓"
+    qtbot.waitUntil(lambda: b.text() == "Copy log", timeout=2000)
+    flash_text(b, ms=50)
+    assert b.text() == "Copied ✓"
 
 
 def test_low_space_offers_other_content_and_removal_frees_it(page, qtbot):
@@ -159,11 +276,13 @@ def test_header_auto_sync_and_more_button(page):
 def test_wifi_allowed_and_in_use_are_separate(page):
     dev, p = page("usb-link")
     c = p.conn
-    assert c.wifi_box.isChecked() and c.wifi_box.text() == "Allowed" and not c.wifi.dot.on
+    from PySide6.QtWidgets import QCheckBox
+    assert isinstance(c.wifi_box, QCheckBox) and c.wifi_box.text() == "Allow WiFi link"   # a switch, like Auto-sync
+    assert c.wifi_box.isChecked() and not c.wifi.dot.on
     assert c.wifi.line.text().startswith("Allowed")
     assert visible(c.usb_btn) and c.usb_btn.text() == "Disconnect"
     c.wifi_box.click()
-    assert dev.link.wifi_enabled is False and c.wifi_box.text() == "Allow"
+    assert dev.link.wifi_enabled is False and not c.wifi_box.isChecked() and c.wifi_box.text() == "Allow WiFi link"
     dev.set_state("offline")
     dev.set_wifi(True)                                           # not connected: applies at the next sync
     assert c.wifi.dot.kind == "warn" and "next sync" in c.wifi.line.text()

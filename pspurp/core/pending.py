@@ -1650,8 +1650,8 @@ class PendingChanges:
             needs += f" with the {part.label} it brings"      # a 174-byte game that needs a 2 MB player
         if kind == "nofit":
             return (f" Doesn't fit: {needs}, there's {left} for it ({free} free, less {less}). "
-                    "Make room first: remove a game under On the PSP, or other files with Free up space… "
-                    "under Memory stick.")
+                    "Make room first: remove a game under On the PSP, or other files with Make room on the "
+                    "stick… under Memory stick.")
         if kind == "together":
             return (f" Left out: {needs}, there's {left} left with the other ticked games ({free} free, less "
                     f"{human_size(SPACE_MARGIN)} kept spare). Untick one to make room.")

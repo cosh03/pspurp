@@ -22,7 +22,8 @@ from pspurp.core.translate.providers import (DEFAULT_MODEL, LLMRequest, LLMRespo
 from .context import AppContext
 from .jobs import Job, guarded
 from .widgets import (Card, ProgressPanel, ResultBanner, WrapLabel, button, muted_label, primary_button, dialog_layout, scrolling_page,
-                      subtitle_label, title_label)
+                      title_label)
+from .widgets import cancel_button, dialog_footer, dialog_header
 
 COMMON = ["en", "es", "fr", "de", "it", "pt", "pl", "ro", "ru", "ja"]
 PROVIDER_NAMES = {"anthropic": "Anthropic API key", "claude-code": "Claude Code on this computer",
@@ -237,10 +238,10 @@ class TranslateDialog(QDialog):
         pl = QVBoxLayout(content)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(12)
-        pl.addWidget(WrapLabel(f"Translate “{self.rec.title}”", name="Title"))
-        pl.addWidget(subtitle_label("Claude reads the whole game, learns the names and characters, then translates "
-                                    "every line and checks it fits the PSP screen. The new language is added next "
-                                    "to the original; the game asks which one to use when it starts."))
+        pl.addLayout(dialog_header(f"Translate “{self.rec.title}”", "Claude reads the whole game, learns the names "
+                                   "and characters, then translates every line and checks it fits the PSP screen. The "
+                                   "new language is added next to the original; the game asks which one to use when it "
+                                   "starts.", wrap=True))
         installed = {t.code for t in translate.list_translations(self.rec, lib=self.ctx.library)}
 
         card = Card()
@@ -292,15 +293,9 @@ class TranslateDialog(QDialog):
         for w in (self.lang, self.provider):
             w.setMinimumHeight(w.sizeHint().height())
 
-        row = QHBoxLayout()
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
-        row.addWidget(cancel)
-        row.addStretch(1)
         self.start_btn = primary_button("Translate")
         self.start_btn.clicked.connect(self.start)
-        row.addWidget(self.start_btn)
-        return scrolling_page(content, row)
+        return scrolling_page(content, dialog_footer(self.start_btn, cancel=cancel_button(self)))
 
     def _open_settings(self) -> None:
         self.settings_requested.emit("translation")
@@ -380,12 +375,9 @@ class TranslateDialog(QDialog):
         gl.addWidget(muted_label("You can stop at any time. Everything finished so far is kept, and the next run "
                                  "continues from there without paying for it again."))
         gl.addStretch(1)
-        row = QHBoxLayout()
         self.stop_btn = button("Stop")
         self.stop_btn.clicked.connect(self._stop)
-        row.addWidget(self.stop_btn)
-        row.addStretch(1)
-        return scrolling_page(content, row)
+        return scrolling_page(content, dialog_footer(cancel=self.stop_btn))
 
     def start(self) -> None:
         code = self.lang.currentData()
@@ -470,18 +462,13 @@ class TranslateDialog(QDialog):
         self.details.setMaximumHeight(160)
         dl.addWidget(self.details)
         dl.addStretch(1)
-        row = QHBoxLayout()
         self.again_btn = button("Try again")
         self.again_btn.clicked.connect(self._back_to_setup)
-        row.addWidget(self.again_btn)
-        row.addStretch(1)
         self.sync_btn = primary_button("Sync to PSP", "sync")
         self.sync_btn.clicked.connect(self._sync)
-        row.addWidget(self.sync_btn)
-        self.close_btn = button("Close")
+        self.close_btn = button("Close")     # "Done" after a success; the way out stays on the left
         self.close_btn.clicked.connect(self.accept)
-        row.addWidget(self.close_btn)
-        return scrolling_page(content, row)
+        return scrolling_page(content, dialog_footer(self.sync_btn, cancel=self.close_btn, left=[self.again_btn]))
 
     def _toggle_details(self) -> None:
         on = not self.details.isVisible()
