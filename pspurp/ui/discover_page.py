@@ -1682,10 +1682,12 @@ class SegmentButton(QPushButton):
 class FlowLayout(QLayout):
     """Left-to-right layout that wraps onto new lines (Qt ships none); used for the tag chips."""
 
-    def __init__(self, parent: QWidget | None = None, h_spacing: int = 6, v_spacing: int = 6) -> None:
+    def __init__(self, parent: QWidget | None = None, h_spacing: int = 6, v_spacing: int = 6,
+                 center: bool = False) -> None:
         super().__init__(parent)
         self._items: list[QLayoutItem] = []
         self.h_spacing, self.v_spacing = h_spacing, v_spacing
+        self.center = center      # each line centred in the width (a chip list under a centred heading)
         self.setContentsMargins(0, 0, 0, 0)
 
     # Qt's own layouts invalidate in addItem / takeAt; a Python one must too, or re-filling it at the same size never
@@ -1749,8 +1751,10 @@ class FlowLayout(QLayout):
                 continue
             line_h = max(sz.height() for _it, _x, sz in line)
             if not dry:
+                _last, last_x, last_sz = line[-1]
+                shift = max(0, (r.right() + 1 - (last_x + last_sz.width())) // 2) if self.center else 0
                 for it, lx, sz in line:
-                    it.setGeometry(QRect(lx, y + (line_h - sz.height()) // 2, sz.width(), sz.height()))
+                    it.setGeometry(QRect(lx + shift, y + (line_h - sz.height()) // 2, sz.width(), sz.height()))
             y += line_h + self.v_spacing
         return max(0, y - self.v_spacing - r.y())
 

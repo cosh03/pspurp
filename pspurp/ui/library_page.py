@@ -27,6 +27,9 @@ UPDATE_CHIP = "Update available"     # a newer version is on itch.io (core/game_
 KEEP_PC_ONLY_TEXT = "Keep on PC only (don't put it on the PSP)"
 # shorter forms for two chips sharing an edge of a narrow card's picture (the tooltip has the full words)
 SHORT_CHIP = {"PSP version only": "PSP only", UPDATE_CHIP: "New version", "Out of memory": "No memory"}
+# a grid card's short sync chip, by sync_chip kind: "Sync needed" (not "Update") so it can't be read as the itch.io
+# "New version" chip; it says what fixes it, like the "Need an update on the PSP" filter
+GRID_SYNC_CHIP = {"ok": "On PSP", "warn": "Sync needed", "neutral": "Not on PSP"}
 LIST_TITLE_MIN = 120   # list rows: the title keeps at least this much room; chips that don't fit are left out
 VIEW_KEY = "library_view"   # Settings.extra: {"sort": one of SORTS, "view": "grid" (default) | "list"}
 # the order of the games (remembered); every order ends on the title, so equal games stay A–Z
@@ -438,7 +441,7 @@ class GameDelegate(QStyledItemDelegate):
                 x += paint_chip(p, x, cy, stext_sys, skind_sys, option.font) + 6
             if sync is not None:
                 stext, skind = sync_chip(sync)
-                stext = {"ok": "On PSP", "warn": "Update", "neutral": "Not on PSP"}.get(skind, stext)
+                stext = GRID_SYNC_CHIP.get(skind, stext)
                 if x + theme.badge_width(stext) <= r.right() - 8:
                     x += paint_chip(p, x, cy, stext, skind, option.font) + 6
             if langs and x + theme.badge_width(langs) <= r.right() - 8:
@@ -942,7 +945,12 @@ class LibraryPage(QWidget):
             menu = self.selection_menu()
             menu.exec(self.view.viewport().mapToGlobal(pos))
             return
+        self.game_menu(gid).exec(self.view.viewport().mapToGlobal(pos))
+
+    def game_menu(self, gid: str) -> QMenu:
+        """Right-click on one game: its own actions, then the same Sync / lists / Remove shape as several games."""
         rec = self.ctx.library.get(gid)
+        busy = gid in self.ctx.busy
         menu = QMenu(self.view)
         menu.addAction("Open").triggered.connect(lambda: self.open_game.emit(gid))
         keep = menu.addAction(KEEP_PC_ONLY_TEXT)
@@ -953,7 +961,7 @@ class LibraryPage(QWidget):
         if game_updates.available(rec):
             act = menu.addAction("Update to the new version from itch.io")
             act.triggered.connect(lambda: self.update_game(gid))
-            act.setEnabled(gid not in self.ctx.busy)
+            act.setEnabled(not busy)
         if not rec.itch_url:
             menu.addAction("Link to itch.io page…").triggered.connect(lambda: self.link_itch(gid))
         st = storage.state_of(rec)
@@ -962,10 +970,17 @@ class LibraryPage(QWidget):
         if st != storage.NONE:
             free = menu.addAction("Free up space on PC…")
             free.triggered.connect(lambda: self.free_space(gid))
-            free.setEnabled(gid not in self.ctx.busy)
+            free.setEnabled(not busy)
         menu.addSeparator()
+        sync = menu.addAction("Sync to PSP")
+        sync.triggered.connect(lambda: self.sync_games_requested.emit([gid]))
+        sync.setEnabled(rec.psp_sync)          # kept on PC only: a sync leaves it off (untick that first)
         add_list_actions(menu, self.ctx, [GameRef.from_record(rec)], self)
-        menu.exec(self.view.viewport().mapToGlobal(pos))
+        menu.addSeparator()
+        remove = menu.addAction("Remove from library…")
+        remove.triggered.connect(lambda: self.remove_games([gid]))
+        remove.setEnabled(not busy)
+        return menu
 
     # --- several games at once ------------------------------------------------
     def selected_ids(self) -> list[str]:
@@ -1032,7 +1047,11 @@ class LibraryPage(QWidget):
 
     def remove_selected(self) -> None:
         """Remove the selected games from the library (asks first; games being worked on are left alone)."""
-        recs = self._selected_records()
+        self.remove_games(self.selected_ids())
+
+    def remove_games(self, ids: list[str]) -> None:
+        """Remove these games (the selection, or the right-clicked one) after asking; busy ones are left alone."""
+        recs = [self.ctx.library.get(g) for g in ids if g in self.ctx.library]
         if not recs:
             return
         busy = [r for r in recs if r.id in self.ctx.busy]

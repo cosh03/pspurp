@@ -15,7 +15,7 @@ from pspurp.core.jobs import Reporter
 from .context import AppContext
 from pspurp.core import systems
 from .jobs import Job, guarded
-from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, dialog_layout, muted_label,
+from .widgets import (Card, Chip, EmptyState, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, dialog_layout,
                       name_list, primary_button, show_error, subtitle_label, title_label)
 from .widgets import run_modal
 
@@ -144,6 +144,7 @@ class ManageDialog(QDialog):
         self.on_sync = on_sync
         self.entries: list[CardEntry] = []
         self.checks: dict[str, QCheckBox] = {}
+        self.empty: EmptyState | None = None    # "No games on this memory stick" (a read stick with none)
         self.job: Job | None = None
         self.last_done: list[DeleteResult] = []
         self.last_failed: dict[str, str] = {}
@@ -228,7 +229,7 @@ class ManageDialog(QDialog):
         self.stack.setCurrentIndex(0)
         card = self.ctx.card
         if card is None:
-            self.show_entries([])        # no old rows, ticks or an enabled "Delete selected" for a stick that's gone
+            self.show_entries([], empty_state=False)   # no old rows, ticks or "Delete selected" for a gone stick
             self.note.setText("No memory stick is connected.")
             return
         self.space.set_space(card.free_bytes, card.total_bytes)
@@ -239,7 +240,7 @@ class ManageDialog(QDialog):
             "Couldn't read the memory stick: " + m)))
         self.list_job.start()
 
-    def show_entries(self, entries: list[CardEntry]) -> None:
+    def show_entries(self, entries: list[CardEntry], empty_state: bool = True) -> None:
         self.entries = list(entries)
         while self.il.count():
             w = self.il.takeAt(0).widget()
@@ -248,11 +249,14 @@ class ManageDialog(QDialog):
                 w.setParent(None)
                 w.deleteLater()
         self.checks.clear()
+        self.empty = None
         for e in self.entries:
             self.il.addWidget(self._row(e))
-        if not self.entries:
-            self.il.addWidget(muted_label("No games on this memory stick."))
-        self.il.addStretch(1)
+        if not self.entries and empty_state:      # a stick read with no games: the Library's empty look, centred
+            self.empty = EmptyState("psp", "No games on this memory stick", "Sync puts your library's games here.")
+            self.il.addWidget(self.empty, 1)
+        else:
+            self.il.addStretch(1)
         n_lib = sum(1 for e in self.entries if e.in_library)
         n_only = len(self.entries) - n_lib
         total = sum(e.size_bytes for e in self.entries)
