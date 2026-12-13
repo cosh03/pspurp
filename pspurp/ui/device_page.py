@@ -14,7 +14,7 @@ import time
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter
-from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QMenu, QPushButton, QSizePolicy, QStackedWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -26,8 +26,8 @@ from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE
                            FakeDeviceModel)
 from .psp_hub import PspHubPage, StatusDot, ago, sync_space
 from .psp_model import NOT_CONNECTED
-from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, chip_colors, dialog_layout, edge_note,
-                      muted_label, primary_button, run_modal, section_label)
+from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, cancel_button, chip_colors, dialog_footer,
+                      dialog_header, dialog_layout, edge_note, muted_label, primary_button, run_modal, section_label)
 
 WIDE = 980          # at least this wide: Connection and Storage side by side
 
@@ -298,8 +298,9 @@ class OtherContentDialog(QDialog):
         self.setWindowTitle("Other content on the memory stick")
         self.resize(620, 460)
         lay = dialog_layout(self)
-        lay.addWidget(WrapLabel("These weren't put there by PSPURP. Removing them frees space for your games; it "
-                                "can't be undone, so copy anything you want to keep first."))
+        lay.addLayout(dialog_header("Other content on the memory stick",
+                                    "These weren't put there by PSPURP. Removing them frees space for your games; it "
+                                    "can't be undone, so copy anything you want to keep first."))
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Item", "Kind", "Size", "Note"])
         self.tree.setRootIsDecorated(False)
@@ -321,16 +322,11 @@ class OtherContentDialog(QDialog):
         lay.addWidget(self.total)
         self.busy = muted_label("")         # a copy / sync / removal runs: Remove waits for it
         lay.addWidget(self.busy)
-        bb = QDialogButtonBox()
         self.copy_btn = button("Copy to PC first…", "download")
         self.copy_btn.clicked.connect(self._copy)
-        bb.addButton(self.copy_btn, QDialogButtonBox.ButtonRole.ActionRole)
         self.rm_btn = button("Remove", "trash", kind="Danger")
         self.rm_btn.clicked.connect(self._confirm_remove)
-        bb.addButton(self.rm_btn, QDialogButtonBox.ButtonRole.AcceptRole)
-        bb.addButton(QDialogButtonBox.StandardButton.Close)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        lay.addLayout(dialog_footer(self.rm_btn, cancel=cancel_button(self, "Close"), left=[self.copy_btn]))
         dev.log_changed.connect(self._sum)       # busy_action set / cleared (copy, removal)
         dev.psp.sync_changed.connect(self._sum)
         self._sum()
