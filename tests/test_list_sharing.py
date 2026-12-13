@@ -225,3 +225,22 @@ def test_lists_page_share_state_and_delete(tmp_path, qapp, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: gl.id not in ctx.list_sync.sharing.shares, timeout=5000)
     page.delete_list(plain.id)
     assert asked == ["Shared one"]
+
+
+def test_ask_remove_from_community_names_both_answers(qtbot, monkeypatch):
+    """Deleting a shared list: one app confirm whose second answer is a choice of its own, not "Cancel"."""
+    pytest.importorskip("pytestqt")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from pspurp.ui import lists_page as lp, widgets
+    seen = []
+
+    def answer(pick):
+        def fake(box):
+            seen.append(sorted(b.text() for b in box.buttons()))
+            next(b for b in box.buttons() if b.text() == pick).click()
+        return fake
+    monkeypatch.setattr(widgets, "run_modal", answer("Keep it shared"))
+    assert lp.ask_remove_from_community(None, "Cozy") is False
+    monkeypatch.setattr(widgets, "run_modal", answer("Remove from Community"))
+    assert lp.ask_remove_from_community(None, "Cozy") is True
+    assert seen == [["Keep it shared", "Remove from Community"]] * 2

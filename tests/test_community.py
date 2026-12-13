@@ -259,9 +259,14 @@ def test_community_page_join_browse_like_and_add_all(ctx, server, qtbot, monkeyp
     assert page.d_name.text() == "Spooky picks"
     from PySide6.QtWidgets import QInputDialog
     monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("Spooky copy", True)))
+    assert page.add_all_btn.text() == "Copy to my lists"
+    copied = []
+    page.list_copied.connect(copied.append)
     page.add_all()
     copy = [gl for gl in ctx.lists.lists if gl.name == "Spooky copy"][0]
     assert [g.title for g in copy.games] == ["Alpha Quest", "Ghost"]
+    assert copied == [copy.id] and copy.description.endswith("shared list on the PSPURP community)")
+    assert "Copied 2 games" in page.notice.text.text()
 
 
 def _live_rows(page):
@@ -332,12 +337,18 @@ def test_community_page_offline_is_friendly(ctx, server, qtbot):
     page.show()
     qtbot.waitUntil(lambda: page.notice.isVisible(), timeout=5000)
     assert "internet" in page.notice.text.text() and page.notice.retry.isVisible()
+    assert page.notice.chip.text() == "OFFLINE"
+    page.notice.show_msg("Slow down a little: try again in a minute.", "warn")   # a server answer isn't offline
+    assert page.notice.chip.text() == "PROBLEM" and page.notice.chip.kind == "warn"
+    page.notice.show_msg(community.OFFLINE_MSG, "warn", retry=True)
+    assert page.notice.chip.text() == "OFFLINE"
     server.offline = False
     page.notice.retry.click()
     qtbot.waitUntil(lambda: not page.notice.isVisible() and page.status.text() == "", timeout=5000)
 
 
-def test_share_dialog_publishes_and_unpublishes(ctx, server, qtbot):
+def test_share_dialog_publishes_and_unpublishes(ctx, server, qtbot, monkeypatch):
+    from pspurp.ui import community_page as cp
     from pspurp.ui.community_page import ShareDialog
     server.joined = True
     gl = ctx.lists.create("To share")
@@ -348,8 +359,28 @@ def test_share_dialog_publishes_and_unpublishes(ctx, server, qtbot):
     dlg.publish_btn.click()
     qtbot.waitUntil(lambda: dlg.unpublish_btn.isVisible() or not dlg.unpublish_btn.isHidden(), timeout=5000)
     assert gl.id in server.mine
+    asked = []
+    monkeypatch.setattr(cp, "confirm", lambda *a, **k: asked.append(a[1]) or False)
+    dlg.unpublish_btn.click()                            # it asks first, like Leave and Delete list
+    assert asked == ["Unpublish this list?"] and gl.id in server.mine and dlg.unpublish_btn.isEnabled()
+    monkeypatch.setattr(cp, "confirm", lambda *a, **k: True)
     dlg.unpublish_btn.click()
+    assert not dlg.unpublish_btn.isEnabled() and not dlg.publish_btn.isEnabled()   # no double click meanwhile
     qtbot.waitUntil(lambda: gl.id not in server.mine, timeout=5000)
+    assert dlg.publish_btn.text() == "Publish" and dlg.publish_btn.isEnabled()
+
+
+def test_share_dialog_without_itch_games_does_not_offer_publish(ctx, server, qtbot):
+    from pspurp.ui.community_page import ShareDialog
+    server.joined = True
+    gl = ctx.lists.create("Local only")
+    ctx.lists.add_game(gl.id, GameRef(title="Not on itch", library_id="nope"))
+    dlg = ShareDialog(ctx, ctx.lists.get(gl.id))
+    qtbot.addWidget(dlg)
+    qtbot.waitUntil(lambda: "Other players will see" in dlg.text.text(), timeout=5000)
+    assert not dlg.publish_btn.isEnabled()
+    assert dlg.games_line.text().startswith("0 itch.io games will be shared")
+    assert "Add itch.io games to this list to share it." in dlg.games_line.text()
 
 
 def test_share_dialog_asks_to_join_first(ctx, server, qtbot):
@@ -358,6 +389,30 @@ def test_share_dialog_asks_to_join_first(ctx, server, qtbot):
     qtbot.addWidget(dlg)
     qtbot.waitUntil(lambda: "Join the community" in dlg.text.text(), timeout=5000)
     assert not dlg.publish_btn.isEnabled()
+
+
+def test_support_page_roadmap_says_loading_and_why_it_is_empty(ctx, server, qtbot):
+    from pspurp.core.community import ReportBundle
+    from pspurp.ui.community_page import RoadmapRow, SupportPage
+    server.offline = True
+    page = SupportPage(ctx)
+    qtbot.addWidget(page)
+    assert page.road_status.text() == "Loading…"
+    page.show()
+    qtbot.waitUntil(lambda: page.notice.isVisible(), timeout=5000)
+    assert page.road_status.text() == "The roadmap couldn't be loaded." and page.notice.chip.text() == "OFFLINE"
+    server.offline = False
+    page.notice.retry.click()
+    qtbot.waitUntil(lambda: bool(page._road_items()), timeout=5000)
+    assert isinstance(page._road_items()[0], RoadmapRow)
+    # the report hint: no logs with the stick already connected doesn't ask to connect it
+    page.bundle = ReportBundle()
+    ctx.card = object()
+    page._update_report_ui()
+    assert page.attach_info.text() == "No game logs yet: play a game on the PSP, then connect the memory stick."
+    ctx.card = None
+    page._update_report_ui()
+    assert "connect the memory stick after playing" in page.attach_info.text()
 
 
 def test_support_page_roadmap_heart_and_report(ctx, server, qtbot, tmp_path):
@@ -401,6 +456,9 @@ def test_main_window_has_real_community_pages(ctx, qtbot):
     qtbot.addWidget(win)
     assert isinstance(win.community, CommunityPage) and isinstance(win.support, SupportPage)
     assert win.lists.share_btn.text() == "Share"
+    gl = ctx.lists.create("Copied here")                 # Community's "Copy to my lists" opens the copy
+    win.community.list_copied.emit(gl.id)
+    assert win.stack.currentWidget() is win.lists and win.lists.current_id == gl.id
 
 
 # ---------------------------------------------------------------- shared list pictures + grid

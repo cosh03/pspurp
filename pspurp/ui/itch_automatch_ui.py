@@ -229,8 +229,8 @@ class LinkItchDialog(QDialog):
 
     def _failed(self, msg: str, details: str) -> None:
         self.job = None
+        self._check()  # re-enables Link; it clears the hint for a valid link, so the reason goes in after it
         self.info.setText(msg)
-        self._check()
 
     def _fetched(self, link) -> None:
         self.job = None

@@ -98,6 +98,7 @@ class ScreenshotViewer(QDialog):
         lay.addLayout(row)
         for b in (self.prev_btn, self.next_btn):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # the arrow keys belong to the viewer
+            b.setVisible(len(self.urls) > 1)          # one picture: nothing to step to
         self.resize(640, 560)
         self.show_index(index)
 

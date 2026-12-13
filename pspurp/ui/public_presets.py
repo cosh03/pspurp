@@ -311,8 +311,14 @@ class MySharedPresets(QWidget):
         row.addStretch(1)
         lay.addLayout(row)
         self._loaded = False
+        self._gen = 0              # a reload's answer counts only if no newer reload started meanwhile
         self._sel()
         self._set_note()
+        ctx.itch_changed.connect(self._itch_changed)   # the itch.io sign-in bar is on the same Settings page
+
+    def _itch_changed(self) -> None:
+        if self._loaded:
+            self.reload()
 
     def showEvent(self, e) -> None:  # noqa: N802
         super().showEvent(e)
@@ -325,8 +331,12 @@ class MySharedPresets(QWidget):
 
     def reload(self) -> None:
         self._loaded = True
+        self._gen += 1
+        gen = self._gen
         if not self.ctx.itch_token:
+            self.items = []
             self.tree.clear()
+            self._sel()
             self._set_note("Sign in to itch.io (Discover) and join the community to share presets.")
             return
 
@@ -335,6 +345,8 @@ class MySharedPresets(QWidget):
             return _api(self.ctx).my_presets()
 
         def done(items: list[PublicPreset]) -> None:
+            if gen != self._gen:   # signed out / in again meanwhile
+                return
             self.items = items
             self.tree.clear()
             for p in items:
@@ -346,7 +358,7 @@ class MySharedPresets(QWidget):
                 self.tree.addTopLevelItem(it)
             self._set_note("" if items else "You haven't shared any controls yet.")
             self._sel()
-        _bg(self, work, done, lambda m: self._set_note(m))
+        _bg(self, work, done, lambda m: gen == self._gen and self._set_note(m))
 
     def _local_game(self, p: PublicPreset):
         for rec in self.ctx.library.games():

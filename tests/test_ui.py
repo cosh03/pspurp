@@ -211,6 +211,9 @@ def test_discover_page_browses_feed_and_shows_details(ctx, qtbot, monkeypatch):
     # search narrows the loaded list
     page.search.setText("yandere")
     assert 0 < page.proxy.rowCount() < 36 and "match" in page.status.text()
+    page.search.setText(g.title)                         # one game: "matches", never "1 game match"
+    assert page.proxy.rowCount() == 1 and page.status.text() == "1 of 36 games matches"
+    assert page.owned_btn.text() == "Your itch.io games" and page.owned_btn.toolTip()
     page.search.setText("zzzz-nothing")
     # the list is complete, so the search can't load more: "No games found" + open itch.io search
     assert page.stack.currentWidget() is page.no_results
@@ -1146,7 +1149,12 @@ def test_discover_details_show_screenshots_tags_and_more_by_developer(ctx, qtbot
     assert v.counter.text() == "1 of 3"
     qtbot.keyClick(v, Qt.Key.Key_Left)
     assert v.counter.text() == "3 of 3"
+    assert not v.prev_btn.isHidden() and not v.next_btn.isHidden()
     v.close()
+    from pspurp.ui.discover_widgets import ScreenshotViewer
+    one = ScreenshotViewer(shots[:1], 0, lambda _u: None)         # one picture: no Previous / Next
+    qtbot.addWidget(one)
+    assert one.prev_btn.isHidden() and one.next_btn.isHidden() and one.counter.text() == "1 of 1"
     # a "More by" card opens in the panel, with engine chips judged from its tags
     d.more_cards[0].click()
     assert d.title.text() == "Other" and [c.text() for c in d.engine_chips] == ["EasyRPG", "RM2003"]

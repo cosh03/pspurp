@@ -271,7 +271,8 @@ class SettingsPage(QWidget):
         row.addWidget(self.theme_combo)
         row.addStretch(1)
         card.body.addLayout(row)
-        card.body.addWidget(muted_label("The PSPURP pixel look, dark like the PSP menu. Changes right away."))
+        card.body.addWidget(muted_label("The PSPURP pixel look. Dark matches the PSP menu; Follow system uses your "
+                                        "desktop's light or dark setting. Changes right away."))
         self.show_logo_cb = QCheckBox("Show the phoenix logo")
         self.show_logo_cb.setChecked(s.show_logo)
         self.show_logo_cb.toggled.connect(self._show_logo_toggled)
@@ -360,8 +361,9 @@ class SettingsPage(QWidget):
 
         # --- controls ---
         card = Card()
-        card.body.addWidget(section_label("PSP buttons"))
-        card.body.addWidget(muted_label("Which PSP button does what, for every game. Saved on the memory stick, so connect it first."))
+        card.body.addWidget(section_label("RPG Maker buttons"))
+        card.body.addWidget(muted_label("Which PSP button does what in RPG Maker (EasyRPG) games. Saved on the memory "
+                                        "stick, so connect it first. The other players use the Controls presets above."))
         self.controls = ControlsEditor(ctx)
         card.body.addWidget(self.controls)
         lay.addWidget(card)
@@ -454,9 +456,9 @@ class SettingsPage(QWidget):
                 " Every other game is checked too." if len(needing) < len(games) else ""))
         else:
             self.rtp_fill_btn.setText("Check all games")
-            self.rtp_fill_note.setText("Looks through every game for RTP files it asks for but doesn't have, and adds them "
-                                       "(and for files that were never copied from the PSP)." if games
-                                       else "Add a game first.")
+            self.rtp_fill_note.setText("Looks through every game for RTP files it asks for but doesn't have, and adds "
+                                       "them. It also finds games with files that were never copied back from the PSP."
+                                       if games else "Add a game first.")
 
     def set_update_check_running(self, running: bool) -> None:
         """The window's update check runs (Check now pressed): no second click, and show that it is working."""
@@ -603,7 +605,7 @@ class SettingsPage(QWidget):
             finish()
             parts = []
             if res.not_on_pc:
-                parts.append(f"Some files of {', '.join(res.not_on_pc)} were never copied from the PSP, so "
+                parts.append(f"Some files of {name_list(res.not_on_pc)} were never copied from the PSP, so "
                              f"{'these games are' if len(res.not_on_pc) > 1 else 'this game is'} now marked as not "
                              "on this PC (saves and settings are kept). Connect the PSP and use “Copy back from "
                              "PSP” in the game's files, or add it again.")
@@ -756,7 +758,8 @@ class ControlsEditor(QWidget):
             show_error(self, "The buttons couldn't be saved to the memory stick. Is it still connected?", str(e))
             return
         self.save_btn.setEnabled(False)
-        show_info(self, "Saved", "The PSP buttons were saved. They apply to every game on this memory stick.")
+        show_info(self, "Saved", "The RPG Maker buttons were saved. They apply to every RPG Maker game on this "
+                                 "memory stick.")
 
 
 class TranslationSettings(QWidget):
@@ -831,9 +834,12 @@ class TranslationSettings(QWidget):
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText("Paste your API key")
         row.addWidget(self.key_edit, 1)
-        save = button("Save key")
-        save.clicked.connect(self._save_key)
-        row.addWidget(save)
+        self.key_save = button("Save key")
+        self.key_save.clicked.connect(self._save_key)
+        self.key_save.setEnabled(False)      # nothing to save until a key is pasted
+        self.key_edit.textChanged.connect(lambda t: self.key_save.setEnabled(bool(t.strip())))
+        self.key_edit.returnPressed.connect(self._save_key)
+        row.addWidget(self.key_save)
         self.key_remove = button("Remove", kind="Flat")
         self.key_remove.clicked.connect(lambda: self._remove_key("anthropic"))
         row.addWidget(self.key_remove)
@@ -878,9 +884,12 @@ class TranslationSettings(QWidget):
         self.custom_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.custom_key.setPlaceholderText("Optional")
         row.addWidget(self.custom_key, 1)
-        save = button("Save key")
-        save.clicked.connect(self._save_custom_key)
-        row.addWidget(save)
+        self.custom_key_save = button("Save key")
+        self.custom_key_save.clicked.connect(self._save_custom_key)
+        self.custom_key_save.setEnabled(False)
+        self.custom_key.textChanged.connect(lambda t: self.custom_key_save.setEnabled(bool(t.strip())))
+        self.custom_key.returnPressed.connect(self._save_custom_key)
+        row.addWidget(self.custom_key_save)
         self.custom_key_remove = button("Remove", kind="Flat")
         self.custom_key_remove.clicked.connect(lambda: self._remove_key("openai-compatible"))
         row.addWidget(self.custom_key_remove)

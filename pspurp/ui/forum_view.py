@@ -6,8 +6,9 @@ from ..core.dates import mon
 
 import time
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Optional
 
+import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
@@ -17,9 +18,9 @@ from pspurp.core.community import ForumCategory, ForumReply, ForumThread
 
 from . import icons, theme
 from .chat_view import open_itch_link
-from .community_page import HeartButton, _bg
+from .community_page import HeartButton, _bg, _hearts
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
-                      section_label, subtitle_label)
+                      section_label, subtitle_label, warn_label)
 from .widgets import run_modal
 
 
@@ -65,16 +66,21 @@ def _clear(layout: QVBoxLayout, keep: int = 0) -> None:
 
 
 class PostEditor(QDialog):
-    """New thread (category + title + text), edit thread (title + text) or reply (text)."""
+    """New thread (category + title + text), edit thread (title + text) or reply (text). ``error``: why the last
+    try with this text failed (the editor reopens with what was typed, so nothing is lost)."""
 
     def __init__(self, parent: QWidget, heading: str, *, title: Optional[str] = None, body: str = "",
-                 categories: Optional[list[ForumCategory]] = None, category_id: int = 0, ok_text: str = "Post") -> None:
+                 categories: Optional[list[ForumCategory]] = None, category_id: int = 0, ok_text: str = "Post",
+                 error: str = "") -> None:
         super().__init__(parent)
         self.setWindowTitle(heading)
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
         lay.setSpacing(8)
         lay.addWidget(section_label(heading))
+        self.error = warn_label(error)
+        self.error.setVisible(bool(error))
+        lay.addWidget(self.error)
         self.category: Optional[QComboBox] = None
         if categories is not None:
             self.category = QComboBox()
@@ -165,7 +171,8 @@ class ThreadRow(Card):
         col.addWidget(muted_label(f"by {t.author.display_name} · {r} repl{'y' if r == 1 else 'ies'} · "
                                   f"active {ago(t.last_activity)}"))
         row.addLayout(col, 1)
-        self.heart = HeartButton(t.like_count, t.liked_by_me)
+        self.heart = HeartButton(t.like_count, t.liked_by_me, key=("thread", t.id))
+        self.heart.setEnabled(self.heart.key not in view._liking)
         self.heart.toggled.connect(lambda on: view.like("thread", self.thread, on, self.heart))
         row.addWidget(self.heart, 0, Qt.AlignmentFlag.AlignVCenter)
         self.open_btn = button("Read", "forum")
@@ -197,7 +204,8 @@ class ReplyRow(QWidget):
             rm = ToolIconButton("trash", "Delete this reply" + (" (admin)" if admin and not r.mine else ""))
             rm.clicked.connect(lambda: view.delete_reply(self.reply))
             head.addWidget(rm)
-        self.heart = HeartButton(r.like_count, r.liked_by_me)
+        self.heart = HeartButton(r.like_count, r.liked_by_me, key=("reply", r.id))
+        self.heart.setEnabled(self.heart.key not in view._liking)
         self.heart.toggled.connect(lambda on: view.like("reply", self.reply, on, self.heart))
         head.addWidget(self.heart)
         lay.addLayout(head)
@@ -219,6 +227,7 @@ class ForumView(QWidget):
         self.thread: Optional[ForumThread] = None
         self.replies: list[ForumReply] = []
         self.more_replies = False
+        self._liking: set[tuple[str, int]] = set()   # (kind, id) of likes on their way: rebuilt hearts wait too
         self._loaded = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -255,7 +264,7 @@ class ForumView(QWidget):
         self.cat_title = section_label("")
         top.addWidget(self.cat_title, 1)
         self.new_btn = primary_button("New thread", "plus")
-        self.new_btn.clicked.connect(self.new_thread)
+        self.new_btn.clicked.connect(lambda: self.new_thread())
         top.addWidget(self.new_btn)
         tl.addLayout(top)
         tabs = QHBoxLayout()
@@ -321,7 +330,7 @@ class ForumView(QWidget):
         self.v_heart.toggled.connect(lambda on: self.thread and self.like("thread", self.thread, on, self.v_heart))
         acts.addWidget(self.v_heart)
         self.edit_btn = button("Edit", "edit")
-        self.edit_btn.clicked.connect(self.edit_thread)
+        self.edit_btn.clicked.connect(lambda: self.edit_thread())
         acts.addWidget(self.edit_btn)
         self.del_btn = button("Delete", "trash", kind="Danger")
         self.del_btn.clicked.connect(self.delete_thread)
@@ -469,7 +478,12 @@ class ForumView(QWidget):
         self.stack.setCurrentIndex(1)
         self.load_threads()
 
-    def new_thread(self) -> None:
+    def _post_failed(self, msg: str, again: Callable[[], None]) -> None:
+        """A post or edit didn't go through: say why, then reopen the editor with the text (``again``)."""
+        self.page.notice.show_msg(msg, "warn")
+        again()
+
+    def new_thread(self, cat: Optional[int] = None, title: str = "", body: str = "", error: str = "") -> None:
         if not self._member("start threads"):
             return
         me = self.me()
@@ -477,9 +491,10 @@ class ForumView(QWidget):
             self.page.notice.show_msg("New accounts can post in the forum after their first day. "
                                       "You can already read, like and chat.", "info")
             return
-        dlg = PostEditor(self, "New thread", title="", categories=self.categories or
-                         ([self.category] if self.category else []),
-                         category_id=self.category.id if self.category else 0)
+        if cat is None:
+            cat = self.category.id if self.category else 0
+        dlg = PostEditor(self, "New thread", title=title, body=body, categories=self.categories or
+                         ([self.category] if self.category else []), category_id=cat, error=error)
         if not run_modal(dlg):
             return
         cat, title, body = dlg.values()
@@ -488,7 +503,7 @@ class ForumView(QWidget):
             self.page.notice.show_msg("Your thread is up.", "ok")
             self.open_thread(tid)
         _bg(self, lambda: self.page.api().forum_new_thread(cat, title, body), done,
-            lambda m: self.page.notice.show_msg(m, "warn"))
+            lambda m: self._post_failed(m, lambda: self.new_thread(cat, title, body, m)))
 
     # --- one thread ------------------------------------------------------------------
     def open_thread(self, thread_id: int) -> None:
@@ -512,6 +527,8 @@ class ForumView(QWidget):
         self.v_meta.setText(f"by {t.author.display_name} · {ago(t.created)}" + (" · edited" if t.edited else ""))
         self.v_body.setText(community.linkify(t.body))
         self.v_heart.set_state(t.like_count, t.liked_by_me)
+        self.v_heart.key = ("thread", t.id)
+        self.v_heart.setEnabled(self.v_heart.key not in self._liking)
         admin = self.is_admin()
         self.edit_btn.setVisible(t.mine and t.can_edit)
         self.del_btn.setVisible(t.can_edit and (t.mine or admin))
@@ -579,16 +596,18 @@ class ForumView(QWidget):
             self.reply_hint.setText(m)
         _bg(self, lambda: self.page.api().forum_reply(t.id, text), done, fail)
 
-    def edit_thread(self) -> None:
+    def edit_thread(self, title: Optional[str] = None, body: Optional[str] = None, error: str = "") -> None:
         t = self.thread
         if t is None:
             return
-        dlg = PostEditor(self, "Edit thread", title=t.title, body=t.body, ok_text="Save")
+        dlg = PostEditor(self, "Edit thread", title=t.title if title is None else title,
+                         body=t.body if body is None else body, ok_text="Save", error=error)
         if not run_modal(dlg):
             return
         _cat, title, body = dlg.values()
         _bg(self, lambda: self.page.api().forum_edit_thread(t.id, title, body), lambda _r: self.open_thread(t.id),
-            lambda m: self.page.notice.show_msg(m, "warn"))
+            lambda m: self._post_failed(m, lambda: self.thread is not None and self.thread.id == t.id
+                                              and self.edit_thread(title, body, m)))
 
     def delete_thread(self) -> None:
         t = self.thread
@@ -601,13 +620,14 @@ class ForumView(QWidget):
             self.back_to_threads()
         _bg(self, lambda: self.page.api().forum_delete_thread(t.id), done, lambda m: self.page.notice.show_msg(m, "warn"))
 
-    def edit_reply(self, r: ForumReply) -> None:
-        dlg = PostEditor(self, "Edit reply", body=r.body, ok_text="Save")
+    def edit_reply(self, r: ForumReply, body: Optional[str] = None, error: str = "") -> None:
+        dlg = PostEditor(self, "Edit reply", body=r.body if body is None else body, ok_text="Save", error=error)
         if not run_modal(dlg):
             return
         _c, _t, body = dlg.values()
         _bg(self, lambda: self.page.api().forum_edit_reply(r.id, body),
-            lambda _r: self.thread and self.open_thread(self.thread.id), lambda m: self.page.notice.show_msg(m, "warn"))
+            lambda _r: self.thread and self.open_thread(self.thread.id),
+            lambda m: self._post_failed(m, lambda: self.edit_reply(r, body, m)))
 
     def delete_reply(self, r: ForumReply) -> None:
         if not confirm(self, "Delete this reply?", "It will be removed from the thread.", "Delete", destructive=True):
@@ -626,15 +646,30 @@ class ForumView(QWidget):
         if not self._member("like posts"):
             btn.set_state(btn.count, not on)
             return
-        btn.setEnabled(False)
+        key = (kind, item.id)
+
+        def targets() -> list[HeartButton]:
+            # a reply, edit or Try again rebuilds the rows meanwhile (deleting the clicked button): answer the
+            # hearts that show this post when the answer arrives
+            return _hearts(self, key) or ([btn] if shiboken6.isValid(btn) else [])
+        self._liking.add(key)
+        for h in targets():
+            h.setEnabled(False)
 
         def done(count: int) -> None:
-            btn.setEnabled(True)
+            self._liking.discard(key)
             item.like_count, item.liked_by_me = count, on
-            btn.set_state(count, on)
+            for x in [*self.threads, *self.replies, self.thread]:     # the rebuilt rows hold fresh copies
+                if x is not None and isinstance(x, ForumReply) == (kind == "reply") and x.id == item.id:
+                    x.like_count, x.liked_by_me = count, on
+            for h in targets():
+                h.setEnabled(True)
+                h.set_state(count, on)
 
         def fail(msg: str) -> None:
-            btn.setEnabled(True)
-            btn.set_state(btn.count, not on)
+            self._liking.discard(key)
+            for h in targets():
+                h.setEnabled(True)
+                h.set_state(item.like_count, item.liked_by_me)
             self.page.notice.show_msg(msg, "warn")
         _bg(self, lambda: self.page.api().forum_like(kind, item.id, on), done, fail)

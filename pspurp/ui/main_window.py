@@ -298,6 +298,7 @@ class MainWindow(QMainWindow):
         self.community.open_game.connect(self.open_game)
         self.community.get_requested.connect(self.get_from_list)
         self.community.discover_requested.connect(lambda: self.show_page(1))
+        self.community.list_copied.connect(self.open_game_list)
         self.psp.states_changed.connect(self.library.set_sync_states)
         from .psp_link_ui import PspLinkController
         self.psp_link = PspLinkController(ctx, self.psp, self)
@@ -460,6 +461,10 @@ class MainWindow(QMainWindow):
         """A list game that isn't in the library: show it in Discover, where it can be downloaded."""
         self.show_page(1)
         self.discover.show_itch_game(ref.itch_url, ref.title, ref.cover_url, ref.itch_game_id)
+
+    def open_game_list(self, list_id: str) -> None:
+        self.show_page(self.PAGE_LISTS)
+        self.lists.select_list(list_id)
 
     def open_community_list(self, list_id: str) -> None:
         self.show_page(6)
