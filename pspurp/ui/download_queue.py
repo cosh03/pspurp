@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,7 +72,7 @@ def failure_reason(error: Optional[BaseException], message: str = "") -> str:
         return "sign in to itch.io again"
     text = (message or str(error or "")).strip()
     if not text or text == "Something unexpected went wrong.":
-        return f"{type(error).__name__} – retry" if error is not None else ""
+        return ""        # the chip reads "Failed – retry"; a Python class name means nothing to the user (it's logged)
     first = text.split("\n", 1)[0]
     for end in (". ", "! ", "? "):
         if end in first:
@@ -219,12 +220,14 @@ class DownloadQueue(QObject):
         self.finished.emit(it)
         self._kick()
 
-    def _failed(self, message: str, _details: str) -> None:
+    def _failed(self, message: str, details: str) -> None:
         it = self._item()
         if it is None:
             return
         err = getattr(self.job, "error", None)
         self.job = None
+        if details:
+            logging.getLogger(__name__).warning("itch download failed: %s\n%s", message, details)
         it.state, it.error = FAILED, message or "The download didn't work."
         it.reason = failure_reason(err, it.error)
         if "sign in again" in message:
