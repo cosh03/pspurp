@@ -11,7 +11,7 @@ from pspurp.core.itch import ItchClient
 from .context import AppContext
 from .jobs import Job, alive
 from .widgets import Card, Chip, button, muted_label, primary_button, show_error
-from .widgets import run_modal
+from .widgets import dialog_layout, run_modal
 
 
 class AutoMatcher(QObject):
@@ -118,7 +118,7 @@ class ReviewDialog(QDialog):
         self.ctx = ctx
         self.setWindowTitle("Games linked to itch.io")
         self.resize(640, 420)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(muted_label("PSPURP found these games on itch.io by their exact name and engine. Undo takes "
                                   "the link off, puts the old cover back and doesn't try that game again."))
         scroll = QScrollArea()
@@ -185,7 +185,7 @@ class LinkItchDialog(QDialog):
         rec = ctx.library.get(game_id)
         self.setWindowTitle(f"Link to itch.io page – {rec.title}")
         self.resize(560, 0)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(muted_label("Paste the game's itch.io page link, e.g. https://creator.itch.io/game."))
         self.url = QLineEdit(rec.itch_url)
         self.url.setPlaceholderText("https://creator.itch.io/game")

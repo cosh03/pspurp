@@ -21,7 +21,7 @@ from .chat_view import open_itch_link
 from .community_page import HeartButton, _bg, _hearts
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       section_label, subtitle_label, warn_label)
-from .widgets import run_modal
+from .widgets import dialog_layout, run_modal
 
 
 def ago(ts: int) -> str:
@@ -75,8 +75,7 @@ class PostEditor(QDialog):
         super().__init__(parent)
         self.setWindowTitle(heading)
         self.setMinimumWidth(560)
-        lay = QVBoxLayout(self)
-        lay.setSpacing(8)
+        lay = dialog_layout(self, spacing=8)
         lay.addWidget(section_label(heading))
         self.error = warn_label(error)
         self.error.setVisible(bool(error))

@@ -26,8 +26,8 @@ from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE
                            FakeDeviceModel)
 from .psp_hub import PspHubPage, StatusDot, ago, sync_space
 from .psp_model import NOT_CONNECTED
-from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, chip_colors, edge_note, muted_label,
-                      primary_button, run_modal, section_label)
+from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, chip_colors, dialog_layout, edge_note,
+                      muted_label, primary_button, run_modal, section_label)
 
 WIDE = 980          # at least this wide: Connection and Storage side by side
 
@@ -297,7 +297,7 @@ class OtherContentDialog(QDialog):
         self.dev = dev
         self.setWindowTitle("Other content on the memory stick")
         self.resize(620, 460)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(WrapLabel("These weren't put there by PSPURP. Removing them frees space for your games; it "
                                 "can't be undone, so copy anything you want to keep first."))
         self.tree = QTreeWidget()

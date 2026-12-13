@@ -275,24 +275,27 @@ def test_other_content_remove_waits_for_a_copy(page, qtbot, monkeypatch):
 
 def test_theme_switch_recolours_the_page(page, monkeypatch):
     """theme.retheme_all calls retheme() on every widget: the page's baked colours (the active connection row, the
-    second text colour, the steps' rule and "or", the result edge) follow the new theme."""
+    second text colour, the steps' rule and "or", the result edge) follow the new theme. Starts from whatever theme
+    is active (an earlier test may have switched it) and switches to the other one."""
     from pspurp.ui import theme, theme_tokens
     dev, p = page("usb-link")
-    dark_sel = theme.tokens().sel
-    assert dark_sel in p.conn.usb.styleSheet()
-    monkeypatch.setattr(theme, "_current", theme.LIGHT)
+    old_sel = theme.tokens().sel
+    assert old_sel in p.conn.usb.styleSheet()
+    other, other_raw = (theme.LIGHT, theme_tokens.LIGHT) if theme.tokens().dark else (theme.DARK, theme_tokens.DARK)
+    assert other.sel != old_sel
+    monkeypatch.setattr(theme, "_current", other)
     for w in (p.conn, p.storage, p.hero, p.hero.howto):
         w.retheme()
-    light2 = theme_tokens.LIGHT["text2"]
-    assert theme.LIGHT.sel in p.conn.usb.styleSheet() and dark_sel not in p.conn.usb.styleSheet()
-    assert light2 in p.hero.state2.styleSheet()
-    assert light2 in p.hero.howto.watching.styleSheet() and light2 in p.hero.howto.orl.styleSheet()
-    assert theme.LIGHT.border in p.hero.howto.rules[0].styleSheet()
+    text2 = other_raw["text2"]
+    assert other.sel in p.conn.usb.styleSheet() and old_sel not in p.conn.usb.styleSheet()
+    assert text2 in p.hero.state2.styleSheet()
+    assert text2 in p.hero.howto.watching.styleSheet() and text2 in p.hero.howto.orl.styleSheet()
+    assert other.border in p.hero.howto.rules[0].styleSheet()
     from pspurp.ui.widgets import _EdgeBar, edge_note
     note = edge_note("warn", "x")
     edge = note.findChild(_EdgeBar)
     edge.retheme()
-    assert theme.LIGHT.warn in edge.styleSheet()
+    assert other.warn in edge.styleSheet()
 
 
 def test_without_the_link_the_page_offers_usb_drive(page, monkeypatch):
