@@ -228,6 +228,17 @@ def page_layout(page: QWidget) -> QVBoxLayout:
     return lay
 
 
+DIALOG_MARGINS = (24, 22, 24, 20)     # left, top, right, bottom of every dialog
+
+
+def dialog_layout(dlg: QWidget, spacing: int = 12) -> QVBoxLayout:
+    """The main layout of a dialog: the same roomy margins in every one (the style's ~9 px put text at the edge)."""
+    lay = QVBoxLayout(dlg)
+    lay.setContentsMargins(*DIALOG_MARGINS)
+    lay.setSpacing(spacing)
+    return lay
+
+
 def title_block(title: str | QLabel, subtitle: str | QLabel | None = None) -> QVBoxLayout:
     """Page title with its subtitle under it, at the same distance on every page."""
     col = QVBoxLayout()

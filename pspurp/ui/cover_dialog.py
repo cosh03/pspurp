@@ -11,14 +11,14 @@ from typing import Optional
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QWidget)
 
 from pspurp.core import itch
 from pspurp.core import covers
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import button, primary_button, show_error
+from .widgets import button, dialog_layout, primary_button, show_error, title_label
 
 IMAGE_FILTER = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*)"
 THUMB = QSize(200, 160)
@@ -65,7 +65,8 @@ class CoverDialog(QDialog):
         self.choices: Optional[CoverChoices] = None
         self.setWindowTitle(f"Change cover – {self.rec.title}")
         self.resize(720, 480)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
+        lay.addWidget(title_label("Change cover"))
         self.info = QLabel("Looking at the game's itch.io page…" if (self.rec.itch_url or ctx.itch_signed_in)
                            else "Pick a picture file for the cover.")
         self.info.setWordWrap(True)

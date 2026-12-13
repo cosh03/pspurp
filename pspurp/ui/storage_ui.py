@@ -6,13 +6,13 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QRadioButton, QSpinBox,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QTreeWidget, QTreeWidgetItem, QWidget)
 
 from pspurp.core import PSPURPError, backup, human_size, plural, storage
 
 from .context import AppContext
 from .jobs import Job, alive, guarded
-from .widgets import (Card, ProgressPanel, ResultBanner, button, confirm, muted_label, primary_button, section_label,
+from .widgets import (Card, ProgressPanel, ResultBanner, button, confirm, muted_label, primary_button, dialog_layout, section_label,
                       show_error, show_info, subtitle_label, title_label)
 from .widgets import run_modal
 
@@ -28,9 +28,7 @@ class _JobDialog(QDialog):
         super().__init__(parent)
         self.ctx = ctx
         self.job: Optional[Job] = None
-        self.lay = QVBoxLayout(self)
-        self.lay.setContentsMargins(24, 22, 24, 20)
-        self.lay.setSpacing(12)
+        self.lay = dialog_layout(self)
         self.progress = ProgressPanel()
         self.progress.setVisible(False)
         self.progress.cancel_requested.connect(lambda: self.job and self.job.cancel())
