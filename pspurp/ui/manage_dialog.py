@@ -2,7 +2,7 @@
 Update per game, multi-select delete, and a confirmation that says what happens to the saves."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
@@ -133,9 +133,12 @@ def _run_batch(entries: list[CardEntry], card_root, lib, choice: str, backup: bo
 
 
 class ManageDialog(QDialog):
-    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None,
+                 on_sync: Optional[Callable[[list], None]] = None) -> None:
+        """``on_sync(game_ids)``: "Update" syncs on the PSP page (main window) instead of the old sync dialog."""
         super().__init__(parent)
         self.ctx = ctx
+        self.on_sync = on_sync
         self.entries: list[CardEntry] = []
         self.checks: dict[str, QCheckBox] = {}
         self.job: Job | None = None
@@ -348,6 +351,10 @@ class ManageDialog(QDialog):
     def _update(self, e: CardEntry) -> None:
         card = self.ctx.card
         if card is None:
+            return
+        if self.on_sync is not None:          # one sync UI: the PSP page, just this game ticked
+            self.accept()
+            self.on_sync([e.game_id])
             return
         from .sync_dialog import SyncDialog
         try:

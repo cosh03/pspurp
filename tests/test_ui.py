@@ -625,6 +625,57 @@ def test_saves_page_empty_states_and_a_removed_last_game(ctx, qtbot, tmp_path):
     assert not page.backup_btn.isEnabled() and not page.restore_btn.isEnabled()
 
 
+def test_saves_page_over_the_link_points_to_usb_drive_mode(ctx, qtbot, tmp_path):
+    """Over the link there is no memory stick folder: the page said "No memory stick connected" while the sidebar
+    said connected. Now it says what's needed and offers USB drive mode (USB link only: WiFi has no cable)."""
+    from pspurp.core import import_game
+    from pspurp.ui.saves_page import SavesPage
+    import_game(make_game(tmp_path / "src", "Save Quest"), ctx.library)
+    page = SavesPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    assert "No memory stick connected" in page.card_note.text() and not page.usb_btn.isVisible()
+    state = ["usb"]
+    page.link_state = lambda: state[0]
+    page.link_changed()
+    assert "Connected over the link" in page.card_note.text() and "USB drive mode" in page.card_note.text()
+    assert page.usb_btn.isVisible() and not page.backup_btn.isEnabled() and not page.backup_all_btn.isEnabled()
+    assert "USB drive mode" in page.no_backups.text()
+    asked = []
+    page.usb_drive_requested.connect(lambda: asked.append(1))
+    page.usb_btn.click()
+    assert asked == [1]
+    state[0] = "wifi"
+    page.link_changed()
+    assert "WiFi link" in page.card_note.text() and not page.usb_btn.isVisible()
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    state[0] = "usb"
+    ctx.set_card(card_from_path(card_root))                 # a stick is open: the link doesn't matter
+    assert page.card_note.text().startswith("Memory stick:") and not page.usb_btn.isVisible()
+    assert page.backup_btn.isEnabled()
+
+
+def test_card_watcher_sync_requests_go_to_the_psp_page(ctx, qtbot, monkeypatch):
+    """Repair's "Sync now" and Manage's "Update" opened the old two-way dialog; now the PSP page syncs."""
+    from pspurp.ui import psp_model
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    calls = []
+    monkeypatch.setattr(psp_model, "sync_games", lambda m, ids: calls.append(("games", ids)))
+    monkeypatch.setattr(win, "_sync_from_detail", lambda: calls.append(("all",)))
+    win.psp.sync_requested.emit(["abc"])
+    assert calls == [("games", ["abc"])] and win.stack.currentWidget() is win.device_page
+    win.psp.sync_requested.emit(None)
+    assert calls[-1] == ("all",)
+    assert win.saves.link_state() == ""                     # nothing connected
+    assert win.device.unmounted() == list(win.psp.unmounted)
+    seen = []
+    win.device.drives_changed.connect(lambda: seen.append(1))
+    win.psp._update_mount_ui()
+    assert seen
+
+
 def test_ctrl_f_focuses_the_page_search(ctx, qtbot, tmp_path):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
@@ -765,6 +816,20 @@ def test_psp_page_lists_hand_copies_and_refreshes_free_space_text(ctx, qtbot, tm
     page.refresh_status()
     assert "4.7 MB free" in page.combo.currentText() and "4.7 MB free" in page.space.label.text()
     qtbot.waitUntil(lambda: page.status_job is None and page.poll_job is None, timeout=10000)
+
+
+def test_manage_update_syncs_on_the_psp_page(ctx, qtbot, tmp_path):
+    from types import SimpleNamespace
+    from pspurp.ui.manage_dialog import ManageDialog
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(card_root))
+    got = []
+    dlg = ManageDialog(ctx, None, on_sync=got.append)
+    qtbot.addWidget(dlg)
+    dlg._update(SimpleNamespace(game_id="g1"))
+    assert got == [["g1"]] and dlg.result() == dlg.DialogCode.Accepted
+    qtbot.waitUntil(lambda: not dlg.list_job.isRunning(), timeout=30000)
 
 
 def test_manage_dialog_lists_deletes_and_moves(ctx, qtbot, tmp_path):
@@ -1702,7 +1767,7 @@ def test_manage_update_writes_psp_names_on_the_stick(ctx, qtbot, tmp_path, monke
             sel.games = {k: v and k in ran["keys"] for k, v in sel.games.items()}
             ran["res"] = sync_core.run_plan(ran["plan"], sel, lib=ctx.library)
     monkeypatch.setattr(sync_dialog, "SyncDialog", Dlg)
-    page = SimpleNamespace(ctx=ctx, reload=lambda: None)
+    page = SimpleNamespace(ctx=ctx, reload=lambda: None, on_sync=None)   # opened without the PSP page
     manage_dialog.ManageDialog._update(page, SimpleNamespace(game_id=g.id))
     assert ran["keys"] == {g.id} and getattr(ran["plan"], "stick", None) is not None
     assert not ran["res"].failed, ran["res"].failed

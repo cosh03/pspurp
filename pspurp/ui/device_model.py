@@ -28,9 +28,10 @@ USAGE_LABEL = {U_GAMES: "PSPURP games", U_SYSTEM: "PSPURP & players", U_SAVES: "
 
 # remote actions (DeviceModel.can / .act)
 ACTIONS = ("launch", "quit", "screenshot", "restart", "usb_drive", "back_to_link", "eject", "check", "fix_clock",
-           "disconnect", "mod")
+           "disconnect", "mod", "set_model")
+REMOTE = ("launch", "quit", "screenshot", "restart")     # need the launcher's remote commands (hello remote=…)
 
-LOW_SPACE = 0.10        # under this share free (or a sync that doesn't fit): the storage card offers "Free up space"
+LOW_SPACE = 0.10        # under this share free (or a sync that doesn't fit): the storage card offers "Make room on the stick"
 
 
 @dataclass
@@ -94,6 +95,7 @@ class DeviceModel(QObject):
     link_changed = Signal()
     usage_changed = Signal()
     log_changed = Signal()
+    drives_changed = Signal()         # a drive was plugged in but not opened (card reader), or it went / opened
 
     def __init__(self, psp: FakePspModel, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -119,6 +121,20 @@ class DeviceModel(QObject):
     def choose_folder(self, path: str) -> None:
         """The memory stick picked by hand (card reader / a mount PSPURP didn't spot)."""
         self.psp.choose_folder(path)
+
+    def unmounted(self) -> list:
+        """Drives plugged in but not opened (core.card.UnmountedDrive: a stick in a card reader the desktop didn't
+        mount), for "Found …, not opened [Open]"."""
+        return []
+
+    def drive_busy(self) -> bool:
+        """One of them is being opened right now."""
+        return False
+
+    def open_drive(self, device: str) -> None: ...
+
+    def set_model(self, model, firmware: str = "") -> None:
+        """The model picked by hand (core.psp_device.PspModel), remembered on the memory stick (PSP/PSPURP.JSON)."""
 
     def set_wifi(self, on: bool) -> None: ...
     def remove_other(self, paths: list) -> None: ...
@@ -187,6 +203,8 @@ class FakeDeviceModel(DeviceModel):
         psp = FakePspModel(PspStatus(), [], auto_timer=True)
         super().__init__(psp, parent)
         self.state = ""
+        self.remote: set = set()      # the launcher's remote commands: none until the PSP side has them (like live)
+        self.drives: list = []        # core.card.UnmountedDrive: plugged in, not opened
         self.set_state(state)
 
     def _linked_status(self, transport: str, **kw) -> PspStatus:
@@ -280,10 +298,11 @@ class FakeDeviceModel(DeviceModel):
     def can(self, action: str) -> bool:
         t = self.link.transport
         linked = t in (T_USB_LINK, T_WIFI_LINK)
-        return {"launch": linked, "quit": linked and bool(self.psp.status.running), "screenshot": linked,
-                "restart": linked, "usb_drive": t == T_USB_LINK, "back_to_link": t == T_USB_DRIVE,
+        if action in REMOTE:
+            return linked and action in self.remote and (action != "quit" or bool(self.psp.status.running))
+        return {"usb_drive": t == T_USB_LINK, "back_to_link": t == T_USB_DRIVE,
                 "eject": t in (T_USB_DRIVE, T_READER), "check": t != T_NONE, "fix_clock": linked,
-                "disconnect": linked, "mod": True,
+                "disconnect": linked, "mod": True, "set_model": t != T_NONE,
                 "remove_other": t != T_NONE and not self.psp.syncing and not self.busy_action}.get(action, False)
 
     def act(self, action: str, arg: str = "") -> None:
@@ -321,6 +340,24 @@ class FakeDeviceModel(DeviceModel):
         self.log.append(LogEntry(time.time(), "info", "Memory stick opened from a card reader", f"folder {path}"))
         self.psp.status_changed.emit()
         self.link_changed.emit()
+        self.log_changed.emit()
+
+    def unmounted(self) -> list:
+        return list(self.drives)
+
+    def open_drive(self, device: str) -> None:
+        self.drives = [d for d in self.drives if d.device != device]
+        self.drives_changed.emit()
+        self.choose_folder(f"/run/media/lish/{device.rsplit('/', 1)[-1]}")
+
+    def set_model(self, model, firmware: str = "") -> None:
+        self.info.model = model.name if model is not None else ""
+        self.info.ram_mb = model.ram_mb if model is not None else 0
+        if firmware.strip():
+            self.info.firmware = firmware.strip()
+        self.log.append(LogEntry(time.time(), "info", f"Model set to {self.info.model or 'unknown'}",
+                                 f"PSP/PSPURP.JSON psp.model={model.key if model is not None else ''}"))
+        self.device_changed.emit()
         self.log_changed.emit()
 
     def set_wifi(self, on: bool) -> None:
