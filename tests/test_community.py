@@ -259,9 +259,14 @@ def test_community_page_join_browse_like_and_add_all(ctx, server, qtbot, monkeyp
     assert page.d_name.text() == "Spooky picks"
     from PySide6.QtWidgets import QInputDialog
     monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("Spooky copy", True)))
+    assert page.add_all_btn.text() == "Copy to my lists"
+    copied = []
+    page.list_copied.connect(copied.append)
     page.add_all()
     copy = [gl for gl in ctx.lists.lists if gl.name == "Spooky copy"][0]
     assert [g.title for g in copy.games] == ["Alpha Quest", "Ghost"]
+    assert copied == [copy.id] and copy.description.endswith("shared list on the PSPURP community)")
+    assert "Copied 2 games" in page.notice.text.text()
 
 
 def _live_rows(page):
@@ -406,6 +411,9 @@ def test_main_window_has_real_community_pages(ctx, qtbot):
     qtbot.addWidget(win)
     assert isinstance(win.community, CommunityPage) and isinstance(win.support, SupportPage)
     assert win.lists.share_btn.text() == "Share"
+    gl = ctx.lists.create("Copied here")                 # Community's "Copy to my lists" opens the copy
+    win.community.list_copied.emit(gl.id)
+    assert win.stack.currentWidget() is win.lists and win.lists.current_id == gl.id
 
 
 # ---------------------------------------------------------------- shared list pictures + grid
