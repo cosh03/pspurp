@@ -15,7 +15,7 @@ from pspurp.core.jobs import Reporter
 from .context import AppContext
 from pspurp.core import systems
 from .jobs import Job, guarded
-from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label,
+from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, dialog_layout, muted_label,
                       name_list, primary_button, show_error, subtitle_label, title_label)
 from .widgets import run_modal
 
@@ -55,9 +55,7 @@ class DeleteConfirm(QDialog):
         total = sum(e.size_bytes for e in entries)
         self.setWindowTitle("Delete from the memory stick?")
         self.setFixedWidth(540)      # plain wrapped labels at a known width: the dialog grows to fit its text
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay = dialog_layout(self)
         lay.addWidget(title_label(f"Delete {plural(n, 'game')} from the memory stick?"
                                   if n != 1 else f"Delete “{entries[0].title}” from the memory stick?"))
         lines = [f"• {e.title} — {human_size(e.size_bytes)}" + (f", {plural(e.saves, 'save file')}" if e.saves else "")
@@ -148,9 +146,7 @@ class ManageDialog(QDialog):
         self.last_failed: dict[str, str] = {}
         self.setWindowTitle("Games on the memory stick")
         self.setMinimumSize(720, 520)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay = dialog_layout(self)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
 

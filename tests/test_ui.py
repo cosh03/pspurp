@@ -425,6 +425,19 @@ def test_check_now_answers_while_the_startup_check_runs_and_never_stacks_dialogs
     assert sum(d.isVisible() for d in win.findChildren(UpdatesDialog)) == 1
 
 
+def test_updates_dialog_after_the_engine_update(ctx, qtbot):
+    """No dead "Update the engine" button and no "Updates available" headline once the only update is in."""
+    from pspurp.core import UpdateCheck
+    from pspurp.core.updates import Release
+    from pspurp.ui.updates_dialog import UpdatesDialog
+    dlg = UpdatesDialog(ctx, UpdateCheck(engine=Release("e2", "Engine 2", "", "")), None)
+    qtbot.addWidget(dlg)
+    assert dlg.title.text() == "Updates available" and dlg.engine_btn.isVisibleTo(dlg)
+    dlg._engine_done(None)
+    assert not dlg.engine_btn.isVisibleTo(dlg) and dlg.title.text() == "You're up to date"
+    assert dlg.engine_result.headline.text() == "Engine updated"
+
+
 @pytest.mark.parametrize("dark", [False, True])
 def test_disabled_danger_button_looks_disabled(qtbot, qapp, dark):
     """#Danger beat :disabled in the style sheet: a disabled Delete still had its red text, so it looked usable

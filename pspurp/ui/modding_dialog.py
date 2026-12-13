@@ -22,7 +22,7 @@ from pspurp.core.report import human_size
 from . import theme
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, Chip, ProgressPanel, WrapLabel, button, confirm, muted_label, primary_button,
+from .widgets import (Card, Chip, ProgressPanel, WrapLabel, button, dialog_layout, confirm, muted_label, primary_button,
                       section_label, show_error, subtitle_label, title_label)
 from .widgets import run_modal
 
@@ -172,9 +172,7 @@ class ModelDialog(QDialog):
         super().__init__(parent)
         self.card_root = Path(card_root)
         self.setWindowTitle("Your PSP")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay = dialog_layout(self)
         lay.addWidget(title_label("Which PSP is this?"))
         lay.addWidget(subtitle_label("Saved on this memory stick, so it's remembered for this PSP."))
         self.picker = ModelPicker(current)

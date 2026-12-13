@@ -12,7 +12,7 @@ from pspurp.core import Layout, export_for_psp, human_size, plural, storage
 
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, ProgressPanel, ResultBanner, button, muted_label, pixmap_from_file, primary_button,
+from .widgets import (Card, ProgressPanel, ResultBanner, button, dialog_layout, muted_label, pixmap_from_file, primary_button,
                       subtitle_label, title_label)
 
 
@@ -25,9 +25,7 @@ class ExportDialog(QDialog):
         self.as_zip = False
         self.setWindowTitle("Export for PSP")
         self.setMinimumSize(620, 520)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay = dialog_layout(self)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
 
