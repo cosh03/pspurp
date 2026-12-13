@@ -200,6 +200,17 @@ def test_library_layouts_per_system(src, lib):
     assert lv.experimental and lv.sys.label == "LÖVE (experimental)"
 
 
+def test_supported_games_sentence_marks_exactly_the_experimental_systems():
+    """Onboarding, Library and Add game all show SUPPORTED_GAMES: its "(experimentally)" part must follow the flags."""
+    stable, experimental = systems.SUPPORTED_GAMES.split("(experimentally)")
+    names = {"rpgmaker": "RPG Maker", "gba": "Game Boy Advance", "gb": "Game Boy", "gbc": "Game Boy Color", "nes": "NES",
+             "pico8": "PICO-8", "tic80": "TIC-80", "bitsy": "Bitsy", "love": "LÖVE", "ags": "AGS", "renpy": "Ren'Py"}
+    assert set(names) == set(systems.SYSTEMS)
+    for sid, s in systems.SYSTEMS.items():
+        assert names[sid] in (experimental if s.experimental else stable), sid
+        assert names[sid] not in (stable if s.experimental else experimental), sid
+
+
 def test_bitsy_music_and_old_version(tmp_path, lib):
     d = tmp_path / "m"
     d.mkdir()

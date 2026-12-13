@@ -45,6 +45,9 @@ def test_steps_persist_and_skip_finishes(ctx, qtbot):
     qtbot.addWidget(dlg)
     dlg.show()
     assert dlg.step == 0 and "1 of 7" in dlg.step_label.text()
+    from PySide6.QtWidgets import QLabel
+    from pspurp.core.systems import SUPPORTED_GAMES
+    assert any(SUPPORTED_GAMES in lbl.text() for lbl in dlg.findChildren(QLabel))   # the same list as Library's
     dlg.next_btn.click()
     dlg.next_btn.click()
     assert dlg.step == 2 and Settings.load().extra["onboarding"] == {"step": 2}
