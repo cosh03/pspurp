@@ -90,8 +90,11 @@ class FreeSpaceDialog(_JobDialog):
         self.lay.addWidget(subtitle_label(f"The game takes {human_size(self.info.on_pc)} on this PC. It stays in your "
                                           "library either way."))
         self.group = QButtonGroup(self)
-        self.psp_only = QRadioButton(f"Keep only the PSP version (recommended) · saves {human_size(self.info.psp_only)}")
-        self.none = QRadioButton(f"Remove all files · saves {human_size(self.info.none)}")
+        # a choice that frees nothing is greyed out without a "recommended" or a "saves 0 bytes"
+        self.psp_only = QRadioButton(f"Keep only the PSP version (recommended) · saves {human_size(self.info.psp_only)}"
+                                     if self.info.psp_only > 0 else "Keep only the PSP version")
+        self.none = QRadioButton(f"Remove all files · saves {human_size(self.info.none)}" if self.info.none > 0
+                                 else "Remove all files")
         self.remove = QRadioButton("Remove the game from the library")
         for rb in (self.psp_only, self.none, self.remove):
             self.group.addButton(rb)
@@ -109,7 +112,7 @@ class FreeSpaceDialog(_JobDialog):
         self.lay.addWidget(nl)
         self.none.setEnabled(self.info.none > 0)
         self.lay.addWidget(self.remove)
-        rl = muted_label("Everything goes, save backups too (the existing Remove from library).")
+        rl = muted_label("Everything goes, save backups too: the same as Remove from library.")
         self.lay.addWidget(rl)
         (self.psp_only if self.info.psp_only > 0 else self.none if self.info.none > 0 else self.remove).setChecked(True)
         self.lay.addWidget(self.progress)
@@ -123,6 +126,12 @@ class FreeSpaceDialog(_JobDialog):
         row.addWidget(self.cancel_btn)
         row.addWidget(self.go)
         self.lay.addLayout(row)
+        self.group.buttonToggled.connect(self._go_text)
+        self._go_text()
+
+    def _go_text(self, *_) -> None:
+        """The button says what it does: removing the game isn't "freeing space"."""
+        self.go.setText("Remove from library…" if self.remove.isChecked() else "Free up space")
 
     def _busy(self, on: bool) -> None:
         self.go.setEnabled(not on)

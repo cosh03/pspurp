@@ -40,7 +40,12 @@ def test_free_space_and_files_back_dialogs(ctx, qtbot, tmp_path):
     dlg = FreeSpaceDialog(ctx, rec.id)
     qtbot.addWidget(dlg)
     assert not dlg.psp_only.isEnabled() and dlg.none.isChecked()     # an RPG Maker game: no separate PSP copy
+    assert dlg.psp_only.text() == "Keep only the PSP version"         # greyed: no "(recommended) · saves 0 bytes"
+    assert "saves" in dlg.none.text() and dlg.go.text() == "Free up space"
+    dlg.remove.setChecked(True)                                       # the button says what it does
+    assert dlg.go.text() == "Remove from library…"
     dlg.none.setChecked(True)
+    assert dlg.go.text() == "Free up space"
     dlg._go()
     qtbot.waitUntil(lambda: dlg.job is None, timeout=10000)
     assert ctx.library.get(rec.id).files_state == "none"
