@@ -504,18 +504,54 @@ class Card(QFrame):
 class FixedWrapLabel(WrapLabel):
     """Wrapped text at a fixed width in a centred layout (which sizes children by sizeHint, ignoring word wrap):
     its minimum height is the wrapped height, kept up to date when the font changes. The style sheet sets the
-    real font only when the label is polished (first shown), after the text was measured in the default one."""
+    real font only when the label is polished (first shown), after the text was measured in the default one.
+    A parent narrower than ``width`` (a list's viewport in a narrow window) narrows it, so it wraps instead of
+    being cut at the parent's edge."""
+
+    MIN_W = 120
 
     def __init__(self, text: str, width: int, name: str = "Subtitle") -> None:
         self._fixed_w = 0
+        self._watched: QWidget | None = None
         super().__init__(text, name=name)
         self._fixed_w = width
         self.setFixedWidth(width)
         self._fit()
 
+    def _room(self) -> int:
+        """The width to wrap at: ``width``, or less when the parent has less room (its layout margins off)."""
+        p = self.parentWidget()
+        if p is None or p.width() <= 0 or not p.isVisible():   # (unshown: its width isn't laid out yet)
+            return self._fixed_w
+        room = p.width()
+        if p.layout() is not None:
+            m = p.layout().contentsMargins()
+            room -= m.left() + m.right()
+        return max(min(self._fixed_w, room), min(self._fixed_w, self.MIN_W))
+
     def _fit(self) -> None:
         if self._fixed_w:
-            self.setMinimumHeight(max(self.heightForWidth(self._fixed_w), 0))
+            w = self._room()
+            if self.width() != w or self.minimumWidth() != w:
+                self.setFixedWidth(w)
+            self.setMinimumHeight(max(self.heightForWidth(w), 0))
+
+    def event(self, e) -> bool:  # noqa: N802
+        if e.type() == QEvent.Type.ParentChange:   # follow the new parent's width
+            if self._watched is not None:
+                import shiboken6
+                if shiboken6.isValid(self._watched):
+                    self._watched.removeEventFilter(self)
+            self._watched = self.parentWidget()
+            if self._watched is not None:
+                self._watched.installEventFilter(self)
+            self._fit()
+        return super().event(e)
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802
+        if obj is self._watched and e.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._fit()
+        return False
 
     def setText(self, text: str) -> None:  # noqa: N802
         super().setText(text)
