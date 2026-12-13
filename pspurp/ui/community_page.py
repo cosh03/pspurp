@@ -16,9 +16,9 @@ from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, Q
                                QInputDialog, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from pspurp.core import community
+from pspurp.core import community, itch, plural
 from pspurp.core.community import CommunityError, ReportBundle, RoadmapItem, SharedList
-from pspurp.core.lists import GameList, ListError
+from pspurp.core.lists import GameList, ListError, copied_description
 from pspurp.core.version import GITHUB_URL
 
 from . import icons, theme
@@ -26,7 +26,7 @@ from .community_lists import GameTile, ListTile, Mosaic, itch_author, library_re
 from .context import AppContext
 from .jobs import guarded, run_job
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
-                      section_label, show_error, subtitle_label, title_label)
+                      name_list, section_label, show_error, subtitle_label, title_label)
 from .widgets import run_modal
 
 VIEW_KEY = "community_lists_view"   # Settings.extra: "grid" (default) or "list", for the lists and inside a list
@@ -76,7 +76,12 @@ class NoticeBar(QWidget):
         self.hide()
 
     def show_msg(self, text: str, kind: str = "warn", retry: bool = False) -> None:
-        self.chip.set({"warn": "OFFLINE?", "danger": "PROBLEM", "ok": "DONE", "info": "NOTE"}.get(kind, "NOTE"), kind)
+        # "warn" is every failure (a server answer like a rate limit as much as no internet): OFFLINE only when it is
+        if kind in ("warn", "danger") and text in (community.OFFLINE_MSG, itch.OFFLINE_MSG):
+            chip = "OFFLINE"
+        else:
+            chip = {"warn": "PROBLEM", "danger": "PROBLEM", "ok": "DONE", "info": "NOTE"}.get(kind, "NOTE")
+        self.chip.set(chip, kind)
         self.text.setText(text)
         self.retry.setVisible(retry)
         self.show()
@@ -207,7 +212,6 @@ class _PageCoverTask(QRunnable):
         self.setAutoDelete(True)
 
     def run(self) -> None:
-        from pspurp.core import itch
         cover = itch.page_cover_url(self.url, self.src.http)
         try:
             self.src.found.emit(self.url, cover)
@@ -250,6 +254,7 @@ class CommunityPage(QWidget):
     get_requested = Signal(object)          # GameRef: show it in Discover
     open_game = Signal(str)                 # library id
     discover_requested = Signal()           # "Sign in to itch.io" lives on the Discover page
+    list_copied = Signal(str)               # "Copy to my lists" made this Game lists list: show it
 
     TABS = (("liked", "Most liked"), ("new", "New"), ("trending", "Trending"))
     INTRO = "Chat, a forum, and game lists shared by other PSPURP players."
@@ -415,7 +420,8 @@ class CommunityPage(QWidget):
         self.d_heart = HeartButton()
         self.d_heart.toggled.connect(self._detail_liked)
         db.addWidget(self.d_heart)
-        self.add_all_btn = primary_button("Add all to my lists", "plus")
+        self.add_all_btn = primary_button("Copy to my lists", "plus")
+        self.add_all_btn.setToolTip("Make your own list with these games, then open it in Game lists")
         self.add_all_btn.clicked.connect(self.add_all)
         db.addWidget(self.add_all_btn)
         self.remove_btn = button("Remove (admin)", "trash", kind="Danger")
@@ -467,7 +473,6 @@ class CommunityPage(QWidget):
 
     # --- covers -------------------------------------------------------------
     def cover_path(self, url: str):
-        from pspurp.core import itch
         p = itch.cover_path(url)
         if p.is_file():
             return p
@@ -484,7 +489,6 @@ class CommunityPage(QWidget):
     def ref_cover(self, ref):
         """A shared-list game's picture if it's here already (itch cover, else the library icon); otherwise the
         itch cover is looked up / downloaded and the tiles repaint when it lands. None = placeholder for now."""
-        from pspurp.core import itch
         url = ref.cover_url
         if not url and ref.itch_url:
             url = itch.known_page_cover(ref.itch_url)
@@ -824,20 +828,20 @@ class CommunityPage(QWidget):
         sl = self.current
         if sl is None:
             return
-        name, ok = QInputDialog.getText(self, "Add to my lists", "Name of your copy of this list:", text=sl.name)
+        name, ok = QInputDialog.getText(self, "Copy to my lists", "Name of your copy:", text=sl.name)
         if not ok or not name.strip():
             return
         try:
             gl = self.ctx.lists.create(name)
-            if sl.description:
-                self.ctx.lists.set_description(gl.id, f"{sl.description}\n\n(from {sl.owner_name} on PSPURP community)")
+            self.ctx.lists.set_description(gl.id, copied_description(sl.description, sl.owner_name))
         except ListError as e:
             show_error(self, str(e))
             return
         n = self.ctx.add_to_list(gl.id, [community.GameRef(**{k: getattr(r, k) for k in ("itch_game_id", "itch_url",
                                                                                       "title", "cover_url")})
                                          for r in sl.games])
-        self.notice.show_msg(f"Added {n} game" + ("" if n == 1 else "s") + f" to your new list “{gl.name}”.", "ok")
+        self.notice.show_msg(f"Copied {plural(n, 'game')} to your new list “{gl.name}”.", "ok")
+        self.list_copied.emit(gl.id)       # opened in Game lists, as a copy made there is
 
     def admin_remove(self) -> None:
         sl = self.current
@@ -862,13 +866,15 @@ class ShareDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setSpacing(10)
         lay.addWidget(section_label(f"Share “{gl.name}”"))
-        n_ok = len(community.publishable_games(gl))
+        self.n_ok = n_ok = len(community.publishable_games(gl))
         skipped = len(gl.games) - n_ok
         self.text = subtitle_label("Checking…")
         lay.addWidget(self.text)
-        bits = f"{n_ok} itch.io game" + ("" if n_ok == 1 else "s") + " will be shared"
+        bits = f"{plural(n_ok, 'itch.io game')} will be shared"
         if skipped:
             bits += f"; {skipped} game" + (" isn't" if skipped == 1 else "s aren't") + " on itch.io and stay private"
+        if not n_ok:    # the server takes no list without itch.io games: say so rather than fail on Publish
+            bits += ". Add itch.io games to this list to share it"
         self.games_line = muted_label(bits + ".")
         lay.addWidget(self.games_line)
         from .list_sync import attach
@@ -898,7 +904,8 @@ class ShareDialog(QDialog):
 
     def _fail(self, msg: str) -> None:
         self.text.setText(msg)
-        self.publish_btn.setEnabled(bool(self.ctx.itch_token))
+        self.publish_btn.setEnabled(bool(self.ctx.itch_token) and self.n_ok > 0)
+        self.unpublish_btn.setEnabled(True)
 
     def check(self) -> None:
         if not self.ctx.itch_token:
@@ -936,11 +943,12 @@ class ShareDialog(QDialog):
             w = datetime.fromtimestamp(wait)
             when = f"{w.day:02d} {mon(w)} {w:%H:%M}"
             self.text.setText(self.text.text() + f" New accounts can share after their first day: from {when}.")
-        self.publish_btn.setEnabled(not wait)
+        self.publish_btn.setEnabled(not wait and self.n_ok > 0)
 
     def publish(self) -> None:
         self.ctx.link_lists()
         self.publish_btn.setEnabled(False)
+        self.unpublish_btn.setEnabled(False)
         self.text.setText("Sharing…")
         snap = GameList.from_dict(self.gl.to_dict())
 
@@ -950,17 +958,26 @@ class ShareDialog(QDialog):
             self.text.setText("Shared! Other players can find it on the Community page.")
             self.publish_btn.setText("Update")
             self.publish_btn.setEnabled(True)
+            self.unpublish_btn.setEnabled(True)
             self.unpublish_btn.show()
         _bg(self, lambda: _api(self.ctx).publish(snap), done, self._fail)
 
     def unpublish(self) -> None:
         sid = self.server_id
+        if not sid or not confirm(self, "Unpublish this list?", f"Other players won't see “{self.gl.name}” any more. "
+                                  "It stays on this PC.", "Unpublish", destructive=True):
+            return
+        self.publish_btn.setEnabled(False)     # one answer at a time: no second Unpublish, no Update meanwhile
+        self.unpublish_btn.setEnabled(False)
+        self.text.setText("Unpublishing…")
 
         def done(_r) -> None:
             self.server_id = ""
             self.sync.unshared_by_hand(self.gl.id)
             self.text.setText("Unpublished. The list is only on this PC now.")
             self.publish_btn.setText("Publish")
+            self.publish_btn.setEnabled(self.n_ok > 0)
+            self.unpublish_btn.setEnabled(True)
             self.unpublish_btn.hide()
         _bg(self, lambda: _api(self.ctx).unpublish(sid), done, self._fail)
 
@@ -1154,6 +1171,7 @@ class SupportPage(QWidget):
         self.road_rows = QVBoxLayout()
         self.road_rows.setSpacing(2)
         road.body.addLayout(self.road_rows)
+        self._road_line("Loading…")
         right.addWidget(road)
 
         # support the project
@@ -1200,19 +1218,40 @@ class SupportPage(QWidget):
                     if e.code == "offline":
                         raise
             return me, api.roadmap(), api.support()
-        _bg(self, work, lambda res: gen == self._load_gen and self._loaded_data(res),
-            lambda m: gen == self._load_gen and self.notice.show_msg(m, "warn", retry=True))
+        if not self._road_items():          # first load / after an error: say it is coming (shown items stay)
+            self._road_line("Loading…")
+
+        def fail(m: str) -> None:
+            if gen != self._load_gen:
+                return
+            self.notice.show_msg(m, "warn", retry=True)
+            if not self._road_items():
+                self._road_line("The roadmap couldn't be loaded.")
+        _bg(self, work, lambda res: gen == self._load_gen and self._loaded_data(res), fail)
+
+    def _road_items(self) -> list:
+        return [w for w in (self.road_rows.itemAt(i).widget() for i in range(self.road_rows.count()))
+                if isinstance(w, RoadmapRow)]
+
+    def _clear_road(self) -> None:
+        while self.road_rows.count():
+            it = self.road_rows.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+
+    def _road_line(self, text: str) -> None:
+        """The roadmap card's one line while it has no items to show (loading, nothing yet, couldn't load)."""
+        self._clear_road()
+        self.road_status = muted_label(text)
+        self.road_rows.addWidget(self.road_status)
 
     def _loaded_data(self, res) -> None:
         me, items, sup = res
         admin = bool(me and me.admin)
         self.add_item_btn.setVisible(admin)
-        while self.road_rows.count():
-            it = self.road_rows.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        self._clear_road()
         if not items:
-            self.road_rows.addWidget(muted_label("Nothing on the roadmap yet."))
+            self._road_line("Nothing on the roadmap yet.")
         for it in items:
             row = RoadmapRow(self, it, admin)
             row.heart.setEnabled(it.id not in self._hearting)
@@ -1254,9 +1293,10 @@ class SupportPage(QWidget):
         b = self.bundle
         if b.notes:
             kb = max(1, round(b.size / 1024))
-            more = "" if len(b.notes) <= 3 else f" and {len(b.notes) - 3} more"
-            self.attach_info.setText(f"{', '.join(b.notes[:3])}{more} ({kb} KB). "
+            self.attach_info.setText(f"{name_list(b.notes, limit=3)} ({kb} KB). "
                                      + ("" if getattr(self.ctx, "card", None) else "Connect the memory stick to add its device report."))
+        elif getattr(self.ctx, "card", None):    # connected already: the logs come once a game has been played
+            self.attach_info.setText("No game logs yet: play a game on the PSP, then connect the memory stick.")
         else:
             self.attach_info.setText("No device report or game logs yet: connect the memory stick after playing.")
         has = bool(self.msg.toPlainText().strip()) or (self.attach.isChecked() and bool(b.notes))

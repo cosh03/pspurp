@@ -10,12 +10,12 @@ from typing import Optional
 from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-                               QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSplitter, QStackedWidget, QStyle,
+                               QListWidgetItem, QMenu, QPlainTextEdit, QSplitter, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size
 from pspurp.core.liked_lists import PREFIX as SHARED
-from pspurp.core.lists import LIKED_ID, GameList, GameRef, ListError, norm_url
+from pspurp.core.lists import LIKED_ID, GameList, GameRef, ListError, copied_description, norm_url
 
 from . import icons, theme
 from .context import AppContext
@@ -303,17 +303,9 @@ class GamesView(QListWidget):
 
 def ask_remove_from_community(parent: QWidget, name: str) -> bool:
     """A shared list is being deleted here: remove the community copy too? (default yes)"""
-    box = QMessageBox(parent)
-    box.setIcon(QMessageBox.Icon.Question)
-    box.setWindowTitle("Also remove it from Community?")
-    box.setText("Also remove it from Community?")
-    box.setInformativeText(f"“{name}” is shared. Remove it from the PSPURP community as well? If you keep it, "
-                           "it stays up as it is now and no longer changes.")
-    yes = box.addButton("Remove from Community", QMessageBox.ButtonRole.AcceptRole)
-    box.addButton("Keep it shared", QMessageBox.ButtonRole.RejectRole)
-    box.setDefaultButton(yes)
-    run_modal(box)
-    return box.clickedButton() is yes
+    return confirm(parent, "Also remove it from Community?",
+                   f"“{name}” is shared. Remove it from the PSPURP community as well? If you keep it, it stays up as "
+                   "it is now and no longer changes.", yes="Remove from Community", no="Keep it shared")
 
 
 # ---------------------------------------------------------------- the page
@@ -820,8 +812,7 @@ class GameListsPage(QWidget):
     def _copy(self, ll, name: str) -> Optional[GameList]:
         try:
             gl = self.ctx.lists.create(name)
-            note = f"(copied from {ll.author or 'a player'}'s shared list on PSPURP community)"
-            self.ctx.lists.set_description(gl.id, f"{ll.description}\n\n{note}" if ll.description else note)
+            self.ctx.lists.set_description(gl.id, copied_description(ll.description, ll.author))
         except ListError as e:
             show_error(self, str(e))
             return None
@@ -879,7 +870,10 @@ class GameListsPage(QWidget):
         menu = QMenu(self)
         w = self.games_view.itemWidget(item)
         if w is not None and w.action is not None:
-            menu.addAction("Open" if w.action.text() == "Open" else "Get on itch.io…").triggered.connect(w.action.click)
+            # the row's button opens it in the library or shows it in Discover: named as on the Community page
+            opens = w.action.text() == "Open"
+            menu.addAction(icons.icon("library" if opens else "download", 16),
+                           "Open in library" if opens else "Get (show in Discover)").triggered.connect(w.action.click)
         if ref.itch_url:
             from .discover_page import open_url
             menu.addAction(icons.icon("external", 16), "Open on itch.io").triggered.connect(lambda: open_url(ref.itch_url))
