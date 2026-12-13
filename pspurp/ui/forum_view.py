@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 import shiboken6
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from pspurp.core import community
@@ -21,7 +21,7 @@ from .chat_view import open_itch_link
 from .community_page import HeartButton, _bg, _hearts
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       section_label, subtitle_label, warn_label)
-from .widgets import dialog_layout, run_modal
+from .widgets import cancel_button, dialog_footer, dialog_header, dialog_layout, run_modal
 
 
 def ago(ts: int) -> str:
@@ -76,7 +76,8 @@ class PostEditor(QDialog):
         self.setWindowTitle(heading)
         self.setMinimumWidth(560)
         lay = dialog_layout(self, spacing=8)
-        lay.addWidget(section_label(heading))
+        lay.addLayout(dialog_header(heading, "Other players see it in the forum once you post it."
+                                    if categories is not None else "Everyone sees the change once you save it."))
         self.error = warn_label(error)
         self.error.setVisible(bool(error))
         lay.addWidget(self.error)
@@ -104,12 +105,10 @@ class PostEditor(QDialog):
         lay.addWidget(self.body, 1)
         self.counter = muted_label("")
         lay.addWidget(self.counter)
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        self.ok = self.buttons.addButton(ok_text, QDialogButtonBox.ButtonRole.AcceptRole)
-        self.ok.setObjectName("Primary")
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-        lay.addWidget(self.buttons)
+        self.ok = primary_button(ok_text)
+        self.ok.clicked.connect(self.accept)
+        self.ok.setDefault(True)
+        lay.addLayout(dialog_footer(self.ok, cancel=cancel_button(self)))
         self._check()
 
     def values(self) -> tuple[int, str, str]:
@@ -190,7 +189,7 @@ class ReplyRow(QWidget):
         head = QHBoxLayout()
         head.setSpacing(8)
         name = plain_label(r.author.display_name, muted_label)
-        name.setStyleSheet(f"color: {theme.tokens().accent}; font-weight: 600;")
+        name.setStyleSheet(f"color: {theme.tokens().accent}; font-weight: bold;")
         name.setWordWrap(False)
         head.addWidget(name)
         head.addWidget(muted_label(ago(r.created) + (" · edited" if r.edited else "")))
@@ -370,6 +369,11 @@ class ForumView(QWidget):
         self.reply_hint = muted_label("")
         self.reply_hint.setWordWrap(True)
         vl.addWidget(self.reply_hint)
+        from .membership import MembershipPrompt
+        self.reply_member = MembershipPrompt(self.ctx, "reply")   # not a member: the step, done right here
+        vl.addWidget(self.reply_member)
+        self.ctx.community_changed.connect(self._reply_check)
+        self.ctx.itch_changed.connect(self._reply_check)
         self.stack.addWidget(vw)
 
     # --- helpers ---------------------------------------------------------------
@@ -384,7 +388,7 @@ class ForumView(QWidget):
         me = self.me()
         if me and me.joined:
             return True
-        self.page.notice.show_msg(f"Join the community to {what} (the Join button is just above).", "info")
+        self.page.notice.show_membership(self.ctx, what)
         return False
 
     def _fail(self, msg: str) -> None:
@@ -570,12 +574,16 @@ class ForumView(QWidget):
         if t is not None and t.locked and not self.is_admin():
             hint, can = "This thread is locked, so it can't get new replies.", False
         elif not (me and me.joined):
-            hint, can = "Join the community (button above) to reply.", False
+            hint, can = "", False      # the membership line under it says what's missing, with its button
         elif n > community.FORUM_BODY_MAX:
             hint, can = f"Replies can be at most {community.FORUM_BODY_MAX} characters ({n} now).", False
         else:
             hint, can = "", True
         self.reply_hint.setText(hint)
+        self.reply_hint.setVisible(bool(hint))
+        locked = t is not None and t.locked and not self.is_admin()
+        self.reply_member.refresh()
+        self.reply_member.setVisible(not locked and not (me and me.joined) and bool(self.reply_member.step()))
         self.reply_edit.setEnabled(can or (bool(me and me.joined) and n > 0 and not (t and t.locked)))
         self.reply_btn.setEnabled(can and bool(self.reply_edit.toPlainText().strip()))
 
@@ -593,6 +601,7 @@ class ForumView(QWidget):
         def fail(m: str) -> None:
             self._reply_check()
             self.reply_hint.setText(m)
+            self.reply_hint.show()
         _bg(self, lambda: self.page.api().forum_reply(t.id, text), done, fail)
 
     def edit_thread(self, title: Optional[str] = None, body: Optional[str] = None, error: str = "") -> None:

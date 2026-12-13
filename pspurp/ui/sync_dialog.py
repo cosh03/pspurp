@@ -15,8 +15,9 @@ from pspurp.core.twoway import selected_change
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, dialog_layout, muted_label,
+from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, dialog_layout, muted_label,
                       pixmap_from_file, primary_button, subtitle_label, title_label, warn_label)
+from .widgets import cancel_button, dialog_footer, dialog_header
 
 SECTION_TEXT = {
     Direction.TO_PSP: ("PC → PSP", "Copy and update games on the memory stick, put save backups on it."),
@@ -120,12 +121,9 @@ class SyncDialog(QDialog):
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(10)
         head = QHBoxLayout()
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(title_label("Here's what will happen"))
-        col.addWidget(subtitle_label("Tick what to copy in each direction. Saves on the PSP are backed up into the library "
-                                     "before anything replaces them. Nothing is removed unless you tick it."))
-        head.addLayout(col, 1)
+        head.addLayout(dialog_header("Here's what will happen", "Tick what to copy in each direction. Saves on the PSP "
+                                     "are backed up into the library before anything replaces them. Nothing is removed "
+                                     "unless you tick it."), 1)
         self.all_saves = QCheckBox("Include save data")
         self.all_saves.setTristate(True)
         self.all_saves.setToolTip("Untick to leave every save file where it is")
@@ -155,15 +153,9 @@ class SyncDialog(QDialog):
         wrow.addStretch(1)
         self.warn_box.body.addLayout(wrow)
         pl.addWidget(self.warn_box)
-        row = QHBoxLayout()
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
-        row.addWidget(cancel)
-        row.addStretch(1)
         self.start_btn = primary_button("Start sync", "sync")
         self.start_btn.clicked.connect(self._start)
-        row.addWidget(self.start_btn)
-        pl.addLayout(row)
+        pl.addLayout(dialog_footer(self.start_btn, cancel=cancel_button(self)))
         self.stack.addWidget(page)
 
         # page 1: progress
@@ -207,12 +199,9 @@ class SyncDialog(QDialog):
         er.addWidget(self.eject_text, 1)
         self.eject.body.addLayout(er)
         dl.addWidget(self.eject)
-        row = QHBoxLayout()
-        row.addStretch(1)
         ok = primary_button("Done")
         ok.clicked.connect(self.accept)
-        row.addWidget(ok)
-        dl.addLayout(row)
+        dl.addLayout(dialog_footer(ok))
         self.stack.addWidget(done)
 
         self._build_sections()
@@ -318,7 +307,7 @@ class SyncDialog(QDialog):
         head.addSpacing(ICON_W)
         for text, w in (("Game", TITLE_COL_W), ("Game data", GAME_COL_W), ("Save data", 0)):
             lbl = muted_label(text)
-            lbl.setStyleSheet(lbl.styleSheet() + " font-weight: 600;")
+            lbl.setStyleSheet(lbl.styleSheet() + " font-weight: bold;")
             lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             if w:
                 lbl.setFixedWidth(w)
@@ -345,7 +334,7 @@ class SyncDialog(QDialog):
         self.kept_toggle.setFlat(True)
         self.kept_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.kept_toggle.setObjectName("SectionTitle")
-        self.kept_toggle.setStyleSheet("QPushButton { border: none; padding: 0; text-align: left; font-weight: 600; }")
+        self.kept_toggle.setStyleSheet("QPushButton { border: none; padding: 0; text-align: left; font-weight: bold; }")
         self.kept_toggle.setText(("▾ " if self.kept_open else "▸ ") + "Kept on PC only")
         hrow.addWidget(self.kept_toggle)
         hrow.addWidget(Chip(str(len(items)), "neutral"))
@@ -418,7 +407,7 @@ class SyncDialog(QDialog):
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(1)
         t = WrapLabel(it.title)
-        t.setStyleSheet("font-weight: 600;")
+        t.setStyleSheet("font-weight: bold;")
         tl.addWidget(t)
         detail = []
         if it.hand_copied and it.card_game is not None:
@@ -447,7 +436,7 @@ class SyncDialog(QDialog):
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(1)
         t = WrapLabel(self.plan.runtime_label)
-        t.setStyleSheet("font-weight: 600;")
+        t.setStyleSheet("font-weight: bold;")
         tl.addWidget(t)
         tl.addWidget(WrapLabel("shared by every Game Boy / GBA / NES game", name="Muted"))
         tl.addStretch(1)

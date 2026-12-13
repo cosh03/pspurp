@@ -38,8 +38,8 @@ from .download_queue import DONE, FAILED, QUEUED
 from .jobs import Job, guarded
 from .lists_ui import MIME as LIST_MIME, LikeButton, add_list_actions, fill_add_menu, paint_heart, refs_mime
 from .widgets import (Card, Chip, CoverView, EmptyState, FitGrid, ProgressPanel, ResultBanner, VScrollArea, WrapLabel,
-                      button, chip_colors, fit_control, fit_text_width, muted_label, page_layout, primary_button,
-                      show_error, show_info, subtitle_label, title_block, title_label)
+                      button, cancel_button, chip_colors, dialog_footer, dialog_header, fit_control, fit_text_width,
+                      muted_label, page_layout, primary_button, show_error, show_info, subtitle_label, title_block)
 from .widgets import run_modal
 
 ROLE_GAME = Qt.ItemDataRole.UserRole + 1
@@ -854,43 +854,10 @@ class ItchAccountBar(QWidget):
 
     # --- login --------------------------------------------------------------
     def start_login(self) -> None:
-        if getattr(self.ctx, "itch_login_job", None) is not None:
-            return
-        if not itch.login_available():
-            show_info(self, "Sign-in not available yet", NOT_SET_UP)
-            return
-        try:
-            server = itch.CallbackServer()
-            req = itch.new_auth_request(server.port)
-        except (itch.ItchError, OSError) as e:
-            show_error(self, str(e) if isinstance(e, itch.ItchError) else "Couldn't start the sign-in on this computer.")
-            return
-        self._server = server
-        open_url(req.url)
-        job = Job(itch.finish_login, server, req, http=self.ctx.itch_http)
-        self.ctx.itch_login_job = job
-        job.finished_ok.connect(self._logged_in)
-        job.failed.connect(self._login_failed)
-        job.cancelled.connect(self._login_ended)
-        job.start()
-        self.ctx.itch_changed.emit()
+        start_itch_login(self.ctx, self)
 
     def cancel_login(self) -> None:
-        job = getattr(self.ctx, "itch_login_job", None)
-        if job is not None:
-            job.cancel()
-
-    def _login_ended(self) -> None:
-        self.ctx.itch_login_job = None
-        self.ctx.itch_changed.emit()
-
-    def _logged_in(self, user) -> None:
-        self.ctx.itch_login_job = None
-        self.ctx.itch_signed_in_as(itch.load_token() or "", user)
-
-    def _login_failed(self, message: str, details: str) -> None:
-        self._login_ended()
-        show_error(self, message, details, title="Sign-in didn't finish")
+        cancel_itch_login(self.ctx)
 
     # --- logout -------------------------------------------------------------
     def logout(self) -> None:
@@ -899,6 +866,52 @@ class ItchAccountBar(QWidget):
         if token:
             # best effort, off the UI thread; the token file is already gone
             Job(itch.revoke_token, token, http=self.ctx.itch_http, with_progress=False).start()
+
+
+def start_itch_login(ctx: AppContext, parent: QWidget | None = None) -> None:
+    """Sign in to itch.io from any page (the account bars, the community's sign-in prompts): a loopback callback
+    server, the system browser on itch's sign-in page, a worker Job waiting for the redirect. The job lives on
+    ``ctx.itch_login_job`` and ends there whatever happens to ``parent``."""
+    if getattr(ctx, "itch_login_job", None) is not None:
+        return
+    if not itch.login_available():
+        show_info(parent, "Sign-in not available yet", NOT_SET_UP)
+        return
+    try:
+        server = itch.CallbackServer()
+        req = itch.new_auth_request(server.port)
+    except (itch.ItchError, OSError) as e:
+        show_error(parent, str(e) if isinstance(e, itch.ItchError) else "Couldn't start the sign-in on this computer.")
+        return
+    open_url(req.url)
+    job = Job(itch.finish_login, server, req, http=ctx.itch_http)
+    job.server = server     # held as long as the job
+    ctx.itch_login_job = job
+
+    def ended() -> None:
+        if getattr(ctx, "itch_login_job", None) is job:
+            ctx.itch_login_job = None
+        ctx.itch_changed.emit()
+
+    def logged_in(user) -> None:
+        if getattr(ctx, "itch_login_job", None) is job:
+            ctx.itch_login_job = None
+        ctx.itch_signed_in_as(itch.load_token() or "", user)
+
+    def failed(message: str, details: str) -> None:
+        ended()
+        show_error(parent, message, details, title="Sign-in didn't finish")
+    job.finished_ok.connect(logged_in)
+    job.failed.connect(failed)
+    job.cancelled.connect(ended)
+    job.start()
+    ctx.itch_changed.emit()
+
+
+def cancel_itch_login(ctx: AppContext) -> None:
+    job = getattr(ctx, "itch_login_job", None)
+    if job is not None:
+        job.cancel()
 
 
 # ---------------------------------------------------------------- details panel
@@ -993,9 +1006,8 @@ class PickUploadDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 20, 22, 18)
         lay.setSpacing(12)
-        lay.addWidget(title_label("Which file should PSPURP use?"))
         self.hint = subtitle_label(f"“{title}” comes with more than one download. " + itch.pick_hint(system))
-        lay.addWidget(self.hint)
+        lay.addLayout(dialog_header("Which file should PSPURP use?", self.hint))
         body = QWidget()
         rows = QVBoxLayout(body)
         rows.setContentsMargins(0, 0, 4, 0)
@@ -1014,16 +1026,10 @@ class PickUploadDialog(QDialog):
         lay.addWidget(self.scroll, 1)
         if self.rows:
             self.rows[0].radio.setChecked(True)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        c = button("Cancel")
-        c.clicked.connect(self.reject)
-        row.addWidget(c)
         ok = primary_button("Download this one", "download")
         ok.clicked.connect(self.accept)
         ok.setDefault(True)
-        row.addWidget(ok)
-        lay.addLayout(row)
+        lay.addLayout(dialog_footer(ok, cancel=cancel_button(self)))
         self.resize(560, min(640, 220 + 120 * len(uploads)))
 
     def _select(self, upload: itch.Upload) -> None:
@@ -1153,7 +1159,7 @@ class GameDetails(QWidget):
         self.open_btn = button("Open on itch.io", "external")
         self.open_btn.clicked.connect(lambda: open_url(self.game.url if self.game else ""))
         lay.addWidget(self.open_btn)
-        self.support_btn = button("Support the developer", "heart")
+        self.support_btn = button("Support the developer", "coin")   # not a heart: that one is Like
         self.support_btn.setToolTip("Opens the game's itch.io page where you can leave a tip.")
         self.support_btn.clicked.connect(lambda: open_url(self.game.url.rstrip("/") + "/purchase" if self.game else ""))
         lay.addWidget(self.support_btn)
@@ -1162,7 +1168,7 @@ class GameDetails(QWidget):
         mb.setContentsMargins(0, 8, 0, 0)
         mb.setSpacing(6)
         mh = QLabel("More by this developer")
-        mh.setStyleSheet("font-weight: 600;")
+        mh.setStyleSheet("font-weight: bold;")
         mb.addWidget(mh)
         self.more_flow = FlowLayout(h_spacing=4, v_spacing=4)
         mb.addLayout(self.more_flow)
@@ -1821,7 +1827,7 @@ class EnginePicker(QWidget):
         top = QHBoxLayout()
         top.setSpacing(6)
         head = QLabel("Show games made with")
-        head.setStyleSheet("font-weight: 600;")
+        head.setStyleSheet("font-weight: bold;")
         head.setWordWrap(False)
         top.addWidget(head)
         top.addStretch(1)
@@ -1841,7 +1847,7 @@ class EnginePicker(QWidget):
                 gl = QLabel(group)
                 gl.setObjectName("Muted")
                 gl.setWordWrap(False)
-                gl.setStyleSheet("font-weight: 600; padding-top: 6px;")
+                gl.setStyleSheet("font-weight: bold; padding-top: 6px;")
                 lay.addWidget(gl)
             cb = QCheckBox(src.label)
             cb.setChecked(True)
@@ -2206,7 +2212,7 @@ class DiscoverPage(QWidget):
         head = QHBoxLayout()
         head.setSpacing(8)
         h = QLabel("From itch.io search")
-        h.setStyleSheet("font-weight: 600;")
+        h.setStyleSheet("font-weight: bold;")
         h.setWordWrap(False)
         head.addWidget(h)
         self.api_status = muted_label("")

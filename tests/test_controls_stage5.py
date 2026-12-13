@@ -199,7 +199,10 @@ def test_editor_shows_uses_and_shares_presets(ctx, itch_rm, server, qtbot, monke
     # signing out / in on the same Settings page updates the box
     ctx.itch_token = None
     ctx.itch_changed.emit()
-    assert my.tree.topLevelItemCount() == 0 and "Sign in" in my.note.text() and not my.unshare_btn.isEnabled()
+    assert my.tree.topLevelItemCount() == 0 and not my.unshare_btn.isEnabled()
+    # the sign-in line has its own button doing it here (membership.py), not "(Discover)"
+    assert my.member.text.text() == "Sign in to itch.io and join the community to share presets."
+    assert my.member.action.text() == "Sign in to itch.io" and not my.member.isHidden()
     ctx.itch_token = "itch-token"
     ctx.itch_changed.emit()
     qtbot.waitUntil(lambda: my.tree.topLevelItemCount() == 1, timeout=5000)

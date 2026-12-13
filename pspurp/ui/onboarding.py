@@ -21,8 +21,8 @@ from . import brand as brandmark, icons, theme
 from .context import AppContext
 from .jobs import Job, guarded
 from .discover_page import FlowLayout
-from .widgets import (Card, Chip, WrapLabel, button, muted_label, primary_button, scrolling_page, section_label,
-                      show_error, subtitle_label, title_label)
+from .widgets import (Card, Chip, WrapLabel, button, dialog_footer, muted_label, primary_button, scrolling_page,
+                      section_label, show_error, subtitle_label, title_label)
 
 CFW_GUIDE_URL = "https://pspunk.com/psp-cfw/"
 STEPS = ("Welcome", "On the PSP", "Standard files", "Find games", "Translation", "Connect", "Done")
@@ -170,19 +170,14 @@ class OnboardingDialog(QDialog):
             self.stack.addWidget(scrolling_page(build()))
         outer.addWidget(self.stack, 1)
 
-        btns = QHBoxLayout()
         self.skip_btn = button("Skip the guide", kind="Flat")
         self.skip_btn.clicked.connect(self._skip)
-        btns.addWidget(self.skip_btn)
-        btns.addStretch(1)
-        self.back_btn = button("Back", "back")
+        self.back_btn = button("Back", "back")     # a wizard's Back stays next to Next
         self.back_btn.clicked.connect(lambda: self.go(self.stack.currentIndex() - 1))
-        btns.addWidget(self.back_btn)
         self.next_btn = primary_button("Next")
         self.next_btn.clicked.connect(self._next)
         self.next_btn.setDefault(True)
-        btns.addWidget(self.next_btn)
-        outer.addLayout(btns)
+        outer.addLayout(dialog_footer(self.back_btn, self.next_btn, cancel=self.skip_btn))
 
         ctx.rtp_changed.connect(self._refresh_rtp)
         ctx.rtp_progress.connect(self._rtp_progress)

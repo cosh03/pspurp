@@ -11,6 +11,7 @@ from .context import AppContext
 from .jobs import Job, guarded
 from .widgets import (Card, ProgressPanel, ResultBanner, button, muted_label, primary_button, dialog_layout, scrolling_page, section_label,
                       subtitle_label, title_label)
+from .widgets import dialog_footer, dialog_header
 
 
 class UpdatesDialog(QDialog):
@@ -27,14 +28,15 @@ class UpdatesDialog(QDialog):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
         if check.error:
-            lay.addWidget(title_label("Couldn't check for updates"))
-            lay.addWidget(subtitle_label(check.error))
+            lay.addLayout(dialog_header("Couldn't check for updates", check.error))
         elif not check.app and not check.engine:
-            lay.addWidget(title_label("You're up to date"))
-            lay.addWidget(subtitle_label(f"PSPURP {APP_VERSION} is the newest version, and the PSP player is current."))
+            lay.addLayout(dialog_header("You're up to date",
+                                        f"PSPURP {APP_VERSION} is the newest version, and the PSP player is current."))
         else:
             self.title = title_label("Updates available")
-            lay.addWidget(self.title)
+            self.subtitle = subtitle_label(f"You have PSPURP {APP_VERSION}. Each update below says what it changes; "
+                                           "nothing is installed until you pick it.")
+            lay.addLayout(dialog_header(self.title, self.subtitle))
         if check.app:
             card = Card()
             card.body.addWidget(section_label(f"New version of PSPURP: {check.app.name or check.app.tag}"))
@@ -73,12 +75,9 @@ class UpdatesDialog(QDialog):
             card.body.addWidget(self.engine_result)
             lay.addWidget(card)
         lay.addStretch(1)
-        row = QHBoxLayout()
-        row.addStretch(1)
         close = button("Close")
         close.clicked.connect(self.accept)
-        row.addWidget(close)
-        outer.addWidget(scrolling_page(content, row), 1)
+        outer.addWidget(scrolling_page(content, dialog_footer(cancel=close)), 1)
         if check.app or check.engine:
             self.resize(640, 600)
 
@@ -107,6 +106,7 @@ class UpdatesDialog(QDialog):
         self.engine_btn.setVisible(False)        # done: no dead "Update the player" button under the result
         if not self.check.app:                   # the player was the only update
             self.title.setText("You're up to date")
+            self.subtitle.setText(f"PSPURP {APP_VERSION} is the newest version, and the PSP player is current.")
         self.engine_result.setVisible(True)
         self.engine_result.show_result("ok", "Player updated", "Games on your memory stick now show as “needs update”. "
                                        "Run Sync to refresh them.")

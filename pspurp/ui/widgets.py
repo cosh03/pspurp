@@ -243,6 +243,38 @@ def dialog_layout(dlg: QWidget, spacing: int = 12) -> QVBoxLayout:
     return lay
 
 
+def dialog_header(title: str | QLabel, subtitle: str | QLabel | None = None, wrap: bool = False) -> QVBoxLayout:
+    """A dialog's heading, the same in every dialog: the title, then a muted line saying what the dialog does.
+    ``wrap`` for a title that holds a name (a game or list title)."""
+    col = QVBoxLayout()
+    col.setContentsMargins(0, 0, 0, 0)
+    col.setSpacing(theme.TITLE_GAP)
+    col.addWidget(title_label(title, wrap=wrap) if isinstance(title, str) else title)
+    if subtitle is not None:
+        col.addWidget(subtitle_label(subtitle) if isinstance(subtitle, str) else subtitle)
+    return col
+
+
+def cancel_button(dlg: QDialog, text: str = "Cancel") -> QPushButton:
+    """The dialog's way out (Cancel / Close): rejects the dialog; goes first in dialog_footer."""
+    b = button(text)
+    b.clicked.connect(dlg.reject)
+    return b
+
+
+def dialog_footer(*main: QWidget, cancel: QWidget | None = None, left: Sequence[QWidget] = ()) -> QHBoxLayout:
+    """A dialog's button row, the same in every dialog: Cancel / Close on the left (then any side actions), the
+    main button(s) on the right."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    for w in ((cancel,) if cancel is not None else ()) + tuple(left):
+        row.addWidget(w)
+    row.addStretch(1)
+    for w in main:
+        row.addWidget(w)
+    return row
+
+
 def title_block(title: str | QLabel, subtitle: str | QLabel | None = None) -> QVBoxLayout:
     """Page title with its subtitle under it, at the same distance on every page."""
     col = QVBoxLayout()
@@ -1020,3 +1052,64 @@ def pixmap_from_file(path: Path, size: QSize | None = None) -> QPixmap:
     if size is not None:
         pm = pm.scaled(size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     return pm
+
+
+class TextPrompt(QDialog):
+    """A one-field question in the app's dialog style: title, a line (or a box for ``multiline``), Cancel on the left
+    and the main button on the right, which stays off while the field is empty (unless ``allow_empty``)."""
+
+    def __init__(self, parent: QWidget | None, title: str, label: str = "", text: str = "", ok: str = "OK",
+                 multiline: bool = False, allow_empty: bool = False, placeholder: str = "") -> None:
+        from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
+        super().__init__(_live_parent(parent))
+        self.setWindowTitle(title)
+        self.allow_empty = allow_empty
+        lay = dialog_layout(self)
+        lb = subtitle_label(label) if label else None
+        lay.addLayout(dialog_header(title, lb))
+        if multiline:
+            self.edit = QPlainTextEdit()
+            self.edit.setPlainText(text)
+            self.edit.setPlaceholderText(placeholder)
+            self.edit.setMinimumHeight(80)
+            self.edit.textChanged.connect(self._changed)
+        else:
+            self.edit = QLineEdit(text)
+            self.edit.setPlaceholderText(placeholder)
+            self.edit.selectAll()
+            self.edit.textChanged.connect(self._changed)
+        if lb is not None:
+            lb.setBuddy(self.edit)
+        lay.addWidget(self.edit)
+        self.cancel_btn = cancel_button(self)
+        self.cancel_btn.setAutoDefault(False)
+        self.ok_btn = primary_button(ok)
+        self.ok_btn.setDefault(True)          # Enter in the line answers
+        self.ok_btn.clicked.connect(self.accept)
+        lay.addLayout(dialog_footer(self.ok_btn, cancel=self.cancel_btn))
+        self.setMinimumWidth(380)
+        self.resize(420, self.sizeHint().height())
+        self._changed()
+        self.edit.setFocus()
+
+    def value(self) -> str:
+        from PySide6.QtWidgets import QPlainTextEdit
+        t = self.edit.toPlainText() if isinstance(self.edit, QPlainTextEdit) else self.edit.text()
+        return t.strip()
+
+    def _changed(self, *_: object) -> None:
+        self.ok_btn.setEnabled(self.allow_empty or bool(self.value()))
+
+    def accept(self) -> None:
+        if self.ok_btn.isEnabled():          # Enter on an empty line does nothing
+            super().accept()
+
+
+def ask_text(parent: QWidget | None, title: str, label: str = "", text: str = "", ok: str = "OK",
+             multiline: bool = False, allow_empty: bool = False, placeholder: str = "") -> str | None:
+    """Ask for a line (or a few, ``multiline``) of text. The answer stripped, or None when cancelled. Not empty
+    unless ``allow_empty``."""
+    dlg = TextPrompt(parent, title, label, text, ok, multiline, allow_empty, placeholder)
+    if run_modal(dlg) != QDialog.DialogCode.Accepted:
+        return None
+    return dlg.value()

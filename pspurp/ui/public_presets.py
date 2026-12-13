@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTe
 from ..core import controls as C
 from ..core.community import PublicPreset
 from .community_page import _api, _bg, _ensure_me
-from .widgets import button, confirm, muted_label, primary_button, section_label, show_error
-from .widgets import dialog_layout, run_modal
+from .widgets import button, confirm, muted_label, primary_button, show_error
+from .widgets import cancel_button, dialog_footer, dialog_header, dialog_layout, run_modal
 
 
 def _engine_names() -> dict:
@@ -53,9 +53,8 @@ class PresetPreviewDialog(QDialog):
         self.setWindowTitle(f"Community preset — {p.name}")
         self.resize(940, 470)
         lay = dialog_layout(self)
-        lay.addWidget(section_label(p.name))
-        lay.addWidget(muted_label(f"by {p.author_name or 'a PSPURP player'} · {p.used_text}"
-                                  + (f" · {p.description}" if p.description else "")))
+        lay.addLayout(dialog_header(p.name, f"by {p.author_name or 'a PSPURP player'} · {p.used_text}"
+                                    + (f" · {p.description}" if p.description else ""), wrap=True))
         m = C.from_public(p.engine, p.controls, p.name)
         self.drawing = PspDrawing()
         self.drawing.setCursor(Qt.CursorShape.ArrowCursor)
@@ -64,16 +63,10 @@ class PresetPreviewDialog(QDialog):
         mouse = [f"{k[6:].title()}: {C.value_label(v)}" for k, v in m.ordered_inputs() if k.startswith("mouse.")]
         if mouse:
             lay.addWidget(muted_label("With the virtual mouse on: " + " · ".join(mouse)))
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        close = button("Close")
-        close.clicked.connect(self.reject)
-        foot.addWidget(close)
         self.use_btn = primary_button("Use this")
         self.use_btn.setVisible(can_use)
         self.use_btn.clicked.connect(self.accept)
-        foot.addWidget(self.use_btn)
-        lay.addLayout(foot)
+        lay.addLayout(dialog_footer(self.use_btn, cancel=cancel_button(self, "Close")))
 
 
 class PublicPresetsBox(QWidget):
@@ -217,10 +210,10 @@ class SharePresetDialog(QDialog):
         self.setWindowTitle("Share this preset publicly")
         self.resize(560, 560)
         lay = dialog_layout(self)
-        lay.addWidget(section_label(f"Share your controls for {self.rec.title}"))
-        lay.addWidget(muted_label("Other PSPURP players who have this game will see it under “Community controls” "
-                                  "with your itch.io username. You can update or unshare it in Settings › Controls "
-                                  "presets."))
+        lay.addLayout(dialog_header(f"Share your controls for {self.rec.title}",
+                                    "Other PSPURP players who have this game will see it under “Community controls” "
+                                    "with your itch.io username. You can update or unshare it in Settings › Controls "
+                                    "presets.", wrap=True))
         lay.addWidget(QLabel("Name:"))
         self.name = QLineEdit(m.name if m.name and m.name != "Auto (detected)" else f"{self.rec.title} controls")
         self.name.setMaxLength(60)
@@ -236,18 +229,22 @@ class SharePresetDialog(QDialog):
         lay.addWidget(self.preview, 1)
         self.status = muted_label("")
         lay.addWidget(self.status)
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
-        foot.addWidget(cancel)
+        from .membership import MembershipPrompt
+        self.member = MembershipPrompt(ctx, "share presets", known_only=True)   # the missing step, done here
+        lay.addWidget(self.member)
         self.share_btn = primary_button("Share publicly")
         self.share_btn.clicked.connect(self.share)
-        foot.addWidget(self.share_btn)
-        lay.addLayout(foot)
-        if not ctx.itch_token:
-            self.status.setText("Sign in to itch.io first (Discover page), then join the community.")
-            self.share_btn.setEnabled(False)
+        lay.addLayout(dialog_footer(self.share_btn, cancel=cancel_button(self)))
+        ctx.itch_changed.connect(self._member_changed)
+        ctx.community_changed.connect(self._member_changed)
+        self._member_changed()
+
+    def _member_changed(self) -> None:
+        """Share is on once signed in to itch.io; joining is asked for when the server says we aren't a member."""
+        from .membership import JOIN
+        step = self.member.step()
+        self.share_btn.setEnabled(step in ("", JOIN) and bool(self.ctx.itch_token)
+                                  and not getattr(self.ctx, "community_joining", False))
 
     def share(self) -> None:
         name = self.name.text().strip()
@@ -265,7 +262,7 @@ class SharePresetDialog(QDialog):
             me = _ensure_me(self.ctx)
             if not me.joined:
                 from ..core.community import CommunityError
-                raise CommunityError("Join the community first (Community page › Join), then share again.")
+                raise CommunityError("Join the community to share presets, then share again.")
             return _api(self.ctx).publish_preset(gid, url, engine, name, desc, payload)
 
         def done(pid: str) -> None:
@@ -274,7 +271,8 @@ class SharePresetDialog(QDialog):
 
         def fail(msg: str) -> None:
             self.share_btn.setEnabled(True)
-            self.status.setText(msg)
+            self.member.refresh()       # the server said we aren't a member: the Join button shows
+            self.status.setText("" if self.member.step() else msg)
         _bg(self, work, done, fail)
 
 
@@ -290,6 +288,9 @@ class MySharedPresets(QWidget):
         lay.setSpacing(6)
         self.note = muted_label("")
         lay.addWidget(self.note)
+        from .membership import MembershipPrompt
+        self.member = MembershipPrompt(ctx, "share presets", known_only=True)
+        lay.addWidget(self.member)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Shared preset", "Game", "Used by"])
         self.tree.setRootIsDecorated(False)
@@ -337,7 +338,8 @@ class MySharedPresets(QWidget):
             self.items = []
             self.tree.clear()
             self._sel()
-            self._set_note("Sign in to itch.io (Discover) and join the community to share presets.")
+            self._set_note()
+            self.member.refresh()     # "Sign in to itch.io and join the community to share presets." + its button
             return
 
         def work():
@@ -347,6 +349,7 @@ class MySharedPresets(QWidget):
         def done(items: list[PublicPreset]) -> None:
             if gen != self._gen:   # signed out / in again meanwhile
                 return
+            self.member.refresh()   # the server told who we are: a non-member sees the Join line
             self.items = items
             self.tree.clear()
             for p in items:

@@ -11,7 +11,7 @@ from pspurp.core.itch import ItchClient
 from .context import AppContext
 from .jobs import Job, alive
 from .widgets import Card, Chip, button, muted_label, primary_button, show_error
-from .widgets import dialog_layout, run_modal
+from .widgets import cancel_button, dialog_footer, dialog_header, dialog_layout, run_modal
 
 
 class AutoMatcher(QObject):
@@ -119,8 +119,9 @@ class ReviewDialog(QDialog):
         self.setWindowTitle("Games linked to itch.io")
         self.resize(640, 420)
         lay = dialog_layout(self)
-        lay.addWidget(muted_label("PSPURP found these games on itch.io by their exact name and engine. Undo takes "
-                                  "the link off, puts the old cover back and doesn't try that game again."))
+        lay.addLayout(dialog_header("Games linked to itch.io", "PSPURP found these games on itch.io by their exact "
+                                    "name and engine. Undo takes the link off, puts the old cover back and doesn't "
+                                    "try that game again."))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         self.body = QWidget()
@@ -128,12 +129,9 @@ class ReviewDialog(QDialog):
         self.rows.setSpacing(8)
         scroll.setWidget(self.body)
         lay.addWidget(scroll, 1)
-        foot = QHBoxLayout()
-        foot.addStretch(1)
         ok = primary_button("Done")
         ok.clicked.connect(self.accept)
-        foot.addWidget(ok)
-        lay.addLayout(foot)
+        lay.addLayout(dialog_footer(ok))
         self.fill()
 
     def fill(self) -> None:
@@ -149,7 +147,7 @@ class ReviewDialog(QDialog):
             row = QHBoxLayout()
             col = QVBoxLayout()
             t = QLabel(rec.title)
-            t.setStyleSheet("font-weight: 600;")
+            t.setStyleSheet("font-weight: bold;")
             col.addWidget(t)
             u = rec.itch_auto.get("undo") or {}
             col.addWidget(muted_label(rec.itch_url + ("  ·  itch cover" if u.get("cover") else "")))
@@ -183,10 +181,11 @@ class LinkItchDialog(QDialog):
         super().__init__(parent)
         self.ctx, self.gid = ctx, game_id
         rec = ctx.library.get(game_id)
-        self.setWindowTitle(f"Link to itch.io page – {rec.title}")
+        self.setWindowTitle(f"Link to itch.io page — {rec.title}")
         self.resize(560, 0)
         lay = dialog_layout(self)
-        lay.addWidget(muted_label("Paste the game's itch.io page link, e.g. https://creator.itch.io/game."))
+        lay.addLayout(dialog_header(f"Link “{rec.title}” to itch.io",
+                                    "Paste the game's itch.io page link, e.g. https://creator.itch.io/game.", wrap=True))
         self.url = QLineEdit(rec.itch_url)
         self.url.setPlaceholderText("https://creator.itch.io/game")
         self.url.textChanged.connect(self._check)
@@ -202,15 +201,9 @@ class LinkItchDialog(QDialog):
         self.info = muted_label("")
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
         self.ok = primary_button("Link")
         self.ok.clicked.connect(self._link)
-        row.addWidget(cancel)
-        row.addWidget(self.ok)
-        lay.addLayout(row)
+        lay.addLayout(dialog_footer(self.ok, cancel=cancel_button(self)))
         self.job: Job | None = None
         self._check()
 

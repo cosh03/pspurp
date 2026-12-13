@@ -189,6 +189,9 @@ class NavButton(QToolButton):
 
 class MainWindow(QMainWindow):
     PAGE_LISTS = 5
+    NAV_TOP = (0, 1, 5, 2, 3)        # sidebar order above the rule (stack indexes)
+    NAV_BOTTOM = (6, 7, 4)           # below it: Community, Support, Settings
+
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
@@ -273,8 +276,9 @@ class MainWindow(QMainWindow):
             idx = self.stack.addWidget(page)
             b.clicked.connect(lambda _c=False, i=idx: self.show_page(i))
             self.nav.append(b)
-        # sidebar: the PSP tools, then the player sections (Game lists, Community, Support)
-        for i in (0, 1, 2, 3, 4):
+        # sidebar: content first (Library, Discover, Game lists, PSP, Saves), then Community, Support and Settings
+        # last; the stack keeps its order, so page numbers don't change
+        for i in self.NAV_TOP:
             sl.addWidget(self.nav[i])
         sl.addSpacing(10)
         sep = QWidget()
@@ -282,7 +286,7 @@ class MainWindow(QMainWindow):
         sep.setFixedHeight(1)
         sl.addWidget(sep)
         sl.addSpacing(10)
-        for i in (5, 6, 7):
+        for i in self.NAV_BOTTOM:
             sl.addWidget(self.nav[i])
         self.nav[5].setAcceptDrops(True)
         self.nav[5].spring = lambda: self.show_page(self.PAGE_LISTS)

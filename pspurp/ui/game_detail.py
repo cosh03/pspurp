@@ -22,7 +22,7 @@ from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, fit_to_screen, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, sync_chip, title_label, warn_label)
-from .widgets import run_modal
+from .widgets import dialog_footer, run_modal
 
 
 LINK_ITCH = "pspurp:link-itch"
@@ -88,7 +88,7 @@ class GameDetailDialog(QDialog):
         head.setSpacing(12)
         self.title_edit = QLineEdit(self.rec.title)
         self.title_edit.setObjectName("Title")
-        self.title_edit.setStyleSheet("font-size: 16pt; font-weight: 600;")
+        self.title_edit.setStyleSheet("font-size: 16pt; font-weight: bold;")
         self.title_edit.setToolTip("This is the name shown on the PSP. Click to change it.")
         self.title_edit.editingFinished.connect(self._save_title)
         self.title_edit.setCursorPosition(0)
@@ -294,16 +294,14 @@ class GameDetailDialog(QDialog):
         split.setSizes([560, 420])
 
         # footer
-        foot = QHBoxLayout()
         self.remove_btn = button("Remove from library", "trash", kind="Danger")
         self.remove_btn.clicked.connect(self._remove)
-        foot.addWidget(self.remove_btn)
         self.pc_only_check = QCheckBox("Keep on PC only (don't put it on the PSP)")
         self.pc_only_check.setToolTip("Syncs leave this game unticked and list it last. "
                                       "If it is on the memory stick, the sync offers to remove it there.")
         self.pc_only_check.setChecked(not self.rec.psp_sync)
         self.pc_only_check.toggled.connect(self._pc_only_changed)
-        foot.addWidget(self.pc_only_check)
+        side: list[QWidget] = [self.remove_btn, self.pc_only_check]
         self.numbers_combo = None
         if self.rec.system == "love":
             # which LÖVE player: single-precision numbers (fast) or double (as on a PC, about half the update speed)
@@ -317,12 +315,10 @@ class GameDetailDialog(QDialog):
                 "Automatic picks it when the game's code looks like it needs it.")
             self.numbers_combo.setCurrentIndex(max(0, self.numbers_combo.findData(self.rec.numbers or "")))
             self.numbers_combo.currentIndexChanged.connect(self._numbers_changed)
-            foot.addWidget(self.numbers_combo)
-        foot.addStretch(1)
+            side.append(self.numbers_combo)
         close = primary_button("Done")
         close.clicked.connect(self.accept)
-        foot.addWidget(close)
-        root.addLayout(foot)
+        root.addLayout(dialog_footer(close, left=side))
 
         self._fill_sources()
         self._refresh()
@@ -382,7 +378,7 @@ class GameDetailDialog(QDialog):
             if lines:
                 return "Controls — " + lines[0] + ". " + " · ".join(lines[1:])
             eng = controls.engine_for_system(self.rec.system)
-            p = controls.find_preset(controls.DEFAULT_PRESET.get(eng, ""), self.lib, eng) if eng else None
+            p = controls.find_preset(controls.engine_default(self.lib, eng), self.lib, eng) if eng else None
             return f"Controls — {p.name} (the player's own)." if p else ""
         except (OSError, ValueError):
             return ""
