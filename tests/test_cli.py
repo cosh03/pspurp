@@ -286,3 +286,19 @@ def test_usb_link_sync_has_no_readback(lib, card, world, settings, capsys, tmp_p
     code, out, err = run(capsys, "sync", "--only", world["b"].id, opener=_link_opener(fake, host0))
     assert code == 0, (out, err)
     assert puts and not any(f & pt.PF_READBACK for f in puts)
+
+
+def test_help_and_version_answer_without_the_window(capsys):
+    """`pspurp --help` / `--version` used to start the GUI (only sync/card/names were routed to the CLI)."""
+    import subprocess
+    import sys
+    from pspurp.core.version import APP_VERSION
+    assert "--help" in cli.HELP_FLAGS and "--version" in cli.HELP_FLAGS
+    for flag, want in (("--help", "Run pspurp with no command to open the app"), ("--version", f"PSPURP {APP_VERSION}")):
+        with pytest.raises(SystemExit) as e:
+            cli.main([flag])
+        assert e.value.code == 0 and want in capsys.readouterr().out
+    root = Path(__file__).resolve().parent.parent
+    p = subprocess.run([sys.executable, "-m", "pspurp", "--help"], cwd=root, capture_output=True, text=True,
+                       timeout=60, env={**__import__("os").environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert p.returncode == 0 and "{sync,card,names}" in p.stdout
