@@ -17,10 +17,10 @@ from pspurp.core import itch
 from pspurp.core import covers
 
 from .context import AppContext
+from .image_tools import image_filter
 from .jobs import Job
 from .widgets import button, dialog_layout, primary_button, show_error, title_label
 
-IMAGE_FILTER = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*)"
 THUMB = QSize(200, 160)
 
 
@@ -163,7 +163,7 @@ class CoverDialog(QDialog):
         self._done()
 
     def _choose_file(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "", IMAGE_FILTER)
+        f, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "", image_filter())
         if not f:
             return
         try:

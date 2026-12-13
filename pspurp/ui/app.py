@@ -95,8 +95,10 @@ def main(argv: list[str] | None = None) -> int:
     _quit_on_signals(app)   # from the start: also covers the first-run guide and the start-up jobs
     try:
         ctx = AppContext()
-    except PSPURPError as e:
-        show_error(None, str(e), title="PSPURP can't start")
+    except (PSPURPError, OSError) as e:      # a data folder that can't be read or written: a box, not a traceback
+        show_error(None, str(e) if isinstance(e, PSPURPError) else
+                   f"PSPURP couldn't open its data folder ({e.strerror or e}). Check that the disk is there and "
+                   "that you may write to it.", title="PSPURP can't start")
         return 1
     from pspurp.core import cardfs
     cardfs.TITLE_OF = lambda gid: getattr(ctx.library.get(gid), "title", "") or ""   # the PSP's transfer window

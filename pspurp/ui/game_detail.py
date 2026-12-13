@@ -16,15 +16,13 @@ from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, dates, 
                          rtp_install, storage, runlog, translate)
 
 from .context import AppContext
-from .image_tools import CropWidget, PspPreview, pil_to_pixmap
+from .image_tools import CropWidget, PspPreview, image_filter, pil_to_pixmap
 from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, fit_to_screen, hline, muted_label, primary_button, section_label, show_error,
                       status_chip_kind, subtitle_label, sync_chip, title_label, warn_label)
 from .widgets import run_modal
-
-IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
 
 
 LINK_ITCH = "pspurp:link-itch"
@@ -366,7 +364,7 @@ class GameDetailDialog(QDialog):
                 return "Controls — " + lines[0] + ". " + " · ".join(lines[1:])
             eng = controls.engine_for_system(self.rec.system)
             p = controls.find_preset(controls.DEFAULT_PRESET.get(eng, ""), self.lib, eng) if eng else None
-            return f"Controls — the player's default ({p.name})." if p else ""
+            return f"Controls — {p.name} (the player's own)." if p else ""
         except (OSError, ValueError):
             return ""
 
@@ -830,7 +828,7 @@ class GameDetailDialog(QDialog):
         self._picture_actions()
 
     def _choose_file(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "", IMAGE_FILTER)
+        f, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "", image_filter(self.rec.system == "rpgmaker"))
         if not f:
             return
         idx = self.source_combo.findData(f)
@@ -956,7 +954,7 @@ class GameDetailDialog(QDialog):
         elif self.sync_state == SyncState.NOT_ON_PSP:
             psp = "On the PSP: not yet (the next sync copies it)"
         elif self.sync_state is None:
-            psp = "On the PSP: known once the PSP was connected"
+            psp = "On the PSP: shown after the PSP has been connected once"
         else:
             psp = f"On the PSP: {sync_chip(self.sync_state)[0].removeprefix('On PSP, ')}"
         self.space_psp.setText(psp)

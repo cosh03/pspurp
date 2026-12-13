@@ -88,3 +88,11 @@ def test_controls_dialogs_use_the_dialog_margins():
         calls = {n.func.id for n in ast.walk(ast.parse(textwrap.dedent(src)))
                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
         assert "dialog_layout" in calls and "QVBoxLayout(self)" not in src, cls.__name__
+
+
+def test_one_picture_filter_for_cover_and_icon():
+    """Change cover and the game page take the same pictures; RPG Maker's .xyz only where it can be read."""
+    from pspurp.ui.image_tools import image_filter
+    for ext in ("*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp"):
+        assert ext in image_filter() and ext in image_filter(xyz=True)
+    assert "*.xyz" not in image_filter() and "*.xyz" in image_filter(xyz=True)

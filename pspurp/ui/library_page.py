@@ -784,7 +784,7 @@ class LibraryPage(QWidget):
             if key == "":
                 menu.addSeparator()
         if not self.model.sync_states:
-            note = menu.addAction("On the PSP or not: shown once the PSP was connected")
+            note = menu.addAction("On the PSP or not: shown after the PSP has been connected once")
             note.setEnabled(False)
         _popup(menu, self.show_btn)
 
