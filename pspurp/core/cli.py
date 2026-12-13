@@ -36,6 +36,7 @@ from .report import plural
 EXIT_OK, EXIT_ERR, EXIT_NOFIT, EXIT_FAILED = 0, 1, 2, 3
 BATTERY_POLL_S = 5.0      # how often a sync over the link re-reads the hello's battery level
 COMMANDS = ("sync", "card", "names")      # python -m pspurp <command> runs these without the window (__main__)
+HELP_FLAGS = ("-h", "--help", "--version")   # also answered here: they used to open the window instead
 
 
 class CliError(PSPURPError):
@@ -558,7 +559,10 @@ def cmd_names(args, opener=open_card) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="pspurp", description="PSPURP without the window.")
+    from .version import APP_VERSION
+    ap = argparse.ArgumentParser(prog="pspurp", description="PSPURP without the window. Run pspurp with no "
+                                                            "command to open the app.")
+    ap.add_argument("--version", action="version", version=f"PSPURP {APP_VERSION}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p):
