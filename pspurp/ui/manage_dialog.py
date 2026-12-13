@@ -276,7 +276,7 @@ class ManageDialog(QDialog):
         col = QVBoxLayout()
         col.setSpacing(1)
         t = WrapLabel(e.title)
-        t.setStyleSheet("font-weight: 600;")
+        t.setStyleSheet("font-weight: bold;")
         col.addWidget(t)
         col.addWidget(WrapLabel(_entry_detail(e), name="Muted"))
         hl.addLayout(col, 1)

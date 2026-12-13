@@ -427,14 +427,14 @@ def stylesheet(t: Tokens) -> str:
     QLabel#Warn {{ color: {t.warn}; }}
     QLabel#SpaceText {{ color: {t.text}; }}
     QLabel#SectionTitle, QPushButton#SectionTitle {{ color: {t.accent}; margin-top: 2px; margin-bottom: 6px; }}
-    QLabel#DetailTitle {{ font-size: 11.5pt; font-weight: 600; margin-top: 6px; }}
+    QLabel#DetailTitle {{ font-size: 11.5pt; font-weight: bold; margin-top: 6px; }}
     QPushButton {{ background: {t.surface}; {raised} padding: 5px 13px; min-height: 18px; color: {t.text}; }}
     QPushButton:hover {{ background: {t.surface_alt}; border-top-color: {t.edge}; border-left-color: {t.edge}; }}
     QPushButton:pressed {{
         background: {t.sel}; border: {b}px solid {t.edge}; border-top: {s}px solid {t.shadow}; border-left: {s}px solid {t.shadow};
     }}
     QPushButton:disabled {{ color: {t.text_muted}; background: {t.window}; border-right-color: {t.border}; border-bottom-color: {t.border}; }}
-    QPushButton#Primary {{ background: {t.accent}; color: {t.accent_text}; border-top-color: {t.edge}; border-left-color: {t.edge}; font-weight: 600; }}
+    QPushButton#Primary {{ background: {t.accent}; color: {t.accent_text}; border-top-color: {t.edge}; border-left-color: {t.edge}; font-weight: bold; }}
     QPushButton#Primary:hover {{ background: {_mix(t.accent, t.surface, 0.85)}; }}
     QPushButton#Primary:pressed {{ background: {t.edge}; }}
     QPushButton#Primary:disabled {{ background: {t.surface_alt}; color: {t.text_muted}; border-color: {t.border}; }}
@@ -442,7 +442,7 @@ def stylesheet(t: Tokens) -> str:
     QPushButton#Danger:hover {{ background: {t.danger_soft}; border-top-color: {t.danger}; border-left-color: {t.danger}; }}
     QPushButton#Danger:disabled {{ color: {t.text_muted}; }}
     QPushButton#Segment {{
-        background: transparent; border: {b}px solid transparent; padding: 5px 14px; color: {t.text_muted}; font-weight: 600;
+        background: transparent; border: {b}px solid transparent; padding: 5px 14px; color: {t.text_muted}; font-weight: bold;
     }}
     QPushButton#Segment:hover {{ background: {t.surface_alt}; color: {t.text}; }}
     QPushButton#Segment:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; }}
@@ -450,7 +450,7 @@ def stylesheet(t: Tokens) -> str:
         background: transparent; border: {b}px solid {t.border}; padding: 2px 10px; color: {t.text_muted}; font-size: 8.5pt;
     }}
     QPushButton#TagChip:hover {{ background: {t.surface_alt}; color: {t.text}; }}
-    QPushButton#TagChip:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; font-weight: 600; }}
+    QPushButton#TagChip:checked {{ background: {t.sel}; color: {t.text}; border-color: {t.edge}; font-weight: bold; }}
     QPushButton#Flat {{ border: none; background: transparent; }}
     QPushButton#Flat:hover {{ background: {t.surface_alt}; }}
     QPushButton#Flat:pressed {{ background: {t.sel}; border: none; }}
@@ -497,7 +497,7 @@ def stylesheet(t: Tokens) -> str:
     QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ background: {t.surface_alt}; border-color: {t.border}; }}
     {_indicator_rules(t)}
     QGroupBox {{ {raised} margin-top: 14px; padding: 12px 10px 8px 10px; background: {t.surface}; }}
-    QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; font-weight: 600; color: {t.accent}; }}
+    QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; font-weight: bold; color: {t.accent}; }}
     QToolTip {{ background: {t.surface}; color: {t.text}; border: {b}px solid {t.edge}; padding: 4px; }}
     QSplitter::handle {{ background: {t.border}; }}
     QMenu {{ background: {t.surface}; border: {b}px solid {t.edge}; padding: 3px; }}

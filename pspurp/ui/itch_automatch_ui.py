@@ -147,7 +147,7 @@ class ReviewDialog(QDialog):
             row = QHBoxLayout()
             col = QVBoxLayout()
             t = QLabel(rec.title)
-            t.setStyleSheet("font-weight: 600;")
+            t.setStyleSheet("font-weight: bold;")
             col.addWidget(t)
             u = rec.itch_auto.get("undo") or {}
             col.addWidget(muted_label(rec.itch_url + ("  ·  itch cover" if u.get("cover") else "")))

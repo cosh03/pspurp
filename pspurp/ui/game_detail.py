@@ -88,7 +88,7 @@ class GameDetailDialog(QDialog):
         head.setSpacing(12)
         self.title_edit = QLineEdit(self.rec.title)
         self.title_edit.setObjectName("Title")
-        self.title_edit.setStyleSheet("font-size: 16pt; font-weight: 600;")
+        self.title_edit.setStyleSheet("font-size: 16pt; font-weight: bold;")
         self.title_edit.setToolTip("This is the name shown on the PSP. Click to change it.")
         self.title_edit.editingFinished.connect(self._save_title)
         self.title_edit.setCursorPosition(0)

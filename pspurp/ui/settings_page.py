@@ -78,7 +78,7 @@ class PackRow(QWidget):
         col = QVBoxLayout()
         col.setSpacing(1)
         name = QLabel(self.pack.label)
-        name.setStyleSheet("font-weight: 600;")
+        name.setStyleSheet("font-weight: bold;")
         col.addWidget(name)
         self.state = muted_label("")
         col.addWidget(self.state)

@@ -212,7 +212,7 @@ class GameRow(QWidget):
         col.setSpacing(1)
         rec = page.ctx.library.get(ref.library_id) if ref.library_id and ref.library_id in page.ctx.library else None
         title = QLabel(rec.title if rec is not None else (ref.title or ref.itch_url or "Unknown game"))
-        title.setStyleSheet("font-weight: 600;")
+        title.setStyleSheet("font-weight: bold;")
         col.addWidget(title)
         author = ""
         if ref.itch_url:

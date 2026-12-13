@@ -189,7 +189,7 @@ class ReplyRow(QWidget):
         head = QHBoxLayout()
         head.setSpacing(8)
         name = plain_label(r.author.display_name, muted_label)
-        name.setStyleSheet(f"color: {theme.tokens().accent}; font-weight: 600;")
+        name.setStyleSheet(f"color: {theme.tokens().accent}; font-weight: bold;")
         name.setWordWrap(False)
         head.addWidget(name)
         head.addWidget(muted_label(ago(r.created) + (" · edited" if r.edited else "")))

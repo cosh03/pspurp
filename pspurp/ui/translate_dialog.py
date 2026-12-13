@@ -194,7 +194,7 @@ class StageList(QWidget):
             elif i == idx:
                 dot.setText("●")
                 dot.setStyleSheet(f"color: {t.accent};")
-                lb.setStyleSheet("font-weight: 600;")
+                lb.setStyleSheet("font-weight: bold;")
             else:
                 dot.setText("○")
                 dot.setStyleSheet(f"color: {t.text_muted};")
