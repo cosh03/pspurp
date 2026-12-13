@@ -935,7 +935,7 @@ class PspHubPage(QWidget):
         name = self.storage_combo.itemText(index)
         if not self._confirm("Move PSPURP", f"Move PSPURP to the PSP Go's {name}? Its games, saves and players "
                              "are copied over, then removed from the other drive. This needs the PSP Go's USB "
-                             "connection (XMB: Settings → USB Connection) with the Memory Stick in.", "Move"):
+                             "connection (XMB: Settings › USB Connection) with the Memory Stick in.", "Move"):
             self._render_install()
             return
         self.model.move_storage(dev)

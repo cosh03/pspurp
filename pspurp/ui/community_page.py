@@ -975,7 +975,7 @@ FAQ = [
      f'through it; the background is in the <a href="{MODDING_URL}">modding guide</a>.'),
     ("A game crashes, freezes or is slow",
      "Play it once, then connect the memory stick: PSPURP copies the game's last-run log into your library "
-     "(game details → Logs). Send us a report below and attach those logs."),
+     "(game details › Logs). Send us a report below and attach those logs."),
     ("The memory stick shows errors or games went missing",
      "Always eject before unplugging. PSPURP checks the stick when it connects and offers Repair when it finds "
      "damage; your saves can be backed up on the Saves page first."),

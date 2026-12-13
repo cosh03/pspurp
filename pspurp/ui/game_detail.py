@@ -389,7 +389,7 @@ class GameDetailDialog(QDialog):
             return
         from ..core import controls
         text = controls.game_controls_line(self.lib, self.rec)
-        lb.setText(("⚠ " + text + " (Controls… → Game controls)") if text else "")
+        lb.setText(("⚠ " + text + " (Controls… › Game controls)") if text else "")
         lb.setVisible(bool(text))
 
     def _fill_last_run(self) -> None:

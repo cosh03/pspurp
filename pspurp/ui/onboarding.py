@@ -306,7 +306,7 @@ class OnboardingDialog(QDialog):
         sub = subtitle_label("Two ways, both fine. This is needed once: after the first sync the PSP links over the "
                              "USB cable by itself while it shows PSPURP, no USB Connection mode needed.")
         rows = _page(
-            _icon_row("psp", "USB cable", "On the PSP, open Settings → USB Connection. The memory stick then shows up "
+            _icon_row("psp", "USB cable", "On the PSP, open Settings › USB Connection. The memory stick then shows up "
                       "on this computer like a USB drive."),
             _icon_row("card", "Card reader", "Take the memory stick out and put it in a card reader (Memory Stick Pro Duo, "
                       "or a microSD adapter if you use one)."),
