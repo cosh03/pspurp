@@ -244,10 +244,18 @@ class MainWindow(QMainWindow):
         # Activity (device_page.py); the classic page's 'Your PSP' survey and WiFi switch are folded into it
         self.device = LiveDeviceModel(self.psp_model, ctx.pending, self)
         self.device.reader_check = self._card_is_reader
+        self.device.drive_hooks = (lambda: self.psp.unmounted, lambda: self.psp.mount_job is not None,
+                                   self.psp.open_drive)
+        self.psp.drives_changed.connect(self.device.drives_changed)
+        self.psp.sync_requested.connect(self._sync_on_psp_page)
         self.psp.survey_ready.connect(self.device._refresh_link)
         self.device_page = DevicePage(self.device)
         self.psp_hub = self.device_page.hub       # renders the Changes / On the PSP / Recent cards the page shows
         self.saves = SavesPage(ctx)
+        # over the link there's no memory stick folder: the Saves page says so and offers USB drive mode
+        self.saves.link_state = self._saves_link_state
+        self.saves.usb_drive_requested.connect(lambda: self.device.act("usb_drive"))
+        self.device.link_changed.connect(self.saves.link_changed)
         self.settings = SettingsPage(ctx)
         self.lists = GameListsPage(ctx)
         self.community = CommunityPage(ctx)
@@ -525,6 +533,22 @@ class MainWindow(QMainWindow):
         from .psp_model import sync_games
         self.show_page(2)
         sync_games(self.psp_model, ids)
+
+    def _saves_link_state(self) -> str:
+        """For the Saves page: "usb" (the USB link: one click to USB drive mode), "wifi" (the WiFi link), ""."""
+        from .device_model import T_USB_LINK, T_WIFI_LINK
+        if self.ctx.card is not None:
+            return ""
+        t = self.device.transport()
+        return "usb" if t == T_USB_LINK else "wifi" if t == T_WIFI_LINK else ""
+
+    def _sync_on_psp_page(self, ids) -> None:
+        """The card-watcher page's "Sync now" (after a repair) and Manage's "Update": the PSP page syncs, with
+        its own ticks, instead of the old two-way dialog."""
+        if ids:
+            self._sync_games(list(ids))
+        else:
+            self._sync_from_detail()
 
     def _sync_from_detail(self) -> None:
         self.show_page(2)
