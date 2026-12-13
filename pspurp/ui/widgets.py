@@ -243,6 +243,38 @@ def dialog_layout(dlg: QWidget, spacing: int = 12) -> QVBoxLayout:
     return lay
 
 
+def dialog_header(title: str | QLabel, subtitle: str | QLabel | None = None, wrap: bool = False) -> QVBoxLayout:
+    """A dialog's heading, the same in every dialog: the title, then a muted line saying what the dialog does.
+    ``wrap`` for a title that holds a name (a game or list title)."""
+    col = QVBoxLayout()
+    col.setContentsMargins(0, 0, 0, 0)
+    col.setSpacing(theme.TITLE_GAP)
+    col.addWidget(title_label(title, wrap=wrap) if isinstance(title, str) else title)
+    if subtitle is not None:
+        col.addWidget(subtitle_label(subtitle) if isinstance(subtitle, str) else subtitle)
+    return col
+
+
+def cancel_button(dlg: QDialog, text: str = "Cancel") -> QPushButton:
+    """The dialog's way out (Cancel / Close): rejects the dialog; goes first in dialog_footer."""
+    b = button(text)
+    b.clicked.connect(dlg.reject)
+    return b
+
+
+def dialog_footer(*main: QWidget, cancel: QWidget | None = None, left: Sequence[QWidget] = ()) -> QHBoxLayout:
+    """A dialog's button row, the same in every dialog: Cancel / Close on the left (then any side actions), the
+    main button(s) on the right."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    for w in ((cancel,) if cancel is not None else ()) + tuple(left):
+        row.addWidget(w)
+    row.addStretch(1)
+    for w in main:
+        row.addWidget(w)
+    return row
+
+
 def title_block(title: str | QLabel, subtitle: str | QLabel | None = None) -> QVBoxLayout:
     """Page title with its subtitle under it, at the same distance on every page."""
     col = QVBoxLayout()

@@ -13,8 +13,8 @@ from pspurp.core import PSPURPError, backup, human_size, plural, storage
 from .context import AppContext
 from .jobs import Job, alive, guarded
 from .widgets import (Card, ProgressPanel, ResultBanner, button, confirm, muted_label, primary_button, dialog_layout, section_label,
-                      show_error, show_info, subtitle_label, title_label)
-from .widgets import run_modal
+                      show_error, show_info)
+from .widgets import cancel_button, dialog_footer, dialog_header, run_modal
 
 
 def _card_root(ctx: AppContext) -> Optional[Path]:
@@ -84,9 +84,8 @@ class FreeSpaceDialog(_JobDialog):
         self.setWindowTitle("Free up space on PC")
         self.setMinimumWidth(560)
         self.info = storage.space_info(ctx.library, game_id)
-        self.lay.addWidget(title_label(f"Free up space: {rec.title}", wrap=True))
-        self.lay.addWidget(subtitle_label(f"The game takes {human_size(self.info.on_pc)} on this PC. The first two "
-                                          "choices keep it in your library."))
+        self.lay.addLayout(dialog_header(f"Free up space: {rec.title}", f"The game takes {human_size(self.info.on_pc)} "
+                                         "on this PC. The first two choices keep it in your library.", wrap=True))
         self.group = QButtonGroup(self)
         # a choice that frees nothing is greyed out without a "recommended" or a "frees 0 bytes"; "frees", not
         # "saves": saves are the games' save files here
@@ -116,15 +115,10 @@ class FreeSpaceDialog(_JobDialog):
         (self.psp_only if self.info.psp_only > 0 else self.none if self.info.none > 0 else self.remove).setChecked(True)
         self.lay.addWidget(self.progress)
         self.lay.addWidget(self.result)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        self.cancel_btn = button("Cancel")
-        self.cancel_btn.clicked.connect(self.reject)
+        self.cancel_btn = cancel_button(self)
         self.go = primary_button("Free up space")
         self.go.clicked.connect(self._go)
-        row.addWidget(self.cancel_btn)
-        row.addWidget(self.go)
-        self.lay.addLayout(row)
+        self.lay.addLayout(dialog_footer(self.go, cancel=self.cancel_btn))
         self.group.buttonToggled.connect(self._go_text)
         self._go_text()
 
@@ -178,11 +172,11 @@ class FilesBackDialog(_JobDialog):
         self.setWindowTitle("Get the game files back")
         self.setMinimumWidth(560)
         st = storage.state_of(rec)
-        self.lay.addWidget(title_label(f"Get the files back: {rec.title}", wrap=True))
         freed = (rec.origin or {}).get("freed_bytes")
-        self.lay.addWidget(subtitle_label(
+        self.lay.addLayout(dialog_header(
+            f"Get the files back: {rec.title}",
             ("Only the PSP version of this game is on this PC." if st == storage.PSP_ONLY else
-             "This game's files aren't on this PC.") + (f" {human_size(freed)} were freed." if freed else "")))
+             "This game's files aren't on this PC.") + (f" {human_size(freed)} were freed." if freed else ""), wrap=True))
         self.itch_btn = button("Download again from itch", "download")
         self.itch_btn.clicked.connect(self._itch)
         if not rec.itch_url:
@@ -207,12 +201,8 @@ class FilesBackDialog(_JobDialog):
             self.lay.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
         self.lay.addWidget(self.progress)
         self.lay.addWidget(self.result)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        self.close_btn = button("Close")
-        self.close_btn.clicked.connect(self.reject)
-        row.addWidget(self.close_btn)
-        self.lay.addLayout(row)
+        self.close_btn = cancel_button(self, "Close")
+        self.lay.addLayout(dialog_footer(cancel=self.close_btn))
 
     def _busy(self, on: bool) -> None:
         for b in (self.itch_btn, self.card_btn, self.locate_btn, self.close_btn):
@@ -632,16 +622,16 @@ class RestoreDialog(_JobDialog):
         self.path = Path(path)
         self.setWindowTitle("Restore a backup")
         self.setMinimumWidth(540)
-        self.lay.addWidget(title_label("Restore a backup"))
         try:
             self.info: Optional[backup.BackupInfo] = backup.read_backup(self.path)
         except PSPURPError as e:
             self.info = None
-            self.lay.addWidget(subtitle_label(str(e)))
+            self.lay.addLayout(dialog_header("Restore a backup", str(e)))
         if self.info is not None:
             n = self.info.counts
-            self.lay.addWidget(subtitle_label(f"{self.info.label} backup from {self.info.when.strftime('%Y-%m-%d %H:%M')}"
-                                              f" (PSPURP {self.info.app_version or '?'})"))
+            self.lay.addLayout(dialog_header("Restore a backup", f"{self.info.label} backup from "
+                                             f"{self.info.when.strftime('%Y-%m-%d %H:%M')}"
+                                             f" (PSPURP {self.info.app_version or '?'})"))
             what = muted_label(f"{plural(n.get('games', 0), 'game')} ({n.get('games_with_files', 0)} with their files)"
                                f" · {plural(n.get('saves', 0), 'save file')}"
                                f" · {plural(n.get('translations', 0), 'translation file')}"
@@ -655,20 +645,14 @@ class RestoreDialog(_JobDialog):
             self.lay.addWidget(note)
         self.lay.addWidget(self.progress)
         self.lay.addWidget(self.result)
-        row = QHBoxLayout()
-        row.addStretch(1)
         self.itch_btn = button("Download again from itch", "download")
         self.itch_btn.setVisible(False)
         self.itch_btn.clicked.connect(self._itch)
-        row.addWidget(self.itch_btn)
-        self.close_btn = button("Cancel")
-        self.close_btn.clicked.connect(self.reject)
-        row.addWidget(self.close_btn)
+        self.close_btn = cancel_button(self)
         self.go = primary_button("Restore")
         self.go.setEnabled(self.info is not None)
         self.go.clicked.connect(self._go)
-        row.addWidget(self.go)
-        self.lay.addLayout(row)
+        self.lay.addLayout(dialog_footer(self.go, cancel=self.close_btn, left=[self.itch_btn]))
         self.linked: list[str] = []
 
     def _busy(self, on: bool) -> None:
