@@ -380,6 +380,26 @@ def test_check_now_answers_while_the_startup_check_runs_and_never_stacks_dialogs
 
 
 @pytest.mark.parametrize("dark", [False, True])
+def test_unticked_boxes_are_visible(dark):
+    """An unticked checkbox / radio outline keeps 3:1 against the card and the window (it was ~1.9:1)."""
+    from PySide6.QtGui import QColor
+    t = theme.DARK if dark else theme.LIGHT
+
+    def lum(c: str) -> float:
+        q = QColor(c)
+        f = [(v / 255) / 12.92 if v / 255 <= 0.03928 else ((v / 255 + 0.055) / 1.055) ** 2.4
+             for v in (q.red(), q.green(), q.blue())]
+        return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]
+
+    def ratio(a: str, b: str) -> float:
+        la, lb = sorted((lum(a), lum(b)), reverse=True)
+        return (la + 0.05) / (lb + 0.05)
+    edge = theme.indicator_edge(t)
+    assert f"border: 1px solid {edge}; background: {t.surface}" in theme.stylesheet(t)
+    assert ratio(edge, t.surface) >= 3 and ratio(edge, t.window) >= 3
+
+
+@pytest.mark.parametrize("dark", [False, True])
 def test_disabled_danger_button_looks_disabled(qtbot, qapp, dark):
     """#Danger beat :disabled in the style sheet: a disabled Delete still had its red text, so it looked usable
     next to greyed-out neighbours (Saves, controls presets, shared presets)."""

@@ -266,9 +266,16 @@ def _palette(t: Tokens) -> QPalette:
     return p
 
 
+def indicator_edge(t: Tokens) -> str:
+    """An unticked box's outline: the quiet border colour (under 2:1) made it nearly invisible on cards; this
+    keeps 3:1 against the card and the window (a control's outline needs that to be seen) in both themes."""
+    return _mix(t.edge, t.surface, 0.8)
+
+
 def stylesheet(t: Tokens) -> str:
     b, f, s = SP["border"], SP["frame"], SHADOW
     raised = f"border: {b}px solid {t.border}; border-right: {s}px solid {t.shadow}; border-bottom: {s}px solid {t.shadow};"
+    ind = indicator_edge(t)
     return f"""
     QMainWindow, QDialog {{ background: {t.window}; }}
     QWidget#Sidebar {{ background: {t.surface}; border-right: {f}px solid {t.edge}; }}
@@ -352,7 +359,7 @@ def stylesheet(t: Tokens) -> str:
     QScrollArea {{ border: none; background: transparent; }}
     QScrollArea > QWidget > QWidget {{ background: transparent; }}
     QCheckBox, QRadioButton {{ spacing: 8px; }}
-    QCheckBox::indicator, QRadioButton::indicator {{ width: 12px; height: 12px; border: {b}px solid {t.border}; background: {t.surface}; }}
+    QCheckBox::indicator, QRadioButton::indicator {{ width: 12px; height: 12px; border: {b}px solid {ind}; background: {t.surface}; }}
     QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {t.edge}; }}
     QCheckBox::indicator:checked {{ background: {t.accent}; border: {f}px solid {t.edge}; width: 10px; height: 10px; }}
     QRadioButton::indicator:checked {{
