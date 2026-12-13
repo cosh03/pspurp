@@ -25,7 +25,7 @@ from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING
 from .sync_progress import SyncProgressPanel, SyncSummaryBox
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
-from .widgets import confirm
+from .widgets import confirm, name_list
 
 COVER = QSize(54, 30)   # the PSP's ICON0 is 144x80
 ITEM_RENDER_MS = 100     # row progress renders at most this often (ms)
@@ -108,8 +108,23 @@ def connection_text(status) -> tuple[str, str]:
     return "Not connected", "neutral"
 
 
-def nav_state(model: PspModel) -> tuple[str, str, str, str]:
-    """The sidebar's PSP entry: (sub-line, dot kind, badge, tooltip)."""
+def sync_space(model: PspModel, picked: frozenset | set = frozenset()) -> tuple[int, int, int]:
+    """What the ticked changes do to the memory stick: (added, headroom, freed). ``added``: what the PSP holds more
+    afterwards (a file replaced by one of the same size adds nothing); ``headroom``: the biggest file sitting next to
+    its old version while it is written; ``freed``: the ticked removals from the PSP plus ``picked`` (games picked
+    under On the PSP)."""
+    sel = model.selected()
+    removing = {c.key[len("psprm:"):] for c in sel if c.key.startswith("psprm:")}
+    grows = [c for c in sel if not c.key.startswith("psprm:") and c.group != "removed"]
+    added = max(0, sum((c.net_bytes if c.net_bytes is not None else c.size_bytes) for c in grows))
+    headroom = max((c.headroom for c in grows), default=0)
+    sizes = {r.key: r.size_bytes for r in model.on_psp}
+    return added, headroom, sum(sizes.get(k, 0) for k in removing | set(picked))
+
+
+def nav_state(model: PspModel, transport: str = "") -> tuple[str, str, str, str]:
+    """The sidebar's PSP entry: (sub-line, dot kind, badge, tooltip). ``transport``: the PSP page's name for the
+    connection ("USB link", "WiFi link", "Card reader"…), so the sidebar and the page say the same."""
     s = model.status
     head, kind = connection_text(s)
     n = len(model.selected())
@@ -118,6 +133,8 @@ def nav_state(model: PspModel) -> tuple[str, str, str, str]:
         done = sum(1 for c in active if c.state in (DONE, FAILED))
         return "Syncing…", "accent", f"{done}/{len(active)}", f"Syncing {plural(len(active), 'item')}"
     sub = {LINK: "Via link", USB: "USB drive"}.get(s.connection, "Plugged in" if s.storage_closed else "Not connected")
+    if transport and s.connection in (LINK, USB):
+        sub = transport
     if s.busy:
         sub = s.busy
     elif s.connection != NOT_CONNECTED and s.battery is not None and not n:
@@ -588,7 +605,7 @@ class PspHubPage(QWidget):
         hrow.setSpacing(theme.sp(2))
         self.health_note = edge_note("ok", "")
         hrow.addWidget(self.health_note, 1)
-        self.health_usb = button("Connect as USB drive", "card")
+        self.health_usb = button("Open as USB drive", "card")
         self.health_usb.setToolTip("Switch the PSP to USB drive mode, then check (and if needed repair) the file system")
         self.health_usb.clicked.connect(lambda: self.model.deep_check())
         hrow.addWidget(self.health_usb, 0, Qt.AlignmentFlag.AlignTop)
@@ -634,7 +651,7 @@ class PspHubPage(QWidget):
         self.install_note = edge_note("info", "", muted=True)
         self.status_card.body.addWidget(self.install_note)
         self.actions = ResponsiveRow()
-        self.usb_btn = button("Connect as USB drive", "card")
+        self.usb_btn = button("Open as USB drive", "card")
         self.usb_btn.setToolTip("Switch the PSP from the link to USB drive mode (the PSP shows “USB mode”)")
         self.usb_btn.clicked.connect(self.model.connect_usb)
         self.eject_btn = button("Eject", "eject")
@@ -693,7 +710,7 @@ class PspHubPage(QWidget):
         erow.setContentsMargins(0, 0, 0, 0)
         self.error_note = edge_note("danger", "")
         erow.addWidget(self.error_note, 1)
-        self.error_retry = button("Retry", "sync")
+        self.error_retry = button("Try again", "sync")
         self.error_retry.clicked.connect(lambda: self.model.retry(""))
         erow.addWidget(self.error_retry, 0, Qt.AlignmentFlag.AlignTop)
         self.changes_card.body.addWidget(self.error)
@@ -719,7 +736,7 @@ class PspHubPage(QWidget):
         self.psp_card = Card(margin=theme.sp(4), spacing=theme.sp(2))
         prow = QHBoxLayout()
         prow.setSpacing(theme.sp(2))
-        prow.addWidget(section_label("On your PSP"), 0, Qt.AlignmentFlag.AlignVCenter)
+        prow.addWidget(section_label("On the PSP"), 0, Qt.AlignmentFlag.AlignVCenter)
         self.psp_count = QLabel()
         self.psp_count.setObjectName("Muted")
         self.psp_count.setFont(theme.pixel_font())
@@ -845,20 +862,27 @@ class PspHubPage(QWidget):
         self._render_on_psp()
         self._render_install()
 
+    repairing = False      # main_window: a memory stick repair runs (the classic page's fsck / chkdsk)
+
+    def set_repairing(self, on: bool) -> None:
+        self.repairing = on
+        self._render_health()
+
     def _render_health(self) -> None:
         h, s = self.model.health, self.model.status
         connected = s.connection != NOT_CONNECTED
-        text = "Checking the memory stick…" if h.checking else h.text
+        busy = h.checking or self.repairing
+        text = ("Repairing the memory stick… don't unplug" if self.repairing else
+                "Checking the memory stick…" if h.checking else h.text)
         self.health_note.label.setText(text)
-        kind = "info" if h.checking else (h.kind or "ok")
-        bar = self.health_note.layout().itemAt(0).widget()
-        bar.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
-        self.health_row.setVisible(connected and bool(text))
-        self.health_usb.setVisible(h.needs_usb and not h.checking and s.connection == LINK
+        kind = "info" if busy else (h.kind or "ok")
+        self.health_note.set_kind(kind)
+        self.health_row.setVisible((connected or self.repairing) and bool(text))
+        self.health_usb.setVisible(h.needs_usb and not busy and s.connection == LINK
                                    and self.model.can("connect_usb"))
-        self.health_fix.setVisible(h.can_repair and not h.checking and s.connection == USB
+        self.health_fix.setVisible(h.can_repair and not busy and s.connection == USB
                                    and self.model.can("repair_card"))
-        self.health_names.setVisible(bool(h.bad_names) and not h.checking and s.connection == USB)
+        self.health_names.setVisible(bool(h.bad_names) and not busy and s.connection == USB)
 
     NAME_LINES = 12
 
@@ -873,13 +897,12 @@ class PspHubPage(QWidget):
             self.model.check_card()
             return
         short = lambda p: p.rsplit("/", 1)[-1]  # noqa: E731
-        lines = [f"• {short(f.old)} → {short(f.new)}{'/' if f.is_dir else ''}" for f in fixable[:self.NAME_LINES]]
-        if len(fixable) > self.NAME_LINES:
-            lines.append(f"… and {len(fixable) - self.NAME_LINES} more")
+        lines = name_list([f"• {short(f.old)} → {short(f.new)}{'/' if f.is_dir else ''}" for f in fixable],
+                          self.NAME_LINES, "\n")
         stuck = len(fixes) - len(fixable)
         text = ("A computer copied these files into the game folders under names PSP games can't open. Renaming "
                 "gives them the names the PSP looks for; on a computer they look garbled (the PSP stores "
-                "“café” as “cafﾃｩ”).\n\n" + "\n".join(lines)
+                "“café” as “cafﾃｩ”).\n\n" + lines
                 + (f"\n\n{plural(stuck, 'name')} the PSP can't store at all (e.g. accented letters next to kanji) "
                    "stay as they are." if stuck else ""))
         if not self._confirm(f"Rename {plural(len(fixable), 'file name')}?", text, "Rename"):
@@ -891,11 +914,11 @@ class PspHubPage(QWidget):
             return
         ok = sum(1 for f in done if f.result in ("renamed", "duplicate removed", "merged"))
         kept = [f for f in done if f.result.startswith("kept")]
-        msg = f"{ok} name{'s' if ok != 1 else ''} fixed."
+        msg = f"{plural(ok, 'name')} fixed."
         if kept:
             msg += ("\n\nLeft as they were (a file with the right name is there already and differs):\n"
-                    + "\n".join(f"• {f.old}" for f in kept[:self.NAME_LINES]))
-        show_info(self, "File names fixed", msg)
+                    + name_list([f"• {f.old}" for f in kept], self.NAME_LINES, "\n"))
+        show_info(self, "File names fixed" if ok else "No names changed", msg)
 
     TOP_LEVEL = "(top level)"
     NEW_CATEGORY = "New category…"
@@ -1125,7 +1148,7 @@ class PspHubPage(QWidget):
         elif not changes:
             lead = "" if connected else "Nothing waiting. Your library and the PSP matched when it was last seen."
         elif s.storage_closed:
-            lead = "Open the PSP's memory stick (button above) and these are ready to sync."
+            lead = "Open PSPURP on the PSP and these are ready to sync."
         elif not connected:
             lead = ("These sync by themselves when the PSP connects." if m.auto_sync
                     else "Untick anything you don't want; press Sync once the PSP is connected.")
@@ -1156,15 +1179,8 @@ class PspHubPage(QWidget):
         m, s = self.model, self.model.status
         if not s.total_bytes or s.connection == NOT_CONNECTED:
             return
-        sel = m.selected()
-        removing = {c.key[len("psprm:"):] for c in sel if c.key.startswith("psprm:")}
-        # what the PSP holds MORE afterwards (a file replaced by one of the same size adds nothing), plus the room
-        # the biggest file needs while it is written next to its old version
-        grows = [c for c in sel if not c.key.startswith("psprm:") and c.group != "removed"]
-        net = [(c.net_bytes if c.net_bytes is not None else c.size_bytes) for c in grows]
-        added = max(0, sum(net)) + max((c.headroom for c in grows), default=0)
-        sizes = {r.key: r.size_bytes for r in m.on_psp}
-        freed = sum(sizes.get(k, 0) for k in removing | self.psp_picked)
+        net, headroom, freed = sync_space(m, self.psp_picked)
+        added = net + headroom
         if m.syncing:
             added = freed = 0
         self.space.set_space(s.free_bytes, s.total_bytes, extra_needed=added, freed=freed)
@@ -1257,7 +1273,7 @@ class PspHubPage(QWidget):
         else:
             title = f"Remove {len(rows)} games from the PSP?"
             text = (f"They are removed at the next Sync ({human_size(sum(r.size_bytes for r in rows))} freed).\n\n"
-                    + "\n".join(f"• {r.title}: {r.removal_note}" for r in rows))
+                    + name_list([f"• {r.title}: {r.removal_note}" for r in rows], self.NAME_LINES, "\n"))
         if self._confirm(title, text, "Remove at next Sync"):
             self.model.remove_from_psp([r.key for r in rows])
             self.psp_picked -= {r.key for r in rows}
