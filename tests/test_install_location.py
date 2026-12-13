@@ -238,8 +238,13 @@ def test_hub_page_install_picker(qapp, qtbot, monkeypatch):
     monkeypatch.setattr(p, "_confirm", lambda *a: True)
     p._install_picked(2)
     assert m.calls[-1] == ("move_install", "CAT_Ports") and cb.currentText() == "CAT_Ports"
-    from PySide6.QtWidgets import QInputDialog
-    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Homebrew", True))
+    from PySide6.QtWidgets import QDialog
+    from pspurp.ui import widgets
+
+    def answer(dlg):
+        dlg.edit.setText("Homebrew")
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(widgets.TextPrompt, "exec", answer)
     p._install_picked(cb.count() - 1)
     assert m.calls[-1] == ("move_install", "CAT_Homebrew")
     n = len(m.calls)

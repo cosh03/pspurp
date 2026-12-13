@@ -236,6 +236,9 @@ class SharePresetDialog(QDialog):
         lay.addWidget(self.preview, 1)
         self.status = muted_label("")
         lay.addWidget(self.status)
+        from .membership import MembershipPrompt
+        self.member = MembershipPrompt(ctx, "share presets", known_only=True)   # the missing step, done here
+        lay.addWidget(self.member)
         foot = QHBoxLayout()
         foot.addStretch(1)
         cancel = button("Cancel")
@@ -245,9 +248,16 @@ class SharePresetDialog(QDialog):
         self.share_btn.clicked.connect(self.share)
         foot.addWidget(self.share_btn)
         lay.addLayout(foot)
-        if not ctx.itch_token:
-            self.status.setText("Sign in to itch.io first (Discover page), then join the community.")
-            self.share_btn.setEnabled(False)
+        ctx.itch_changed.connect(self._member_changed)
+        ctx.community_changed.connect(self._member_changed)
+        self._member_changed()
+
+    def _member_changed(self) -> None:
+        """Share is on once signed in to itch.io; joining is asked for when the server says we aren't a member."""
+        from .membership import JOIN
+        step = self.member.step()
+        self.share_btn.setEnabled(step in ("", JOIN) and bool(self.ctx.itch_token)
+                                  and not getattr(self.ctx, "community_joining", False))
 
     def share(self) -> None:
         name = self.name.text().strip()
@@ -265,7 +275,7 @@ class SharePresetDialog(QDialog):
             me = _ensure_me(self.ctx)
             if not me.joined:
                 from ..core.community import CommunityError
-                raise CommunityError("Join the community first (Community page › Join), then share again.")
+                raise CommunityError("Join the community to share presets, then share again.")
             return _api(self.ctx).publish_preset(gid, url, engine, name, desc, payload)
 
         def done(pid: str) -> None:
@@ -274,7 +284,8 @@ class SharePresetDialog(QDialog):
 
         def fail(msg: str) -> None:
             self.share_btn.setEnabled(True)
-            self.status.setText(msg)
+            self.member.refresh()       # the server said we aren't a member: the Join button shows
+            self.status.setText("" if self.member.step() else msg)
         _bg(self, work, done, fail)
 
 
@@ -290,6 +301,9 @@ class MySharedPresets(QWidget):
         lay.setSpacing(6)
         self.note = muted_label("")
         lay.addWidget(self.note)
+        from .membership import MembershipPrompt
+        self.member = MembershipPrompt(ctx, "share presets", known_only=True)
+        lay.addWidget(self.member)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Shared preset", "Game", "Used by"])
         self.tree.setRootIsDecorated(False)
@@ -337,7 +351,8 @@ class MySharedPresets(QWidget):
             self.items = []
             self.tree.clear()
             self._sel()
-            self._set_note("Sign in to itch.io (Discover) and join the community to share presets.")
+            self._set_note()
+            self.member.refresh()     # "Sign in to itch.io and join the community to share presets." + its button
             return
 
         def work():
@@ -347,6 +362,7 @@ class MySharedPresets(QWidget):
         def done(items: list[PublicPreset]) -> None:
             if gen != self._gen:   # signed out / in again meanwhile
                 return
+            self.member.refresh()   # the server told who we are: a non-member sees the Join line
             self.items = items
             self.tree.clear()
             for p in items:

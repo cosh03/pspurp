@@ -957,3 +957,71 @@ def pixmap_from_file(path: Path, size: QSize | None = None) -> QPixmap:
     if size is not None:
         pm = pm.scaled(size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     return pm
+
+
+class TextPrompt(QDialog):
+    """A one-field question in the app's dialog style: title, a line (or a box for ``multiline``), Cancel on the left
+    and the main button on the right, which stays off while the field is empty (unless ``allow_empty``)."""
+
+    def __init__(self, parent: QWidget | None, title: str, label: str = "", text: str = "", ok: str = "OK",
+                 multiline: bool = False, allow_empty: bool = False, placeholder: str = "") -> None:
+        from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
+        super().__init__(_live_parent(parent))
+        self.setWindowTitle(title)
+        self.allow_empty = allow_empty
+        lay = dialog_layout(self)
+        lay.addWidget(title_label(title))
+        if label:
+            lb = WrapLabel(label)
+            lay.addWidget(lb)
+        if multiline:
+            self.edit = QPlainTextEdit()
+            self.edit.setPlainText(text)
+            self.edit.setPlaceholderText(placeholder)
+            self.edit.setMinimumHeight(80)
+            self.edit.textChanged.connect(self._changed)
+        else:
+            self.edit = QLineEdit(text)
+            self.edit.setPlaceholderText(placeholder)
+            self.edit.selectAll()
+            self.edit.textChanged.connect(self._changed)
+        if label:
+            lb.setBuddy(self.edit)
+        lay.addWidget(self.edit)
+        row = QHBoxLayout()
+        self.cancel_btn = button("Cancel")
+        self.cancel_btn.setAutoDefault(False)
+        self.cancel_btn.clicked.connect(self.reject)
+        self.ok_btn = primary_button(ok)
+        self.ok_btn.setDefault(True)          # Enter in the line answers
+        self.ok_btn.clicked.connect(self.accept)
+        row.addWidget(self.cancel_btn)
+        row.addStretch(1)
+        row.addWidget(self.ok_btn)
+        lay.addLayout(row)
+        self.setMinimumWidth(380)
+        self.resize(420, self.sizeHint().height())
+        self._changed()
+        self.edit.setFocus()
+
+    def value(self) -> str:
+        from PySide6.QtWidgets import QPlainTextEdit
+        t = self.edit.toPlainText() if isinstance(self.edit, QPlainTextEdit) else self.edit.text()
+        return t.strip()
+
+    def _changed(self, *_: object) -> None:
+        self.ok_btn.setEnabled(self.allow_empty or bool(self.value()))
+
+    def accept(self) -> None:
+        if self.ok_btn.isEnabled():          # Enter on an empty line does nothing
+            super().accept()
+
+
+def ask_text(parent: QWidget | None, title: str, label: str = "", text: str = "", ok: str = "OK",
+             multiline: bool = False, allow_empty: bool = False, placeholder: str = "") -> str | None:
+    """Ask for a line (or a few, ``multiline``) of text. The answer stripped, or None when cancelled. Not empty
+    unless ``allow_empty``."""
+    dlg = TextPrompt(parent, title, label, text, ok, multiline, allow_empty, placeholder)
+    if run_modal(dlg) != QDialog.DialogCode.Accepted:
+        return None
+    return dlg.value()

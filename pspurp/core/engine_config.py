@@ -107,6 +107,24 @@ class EngineConfig:
         """action -> EasyRPG key names (effective, after any A/B swap)."""
         return {k: list(v) for k, v in self._bindings.items()}
 
+    def bindings_for(self, actions) -> dict[str, list[str]]:
+        """bindings() plus any other EasyRPG ``actions`` (e.g. "N3", "TOGGLE_FPS") the file sets. Those have no
+        button by default (input_buttons.cpp), so an absent one is left out."""
+        b = self.bindings()
+        items = self._section_items("Input")
+        swap = items.get("GamepadSwapAbxy", "0") == "1"
+        for action in actions:
+            if action in b or action not in items:
+                continue
+            keys = [k.strip() for k in items[action].split(",") if k.strip()]
+            b[action] = [_SWAP.get(k, k) for k in keys] if swap else keys
+        return b
+
+    def set_keys(self, action: str, keys: list[str]) -> None:
+        """Bind any EasyRPG action to EasyRPG key names, unchecked (the controls presets' EasyRPG default; an
+        empty list for a protected action makes the engine keep its default)."""
+        self._bindings[action] = list(keys)
+
     def button_bindings(self) -> dict[str, list[str]]:
         """action -> PSP button names, e.g. {'DECISION': ['Cross']}."""
         return {a: [PSP_BUTTONS.get(k, k) for k in ks] for a, ks in self._bindings.items()}

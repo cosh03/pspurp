@@ -363,7 +363,7 @@ class GameDetailDialog(QDialog):
             if lines:
                 return "Controls — " + lines[0] + ". " + " · ".join(lines[1:])
             eng = controls.engine_for_system(self.rec.system)
-            p = controls.find_preset(controls.DEFAULT_PRESET.get(eng, ""), self.lib, eng) if eng else None
+            p = controls.find_preset(controls.engine_default(self.lib, eng), self.lib, eng) if eng else None
             return f"Controls — {p.name} (the player's own)." if p else ""
         except (OSError, ValueError):
             return ""

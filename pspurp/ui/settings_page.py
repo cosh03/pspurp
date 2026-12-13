@@ -7,22 +7,21 @@ import shiboken6
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
+                               QLineEdit, QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
 from PySide6.QtCore import QUrl
 
 from pspurp.core.version import APP_FULL_NAME, APP_VERSION, GITHUB_URL
-from pspurp.core import EngineConfig, Layout, PSPURPError, fix_all_rtp, human_size, plural, rtp_install, systems, translate
+from pspurp.core import Layout, fix_all_rtp, human_size, plural, rtp_install, systems, translate
 from pspurp.core.translate.providers import DEFAULT_MODEL, ProviderConfig
 from pspurp.core import rtp as rtpmod
-from pspurp.core.engine_config import ACTIONS, PROTECTED, PSP_BUTTONS
 
 from . import brand as brandmark, theme
 from .context import AppContext
 from .discover_page import ItchAccountBar
 from .jobs import Job, alive, guarded
 from .translate_dialog import claude_version, test_provider
-from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, hline, muted_label, name_list, primary_button,
-                      section_label, show_error, show_info, subtitle_label, title_label, warn_label)
+from .widgets import (Card, ProgressPanel, WrapLabel, button, confirm, fit_control, hline, muted_label, name_list,
+                      primary_button, section_label, show_error, show_info, subtitle_label, title_label, warn_label)
 
 RTP_URL = "https://www.rpgmakerweb.com/run-time-package"
 REPO_URL = GITHUB_URL
@@ -122,6 +121,9 @@ class SettingsPage(QWidget):
         lay.setSpacing(16)
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
+        self.scroll = scroll
+        # (name, first card of its group): the jump chips above the scroll, built once every card is in place
+        self._jumps: list[tuple[str, QWidget]] = []
 
         # --- layout ---
         card = Card()
@@ -144,6 +146,24 @@ class SettingsPage(QWidget):
         for rb in (self.per_game, self.pspurp):
             rb.toggled.connect(lambda on: on and self._layout_changed())
         lay.addWidget(card)
+        self._jumps.append(("PSP", card))
+
+        # --- PSPURP menu on HOME (CFW game plugin, core/menu_plugin.py) ---
+        card = Card()
+        card.body.addWidget(section_label("PSP"))
+        self.home_menu_cb = QCheckBox("PSPURP menu on HOME")
+        self.home_menu_cb.setChecked(s.home_menu)
+        self.home_menu_cb.toggled.connect(self._home_menu_toggled)
+        card.body.addWidget(self.home_menu_cb)
+        card.body.addWidget(muted_label("In games, HOME opens the PSPURP menu (brightness, battery, back to PSPURP). "
+                                        "Hold HOME for the system menu. Needs PRO or ARK custom firmware."))
+        self.clock_cb = QCheckBox("Keep the PSP's clock correct")
+        self.clock_cb.setChecked(getattr(s, "psp_clock_sync", True))
+        self.clock_cb.toggled.connect(self._clock_toggled)
+        card.body.addWidget(self.clock_cb)
+        card.body.addWidget(muted_label("When the PSP connects over the link and its clock is more than two minutes "
+                                        "off, it gets this PC's time (only on the PSPURP home screen, never in a game)."))
+        lay.addWidget(card)
 
         # --- game systems ---
         card = Card()
@@ -152,6 +172,7 @@ class SettingsPage(QWidget):
         for line in system_lines():
             card.body.addWidget(muted_label(line))
         lay.addWidget(card)
+        self._jumps.append(("Library", card))
 
         # --- library location ---
         card = Card()
@@ -240,23 +261,7 @@ class SettingsPage(QWidget):
         self.rtp_progress.setVisible(False)
         card.body.addWidget(self.rtp_progress)
         lay.addWidget(card)
-
-        # --- PSPURP menu on HOME (CFW game plugin, core/menu_plugin.py) ---
-        card = Card()
-        card.body.addWidget(section_label("PSP"))
-        self.home_menu_cb = QCheckBox("PSPURP menu on HOME")
-        self.home_menu_cb.setChecked(s.home_menu)
-        self.home_menu_cb.toggled.connect(self._home_menu_toggled)
-        card.body.addWidget(self.home_menu_cb)
-        card.body.addWidget(muted_label("In games, HOME opens the PSPURP menu (brightness, battery, back to PSPURP). "
-                                        "Hold HOME for the system menu. Needs PRO or ARK custom firmware."))
-        self.clock_cb = QCheckBox("Keep the PSP's clock correct")
-        self.clock_cb.setChecked(getattr(s, "psp_clock_sync", True))
-        self.clock_cb.toggled.connect(self._clock_toggled)
-        card.body.addWidget(self.clock_cb)
-        card.body.addWidget(muted_label("When the PSP connects over the link and its clock is more than two minutes "
-                                        "off, it gets this PC's time (only on the PSPURP home screen, never in a game)."))
-        lay.addWidget(card)
+        self._jumps.append(("RPG Maker", card))
 
         # --- theme ---
         card = Card()
@@ -280,6 +285,7 @@ class SettingsPage(QWidget):
         card.body.addWidget(muted_label("The phoenix next to “PSPURP” at the top of the sidebar. The PSP launcher has "
                                         "its own switch in its Settings."))
         lay.addWidget(card)
+        self._jumps.append(("Look", card))
 
         # --- Ren'Py (experimental engine, on by default) ---
         card = Card()
@@ -320,6 +326,7 @@ class SettingsPage(QWidget):
                                         "the library. Updating keeps your saves, controls, notes and cover. Needs the "
                                         "itch.io sign-in; Library › More › “Check for game updates” checks now."))
         lay.addWidget(card)
+        self._jumps.append(("Updates", card))
 
         # --- itch.io ---
         card = Card()
@@ -333,6 +340,7 @@ class SettingsPage(QWidget):
         card.body.addWidget(muted_label("Your sign-in is kept only on this computer. “Sign out” removes it here and "
                                         "tells itch.io to forget it."))
         lay.addWidget(card)
+        self._jumps.append(("itch.io", card))
 
         # --- translation ---
         card = Card()
@@ -342,6 +350,7 @@ class SettingsPage(QWidget):
         self.translation = TranslationSettings(ctx)
         card.body.addWidget(self.translation)
         lay.addWidget(card)
+        self._jumps.append(("Translation", card))
 
         # --- controls presets (per-game controls, stage 2) ---
         card = Card()
@@ -358,15 +367,7 @@ class SettingsPage(QWidget):
         self.shared_presets = MySharedPresets(ctx)
         card.body.addWidget(self.shared_presets)
         lay.addWidget(card)
-
-        # --- controls ---
-        card = Card()
-        card.body.addWidget(section_label("RPG Maker buttons"))
-        card.body.addWidget(muted_label("Which PSP button does what in RPG Maker (EasyRPG) games. Saved on the memory "
-                                        "stick, so connect it first. The other players use the Controls presets above."))
-        self.controls = ControlsEditor(ctx)
-        card.body.addWidget(self.controls)
-        lay.addWidget(card)
+        self._jumps.append(("Controls", card))
 
         # --- help ---
         card = Card()
@@ -377,6 +378,7 @@ class SettingsPage(QWidget):
         guide.clicked.connect(self.welcome_requested)
         card.body.addWidget(guide, 0, Qt.AlignmentFlag.AlignLeft)
         lay.addWidget(card)
+        self._jumps.append(("About", card))
 
         # --- about ---
         card = Card()
@@ -397,12 +399,62 @@ class SettingsPage(QWidget):
         card.body.addWidget(about)
         lay.addWidget(card)
         lay.addStretch(1)
+        self._build_jumps(outer)
 
         ctx.library_changed.connect(self._refresh)
         ctx.settings_changed.connect(self._refresh)
         ctx.rtp_changed.connect(self._refresh)
         ctx.rtp_progress.connect(self.rtp_dl_progress.update_progress)
         self._refresh()
+
+    # --- jump chips -----------------------------------------------------------
+    def _build_jumps(self, outer: QVBoxLayout) -> None:
+        """A row of chips under the title, outside the scroll so it stays put: each one scrolls to its group of
+        cards; the group in view is lit."""
+        from .discover_page import FlowLayout, SegmentButton
+        self.jump_row = QWidget()
+        self.jump_row.setObjectName("SettingsJumps")
+        flow = FlowLayout(self.jump_row, 6, 6)
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        self.jump_chips: dict[str, QPushButton] = {}
+        for name, _card in self._jumps:
+            chip = SegmentButton(name, name="TagChip")
+            chip.setToolTip(f"Go to {name}")
+            fit_control(chip)
+            chip.clicked.connect(lambda _c=False, n=name: self.jump_to(n))
+            group.addButton(chip)
+            flow.addWidget(chip)
+            self.jump_chips[name] = chip
+        outer.insertWidget(1, self.jump_row)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._sync_jump)
+        self.scroll.verticalScrollBar().rangeChanged.connect(self._sync_jump)
+        self._sync_jump()
+
+    def jump_to(self, name: str) -> None:
+        card = dict(self._jumps)[name]
+        self.jump_chips[name].setChecked(True)
+        self._jumped = name
+        self.scroll.verticalScrollBar().setValue(card.y())   # a card's y in the scrolled body = its scroll offset
+
+    def _sync_jump(self, *_: object) -> None:
+        bar = self.scroll.verticalScrollBar()
+        v = bar.value()
+        name = self._jumps[0][0]
+        for n, card in self._jumps:
+            if v > 0 and card.y() <= v + 8:     # (at the top: the first group, also before the first layout)
+                name = n
+        if bar.maximum() > 0 and v >= bar.maximum():
+            # at the end the last groups can't reach the top: a chip just clicked stays lit while its card shows
+            picked = getattr(self, "_jumped", "")
+            card = dict(self._jumps).get(picked)
+            if card is not None and card.y() + 8 >= v:
+                name = picked
+        else:
+            self._jumped = ""
+        chip = self.jump_chips.get(name)
+        if chip is not None and not chip.isChecked():
+            chip.setChecked(True)
 
     # --- refresh ------------------------------------------------------------
     def _refresh(self) -> None:
@@ -659,107 +711,6 @@ class SettingsPage(QWidget):
     def _game_updates_toggled(self, on: bool) -> None:
         self.ctx.settings.game_updates = on
         self.ctx.save_settings()
-
-
-class ControlsEditor(QWidget):
-    """Action → PSP button, saved to PSP/GAME/EasyRPG/config.ini on the connected card."""
-
-    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.ctx = ctx
-        self.config: EngineConfig | None = None
-        self.combos: dict[str, QComboBox] = {}
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        self.note = muted_label("")
-        lay.addWidget(self.note)
-        self.form_host = QWidget()
-        form = QFormLayout(self.form_host)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(6)
-        for action, label in ACTIONS.items():
-            cb = QComboBox()
-            if action not in PROTECTED:
-                cb.addItem("Not used", "")
-            for name in PSP_BUTTONS.values():
-                cb.addItem(name, name)
-            cb.currentIndexChanged.connect(self._changed)
-            self.combos[action] = cb
-            form.addRow(label, cb)
-        lay.addWidget(self.form_host)
-        row = QHBoxLayout()
-        self.save_btn = primary_button("Save to memory stick")
-        self.save_btn.clicked.connect(self._save)
-        self.reset_btn = button("Reset to defaults")
-        self.reset_btn.clicked.connect(self._reset)
-        row.addWidget(self.save_btn)
-        row.addWidget(self.reset_btn)
-        row.addStretch(1)
-        lay.addLayout(row)
-        ctx.card_changed.connect(self._card_changed)   # bound slots on ctx: no lambda keeps the page alive
-        ctx.card_contents_changed.connect(self.reload)
-        self.reload()
-
-    def _card_changed(self, *_) -> None:
-        self.reload()
-
-    def reload(self) -> None:
-        card = self.ctx.card
-        if card is None:
-            self.config = None
-            self.note.setText("Connect a memory stick to see and change the buttons.")
-            self.form_host.setEnabled(False)
-            self.save_btn.setEnabled(False)
-            self.reset_btn.setEnabled(False)
-            return
-        self.config = EngineConfig.load(card.root)
-        self.note.setText(f"Buttons stored on “{card.label}”.")
-        self.form_host.setEnabled(True)
-        self.reset_btn.setEnabled(True)
-        self._fill()
-        self.save_btn.setEnabled(False)
-
-    def _fill(self) -> None:
-        if self.config is None:
-            return
-        for action, cb in self.combos.items():
-            cb.blockSignals(True)
-            buttons = self.config.button_bindings().get(action, [])
-            idx = cb.findData(buttons[0] if buttons else "")
-            cb.setCurrentIndex(max(idx, 0))
-            cb.blockSignals(False)
-
-    def _changed(self, *_: object) -> None:
-        if self.config is None:
-            return
-        self.save_btn.setEnabled(True)
-
-    def _reset(self) -> None:
-        if self.config is None:
-            return
-        self.config.reset_defaults()
-        self._fill()
-        self.save_btn.setEnabled(True)
-
-    def _save(self) -> None:
-        if self.config is None or self.ctx.card is None:
-            return
-        try:
-            for action, cb in self.combos.items():
-                val = cb.currentData()
-                self.config.set_buttons(action, [val] if val else [])
-            self.config.save(self.ctx.card.root)
-        except ValueError as e:
-            show_error(self, str(e))
-            return
-        except (OSError, PSPURPError) as e:
-            show_error(self, "The buttons couldn't be saved to the memory stick. Is it still connected?", str(e))
-            return
-        self.save_btn.setEnabled(False)
-        show_info(self, "Saved", "The RPG Maker buttons were saved. They apply to every RPG Maker game on this "
-                                 "memory stick.")
 
 
 class TranslationSettings(QWidget):

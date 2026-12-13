@@ -370,6 +370,11 @@ class ForumView(QWidget):
         self.reply_hint = muted_label("")
         self.reply_hint.setWordWrap(True)
         vl.addWidget(self.reply_hint)
+        from .membership import MembershipPrompt
+        self.reply_member = MembershipPrompt(self.ctx, "reply")   # not a member: the step, done right here
+        vl.addWidget(self.reply_member)
+        self.ctx.community_changed.connect(self._reply_check)
+        self.ctx.itch_changed.connect(self._reply_check)
         self.stack.addWidget(vw)
 
     # --- helpers ---------------------------------------------------------------
@@ -384,7 +389,7 @@ class ForumView(QWidget):
         me = self.me()
         if me and me.joined:
             return True
-        self.page.notice.show_msg(f"Join the community to {what} (the Join button is just above).", "info")
+        self.page.notice.show_membership(self.ctx, what)
         return False
 
     def _fail(self, msg: str) -> None:
@@ -570,12 +575,16 @@ class ForumView(QWidget):
         if t is not None and t.locked and not self.is_admin():
             hint, can = "This thread is locked, so it can't get new replies.", False
         elif not (me and me.joined):
-            hint, can = "Join the community (button above) to reply.", False
+            hint, can = "", False      # the membership line under it says what's missing, with its button
         elif n > community.FORUM_BODY_MAX:
             hint, can = f"Replies can be at most {community.FORUM_BODY_MAX} characters ({n} now).", False
         else:
             hint, can = "", True
         self.reply_hint.setText(hint)
+        self.reply_hint.setVisible(bool(hint))
+        locked = t is not None and t.locked and not self.is_admin()
+        self.reply_member.refresh()
+        self.reply_member.setVisible(not locked and not (me and me.joined) and bool(self.reply_member.step()))
         self.reply_edit.setEnabled(can or (bool(me and me.joined) and n > 0 and not (t and t.locked)))
         self.reply_btn.setEnabled(can and bool(self.reply_edit.toPlainText().strip()))
 
@@ -593,6 +602,7 @@ class ForumView(QWidget):
         def fail(m: str) -> None:
             self._reply_check()
             self.reply_hint.setText(m)
+            self.reply_hint.show()
         _bg(self, lambda: self.page.api().forum_reply(t.id, text), done, fail)
 
     def edit_thread(self, title: Optional[str] = None, body: Optional[str] = None, error: str = "") -> None:

@@ -7,7 +7,7 @@ from typing import Callable, Iterable, Optional
 
 from PySide6.QtCore import QMimeData, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
-from PySide6.QtWidgets import QInputDialog, QMenu, QPushButton, QWidget
+from PySide6.QtWidgets import QMenu, QPushButton, QWidget
 
 from pspurp.core.lists import GameList, GameRef, ListError
 
@@ -75,8 +75,9 @@ class LikeButton(QPushButton):
 
 # ---------------------------------------------------------------- menus
 def ask_new_list(parent: QWidget, ctx, text: str = "") -> Optional[GameList]:
-    name, ok = QInputDialog.getText(parent, "New list", "Name of the new list:", text=text)
-    if not ok or not name.strip():
+    from .widgets import ask_text
+    name = ask_text(parent, "New list", "Name of the new list:", text=text, ok="Create")
+    if not name:
         return None
     try:
         gl = ctx.lists.create(name)

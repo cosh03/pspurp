@@ -25,7 +25,7 @@ from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING
 from .sync_progress import SyncProgressPanel, SyncSummaryBox
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
-from .widgets import confirm, name_list
+from .widgets import ask_text, confirm, name_list
 
 COVER = QSize(54, 30)   # the PSP's ICON0 is 144x80
 ITEM_RENDER_MS = 100     # row progress renders at most this often (ms)
@@ -965,13 +965,12 @@ class PspHubPage(QWidget):
         self._render_install()
 
     def _install_picked(self, index: int) -> None:
-        from PySide6.QtWidgets import QInputDialog
         from pspurp.core import pspurp as base
         text = self.install_combo.itemText(index)
         cur = self.model.install.category
         if text == self.NEW_CATEGORY:
-            name, ok = QInputDialog.getText(self, "New category", "Category name (the folder is CAT_<name>):")
-            cat = base.category_name(name) if ok else ""
+            name = ask_text(self, "New category", "Category name (the folder is CAT_<name>):", ok="Create")
+            cat = base.category_name(name) if name else ""
             if not cat:
                 self._render_install()
                 return

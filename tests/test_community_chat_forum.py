@@ -426,9 +426,13 @@ def test_forum_admin_and_locked_and_not_joined(page, ctx, server, qtbot):
     # not joined: can read, can't reply or like
     fv.open_thread(10)
     qtbot.waitUntil(lambda: fv.stack.currentIndex() == 2, timeout=5000)
-    assert not fv.reply_btn.isEnabled() and "Join the community" in fv.reply_hint.text()
+    # one membership line with a button doing the step there, not "(button above)"
+    assert not fv.reply_btn.isEnabled() and not fv.reply_member.isHidden()
+    assert fv.reply_member.text.text() == "Join the community to reply."
+    assert fv.reply_member.action.text() == "Join the community" and fv.reply_member.action.isVisibleTo(fv)
     fv.v_heart.click()
-    assert not fv.v_heart.isChecked() and "Join the community" in page.notice.text.text()
+    assert not fv.v_heart.isChecked() and page.notice.text.text() == "Join the community to like posts."
+    assert page.notice.step.text() == "Join the community" and not page.notice.step.isHidden()
     # admin: pin / lock
     server.joined = server.admin = True
     ctx.community_me = community.Me(7, "cosh03", "cosh", True, True)

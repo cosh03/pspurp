@@ -279,6 +279,12 @@ class ChatView(QWidget):
         self.send_btn.clicked.connect(self.send)
         bottom.addWidget(self.send_btn)
         lay.addLayout(bottom)
+        # not signed in / not a member: the line + a button doing the step here (membership.py)
+        from .membership import MembershipPrompt
+        self.member = MembershipPrompt(ctx, "chat")
+        lay.addWidget(self.member)
+        ctx.community_changed.connect(self._update_input)
+        ctx.itch_changed.connect(self._update_input)
         self.hint = muted_label("")
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
@@ -424,12 +430,17 @@ class ChatView(QWidget):
         can = bool(self.me.get("can_post")) and self._state == "online"
         self.input.setEnabled(can)
         self.send_btn.setEnabled(can)
+        from .membership import membership_text
+        need = membership_text(self.ctx, "chat")
+        member_line = self._state == "online" and not can and bool(need)
+        self.member.refresh()
+        self.member.setVisible(member_line)
         if self._state != "online":
             self.input.setPlaceholderText("The chat isn't connected right now.")
-        elif not self.ctx.itch_token:
-            self.input.setPlaceholderText("Sign in to itch.io (Discover page) and join the community to chat.")
-        elif not self.me.get("can_post"):
-            self.input.setPlaceholderText("Join the community (button above) to chat.")
+        elif member_line:
+            self.input.setPlaceholderText(need)
+        elif not can:
+            self.input.setPlaceholderText("You can't post in the chat right now.")
         else:
             self.input.setPlaceholderText("Write a message… (plain text, itch.io links work)")
 

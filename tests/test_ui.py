@@ -1648,3 +1648,95 @@ def test_manage_update_writes_psp_names_on_the_stick(ctx, qtbot, tmp_path, monke
     assert not ran["res"].failed, ran["res"].failed
     got = {q.name for q in card_root.rglob("*")}
     assert names.fat_name("café.wav") in got and "café.wav" not in got
+
+
+def test_sidebar_puts_content_first_and_settings_last(ctx, qtbot):
+    """Library, Discover, Game lists, PSP, Saves | Community, Support, Settings; page numbers stay the same."""
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    side = win.nav[0].parentWidget().layout()
+    order = [side.itemAt(i).widget() for i in range(side.count())]
+    texts = [w.label for w in order if w in win.nav]
+    assert texts == ["Library", "Discover", "Game lists", "PSP", "Saves", "Community", "Support", "Settings"]
+    rule = next(i for i, w in enumerate(order) if w is not None and w.objectName() == "NavRule")
+    assert order.index(win.nav[3]) < rule < order.index(win.nav[6])
+    win.show_page(4)
+    assert win.stack.currentWidget() is win.settings and win.nav[4].isChecked()
+    win.nav[5].click()
+    assert win.stack.currentWidget() is win.lists
+
+
+def test_settings_jump_chips_and_no_separate_rpg_maker_buttons_card(ctx, qtbot):
+    from PySide6.QtWidgets import QLabel
+    from pspurp.ui.settings_page import SettingsPage
+    page = SettingsPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(900, 620)
+    page.show()
+    qtbot.waitExposed(page)
+    names = list(page.jump_chips)
+    assert names == ["PSP", "Library", "RPG Maker", "Look", "Updates", "itch.io", "Translation", "Controls", "About"]
+    # the chips stay put above the scroll
+    assert page.jump_row.parentWidget() is page and not page.scroll.widget().isAncestorOf(page.jump_row)
+    assert page.jump_chips["PSP"].isChecked()
+    bar = page.scroll.verticalScrollBar()
+    page.jump_chips["Translation"].click()
+    card = dict(page._jumps)["Translation"]
+    assert bar.value() == min(card.y(), bar.maximum()) and page.jump_chips["Translation"].isChecked()
+    page.jump_chips["About"].click()                      # the end of the page: About stays lit
+    assert page.jump_chips["About"].isChecked()
+    bar.setValue(0)                                       # scrolling by hand lights the group in view
+    assert page.jump_chips["PSP"].isChecked()
+    bar.setValue(dict(page._jumps)["Look"].y() + 5)
+    assert page.jump_chips["Look"].isChecked()
+    # EasyRPG's buttons are the Controls presets' "RPG Maker default" now, not a card of their own
+    texts = [lb.text() for lb in page.findChildren(QLabel)]
+    assert "RPG Maker buttons" not in texts and "PSP buttons" not in texts
+    assert page.controls_presets.easyrpg_default.count() >= 1
+    assert not hasattr(page, "controls")
+
+
+def test_text_prompt_is_off_while_empty_and_answers_stripped(ctx, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QLabel
+    from pspurp.ui import widgets
+    dlg = widgets.TextPrompt(None, "New list", "Name of the new list:", ok="Create")
+    qtbot.addWidget(dlg)
+    assert dlg.windowTitle() == "New list" and dlg.ok_btn.text() == "Create"
+    assert any(lb.objectName() == "Title" and lb.text() == "New list" for lb in dlg.findChildren(QLabel))
+    assert not dlg.ok_btn.isEnabled()
+    dlg.edit.setText("   ")
+    assert not dlg.ok_btn.isEnabled()
+    dlg.accept()                                          # Enter on an empty line does nothing
+    assert dlg.result() != QDialog.DialogCode.Accepted
+    dlg.edit.setText("  Cozy  ")
+    assert dlg.ok_btn.isEnabled() and dlg.value() == "Cozy"
+    # Cancel on the left, the main button on the right
+    row = dlg.layout().itemAt(dlg.layout().count() - 1).layout()
+    assert row.itemAt(0).widget() is dlg.cancel_btn and row.itemAt(row.count() - 1).widget() is dlg.ok_btn
+    many = widgets.TextPrompt(None, "New roadmap item", "Description:", multiline=True, allow_empty=True)
+    qtbot.addWidget(many)
+    assert many.ok_btn.isEnabled() and many.value() == ""
+    # through the helper: ask_new_list makes the list from the answer; cancelled = None
+    from pspurp.ui import lists_ui
+
+    def answer(d):
+        d.edit.setText(" Picks ")
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(widgets.TextPrompt, "exec", answer)
+    gl = lists_ui.ask_new_list(None, ctx)
+    assert gl is not None and gl.name == "Picks"
+    monkeypatch.setattr(widgets.TextPrompt, "exec", lambda d: QDialog.DialogCode.Rejected)
+    assert lists_ui.ask_new_list(None, ctx) is None
+    assert widgets.ask_text(None, "x") is None
+
+
+def test_discover_support_button_is_not_a_second_heart(ctx, qtbot, monkeypatch):
+    from pspurp.ui import discover_page, icons
+    seen = []
+    real = icons.icon
+    monkeypatch.setattr(icons, "icon", lambda name, *a, **k: (seen.append(name), real(name, *a, **k))[1])
+    page = discover_page.DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    btn = page.details.support_btn
+    assert btn.text() == "Support the developer" and "coin" in seen
+    assert "coin" in icons.names() and not icons.pixmap("coin", 16).isNull()
