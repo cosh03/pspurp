@@ -126,6 +126,8 @@ class PspPage(QWidget):
     open_storage_requested = Signal()  # "Open storage" (the PSP over PSPLink, developer mode)
     survey_ready = Signal()            # psp_panel knows how the open stick is connected (PSP over USB / reader)
     repair_started = Signal()          # a memory stick repair (fsck / chkdsk) runs: don't unplug
+    drives_changed = Signal()          # self.unmounted / mount_job changed (the PSP page's "Found …, not opened")
+    sync_requested = Signal(object)    # list of game ids, or None for everything: sync on the PSP page
     repair_ended = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
@@ -358,6 +360,13 @@ class PspPage(QWidget):
             self.stack.setCurrentWidget(self._no_card_widget())
         if self.ctx.card is not None:
             self.eject_btn.setVisible(can_eject(self.ctx.card))
+        self.drives_changed.emit()
+
+    def open_drive(self, device: str) -> None:
+        """The PSP page's "Found …, not opened [Open]"."""
+        d = next((d for d in self.unmounted if d.device == device), None)
+        if d is not None:
+            self._mount_first(d)
 
     def _no_card_widget(self) -> QWidget:
         if self.unmounted:
@@ -875,7 +884,7 @@ class PspPage(QWidget):
             msg += f"\n\n{plural(res.removed_empty, 'emptied game file')} {'was' if res.removed_empty == 1 else 'were'} deleted; "\
                    f"Sync copies {'it' if res.removed_empty == 1 else 'them'} again."
         if confirm(self, "Repair finished", msg + "\n\nSync now to put back anything that was damaged?", "Sync now"):
-            self._sync()
+            self.sync_requested.emit(None)     # the PSP page's sync (one set of ticks), not the old dialog
 
     @staticmethod
     def _eboot_icon(folder: Path) -> bytes:
@@ -927,7 +936,7 @@ class PspPage(QWidget):
     def manage(self) -> None:
         if self.ctx.card is None:
             return
-        dlg = ManageDialog(self.ctx, self)
+        dlg = ManageDialog(self.ctx, self, on_sync=self.sync_requested.emit)
         run_modal(dlg)
         self.ctx.refresh_card()
 

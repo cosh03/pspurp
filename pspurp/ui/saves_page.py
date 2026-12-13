@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QSplitter, QVBoxLayout,
                                QWidget)
 
@@ -36,10 +36,14 @@ class _GameItem(QListWidgetItem):
 
 
 class SavesPage(QWidget):
+    usb_drive_requested = Signal()     # "Open as USB drive": the PSP is on the USB link (main_window switches it)
+
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.current: Optional[str] = None
+        # main_window: how the PSP is connected while no memory stick is open: "usb" (USB link), "wifi" or ""
+        self.link_state: Callable[[], str] = lambda: ""
         lay = QVBoxLayout(self)
         lay.setContentsMargins(*theme.PAGE_MARGINS)
         lay.setSpacing(theme.PAGE_GAP)
@@ -56,8 +60,17 @@ class SavesPage(QWidget):
         fit_control(self.backup_all_btn)
         head.addWidget(self.backup_all_btn, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(head)
+        note_row = QHBoxLayout()
+        note_row.setSpacing(theme.sp(3))
         self.card_note = muted_label("")
-        lay.addWidget(self.card_note)
+        self.card_note.setWordWrap(True)
+        note_row.addWidget(self.card_note, 1)
+        self.usb_btn = button("Open as USB drive", "card")
+        self.usb_btn.setToolTip("Switch the PSP from the link to USB drive mode (the PSP shows “USB mode”)")
+        self.usb_btn.clicked.connect(self.usb_drive_requested)
+        self.usb_btn.setVisible(False)
+        note_row.addWidget(self.usb_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(note_row)
 
         self.split = QSplitter()
         self.split.setChildrenCollapsible(False)
@@ -116,6 +129,16 @@ class SavesPage(QWidget):
     def _on_card_changed(self, *_) -> None:
         self._card_changed()
 
+    def link_changed(self, *_) -> None:
+        """The PSP connected / left over the link (main_window): the note and its button follow."""
+        self._card_changed()
+
+    def _link(self) -> str:
+        try:
+            return self.link_state() if self.ctx.card is None else ""
+        except Exception:  # noqa: BLE001 - only picks a sentence
+            return ""
+
     # --- lists ------------------------------------------------------------
     def reload(self) -> None:
         cur = self.current
@@ -144,8 +167,19 @@ class SavesPage(QWidget):
         has = card is not None
         self.backup_all_btn.setEnabled(has)
         self.backup_btn.setEnabled(has and self.current is not None)
-        self.card_note.setText(f"Memory stick: {card.label}" if has else
-                               "No memory stick connected: you can look at and export backups, but not back up or restore.")
+        link = self._link()
+        if has:
+            note = f"Memory stick: {card.label}"
+        elif link == "usb":
+            note = ("Connected over the link: backing up or restoring one game needs USB drive mode. Sync already "
+                    "backs up saves before it moves them.")
+        elif link == "wifi":
+            note = ("Connected over the WiFi link: backing up or restoring one game needs the cable and USB drive "
+                    "mode. Sync already backs up saves before it moves them.")
+        else:
+            note = "No memory stick connected: you can look at and export backups, but not back up or restore."
+        self.card_note.setText(note)
+        self.usb_btn.setVisible(link == "usb")
         self._refresh_on_card()
         self._backup_hint()
         self._update_buttons()
@@ -190,8 +224,11 @@ class SavesPage(QWidget):
         self._update_buttons()
 
     def _backup_hint(self) -> None:
+        link = self._link()
         self.no_backups.setText("No backups of this game yet. “Back up this game's saves from PSP” makes one; Sync "
                                 "makes one too before it moves saves." if self.ctx.card is not None else
+                                "No backups of this game yet. In USB drive mode “Back up this game's saves from PSP” "
+                                "makes one; Sync makes one too before it moves saves." if link else
                                 "No backups of this game yet. Connect the PSP to back up its saves.")
 
     def _selected_backup(self) -> Optional[str]:

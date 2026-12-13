@@ -7,8 +7,13 @@ Override for screenshots or tests with ``PSPURP_THEME=light|dark``.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import struct
+import tempfile
+import zlib
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QPainter, QPalette
@@ -272,6 +277,130 @@ def indicator_edge(t: Tokens) -> str:
     return _mix(t.edge, t.surface, 0.8)
 
 
+# Pixel indicators. A radio is a stepped-pixel circle with a square-ish dot, a checkbox stays a square with a pixel
+# tick: the eye tells "one of" from "any of" at a glance. 14 px = the checkbox's 12 px box plus its 1 px border.
+RADIO_RING = (
+    ".....####.....",
+    "...##....##...",
+    "..#........#..",
+    ".#..........#.",
+    ".#..........#.",
+    "#............#",
+    "#............#",
+    "#............#",
+    "#............#",
+    ".#..........#.",
+    ".#..........#.",
+    "..#........#..",
+    "...##....##...",
+    ".....####.....",
+)
+RADIO_DOT = (           # drawn at (4, 4)
+    "..##..",
+    ".####.",
+    "######",
+    "######",
+    ".####.",
+    "..##..",
+)
+CHECK_TICK = (          # the checked box's 10 px inside (12 px box, 2 px frame)
+    "..........",
+    "..........",
+    "........#.",
+    ".......##.",
+    ".#....##..",
+    ".##..##...",
+    "..####....",
+    "...##.....",
+    "..........",
+    "..........",
+)
+
+
+def _png(rows: list[list[str | None]], scale: int) -> bytes:
+    """A tiny RGBA PNG from rows of '#rrggbb' / None (transparent), each pixel ``scale`` x ``scale``. Plain zlib, so
+    the style sheet can be built before (or without) a QGuiApplication."""
+    raw = b""
+    for row in rows:
+        line = b"".join((bytes.fromhex(c[1:]) + b"\xff") if c else b"\0\0\0\0" for c in row for _ in range(scale))
+        raw += (b"\0" + line) * scale
+    h, w = len(rows) * scale, len(rows[0]) * scale
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def _radio_pixels(ring: str, fill: str, dot: str | None) -> list[list[str | None]]:
+    rows: list[list[str | None]] = []
+    for y, line in enumerate(RADIO_RING):
+        ring_x = [x for x, c in enumerate(line) if c == "#"]
+        row: list[str | None] = []
+        for x, c in enumerate(line):
+            inside = ring_x and min(ring_x) < x < max(ring_x) and 0 < y < len(RADIO_RING) - 1
+            row.append(ring if c == "#" else fill if inside else None)
+        rows.append(row)
+    if dot:
+        for y, line in enumerate(RADIO_DOT):
+            for x, c in enumerate(line):
+                if c == "#":
+                    rows[4 + y][4 + x] = dot
+    return rows
+
+
+def _tick_pixels(color: str) -> list[list[str | None]]:
+    return [[color if c == "#" else None for c in line] for line in CHECK_TICK]
+
+
+INDICATOR_DIR = Path(tempfile.gettempdir()) / "pspurp-ui"
+
+
+def indicator_images(t: Tokens) -> dict[str, str]:
+    """The radio / tick pictures for ``t``, written once per colour set (and an @2x copy for HiDPI screens); returns
+    name -> path for the style sheet's url()."""
+    ind = indicator_edge(t)
+    dis_ring, dis_fill = t.border, t.surface_alt
+    specs = {
+        "radio": _radio_pixels(ind, t.surface, None),
+        "radio_hover": _radio_pixels(t.edge, t.surface, None),
+        "radio_on": _radio_pixels(t.edge, t.surface, t.accent),
+        "radio_off_dis": _radio_pixels(dis_ring, dis_fill, None),
+        "radio_on_dis": _radio_pixels(dis_ring, dis_fill, t.text_muted),
+        "tick": _tick_pixels(t.accent_text),
+        "tick_dis": _tick_pixels(t.text_muted),
+    }
+    out: dict[str, str] = {}
+    for name, rows in specs.items():
+        key = hashlib.sha1(repr(rows).encode()).hexdigest()[:10]
+        path = INDICATOR_DIR / f"{name}-{key}.png"
+        try:
+            if not path.exists():
+                INDICATOR_DIR.mkdir(parents=True, exist_ok=True)
+                for p, scale in ((path, 1), (path.with_name(f"{path.stem}@2x.png"), 2)):
+                    tmp = p.with_suffix(f".{os.getpid()}.tmp")
+                    tmp.write_bytes(_png(rows, scale))
+                    os.replace(tmp, p)
+        except OSError:
+            continue     # no writable temp dir: that indicator falls back to the plain square style
+        out[name] = path.as_posix()
+    return out
+
+
+def _indicator_rules(t: Tokens) -> str:
+    img = indicator_images(t)
+    pairs = (("QRadioButton::indicator", "radio"), ("QRadioButton::indicator:hover", "radio_hover"),
+             ("QRadioButton::indicator:checked", "radio_on"), ("QRadioButton::indicator:disabled", "radio_off_dis"),
+             ("QRadioButton::indicator:checked:disabled", "radio_on_dis"),
+             ("QCheckBox::indicator:checked", "tick"), ("QCheckBox::indicator:checked:disabled", "tick_dis"))
+    rules = [f'{sel} {{ image: url("{img[name]}"); }}' for sel, name in pairs if name in img]
+    if all(n in img for n in ("radio", "radio_on")):
+        # the ring is the picture: no box border or fill behind it
+        rules.insert(0, "QRadioButton::indicator, QRadioButton::indicator:hover, QRadioButton::indicator:checked, "
+                        "QRadioButton::indicator:disabled { width: 14px; height: 14px; border: none; background: transparent; }")
+    return "\n    ".join(rules)
+
+
 def stylesheet(t: Tokens) -> str:
     b, f, s = SP["border"], SP["frame"], SHADOW
     raised = f"border: {b}px solid {t.border}; border-right: {s}px solid {t.shadow}; border-bottom: {s}px solid {t.shadow};"
@@ -289,6 +418,8 @@ def stylesheet(t: Tokens) -> str:
     QFrame#Card {{ background: {t.surface}; {raised} }}
     QFrame#DropZone {{ background: {t.surface}; border: {f}px dashed {t.border}; }}
     QFrame#DropZone[active="true"] {{ border: {f}px solid {t.edge}; background: {t.sel}; }}
+    QFrame#DropZone[overlay="true"] {{ border: {f}px solid {t.edge};
+        background: rgba({QColor(t.sel).red()}, {QColor(t.sel).green()}, {QColor(t.sel).blue()}, 225); }}
     QLabel#AppTitle {{ color: {t.accent}; }}
     QLabel#Title {{ color: {t.text}; padding-bottom: 2px; }}
     QLabel#Subtitle {{ font-size: 10pt; color: {t.text_muted}; }}
@@ -362,11 +493,9 @@ def stylesheet(t: Tokens) -> str:
     QCheckBox::indicator, QRadioButton::indicator {{ width: 12px; height: 12px; border: {b}px solid {ind}; background: {t.surface}; }}
     QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {t.edge}; }}
     QCheckBox::indicator:checked {{ background: {t.accent}; border: {f}px solid {t.edge}; width: 10px; height: 10px; }}
-    QRadioButton::indicator:checked {{
-        border-color: {t.edge};
-        background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 {t.accent}, stop:0.62 {t.accent}, stop:0.63 {t.surface}, stop:1 {t.surface});
-    }}
+    QRadioButton::indicator:checked {{ border-color: {t.edge}; background: {t.accent}; }}
     QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ background: {t.surface_alt}; border-color: {t.border}; }}
+    {_indicator_rules(t)}
     QGroupBox {{ {raised} margin-top: 14px; padding: 12px 10px 8px 10px; background: {t.surface}; }}
     QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; font-weight: 600; color: {t.accent}; }}
     QToolTip {{ background: {t.surface}; color: {t.text}; border: {b}px solid {t.edge}; padding: 4px; }}

@@ -16,7 +16,8 @@ IDs are library game ids (``pspurp card`` lists them), card keys (``card:<path>`
 open ("café" instead of the PSP's "cafﾃｩ"); ``--apply`` renames them (``card_names``).
 Over the link the PSP's battery is checked (its hello): at 20 % or less and not charging the plan carries a warning
 (never a block); at 5 % or less during the sync it stops between files with a message (``--ignore-battery``: don't).
-Exit codes: 0 done / plan fits, 1 error, 2 doesn't fit (removals suggested), 3 some items failed or the sync stopped.
+Exit codes: 0 done / plan fits, 1 error (a mistyped command or flag too), 2 doesn't fit (removals suggested),
+3 some items failed or the sync stopped. ``--help`` lists them (EPILOG).
 """
 from __future__ import annotations
 
@@ -41,6 +42,27 @@ HELP_FLAGS = ("-h", "--help", "--version")   # also answered here: they used to 
 
 class CliError(PSPURPError):
     pass
+
+
+EPILOG = """\
+IDs (--only, --untick, --remove, --keep-pc-only): a library game id (pspurp card lists them), a card key
+(card:<path>) or a unique start of the title; several separated by commas.
+
+exit codes:
+  0  done, or the plan fits (--dry-run)
+  1  error, a mistyped command or flag included
+  2  doesn't fit on the memory stick (what to remove is listed)
+  3  some items failed, or the sync stopped
+"""
+
+
+class _Parser(argparse.ArgumentParser):
+    """Usage errors exit 1 (EXIT_ERR), not argparse's 2: 2 means "doesn't fit", and a script must tell a typo
+    from "make room". Sub-commands use this class too (argparse passes the parser class on)."""
+
+    def error(self, message: str):
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_ERR, f"{self.prog}: error: {message}\n")
 
 
 # ---------------------------------------------------------------- connection
@@ -484,7 +506,7 @@ def cmd_sync(args, opener=open_card) -> int:
                     print("or sync fewer games: --untick " + ",".join(d["suggest_untick"]))
                 if d["other_content"]:
                     print("Not PSPURP's, at the top of the memory stick (remove what you don't need in the PSPURP "
-                          "window under Free up space, or by hand):")
+                          "window under Make room on the stick, or by hand):")
                     for o in d["other_content"]:
                         print(f"  {_mb(o['bytes']):>9}  {o['label'][:44]}  [{o['path']}]")
             return EXIT_NOFIT
@@ -606,8 +628,8 @@ def cmd_names(args, opener=open_card) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     from .version import APP_VERSION
-    ap = argparse.ArgumentParser(prog="pspurp", description="PSPURP without the window. Run pspurp with no "
-                                                            "command to open the app.")
+    ap = _Parser(prog="pspurp", description="PSPURP without the window. Run pspurp with no command to open the "
+                                            "app.", epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"PSPURP {APP_VERSION}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -620,7 +642,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--json", action="store_true", help="machine-readable output")
         p.add_argument("--no-verify", action="store_true",
                        help="trust the last reading of the card instead of reading it again")
-    s = sub.add_parser("sync", help="sync the library with the PSP")
+    s = sub.add_parser("sync", help="sync the library with the PSP", epilog=EPILOG,
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
     common(s)
     s.add_argument("--dry-run", "-n", action="store_true", help="only show what would happen")
     s.add_argument("--only", default="", metavar="ID,..", help="sync only these games (others unticked)")

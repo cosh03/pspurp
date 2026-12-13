@@ -141,21 +141,21 @@ def download_engine_update(release: Release, fetch: Optional[Fetch] = None,
     fetch = fetch or (lambda u: _default_fetch(u, timeout=60))
     asset = next((a for a in release.assets if a.name == "EBOOT.PBP"), None)
     if asset is None:
-        raise PSPURPError("This engine update has no EBOOT.PBP file.")
+        raise PSPURPError("This player update has no EBOOT.PBP file.")
     if progress:
-        progress(-1, "Downloading the engine update…")
+        progress(-1, "Downloading the player update…")
     check(cancel)
     try:
         data = fetch(asset.url)
     except Exception as e:  # noqa: BLE001
-        raise PSPURPError("The engine update couldn't be downloaded. Check your internet connection.") from e
+        raise PSPURPError("The player update couldn't be downloaded. Check your internet connection.") from e
     check(cancel)
     try:
         p = pbp.Pbp.parse(data)
         if not p.sections["DATA.PSP"]:
             raise ValueError("no DATA.PSP")
     except ValueError as e:
-        raise PSPURPError("The downloaded engine file is damaged. Please try again later.") from e
+        raise PSPURPError("The downloaded player file is damaged. Please try again later.") from e
     d = paths.app_data_dir() / "engine"
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / "EBOOT.PBP.part"
@@ -164,5 +164,5 @@ def download_engine_update(release: Release, fetch: Optional[Fetch] = None,
     (d / "engine.json").write_text(json.dumps({"build": engine_build(release.tag), "tag": release.tag}),
                                    encoding="utf-8")
     if progress:
-        progress(1.0, "Engine updated.")
+        progress(1.0, "Player updated.")
     return d / "EBOOT.PBP"

@@ -28,8 +28,11 @@ from .psp_page import PspPage
 from .saves_page import SavesPage
 from .settings_page import SettingsPage
 from .updates_dialog import UpdatesDialog
-from .widgets import confirm, fit_to_screen, local_paths, muted_label, name_list, show_error
+from .rebuild_queue import rebuild_summary
+from .widgets import DropZone, NoticeBar, confirm, fit_to_screen, local_paths, muted_label, show_error, show_info
 from .widgets import run_modal
+
+REBUILD_NOTICE_MS = 15000   # a plain "Rebuilt …" note goes away on its own; one with Details… stays until closed
 
 
 class NavButton(QToolButton):
@@ -247,10 +250,18 @@ class MainWindow(QMainWindow):
         # Activity (device_page.py); the classic page's 'Your PSP' survey and WiFi switch are folded into it
         self.device = LiveDeviceModel(self.psp_model, ctx.pending, self)
         self.device.reader_check = self._card_is_reader
+        self.device.drive_hooks = (lambda: self.psp.unmounted, lambda: self.psp.mount_job is not None,
+                                   self.psp.open_drive)
+        self.psp.drives_changed.connect(self.device.drives_changed)
+        self.psp.sync_requested.connect(self._sync_on_psp_page)
         self.psp.survey_ready.connect(self.device._refresh_link)
         self.device_page = DevicePage(self.device)
         self.psp_hub = self.device_page.hub       # renders the Changes / On the PSP / Recent cards the page shows
         self.saves = SavesPage(ctx)
+        # over the link there's no memory stick folder: the Saves page says so and offers USB drive mode
+        self.saves.link_state = self._saves_link_state
+        self.saves.usb_drive_requested.connect(lambda: self.device.act("usb_drive"))
+        self.device.link_changed.connect(self.saves.link_changed)
         self.settings = SettingsPage(ctx)
         self.lists = GameListsPage(ctx)
         self.community = CommunityPage(ctx)
@@ -287,9 +298,19 @@ class MainWindow(QMainWindow):
         main.setContentsMargins(0, 0, 0, 0)
         main.setSpacing(0)
         main.addWidget(self.stack, 1)
+        # a file dragged over the window: the page dims under "Drop to add to your library" (DropZone's active look)
+        # until it is dropped or leaves; the window itself takes the drop (dropEvent), the overlay lets events through
+        self.drop_overlay = DropZone("Drop to add to your library", "", self.stack)
+        self.drop_overlay.setAcceptDrops(False)
+        self.drop_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.drop_overlay.setProperty("overlay", "true")
+        self.drop_overlay.hint.hide()
+        self.drop_overlay.hide()
         from .itch_automatch_ui import AutoMatcher, AutoMatchNotice
         self.automatch_notice = AutoMatchNotice(ctx)
         main.addWidget(self.automatch_notice)
+        self.rebuild_notice = NoticeBar()     # "Rebuilt …": a note under the pages, no box that takes the focus
+        main.addWidget(self.rebuild_notice)
         self.automatch = AutoMatcher(ctx, self.automatch_notice, self)
         root.addLayout(main, 1)
 
@@ -394,7 +415,6 @@ class MainWindow(QMainWindow):
         """The modding wizard writes to the memory stick: it needs the stick open (USB drive mode or a reader)."""
         panel = self.psp.psp_panel
         if panel.card_root is None or panel.info is None:
-            from .widgets import show_info
             show_info(self, "Mod this PSP",
                       "The modding guide works on the PSP's memory stick. On the PSP, open Settings › USB "
                       "Connection (no custom firmware needed); once the stick shows up here, press "
@@ -403,21 +423,20 @@ class MainWindow(QMainWindow):
         panel._open_wizard()
 
     def _rebuilds_drained(self, items: list) -> None:
-        """A run of rebuilds ended: one plain summary (each row / game page shows its own result in place)."""
-        from .rebuild_queue import DONE
-        done = [it for it in items if it.state == DONE]
-        failed = [it for it in items if it.state != DONE]
-        lines = [f"Rebuilt: {name_list((it.title for it in done), 6)}. The next sync copies the new build to the PSP."] \
-            if done else []
-        notes = [it.message for it in done if it.message] + [f"{it.title}: {it.error}" for it in failed]
-        if notes:
-            lines.append(name_list(notes, 8, "\n"))      # a big run must not make the box taller than the screen
-        if failed:
-            show_error(self, "\n".join(lines), "\n\n".join(it.details for it in failed if it.details),
-                       title="Rebuild didn't work" if not done else "Some rebuilds didn't work")
+        """A run of rebuilds ended: one line in the notice bar under the pages, never a box that takes the focus
+        (each row / game page shows its own result in place). Failures and notes are one "Details…" away; a plain
+        success goes away on its own."""
+        s = rebuild_summary(items)
+        if s is None:
+            return
+        if s.failed:
+            open_details = lambda: show_error(self, s.full, s.details, title=s.title)    # noqa: E731
+        elif s.has_notes:
+            open_details = lambda: show_info(self, s.title, s.full)                     # noqa: E731
         else:
-            from .widgets import show_info
-            show_info(self, "Rebuild finished", "\n".join(lines))
+            open_details = None
+        self.rebuild_notice.show_notice("REBUILD", s.kind, s.line, "Details…" if open_details else "", open_details,
+                                        hide_after=0 if open_details else REBUILD_NOTICE_MS)
 
     def _psp_nav(self) -> None:
         """The sidebar's PSP entry: a connection dot, the state line and a "3" count badge (live from the PSP page's
@@ -520,8 +539,14 @@ class MainWindow(QMainWindow):
         dlg = GameDetailDialog(self.ctx, game_id, self, sync_state=self.library.model.sync_states.get(game_id),
                                psp_bytes=psp)
         dlg.sync_requested.connect(self._sync_from_detail)
-        dlg.settings_requested.connect(lambda: self.show_page(4))
+        dlg.settings_requested.connect(self.open_settings)
         run_modal(dlg)
+
+    def open_settings(self, section: str = "") -> None:
+        """The Settings page, scrolled to one card when a section key is given ("translation", …)."""
+        self.show_page(4)
+        if section:
+            self.settings.scroll_to(section)
 
     def _sync_games(self, ids: list) -> None:
         """Library selection → "Sync to PSP": the PSP page, syncing just those games when it can (otherwise the
@@ -529,6 +554,22 @@ class MainWindow(QMainWindow):
         from .psp_model import sync_games
         self.show_page(2)
         sync_games(self.psp_model, ids)
+
+    def _saves_link_state(self) -> str:
+        """For the Saves page: "usb" (the USB link: one click to USB drive mode), "wifi" (the WiFi link), ""."""
+        from .device_model import T_USB_LINK, T_WIFI_LINK
+        if self.ctx.card is not None:
+            return ""
+        t = self.device.transport()
+        return "usb" if t == T_USB_LINK else "wifi" if t == T_WIFI_LINK else ""
+
+    def _sync_on_psp_page(self, ids) -> None:
+        """The card-watcher page's "Sync now" (after a repair) and Manage's "Update": the PSP page syncs, with
+        its own ticks, instead of the old two-way dialog."""
+        if ids:
+            self._sync_games(list(ids))
+        else:
+            self._sync_from_detail()
 
     def _sync_from_detail(self) -> None:
         self.show_page(2)
@@ -583,8 +624,22 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, e: QDragEnterEvent) -> None:  # noqa: N802
         if local_paths(e):
             e.acceptProposedAction()
+            self._show_drop_overlay(True)
+
+    def dragLeaveEvent(self, e) -> None:  # noqa: N802
+        self._show_drop_overlay(False)
+
+    def _show_drop_overlay(self, on: bool) -> None:
+        ov = self.drop_overlay
+        if on:
+            ov.setGeometry(self.stack.rect())
+            ov.style().unpolish(ov)            # the [overlay] look after a theme switch too
+            ov.style().polish(ov)
+            ov.raise_()
+        ov.setVisible(on)
 
     def dropEvent(self, e: QDropEvent) -> None:  # noqa: N802
+        self._show_drop_overlay(False)
         paths = local_paths(e)
         if paths:
             e.acceptProposedAction()

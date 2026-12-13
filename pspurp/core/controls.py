@@ -220,7 +220,7 @@ def user_preset_id(lib, name: str) -> str:
 def add_user_preset(lib, m: Mapping) -> Mapping:
     """Store a user preset (id made from its name when it has no ``user-`` id yet); replaces the same id."""
     if m.engine not in ENGINES:
-        raise PSPURPError("A controls preset needs an engine.")
+        raise PSPURPError("A controls preset needs a player.")
     m = _copy(m)
     if not m.id.startswith(USER_PREFIX):
         m.id = user_preset_id(lib, m.name or m.engine)

@@ -4,7 +4,8 @@ it's connected, what fills its memory stick (core/card_usage.py over the shadow 
 link), its other content (#81: review and remove) and the remote actions it takes.
 
 Remote actions the PSP side doesn't offer yet (launch / quit / screenshot / restart) stay hidden: the hello lists
-what the launcher takes (``remote=launch,quit,…``) and only those are offered.
+what the launcher takes (``remote=launch,quit,…``) and only those are offered, and only once the core can send
+them (``PendingChanges.remote``; it doesn't exist yet, so none show).
 """
 from __future__ import annotations
 
@@ -17,12 +18,11 @@ from PySide6.QtCore import QObject, QTimer
 from pspurp.core import card_usage, plural, psp_device, wifi_link
 from pspurp.core.link_log import LinkLog
 
-from .device_model import (T_NONE, T_READER, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK, U_GAMES, U_OTHER, U_SAVES,
+from .device_model import (REMOTE, T_NONE, T_READER, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK, U_GAMES, U_OTHER, U_SAVES,
                            U_SYSTEM, DeviceInfo, DeviceModel, LinkView, LogEntry, OtherItem, UsageSlice)
 from .jobs import Job
 from .psp_model import LINK, USB
 
-REMOTE = ("launch", "quit", "screenshot", "restart")     # need the launcher's remote commands (hello remote=…)
 WIFI_TRANSPORTS = ("wifi", "wlan", "net", "wnet", "tcp")
 USAGE_DELAY_MS = 400
 
@@ -40,7 +40,9 @@ def hello_remote(hello) -> set[str]:
     return {a.strip() for a in str(raw.get("remote", "")).split(",") if a.strip()}
 
 
-def info_from(report: Optional[psp_device.DeviceReport], hello, cid: str, label: str, where: str) -> DeviceInfo:
+def info_from(report: Optional[psp_device.DeviceReport], hello, cid: str, label: str, where: str,
+              picked: Optional[psp_device.PspModel] = None, picked_fw: str = "") -> DeviceInfo:
+    """``picked`` / ``picked_fw``: the model the user set by hand (PSP/PSPURP.JSON); the PSP's own report wins."""
     i = DeviceInfo(card_id=cid, card_label=label, install_where=where)
     if report is not None:
         i.model = report.model_name
@@ -58,7 +60,24 @@ def info_from(report: Optional[psp_device.DeviceReport], hello, cid: str, label:
         i.launcher_version, i.menu_version, i.link_version = (hello.launcher_version, hello.menu_version,
                                                               hello.link_version)
         i.clock_skew_s = -hello.clock_skew
+    if not i.model and picked is not None:
+        i.model, i.ram_mb = picked.name, i.ram_mb or picked.ram_mb
+    i.firmware = i.firmware or picked_fw
     return i
+
+
+def prefs_with_model(old: bytes, model: Optional[psp_device.PspModel], firmware: str) -> bytes:
+    """PSP/PSPURP.JSON with ``psp`` = the model picked by hand (psp_device.write_card_model's format), the other
+    keys kept."""
+    import json
+    try:
+        data = json.loads(old.decode("utf-8")) if old else {}
+    except (UnicodeDecodeError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data["psp"] = {"model": model.key if model else "", "firmware": firmware.strip()}
+    return json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
 
 
 def other_items(u: card_usage.CardUsage) -> list[OtherItem]:
@@ -104,6 +123,8 @@ class LiveDeviceModel(DeviceModel):
         # main_window: True when the open memory stick is in a card reader / a folder picked by hand (no PSP
         # behind it, so no link to go back to)
         self.reader_check: Optional[Callable[[], bool]] = None
+        # main_window: the drive watcher (psp_page): drives plugged in but not opened, one being opened, open one
+        self.drive_hooks: Optional[tuple[Callable[[], list], Callable[[], bool], Callable[[str], None]]] = None
         self._since = 0.0
         self._prev = T_NONE
         self._usage_timer = QTimer(self)
@@ -129,8 +150,9 @@ class LiveDeviceModel(DeviceModel):
             self.log_changed.emit()
         c = self.pending.connection()
         report = psp_device.read_device_report(root) if root is not None else None
+        picked, picked_fw = psp_device.read_card_model(root) if root is not None else (None, "")
         from pspurp.core import pspurp as layout
-        self.info = info_from(report, c.hello, cid, c.label or "", layout.base_rel())
+        self.info = info_from(report, c.hello, cid, c.label or "", layout.base_rel(), picked, picked_fw)
         self._refresh_link()
         self.device_changed.emit()
         self._usage_timer.start()
@@ -225,9 +247,12 @@ class LiveDeviceModel(DeviceModel):
         t = self.transport()
         linked = t in (T_USB_LINK, T_WIFI_LINK)
         p = self.psp
-        if action in REMOTE:
-            ok = linked and action in hello_remote(self.pending.connection().hello)
+        if action in REMOTE:                    # the core can't send them yet: hidden until it has remote()
+            ok = linked and callable(getattr(self.core, "remote", None)) and action in hello_remote(
+                self.pending.connection().hello)
             return ok and (action != "quit" or bool(p.status.running))
+        if action == "set_model":               # written to the stick now (PSP/PSPURP.JSON)
+            return self._card()[0] is not None and not p.syncing
         if action == "usb_drive":
             return t == T_USB_LINK and p.can("connect_usb")
         if action == "back_to_link":            # a card reader has no link to go back to: Eject only
@@ -269,6 +294,51 @@ class LiveDeviceModel(DeviceModel):
 
     def choose_folder(self, path: str) -> None:
         self.psp.choose_folder(path)
+
+    def unmounted(self) -> list:
+        return list(self.drive_hooks[0]()) if self.drive_hooks else []
+
+    def drive_busy(self) -> bool:
+        return bool(self.drive_hooks and self.drive_hooks[1]())
+
+    def open_drive(self, device: str) -> None:
+        if self.drive_hooks:
+            self.drive_hooks[2](device)
+
+    def set_model(self, model, firmware: str = "") -> None:
+        """Write the model picked by hand to the connected stick (PSP/PSPURP.JSON, the hidden page's "Choose
+        model…" format) and to the shadow's copy, so the next plan and refresh see it."""
+        from pspurp.core.cardfs import PushItem
+        from pspurp.core.errors import PSPURPError
+        fs, _cid, root = self._card()
+        if fs is None:
+            return
+        rel = f"PSP/{psp_device.PREFS_FILE}"
+        local = None
+        if root is not None:
+            psp_dir = psp_device.cardmod.find_psp_dir(Path(root))
+            if psp_dir is not None:
+                local = psp_dir / psp_device.PREFS_FILE
+                rel = f"{psp_dir.name}/{psp_device.PREFS_FILE}"
+        try:
+            try:
+                old = fs.read_bytes(rel)
+            except (OSError, PSPURPError):
+                old = b""
+            new = prefs_with_model(old, model, firmware)
+            if not fs.push_batch([PushItem(rel, new, force=True)]).ok:
+                raise OSError("the PSP didn't take the file")
+        except (OSError, PSPURPError) as e:
+            self.add_log("error", "Couldn't save the PSP model on the memory stick", str(e))
+            return
+        if local is not None:
+            try:
+                local.write_bytes(new)
+            except OSError:
+                pass
+        self.add_log("ok", f"Model set to {model.name if model else 'unknown'}",
+                     f"{rel} psp.model={model.key if model else ''}")
+        self.refresh()
 
     def set_wifi(self, on: bool) -> None:
         fs, cid, shadow, _root = self._wifi_target()
