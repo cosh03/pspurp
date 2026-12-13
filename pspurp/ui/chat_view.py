@@ -258,7 +258,7 @@ class ChatView(QWidget):
         self.older.clicked.connect(self.load_older)
         self.older.hide()
         self.list.addWidget(self.older, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.empty = subtitle_label("No messages yet. Say hi!")
+        self.empty = subtitle_label("")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.list.addWidget(self.empty)
         self.list.addStretch(1)
@@ -283,6 +283,7 @@ class ChatView(QWidget):
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
         self._update_input()
+        self._update_empty()
 
     # --- connection --------------------------------------------------------------
     def activate(self) -> None:
@@ -320,6 +321,7 @@ class ChatView(QWidget):
         if state != "online":
             self.online.set("OFFLINE" if state == "offline" else "…", "neutral")
         self._update_input()
+        self._update_empty()
 
     # --- events ------------------------------------------------------------------
     def _event(self, d: dict) -> None:
@@ -339,6 +341,7 @@ class ChatView(QWidget):
             self.slow_box.setVisible(bool(self.me.get("admin")))
             self.hint.setText("")
             self._update_input()
+            self._update_empty()
             QTimer.singleShot(0, self._to_bottom)
         elif t == "message" and isinstance(d.get("message"), dict):
             at_bottom = self._near_bottom()
@@ -349,6 +352,7 @@ class ChatView(QWidget):
             row = self.rows.pop(int(d.get("id") or 0), None)
             if row is not None:
                 row.deleteLater()
+                self._update_empty()
         elif t == "presence":
             self._set_online(int(d.get("online") or 0))
         elif t == "slow":
@@ -372,6 +376,12 @@ class ChatView(QWidget):
         if i >= 0:
             self.slow_box.setCurrentIndex(i)
 
+    def _update_empty(self) -> None:
+        """The line in an empty list: what the chat is doing while it has no messages to show."""
+        self.empty.setText({"online": "No messages yet. Say hi!", "connecting": "Connecting to the chat…"}
+                           .get(self._state, "The chat isn't connected right now."))
+        self.empty.setVisible(not self.rows)
+
     def _clear(self) -> None:
         for row in self.rows.values():
             row.deleteLater()
@@ -386,7 +396,7 @@ class ChatView(QWidget):
             self.list.insertWidget(1, row)
         else:
             self.list.insertWidget(self.list.count() - 1, row)
-        self.empty.hide()
+        self._update_empty()
         while len(self.rows) > MAX_SHOWN:
             oldest = min(self.rows)
             self.rows.pop(oldest).deleteLater()
