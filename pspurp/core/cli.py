@@ -303,6 +303,49 @@ def _mb(n: int) -> str:
     return human_size(n)
 
 
+def card_line(n_games: int, conn: Conn) -> str:
+    """``pspurp card``'s last line: "12 games · free 1.2 GB of 3.7 GB · PSPURP"; an unknown free space is left out
+    (never "free 0 bytes of 0 bytes")."""
+    parts = [plural(n_games, "game")]
+    if conn.free is not None:
+        parts.append(f"free {_mb(conn.free)}" + (f" of {_mb(conn.total)}" if conn.total else ""))
+    if conn.label:
+        parts.append(conn.label)
+    return " · ".join(parts)
+
+
+class StopOnCtrlC:
+    """While a sync runs: the first Ctrl-C asks the sync to stop after the current file (``cancel``, the same as the
+    window's Stop: nothing is left half-written), the second one aborts at once. Outside the main thread (no
+    signals there) it does nothing."""
+
+    def __init__(self, cancel, out=None) -> None:
+        self.cancel, self.out = cancel, out
+        self._old = None
+        self.pressed = 0
+
+    def handler(self, signum=None, frame=None) -> None:
+        self.pressed += 1
+        if self.pressed > 1:
+            raise KeyboardInterrupt
+        self.cancel.cancel()
+        print("Stopping after the current file… (Ctrl-C again to abort at once)", file=self.out or sys.stderr,
+              flush=True)
+
+    def __enter__(self) -> "StopOnCtrlC":
+        import signal
+        try:
+            self._old = signal.signal(signal.SIGINT, self.handler)
+        except ValueError:          # not the main thread
+            self._old = None
+        return self
+
+    def __exit__(self, *exc) -> None:
+        import signal
+        if self._old is not None:
+            signal.signal(signal.SIGINT, self._old)
+
+
 def print_plan(d: dict, out=None) -> None:
     out = out or sys.stdout
     acts = [i for i in d["items"] if i["game"] or i["remove"] or i["saves"]]
@@ -459,7 +502,8 @@ def cmd_sync(args, opener=open_card) -> int:
         # the battery at STOP_PCT on battery power stops the sync between files (cancel), with a message
         watch = battery.BatteryWatch(conn.fresh_hello if not args.ignore_battery else (lambda: None), cancel,
                                      every=BATTERY_POLL_S)
-        with watch:
+        ctrl_c = StopOnCtrlC(cancel)
+        with watch, ctrl_c:
             r = sync_core.run(lib, sh, conn.fs, p, sel, running=conn.running, progress=progress,
                               home_menu=settings.home_menu, layout=layout, label=conn.label, cancel=cancel)
         from .pending import failed_file_reason
@@ -467,6 +511,8 @@ def cmd_sync(args, opener=open_card) -> int:
                "failed_files": {rel: failed_file_reason(m) for rel, m in sorted(r.replay.failed.items())}}
         if watch.reason:
             res["stopped"] = watch.reason
+        elif ctrl_c.pressed and r.cancelled:
+            res["stopped"] = "Stopped with Ctrl-C."
         if args.json:
             print(json.dumps(res, indent=1, default=str))
         else:
@@ -520,7 +566,7 @@ def cmd_card(args, opener=open_card) -> int:
             for r in sorted(rows, key=lambda r: -r["bytes"]):
                 st = r["state"] if r["in_library"] else "only on the PSP"
                 print(f"{_mb(r['bytes']):>9}  {r['title'][:44]:44}  {st:15}  {r['game_id'] or _short_key(r['key'])}")
-            print(f"{len(rows)} games · free {_mb(conn.free or 0)} of {_mb(conn.total or 0)} · {conn.label}")
+            print(card_line(len(rows), conn))
         return EXIT_OK
     finally:
         conn.close()
@@ -597,3 +643,7 @@ def main(argv=None, opener=open_card) -> int:
     except PSPURPError as e:
         print(f"pspurp: {e}", file=sys.stderr)
         return EXIT_ERR
+    except KeyboardInterrupt:       # the second Ctrl-C during a sync (StopOnCtrlC), or one outside a sync
+        print("pspurp: aborted. A file may be half-written: it shows as needing an update and the next sync "
+              "fixes it.", file=sys.stderr)
+        return EXIT_FAILED
