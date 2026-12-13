@@ -136,8 +136,12 @@ def test_translation_settings_save_without_leaking_keys(ctx, qtbot, app_home, mo
     w.show()
     assert w.radios["anthropic"].isChecked() and w.panels["anthropic"].isVisible()
     assert "No key" in w.key_state.text()
+    assert not w.key_save.isEnabled()                    # nothing pasted: nothing to save
+    w.key_edit.setText("   ")
+    assert not w.key_save.isEnabled()
     w.key_edit.setText(SECRET)
-    w._save_key()
+    assert w.key_save.isEnabled()
+    w.key_save.click()
     assert translate.load_api_key("anthropic") == SECRET
     assert w.key_edit.text() == ""
     assert SECRET not in w.key_state.text() and SECRET[-4:] in w.key_state.text()
@@ -155,8 +159,10 @@ def test_translation_settings_save_without_leaking_keys(ctx, qtbot, app_home, mo
     w.custom_url.setText("https://ai.example/v1")
     w.custom_model.setText("big-model")
     w._save_custom()
+    assert not w.custom_key_save.isEnabled()
     w.custom_key.setText("custom-secret-zzz")
-    w._save_custom_key()
+    w.custom_key_save.click()
+    assert w.custom_key.text() == "" and not w.custom_key_save.isEnabled()
     cfg = ProviderConfig.from_settings(Settings.load())
     assert (cfg.kind, cfg.base_url, cfg.model) == ("openai-compatible", "https://ai.example/v1", "big-model")
     assert "custom-secret-zzz" not in translate.providers.paths.settings_file().read_text()
