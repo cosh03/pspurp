@@ -188,6 +188,11 @@ def test_vocabulary_and_labels():
     assert C.value_label("pad:a key:z", {"key:z": "jump"}) == "jump (Pad A · Z)"
     assert ("Select+R", "Virtual mouse on/off") in C.reserved_shortcuts("love")
     assert C.action_label("pad2:a") == "Gamepad 2 A" and C.action_label("axis2:leftx-", True) == "Axis2 leftx-"
+    # EasyRPG actions by their names, not their ids ("Fast forward a")
+    assert C.action_label("rpg:fast_forward_a") == "Fast forward" and C.action_label("rpg:settings_menu") == "Settings menu"
+    assert C.action_label("rpg:cancel") == "Cancel / open menu" and C.action_label("rpg:cancel", True) == "Cancel"
+    assert C.action_label("rpg:n1") == "Num 1" and C.action_label("rpg:page_up") == "Page up"
+    assert all(C.action_label(a)[-2:] not in (" a", " b") for a in C.actions_for("easyrpg"))
     assert "pad2:dpup" in C.actions_for("love") and "pad2:a" not in C.actions_for("tic80")
 
 
@@ -257,6 +262,8 @@ def test_editor_binds_and_saves(lib, rm, qtbot, tmp_path, monkeypatch):
     titles = [panel.tree.topLevelItem(i).text(0) for i in range(panel.tree.topLevelItemCount())]
     assert titles == ["Built-in (read-only)", "Your presets", "Per-game controls"]
     assert panel.tree.topLevelItem(2).childCount() == 1
+    # under "Used by", a game row says what it uses, not a count
+    assert panel.tree.topLevelItem(2).child(0).text(2).startswith("uses ")
     # a built-in preset opens read-only
     ro = ControlsEditorDialog(ctx, preset_id="love-gamepad")
     qtbot.addWidget(ro)
@@ -320,6 +327,11 @@ def test_presets_panel_keeps_the_selection_when_the_library_changes(lib, rm, qtb
     mine = panel.tree.topLevelItem(1).child(0)
     panel.tree.setCurrentItem(mine)
     assert panel._current() == ("preset", p.id) and panel.delete_btn.isEnabled()
+    from pspurp.ui import controls_editor as CE
+    asked = []
+    monkeypatch.setattr(CE, "confirm", lambda _p, title, text, *_a, **_k: (asked.append((title, text)), False)[1])
+    panel._delete()                                # the question is the title, as in every other confirm
+    assert asked == [("Delete “Mine”?", "Games that use it keep their buttons as their own per-game controls.")]
     ctx.library_changed.emit()                     # any game edit (a background job, a rename…)
     assert panel._current() == ("preset", p.id) and panel.delete_btn.isEnabled()
     C.delete_user_preset(lib, p.id)                # gone: nothing selected, nothing to act on

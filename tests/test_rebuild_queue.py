@@ -318,6 +318,24 @@ def test_game_page_rebuild_button_becomes_progress(ctx, tmp_path, qtbot):
     d.close()
 
 
+def test_game_page_rebuild_button_says_why_it_is_off(ctx, tmp_path, qtbot, monkeypatch):
+    from pspurp.core.systems import base
+    from pspurp.ui.game_detail import GameDetailDialog
+    (a,) = _games(ctx, tmp_path, "Alpha")
+    monkeypatch.setattr(base, "rebuild_hint", lambda rec, gdir: "Built by an older PSPURP: rebuild it.")
+    d = GameDetailDialog(ctx, a, None)
+    qtbot.addWidget(d)
+    assert d.rebuild_btn.isEnabled() and d.rebuild_btn.toolTip().startswith("Convert it again")
+    ctx.set_busy(a, True)
+    d._fill_compat()
+    assert not d.rebuild_btn.isEnabled() and d.rebuild_btn.toolTip().startswith("Being worked on")
+    ctx.set_busy(a, False)
+    rec = ctx.library.get(a)
+    rec.source, rec.itch_url = str(tmp_path / "gone.zip"), ""      # nothing to rebuild from
+    d._fill_compat()
+    assert not d.rebuild_btn.isEnabled() and "isn't linked to itch.io" in d.rebuild_btn.toolTip()
+
+
 def test_game_page_is_not_kept_alive_by_its_own_rows(ctx, tmp_path, qtbot):
     """No row of the game page holds the page (a lambda with ``self`` in a child's connection does): when such a row
     went by deleteLater after the last other reference had gone, its destructor freed the page, which deleted the
@@ -339,3 +357,16 @@ def test_game_page_is_not_kept_alive_by_its_own_rows(ctx, tmp_path, qtbot):
     ctx.rebuilds.cancel(a)                 # first, so a failure doesn't leave the worker thread running at exit
     qtbot.waitUntil(lambda: ctx.rebuilds.job is None, timeout=3000)
     assert not alive
+
+
+def test_rebuild_summary_lists_a_few_names_then_how_many_more(monkeypatch):
+    """A rebuild of the whole library: "Rebuilt: A, B, … and 14 more", never one name per game in the box."""
+    from types import SimpleNamespace
+    from pspurp.ui import widgets
+    from pspurp.ui.main_window import MainWindow
+    shown = []
+    monkeypatch.setattr(widgets, "show_info", lambda _p, title, text: shown.append((title, text)))
+    items = [SimpleNamespace(state=RQ.DONE, title=f"Game {i}", message="", error="", details="") for i in range(20)]
+    MainWindow._rebuilds_drained(None, items)
+    assert shown[0][0] == "Rebuild finished"
+    assert shown[0][1].startswith("Rebuilt: Game 0, Game 1") and "and 14 more." in shown[0][1]

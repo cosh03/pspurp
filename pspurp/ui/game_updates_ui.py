@@ -8,7 +8,7 @@ from typing import Optional
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QWidget
 
-from pspurp.core import game_updates as gu
+from pspurp.core import game_updates as gu, plural
 
 from .context import AppContext
 from .jobs import Job, alive, guarded
@@ -189,13 +189,13 @@ class GameUpdates(QObject):
         pend = self.pending()
         failed = ("\n" + name_list((f"{t}: {m}" for t, m in res.failed.items()), limit=5, sep="\n")) if res.failed else ""
         if not pend:
-            show_info(parent, "All up to date", f"Checked {res.checked} itch.io game{'s' if res.checked != 1 else ''}: "
+            show_info(parent, "All up to date", f"Checked {plural(res.checked, 'itch.io game')}: "
                       "no newer versions." + (f"\n\nSome couldn't be checked:{failed}" if failed else ""))
             return
         names = name_list((f"“{r.title}”" for r in pend), limit=6)
         n = len(pend)
         if confirm(parent, "Updates available",
-                   f"{n} game{'s have' if n != 1 else ' has'} a newer version on itch.io: {names}.\n\nUpdating keeps "
+                   f"{plural(n, 'game')} {'has' if n == 1 else 'have'} a newer version on itch.io: {names}.\n\nUpdating keeps "
                    "your saves, controls, notes and cover. The next sync puts the new versions on the PSP."
                    + (f"\n\nSome couldn't be checked:{failed}" if failed else ""),
                    yes=f"Update {'all ' if n > 1 else ''}now"):

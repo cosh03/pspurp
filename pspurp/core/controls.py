@@ -638,6 +638,8 @@ TIC_KEY_NAMES = ("minus", "equals", "leftbracket", "rightbracket", "backslash", 
                  "escape") + tuple(_FKEYS)     # TIC-80 key codes 37… (tic80-psp tic_key_by_name)
 TIC_KEYS = ["z", "x", "a", "s", "return", "space", "up", "down", "left", "right", "tab", "backspace", "escape",
             "shift", "ctrl", "alt"] + [k for k in _LETTERS if k not in ("z", "x", "a", "s")] + _DIGITS
+_RPG_NAMES = {"fast_forward_b": "Fast forward (faster)", "toggle_fps": "Show FPS", "take_screenshot": "Screenshot",
+              "reset": "Back to the title screen"}
 RPG_BUTTONS = ("up", "down", "left", "right", "decision", "cancel", "shift", "n0", "n1", "n2", "n3", "n4", "n5", "n6",
                "n7", "n8", "n9", "plus", "minus", "multiply", "divide", "period", "settings_menu", "fast_forward_a",
                "fast_forward_b", "toggle_fps", "take_screenshot", "page_up", "page_down", "reset")
@@ -711,7 +713,10 @@ def action_label(action: str, short: bool = False) -> str:
     elif kind == "cursor":
         text = {"prev": "Prev cursor", "next": "Next cursor"}.get(arg, "Cursor " + _NICE_KEY.get(arg, arg))
     elif kind == "rpg":
-        text = arg.replace("_", " ").capitalize()
+        from .engine_config import ACTIONS      # the names the RTP/button pages use: "Fast forward", not "Fast forward a"
+        text = ACTIONS.get(arg.upper(), "") or _RPG_NAMES.get(arg, "") or arg.replace("_", " ").capitalize()
+        if short:
+            text = text.split(" (")[0].split(" / ")[0]
         if arg.startswith("n") and arg[1:].isdigit():
             text = f"Num {arg[1:]}"
     elif kind == "bitsy":

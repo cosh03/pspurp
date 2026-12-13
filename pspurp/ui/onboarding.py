@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLa
                                QRadioButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from pspurp.core import Layout, Settings, find_cards, human_size, rtp_install
+from pspurp.core.systems import SUPPORTED_GAMES
 from pspurp.core.version import APP_FULL_NAME
 from pspurp.core.card import can_mount, find_psp_dir, find_unmounted_drives, mount_drive
 
@@ -209,9 +210,9 @@ class OnboardingDialog(QDialog):
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
         full = muted_label(APP_FULL_NAME)
         full.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        s = subtitle_label("Play itch.io games on your PSP. PSPURP puts games made with RPG Maker 2000/2003, PICO-8 "
-                           "and Bitsy on your PSP — and (experimentally) TIC-80, LÖVE, AGS and Ren'Py games, plus Game Boy, "
-                           "Game Boy Color, Game Boy Advance and NES ROMs. Add a game, plug in the memory stick, sync.")
+        # the one list of what PSPURP takes (Library, Add game too): which systems are experimental stays right
+        s = subtitle_label(f"Play itch.io games on your PSP: {SUPPORTED_GAMES}. Add a game, plug in the memory stick, "
+                           "sync.")
         s.setAlignment(Qt.AlignmentFlag.AlignCenter)
         cfw = WrapLabel("You need a PSP with custom firmware (one that can run homebrew). Most PSPs can get it in a "
                         "few minutes; if yours doesn't have it yet, follow a guide first.", name="Muted")
@@ -305,7 +306,7 @@ class OnboardingDialog(QDialog):
         sub = subtitle_label("Two ways, both fine. This is needed once: after the first sync the PSP links over the "
                              "USB cable by itself while it shows PSPURP, no USB Connection mode needed.")
         rows = _page(
-            _icon_row("psp", "USB cable", "On the PSP, open Settings → USB Connection. The memory stick then shows up "
+            _icon_row("psp", "USB cable", "On the PSP, open Settings › USB Connection. The memory stick then shows up "
                       "on this computer like a USB drive."),
             _icon_row("card", "Card reader", "Take the memory stick out and put it in a card reader (Memory Stick Pro Duo, "
                       "or a microSD adapter if you use one)."),
@@ -454,7 +455,8 @@ class OnboardingDialog(QDialog):
                                      "Open it so PSPURP can see it.")
             self.mount_btn.setVisible(can_mount())
         else:
-            self.card_status.setText("No memory stick found yet. Connect the PSP (or the card) and press “Check again”.")
+            self.card_status.setText("No memory stick found yet. Connect the PSP (or put its memory stick in a card "
+                                     "reader) and press “Check again”.")
             self.mount_btn.setVisible(False)
 
     def _check_cards(self) -> None:

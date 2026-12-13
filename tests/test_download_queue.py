@@ -122,7 +122,7 @@ def test_failure_chip_says_why():
     assert failure_reason(err, str(err)) == "LÖVE (compiled LuaJIT code) – won't run on PSP"
     assert failure_reason(ItchError("x"), "The download stopped before the file was complete. Please try again.") \
         == "The download stopped before the file was complete"
-    assert failure_reason(RuntimeError("boom"), "Something unexpected went wrong.") == "RuntimeError – retry"
+    assert failure_reason(RuntimeError("boom"), "Something unexpected went wrong.") == ""   # no "KeyError – retry"
     assert len(failure_reason(None, "a" * 200)) == 58
 
 

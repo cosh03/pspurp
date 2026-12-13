@@ -123,6 +123,7 @@ def test_show_filter_offers_only_filters_with_games_and_counts_them(ctx, qtbot, 
     page.search.setText("charlie")
     assert page.stack.currentWidget() is page.no_match
     assert page.search_status_label.text() == "No games match “charlie” (on the PSP)"
+    assert page.no_match.button.isVisibleTo(page) and page.no_match.button.text() == "Search “charlie” on itch.io"
     page.clear_search_btn.click()
     assert _titles(page) == ["alpha", "Bravo", "Charlie"] and not page.search_status.isVisibleTo(page)
     assert not page.show_btn.isChecked()
@@ -132,6 +133,9 @@ def test_show_filter_offers_only_filters_with_games_and_counts_them(ctx, qtbot, 
     assert ("outdated", "Need an update on the PSP (0)") in page.show_options()
     assert page.stack.currentWidget() is page.no_match
     assert page.search_status_label.text() == "Every game on the PSP is up to date"
+    # filters only: no "clear the search" text, no itch.io search for an empty word
+    assert page.no_match.text_label.text() == "No games match these filters."
+    assert not page.no_match.button.isVisibleTo(page)
 
 
 def test_liked_filter_follows_likes(ctx, qtbot, games):
@@ -185,7 +189,7 @@ def test_show_and_order_menus_pick_with_one_click(ctx, qtbot, games, monkeypatch
     seen["pick"] = "Kept on PC only"
     page.show_btn.click()
     assert seen["checked"] == ["All games"]
-    assert seen["disabled"] == ["On the PSP or not: shown once the PSP was connected"]
+    assert seen["disabled"] == ["On the PSP or not: shown after the PSP has been connected once"]
     assert _titles(page) == ["Charlie"] and page.show_btn.isChecked()
     seen["pick"] = "Largest first"
     page.sort_btn.click()
@@ -229,7 +233,7 @@ def test_game_details_space_section(ctx, qtbot, games):
     assert dlg.space_parts.text().startswith("game files ")
     assert dlg.space_psp.text() == "On the PSP: 5.0 MB (the next sync updates it)"
     assert not dlg.free_btn.isHidden()
-    for state, pc_only, want in ((None, False, "On the PSP: known once the PSP was connected"),
+    for state, pc_only, want in ((None, False, "On the PSP: shown after the PSP has been connected once"),
                                  (SyncState.NOT_ON_PSP, False, "On the PSP: not yet (the next sync copies it)"),
                                  (SyncState.NOT_ON_PSP, True, "On the PSP: no, it is kept on PC only"),
                                  (SyncState.SYNCED, False, "On the PSP: up to date")):

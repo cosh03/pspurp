@@ -9,7 +9,7 @@ from pspurp.core import APP_VERSION, UpdateCheck, download_engine_update
 
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, ProgressPanel, ResultBanner, button, muted_label, primary_button, scrolling_page, section_label,
+from .widgets import (Card, ProgressPanel, ResultBanner, button, muted_label, primary_button, dialog_layout, scrolling_page, section_label,
                       subtitle_label, title_label)
 
 
@@ -21,9 +21,7 @@ class UpdatesDialog(QDialog):
         self.job: Job | None = None
         self.setWindowTitle("Updates")
         self.setMinimumSize(560, 360)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 22, 24, 20)
-        outer.setSpacing(12)
+        outer = dialog_layout(self)
         content = QWidget()
         lay = QVBoxLayout(content)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -35,7 +33,8 @@ class UpdatesDialog(QDialog):
             lay.addWidget(title_label("You're up to date"))
             lay.addWidget(subtitle_label(f"PSPURP {APP_VERSION} is the newest version, and the PSP engine is current."))
         else:
-            lay.addWidget(title_label("Updates available"))
+            self.title = title_label("Updates available")
+            lay.addWidget(self.title)
         if check.app:
             card = Card()
             card.body.addWidget(section_label(f"New version of PSPURP: {check.app.name or check.app.tag}"))
@@ -105,6 +104,9 @@ class UpdatesDialog(QDialog):
     def _engine_done(self, _path) -> None:
         self.job = None
         self.engine_progress.setVisible(False)
+        self.engine_btn.setVisible(False)        # done: no dead "Update the engine" button under the result
+        if not self.check.app:                   # the engine was the only update
+            self.title.setText("You're up to date")
         self.engine_result.setVisible(True)
         self.engine_result.show_result("ok", "Engine updated", "Games on your memory stick now show as “needs update”. "
                                        "Run Sync to refresh them.")

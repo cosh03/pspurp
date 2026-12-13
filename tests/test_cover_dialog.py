@@ -67,3 +67,32 @@ def test_page_read_failure_reads_as_sentences(dlg):
 def test_reason_without_a_page_is_shown_alone(dlg):
     dlg._loaded(CoverChoices(note="Sign in to itch.io (Discover) to look for this game's page, or pick a picture file."))
     assert dlg.info.text().startswith("Sign in to itch.io") and "no pictures" not in dlg.info.text()
+
+
+def test_has_a_heading_and_the_dialog_margins(dlg):
+    from PySide6.QtWidgets import QLabel
+    from pspurp.ui.widgets import DIALOG_MARGINS
+    m = dlg.layout().contentsMargins()
+    assert (m.left(), m.top(), m.right(), m.bottom()) == DIALOG_MARGINS
+    assert any(lbl.text() == "Change cover" and lbl.objectName() == "Title" for lbl in dlg.findChildren(QLabel))
+
+
+def test_controls_dialogs_use_the_dialog_margins():
+    """The controls editor's dialogs lay out like every other dialog (not the style's tight ~9 px)."""
+    import ast
+    import inspect
+    import textwrap
+    from pspurp.ui import controls_editor as CE
+    for cls in (CE.ActionPicker, CE.BindGameControlDialog, CE.ControlsEditorDialog, CE.AssignGamesDialog):
+        src = inspect.getsource(cls.__init__)
+        calls = {n.func.id for n in ast.walk(ast.parse(textwrap.dedent(src)))
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        assert "dialog_layout" in calls and "QVBoxLayout(self)" not in src, cls.__name__
+
+
+def test_one_picture_filter_for_cover_and_icon():
+    """Change cover and the game page take the same pictures; RPG Maker's .xyz only where it can be read."""
+    from pspurp.ui.image_tools import image_filter
+    for ext in ("*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp"):
+        assert ext in image_filter() and ext in image_filter(xyz=True)
+    assert "*.xyz" not in image_filter() and "*.xyz" in image_filter(xyz=True)
