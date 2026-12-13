@@ -614,16 +614,72 @@ def test_manage_dialog_lists_deletes_and_moves(ctx, qtbot, tmp_path):
     assert "Move to PC, then delete" in texts and "Delete anyway" in texts
     assert confirm_dlg.backup.isChecked() and not confirm_dlg.keep.isChecked()
     # the batch the dialog runs: Alpha deleted with its save backed up, Stranger moved to the PC first
-    done, failed = _run_batch(dlg.selected(), card_root, ctx.library, "move", True, False)
-    assert not failed and len(done) == 2
+    done, failed, stopped = _run_batch(dlg.selected(), card_root, ctx.library, "move", True, False)
+    assert not failed and not stopped and len(done) == 2
     assert not (card_root / "PSP" / "GAME" / "AlphaGame").exists() and not sd.exists()
     assert (card_root / "PSP" / "GAME" / "Emu").exists()
     assert saves.list_backups(ctx.library, a.id)[0].files == ["Save01.lsd"]
     assert [r.title for r in ctx.library.games()] == ["Alpha Game", "Stranger"]
     with qtbot.waitSignal(ctx.library_changed, timeout=5000):
-        dlg._finished((done, failed))
+        dlg._finished((done, failed, stopped))
     assert dlg.stack.currentIndex() == 2 and "freed" in dlg.banner.headline.text()
     assert list_card_games(ctx.library, card_root, Layout.PER_GAME) == []
+    # the stick goes: no old rows, ticks or an enabled "Delete selected" stay behind
+    dlg.reload()
+    qtbot.waitUntil(lambda: dlg.list_job.isFinished(), timeout=10000)
+    ctx.set_card(None)
+    dlg.reload()
+    assert dlg.entries == [] and not dlg.checks and not dlg.delete_btn.isEnabled()
+    assert dlg.note.text() == "No memory stick is connected."
+
+
+def test_manage_batch_stop_touches_no_further_game(ctx, qtbot, tmp_path):
+    """Stop during a multi-game delete: the games not reached stay on the stick, and the page says "Stopped",
+    not "N done, 1 failed"."""
+    from pspurp.core import import_game
+    from pspurp.core.jobs import CancelToken
+    from pspurp.core.manage import list_card_games
+    from pspurp.core.sync import plan_sync, run_sync
+    from pspurp.ui import manage_dialog
+    from pspurp.ui.manage_dialog import DeleteConfirm, ManageDialog, _entry_detail, _run_batch
+    from test_twoway import game_src
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    run_sync(plan_sync(ctx.library, card_root, Layout.PER_GAME, [a.id, b.id]))
+    entries = list_card_games(ctx.library, card_root, Layout.PER_GAME)
+    assert len(entries) == 2
+    # the chip says "In your library"; the muted line doesn't repeat it
+    assert "In your library" not in _entry_detail(entries[0]) and "Only on the PSP" not in _entry_detail(entries[0])
+    token = CancelToken()
+    real = manage_dialog.delete_card_game
+
+    def delete_then_stop(*a_, **kw):
+        out = real(*a_, **kw)
+        token.cancel()                   # Stop pressed while the first game was being deleted
+        return out
+    manage_dialog.delete_card_game = delete_then_stop
+    try:
+        done, failed, stopped = _run_batch(entries, card_root, ctx.library, "delete", False, False, cancel=token)
+    finally:
+        manage_dialog.delete_card_game = real
+    assert stopped and len(done) == 1 and not failed
+    assert len(list_card_games(ctx.library, card_root, Layout.PER_GAME)) == 1
+    dlg = ManageDialog(ctx, None)
+    qtbot.addWidget(dlg)
+    dlg._finished((done, failed, stopped))
+    assert dlg.done_title.text() == "Stopped"
+    assert dlg.banner.headline.text() == "1 game done before you stopped; the rest are still on the memory stick"
+    dlg._finished(([], {}, True))         # the job's own cancelled signal (Add to library stopped)
+    assert dlg.done_title.text() == "Stopped" and "failed" not in dlg.banner.headline.text()
+    # a big selection: the confirm lists 8 lines and "…and N more", never 40 rows taller than the screen
+    many = entries * 20
+    confirm_dlg = DeleteConfirm(many, None)
+    qtbot.addWidget(confirm_dlg)
+    from PySide6.QtWidgets import QLabel
+    assert any("…and 32 more" in lbl.text() for lbl in confirm_dlg.findChildren(QLabel))
+    assert confirm_dlg.windowTitle() == "Delete from the memory stick?"
 
 
 def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):
