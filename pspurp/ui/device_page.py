@@ -603,7 +603,7 @@ class ConnectSteps(QWidget):
         rrow.setSpacing(theme.sp(3))
         rrow.addWidget(WrapLabel("No cable? Put the memory stick in a card reader; if it doesn't show up, pick its "
                                  "top folder."), 1, Qt.AlignmentFlag.AlignVCenter)
-        self.pick = button("Choose card folder…", "folder")
+        self.pick = button("Choose memory stick folder…", "folder")
         self.pick.setToolTip("Pick the top folder of the memory stick by hand")
         self.pick.clicked.connect(self._choose_folder)
         rrow.addWidget(self.pick, 0, Qt.AlignmentFlag.AlignVCenter)

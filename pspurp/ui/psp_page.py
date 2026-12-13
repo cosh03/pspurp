@@ -405,7 +405,7 @@ class PspPage(QWidget):
         self.mount_job = None
         if find_psp_dir(Path(root)) is None:
             show_error(self, "This drive opened, but it has no PSP folder, so it doesn't look like a PSP memory "
-                             f"stick:\n{root}\n\nIf it is a freshly formatted memory stick, use “Choose card folder…” "
+                             f"stick:\n{root}\n\nIf it is a freshly formatted memory stick, use “Choose memory stick folder…” "
                              "and pick its top folder to set it up.",
                        title="Not a PSP memory stick")
         self.unmounted = [d for d in self.unmounted if d.device != self._mounting]
