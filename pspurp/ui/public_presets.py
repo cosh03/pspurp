@@ -20,7 +20,7 @@ from ..core import controls as C
 from ..core.community import PublicPreset
 from .community_page import _api, _bg, _ensure_me
 from .widgets import button, confirm, muted_label, primary_button, section_label, show_error
-from .widgets import run_modal
+from .widgets import dialog_layout, run_modal
 
 
 def _engine_names() -> dict:
@@ -52,7 +52,7 @@ class PresetPreviewDialog(QDialog):
         from .controls_editor import STICK_NAMES, PspDrawing
         self.setWindowTitle(f"Community preset — {p.name}")
         self.resize(940, 470)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(section_label(p.name))
         lay.addWidget(muted_label(f"by {p.author_name or 'a PSPURP player'} · {p.used_text}"
                                   + (f" · {p.description}" if p.description else "")))
@@ -216,7 +216,7 @@ class SharePresetDialog(QDialog):
         self.preset_id = ""
         self.setWindowTitle("Share this preset publicly")
         self.resize(560, 560)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(section_label(f"Share your controls for {self.rec.title}"))
         lay.addWidget(muted_label("Other PSPURP players who have this game will see it under “Community controls” "
                                   "with your itch.io username. You can update or unshare it in Settings › Controls "

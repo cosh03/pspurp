@@ -27,7 +27,7 @@ from .context import AppContext
 from .jobs import guarded, run_job
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       name_list, section_label, show_error, subtitle_label, title_label)
-from .widgets import run_modal
+from .widgets import dialog_layout, run_modal
 
 VIEW_KEY = "community_lists_view"   # Settings.extra: "grid" (default) or "list", for the lists and inside a list
 
@@ -863,8 +863,7 @@ class ShareDialog(QDialog):
         self.server_id = ""
         self.setWindowTitle("Share list")
         self.setMinimumWidth(440)
-        lay = QVBoxLayout(self)
-        lay.setSpacing(10)
+        lay = dialog_layout(self, spacing=10)
         lay.addWidget(section_label(f"Share “{gl.name}”"))
         self.n_ok = n_ok = len(community.publishable_games(gl))
         skipped = len(gl.games) - n_ok
@@ -1069,7 +1068,7 @@ class ReportPreview(QDialog):
         super().__init__(parent)
         self.setWindowTitle("What will be sent")
         self.resize(720, 520)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(muted_label("This is everything the report contains. Nothing else from your PC is sent."))
         txt = QPlainTextEdit()
         txt.setReadOnly(True)

@@ -90,6 +90,28 @@ def test_controls_dialogs_use_the_dialog_margins():
         assert "dialog_layout" in calls and "QVBoxLayout(self)" not in src, cls.__name__
 
 
+def test_every_dialog_sets_its_margins():
+    """No dialog is left with the style's tight ~9 px margins: each QDialog in pspurp/ui lays out with
+    dialog_layout, or (a viewer, the welcome) sets its own margins right on its main layout."""
+    import ast
+    import pathlib
+    import re
+    tight = []
+    for path in sorted(pathlib.Path("pspurp/ui").glob("*.py")):
+        text = path.read_text()
+        for cls in ast.walk(ast.parse(text)):
+            if not (isinstance(cls, ast.ClassDef)
+                    and any(getattr(b, "id", getattr(b, "attr", "")) == "QDialog" for b in cls.bases)):
+                continue
+            src = ast.get_source_segment(text, cls)
+            m = re.search(r"(\w+) = Q(?:VBox|HBox|Grid|Form)Layout\(self\)", src)
+            if m and f"{m.group(1)}.setContentsMargins(" not in src:
+                tight.append(f"{path.name}:{cls.name}")
+            elif not m and "dialog_layout(self" not in src:
+                tight.append(f"{path.name}:{cls.name} (no main layout found)")
+    assert not tight, tight
+
+
 def test_one_picture_filter_for_cover_and_icon():
     """Change cover and the game page take the same pictures; RPG Maker's .xyz only where it can be read."""
     from pspurp.ui.image_tools import image_filter
