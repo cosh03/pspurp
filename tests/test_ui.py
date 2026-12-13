@@ -504,6 +504,66 @@ def test_disabled_danger_button_looks_disabled(qtbot, qapp, dark):
         theme.apply(qapp, dark=False)
 
 
+def test_indicator_png_is_what_was_drawn(tmp_path):
+    """The radio / tick pictures are plain-zlib PNGs: Qt reads back the same pixels, @2x is each pixel doubled."""
+    from PySide6.QtGui import QColor, QImage
+    rows = theme._radio_pixels("#102030", "#ffffff", "#ff0000")
+    for scale in (1, 2):
+        p = tmp_path / f"r{scale}.png"
+        p.write_bytes(theme._png(rows, scale))
+        img = QImage(str(p))
+        assert (img.width(), img.height()) == (14 * scale, 14 * scale)
+        assert img.pixelColor(0, 0).alpha() == 0                             # outside the circle: see-through
+        assert img.pixelColor(5 * scale, 0).name() == "#102030"              # the ring
+        assert img.pixelColor(2 * scale, 5 * scale).name() == "#ffffff"      # inside, not the dot
+        assert img.pixelColor(7 * scale, 7 * scale).name() == "#ff0000"      # the dot
+    assert theme._radio_pixels("#102030", "#ffffff", None)[7][7] == "#ffffff"
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_radio_looks_different_from_a_checkbox(qtbot, qapp, dark):
+    """B-X1: a radio is a stepped-pixel circle with a dot, a checkbox a square (with a tick when ticked): picked
+    radios read as squares before, so "one of" looked like "any of"."""
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QCheckBox, QRadioButton, QStyle, QStyleOptionButton, QVBoxLayout, QWidget
+    before = theme.tokens()
+    theme.apply(qapp, dark=dark)
+    t = theme.tokens()
+    try:
+        assert all(f'url("{p}")' in theme.stylesheet(t) for p in theme.indicator_images(t).values())
+        host = QWidget()
+        qtbot.addWidget(host)
+        lay = QVBoxLayout(host)
+        rb, cb = QRadioButton("One of"), QCheckBox("Any of")
+        rb.setChecked(True)
+        cb.setChecked(True)
+        lay.addWidget(rb)
+        lay.addWidget(cb)
+        host.show()
+        qtbot.waitExposed(host)
+
+        def indicator(w, element):
+            opt = QStyleOptionButton()
+            opt.initFrom(w)
+            r = w.style().subElementRect(element, opt, w)
+            return w.grab().toImage(), r
+
+        def close(c: QColor, want: str) -> bool:
+            q = QColor(want)
+            return abs(c.red() - q.red()) + abs(c.green() - q.green()) + abs(c.blue() - q.blue()) < 40
+
+        img, r = indicator(rb, QStyle.SubElement.SE_RadioButtonIndicator)
+        assert (r.width(), r.height()) == (14, 14)
+        assert not close(img.pixelColor(r.left(), r.top()), t.edge)          # round: no frame in the corner
+        assert close(img.pixelColor(r.left() + 6, r.top()), t.edge)          # the ring's top run
+        assert close(img.pixelColor(r.center()), t.accent)                   # the dot
+        img, r = indicator(cb, QStyle.SubElement.SE_CheckBoxIndicator)
+        assert close(img.pixelColor(r.left(), r.top()), t.edge)              # square: the frame reaches the corner
+        assert close(img.pixelColor(r.left() + 7, r.top() + 7), t.accent_text)   # the tick on the accent fill
+    finally:
+        theme.apply(qapp, dark=before.dark)
+
+
 def test_warning_labels_follow_a_theme_switch(ctx, qtbot, qapp):
     """The RTP download error (Settings) and the unmapped-controls warning (game details) took the warn colour once
     from a per-widget style sheet: after a theme switch they kept the old theme's orange."""
