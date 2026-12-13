@@ -79,6 +79,21 @@ Get the latest version from the [Releases page](https://github.com/cosh03/pspurp
 
 The full guide (RTP, layouts, backups, troubleshooting, FAQ) is in **[docs/USER-GUIDE.md](docs/USER-GUIDE.md)**.
 
+### Command line (Linux only)
+
+The same sync works without the window, for scripts and terminals. This is Linux only for now: the Windows
+`.exe` is a window-only build and prints nothing in a terminal.
+
+```sh
+./PSPURP-*.AppImage card                  # what's on the PSP (game ids)
+./PSPURP-*.AppImage sync --dry-run        # what a sync would do
+./PSPURP-*.AppImage sync --only ID,ID     # sync just these games
+./PSPURP-*.AppImage --help                # every option, the ID forms and the exit codes
+```
+
+From source: `python -m pspurp card` / `sync` / `names`. Exit codes: 0 done, 1 error (a mistyped option
+too), 2 doesn't fit on the memory stick, 3 some items failed or the sync stopped.
+
 ## Part of PSPURP
 
 | Component | Repo |

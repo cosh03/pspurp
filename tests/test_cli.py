@@ -192,7 +192,7 @@ def test_does_not_fit_suggests_removals(lib, card, world, settings, capsys, tmp_
     assert tree(card) == before
     code, out, _ = run(capsys, "sync", "--only", world["b"].id, opener=op)
     assert code == cli.EXIT_NOFIT and "--remove" in out
-    assert "Free up space" in out and "[VIDEO]" in out
+    assert "Make room on the stick" in out and "[VIDEO]" in out
 
 
 def test_refuses_while_the_window_is_open(lib, card, world, settings, capsys, monkeypatch):
@@ -302,6 +302,20 @@ def test_help_and_version_answer_without_the_window(capsys):
     p = subprocess.run([sys.executable, "-m", "pspurp", "--help"], cwd=root, capture_output=True, text=True,
                        timeout=60, env={**__import__("os").environ, "QT_QPA_PLATFORM": "offscreen"})
     assert p.returncode == 0 and "{sync,card,names}" in p.stdout
+
+
+def test_usage_errors_exit_1_not_the_doesnt_fit_code(capsys):
+    """argparse exits 2 on a typo, the code "doesn't fit" uses: a script couldn't tell them apart."""
+    for argv in (["sync", "--onyl", "x"], ["frobnicate"], [], ["card", "--card"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main(argv)
+        assert e.value.code == cli.EXIT_ERR != cli.EXIT_NOFIT, argv
+        assert "error:" in capsys.readouterr().err
+    for argv in (["--help"], ["sync", "--help"]):
+        with pytest.raises(SystemExit) as e:
+            cli.main(argv)
+        out = capsys.readouterr().out
+        assert e.value.code == 0 and "exit codes:" in out and "2  doesn't fit" in out and "card:<path>" in out, argv
 
 
 def test_card_line_leaves_an_unknown_free_space_out():
