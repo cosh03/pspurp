@@ -95,6 +95,26 @@ def test_low_space_offers_other_content_and_removal_frees_it(page, qtbot):
     assert "Persona.iso" not in {o.label for o in dev.other}
 
 
+def test_other_content_remove_asks_with_the_app_confirm(page, qtbot, monkeypatch):
+    """Remove asks through widgets.confirm (named "Remove" button, warning look, app dialog lifetime) instead of a
+    bare Yes/No QMessageBox; a long pick is cut to "…and N more"."""
+    from PySide6.QtCore import Qt
+    from pspurp.ui import widgets
+    dev, p = page("low-space")
+    dlg = OtherContentDialog(dev, p)
+    qtbot.addWidget(dlg)
+    top = dlg.tree.topLevelItem(0)
+    top.setCheckState(0, Qt.CheckState.Checked)
+    asked = []
+    monkeypatch.setattr(widgets, "confirm", lambda _p, title, msg, **k: asked.append((title, msg, k)) or False)
+    dlg._confirm_remove()
+    assert asked and asked[0][2] == {"yes": "Remove", "destructive": True} and top.text(0) in asked[0][1]
+    assert top.text(0) in {o.label for o in dev.other}        # said no: nothing removed
+    monkeypatch.setattr(widgets, "confirm", lambda *a, **k: True)
+    dlg._confirm_remove()
+    assert top.text(0) not in {o.label for o in dev.other}
+
+
 def test_sync_progress_and_stop(page):
     dev, p = page("usb-link")
     p.tabs.setCurrentIndex(2)

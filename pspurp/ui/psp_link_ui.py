@@ -134,7 +134,11 @@ class PspLinkController(QObject):
 
         def done(res) -> None:
             ok, msg = res
-            (QMessageBox.information if ok else QMessageBox.warning)(self.page, "USB access", msg)
+            from .widgets import show_error, show_info
+            if ok:
+                show_info(self.page, "USB access is set up", msg)
+            else:
+                show_error(self.page, msg, title="USB access wasn't set up")
         # pkexec / udevadm can take a while: never on the UI thread
         self._rule_job = run_job(link_relay.install_usb_rule, on_done=done,
                                  on_fail=lambda m, _tb: done((False, m)), parent=self, with_progress=False)

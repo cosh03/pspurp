@@ -420,6 +420,16 @@ def test_no_plan_yet_is_not_in_sync(page_for):
     assert visible(p.in_sync) and not visible(p.planning_note)
 
 
+def test_hub_confirm_is_the_app_confirm(page_for, monkeypatch):
+    """The hub's questions (Remove, Move to PC, Rename, Move PSPURP) go through widgets.confirm."""
+    from pspurp.ui import psp_hub
+    p = page_for(FakePspModel(linked(), []))
+    asked = []
+    monkeypatch.setattr(psp_hub, "confirm", lambda parent, title, text, yes: asked.append((parent, title, yes)) or True)
+    assert p._confirm("Remove it?", "Gone at the next Sync.", "Remove at next Sync")
+    assert asked == [(p, "Remove it?", "Remove at next Sync")]
+
+
 def test_fix_names_lists_confirms_and_renames(page_for, monkeypatch):
     # #94: names a computer wrote as themselves in the game folders: "Fix names…" (USB drive mode) shows the list,
     # renames after a confirm, then says what happened
