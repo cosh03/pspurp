@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
                                QSizePolicy, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
                                QVBoxLayout, QWidget, QWidgetAction)
 
-from pspurp.core import GameRecord, ItchAuthError, ItchGame, human_size, itch
+from pspurp.core import GameRecord, ItchAuthError, ItchGame, human_size, itch, plural
 from pspurp.core import detect
 from pspurp.core import game_index, game_info
 from pspurp.core import compat_cache, upload_sizes
@@ -844,7 +844,7 @@ class ItchAccountBar(QWidget):
         self.cancel.setVisible(busy)
         self.icon.setVisible(signed or busy)
         if busy:
-            self.who.setText("Finish signing in in your browser…")
+            self.who.setText("Finish the sign-in in your browser…")
         elif signed:
             u = self.ctx.itch_user
             self.who.setText(f"Signed in as {u.name}" if u else "Signed in to itch.io")
@@ -1554,7 +1554,7 @@ class GameDetails(QWidget):
     def _prepared(self, plan: itch.DownloadPlan) -> None:
         self.job = None
         if not plan.uploads:
-            self.prepare_error = ("This game has no Windows download PSPURP can use. You can still open it on "
+            self.prepare_error = ("This game has no download PSPURP can use. You can still open it on "
                                   "itch.io and download it by hand, then add the file with “Add game”.")
             self.prepare_game = plan.game
             self._refresh_actions()
@@ -1945,7 +1945,8 @@ class DiscoverPage(QWidget):
         self.browse_btn = SegmentButton("itch.io games")
         self.browse_btn.setToolTip("Games on itch.io for the engines you pick, in one list")
         self.browse_btn.clicked.connect(lambda _c=False: self.show_view(ENGINES_VIEW))
-        self.owned_btn = SegmentButton("Your itch games")
+        self.owned_btn = SegmentButton("Your itch.io games")
+        self.owned_btn.setToolTip("Games you bought or claimed on itch.io")
         self.owned_btn.clicked.connect(lambda _c=False: self.show_view(OWNED_KEY))
         for k, b in ((ENGINES_VIEW, self.browse_btn), (OWNED_KEY, self.owned_btn)):
             row.addWidget(b)
@@ -2882,17 +2883,17 @@ class DiscoverPage(QWidget):
         loading = self._loading()
         err = self._error_text(st)
         if self._index_searching():
-            self.status.setText(f"{shown} game{'s' if shown != 1 else ''} match")
+            self.status.setText(f"{plural(shown, 'game')} match" + ("es" if shown == 1 else ""))
         elif n == 0:
             self.status.setText("")
         elif err and self._blocked(st):
             self.status.setText(f"Couldn't load more: {err}")
         elif shown != n:
-            self.status.setText(f"{shown} of {n} games match")
+            self.status.setText(f"{shown} of {plural(n, 'game')} match" + ("es" if shown == 1 else ""))
         elif not self._more_possible(st) and not st.held:
-            self.status.setText(f"All {n} game" + ("s" if n != 1 else ""))
+            self.status.setText(f"All {plural(n, 'game')}")
         else:
-            self.status.setText(f"{n} games so far…")
+            self.status.setText(f"{plural(n, 'game')} so far…")
         if n and err and not self._blocked(st) and shown == n:
             self.status.setText(self.status.text() + f" · {err}")
         self.retry_btn.setVisible(n > 0 and bool(err) and not loading)
