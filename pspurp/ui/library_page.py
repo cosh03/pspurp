@@ -9,14 +9,14 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QLi
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, dates, game_index, game_updates, human_size,
-                         runlog, storage, systems, translate)
+                         plural, runlog, storage, systems, translate)
 from pspurp.core.lists import GameRef
 
 from . import icons, theme
 from .context import AppContext
 from .lists_ui import HEART, add_list_actions, paint_heart, refs_mime
 from .widgets import (EmptyState, FitGrid, ResponsiveRow, ToolIconButton, button, fit_control, fit_text_width,
-                      confirm, page_layout, paint_chip, pixmap_from_file, primary_button, show_error, status_chip_kind,
+                      confirm, name_list, page_layout, paint_chip, pixmap_from_file, primary_button, show_error, status_chip_kind,
                       subtitle_label, sync_chip, title_block)
 from .widgets import run_modal
 
@@ -45,10 +45,6 @@ SHOWS = (("", "All games", "", ""),
 PSP_SHOWS = ("psp", "not_psp", "outdated")
 NO_MATCH_TEXT = ("Try another word, or clear the search. The game may be on itch.io: the Discover page can look for "
                  "it there.")
-
-
-def _count(n: int, word: str) -> str:
-    return f"{n} {word}" + ("" if n == 1 else "s")
 
 
 def _popup(menu: QMenu, under: QWidget) -> None:
@@ -705,7 +701,7 @@ class LibraryPage(QWidget):
             return
         busy = gu is not None and gu.busy
         n = len(pend)
-        self.update_btn.setText(f"Update {n} game{'s' if n != 1 else ''}")
+        self.update_btn.setText(f"Update {plural(n, 'game')}")
         self.update_btn.setVisible(bool(n) and not busy)
         self.update_all_action.setText(f"Update all games ({n})" if n else "Update all games")
         self.update_all_action.setEnabled(bool(n) and not busy)
@@ -859,16 +855,16 @@ class LibraryPage(QWidget):
         if not recs:
             return "", ""
         total = sum(r.size_bytes or 0 for r in recs)
-        text = f"{_count(len(recs), 'game')} · {human_size(total)}"
-        tip = [f"{_count(len(recs), 'game')} {'takes' if len(recs) == 1 else 'take'} {human_size(total)} on this PC."]
+        text = f"{plural(len(recs), 'game')} · {human_size(total)}"
+        tip = [f"{plural(len(recs), 'game')} {'takes' if len(recs) == 1 else 'take'} {human_size(total)} on this PC."]
         states = self.model.sync_states
         if states:
             on = [r for r in recs if self.model.matches("psp", r)]
             off = [r for r in recs if self.model.matches("not_psp", r) and r.psp_sync]
             text += f" · {len(on)} on the PSP"
-            tip.append(f"On the PSP: {_count(len(on), 'game')}, {human_size(sum(r.size_bytes or 0 for r in on))}.")
+            tip.append(f"On the PSP: {plural(len(on), 'game')}, {human_size(sum(r.size_bytes or 0 for r in on))}.")
             if off:
-                tip.append(f"Not on the PSP yet: {_count(len(off), 'game')}, "
+                tip.append(f"Not on the PSP yet: {plural(len(off), 'game')}, "
                            f"{human_size(sum(r.size_bytes or 0 for r in off))} (the next sync copies them).")
         by_sys: dict[str, list[int]] = {}
         for r in recs:
@@ -877,7 +873,7 @@ class LibraryPage(QWidget):
             n_size[1] += r.size_bytes or 0
         if len(by_sys) > 1:
             tip.append("")
-            tip += [f"{label}: {_count(n, 'game')}, {human_size(size)}"
+            tip += [f"{label}: {plural(n, 'game')}, {human_size(size)}"
                     for label, (n, size) in sorted(by_sys.items(), key=lambda kv: -kv[1][1])]
         return text, "\n".join(tip)
 
@@ -888,7 +884,7 @@ class LibraryPage(QWidget):
         sys_label = self.system_combo.currentText() if self.system_combo.currentData() else ""
         show = self.proxy.show
         phrase, none = next((tuple(s[2:]) for s in SHOWS if s[0] == show), ("", "")) if show else ("", "")
-        games = _count(total, "game")
+        games = plural(total, "game")
         text, tip = self._summary()
         self.count_label.setText(text)
         self.count_label.setToolTip(tip)
@@ -1044,10 +1040,9 @@ class LibraryPage(QWidget):
         if not recs:
             show_error(self, "These games are being worked on right now. Remove them when that has finished.")
             return
-        names = [f"“{r.title}”" for r in recs]
-        shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
-        what = f"“{recs[0].title}”" if len(recs) == 1 else f"{len(recs)} games"
-        note = f" {_count(len(busy), 'game')} being worked on stay." if busy else ""
+        shown = name_list([f"“{r.title}”" for r in recs], 5)
+        what = f"“{recs[0].title}”" if len(recs) == 1 else plural(len(recs), "game")
+        note = f" {plural(len(busy), 'game')} being worked on stay." if busy else ""
         if not confirm(self, f"Remove {what}?",
                        (f"{shown} leave your library with their save backups ("
                         f"{human_size(sum(r.size_bytes or 0 for r in recs))}). Nothing on your PSP is changed. "
@@ -1064,7 +1059,7 @@ class LibraryPage(QWidget):
                 failed.append(f"{r.title}: {e}")
         self.ctx.library_changed.emit()
         if failed:
-            show_error(self, f"{_count(len(failed), 'game')} couldn't be removed.", "\n".join(failed))
+            show_error(self, f"{plural(len(failed), 'game')} couldn't be removed.", "\n".join(failed))
 
     def free_space(self, game_id: str) -> None:
         """Keep only the PSP version / remove all files / remove the game (core/storage.py)."""
