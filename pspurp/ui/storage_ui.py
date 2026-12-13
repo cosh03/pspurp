@@ -86,14 +86,15 @@ class FreeSpaceDialog(_JobDialog):
         self.setWindowTitle("Free up space on PC")
         self.setMinimumWidth(560)
         self.info = storage.space_info(ctx.library, game_id)
-        self.lay.addWidget(title_label(f"Free up space: {rec.title}"))
-        self.lay.addWidget(subtitle_label(f"The game takes {human_size(self.info.on_pc)} on this PC. It stays in your "
-                                          "library either way."))
+        self.lay.addWidget(title_label(f"Free up space: {rec.title}", wrap=True))
+        self.lay.addWidget(subtitle_label(f"The game takes {human_size(self.info.on_pc)} on this PC. The first two "
+                                          "choices keep it in your library."))
         self.group = QButtonGroup(self)
-        # a choice that frees nothing is greyed out without a "recommended" or a "saves 0 bytes"
-        self.psp_only = QRadioButton(f"Keep only the PSP version (recommended) · saves {human_size(self.info.psp_only)}"
+        # a choice that frees nothing is greyed out without a "recommended" or a "frees 0 bytes"; "frees", not
+        # "saves": saves are the games' save files here
+        self.psp_only = QRadioButton(f"Keep only the PSP version (recommended) · frees {human_size(self.info.psp_only)}"
                                      if self.info.psp_only > 0 else "Keep only the PSP version")
-        self.none = QRadioButton(f"Remove all files · saves {human_size(self.info.none)}" if self.info.none > 0
+        self.none = QRadioButton(f"Remove all files · frees {human_size(self.info.none)}" if self.info.none > 0
                                  else "Remove all files")
         self.remove = QRadioButton("Remove the game from the library")
         for rb in (self.psp_only, self.none, self.remove):
@@ -179,7 +180,7 @@ class FilesBackDialog(_JobDialog):
         self.setWindowTitle("Get the game files back")
         self.setMinimumWidth(560)
         st = storage.state_of(rec)
-        self.lay.addWidget(title_label(f"Get the files back: {rec.title}"))
+        self.lay.addWidget(title_label(f"Get the files back: {rec.title}", wrap=True))
         freed = (rec.origin or {}).get("freed_bytes")
         self.lay.addWidget(subtitle_label(
             ("Only the PSP version of this game is on this PC." if st == storage.PSP_ONLY else
@@ -643,9 +644,10 @@ class RestoreDialog(_JobDialog):
             n = self.info.counts
             self.lay.addWidget(subtitle_label(f"{self.info.label} backup from {self.info.when.strftime('%Y-%m-%d %H:%M')}"
                                               f" (PSPURP {self.info.app_version or '?'})"))
-            what = muted_label(f"{n.get('games', 0)} games ({n.get('games_with_files', 0)} with their files) · "
-                               f"{n.get('saves', 0)} save files · {n.get('translations', 0)} translation files · "
-                               f"{n.get('lists', 0)} game lists")
+            what = muted_label(f"{plural(n.get('games', 0), 'game')} ({n.get('games_with_files', 0)} with their files)"
+                               f" · {plural(n.get('saves', 0), 'save file')}"
+                               f" · {plural(n.get('translations', 0), 'translation file')}"
+                               f" · {plural(n.get('lists', 0), 'game list')}")
             what.setWordWrap(True)
             self.lay.addWidget(what)
             note = muted_label("First a backup of how things are now is made. Games whose files aren't in the backup "
@@ -701,12 +703,13 @@ class RestoreDialog(_JobDialog):
         self.linked = [g for g in res.itch_linked if g in ctx.library]
         local = len(res.not_on_pc) - len(self.linked)
         self.result.setVisible(True)
+        k = len(self.linked)
         self.result.show_result("ok", "Backup restored",
-                                f"{res.games} games in the library." +
-                                (f" {len(self.linked)} itch.io games are “Not on PC”: download them again below."
-                                 if self.linked else "") +
-                                (f" {local} games added by hand stay “Not on PC” until you locate or copy back "
-                                 "their files." if local > 0 else ""))
+                                f"{plural(res.games, 'game')} in the library." +
+                                (f" {plural(k, 'itch.io game')} {'is' if k == 1 else 'are'} “Not on PC”: download "
+                                 f"{'it' if k == 1 else 'them'} again below." if k else "") +
+                                (f" {plural(local, 'game')} added by hand {'stays' if local == 1 else 'stay'} “Not on "
+                                 "PC” until you locate or copy back the files." if local > 0 else ""))
         self.itch_btn.setVisible(bool(self.linked))
         self.itch_btn.setText(f"Download again from itch ({len(self.linked)})")
 

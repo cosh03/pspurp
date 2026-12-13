@@ -16,7 +16,11 @@ from . import icons, theme
 
 
 # ---------------------------------------------------------------- text helpers
-def title_label(text: str) -> QLabel:
+def title_label(text: str, wrap: bool = False) -> QLabel:
+    """A dialog / page title. ``wrap`` for one that holds a name (a game title): a long one wraps instead of setting
+    the dialog's minimum width past the screen."""
+    if wrap:
+        return WrapLabel(text, name="Title")
     lb = QLabel(text)
     lb.setObjectName("Title")
     return lb
