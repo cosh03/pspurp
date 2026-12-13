@@ -647,11 +647,15 @@ def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):
     dlg._refresh_headers()
     assert dlg.warn_box.isVisible() and not dlg.start_btn.isEnabled()
     assert "Unticking “" in dlg.warn.text() and dlg.untick_btn.isVisible()
+    assert dlg.warn.objectName() == "Warn"           # the theme's warn colour, not the selection colour
     dlg._apply_unticks()
     assert dlg.start_btn.isEnabled() and not dlg.warn_box.isVisible()
     assert sum(1 for cb in dlg.game_checks.values() if cb.isChecked()) == 1
     dlg._open_manage()
     assert dlg.wants_manage
+    # a sync that fails partway may have written some files: no "Nothing was changed" promise
+    dlg._failed("The PSP stopped answering", "")
+    assert "needs update" in dlg.eject_text.text() and "Nothing was changed" not in dlg.eject_text.text()
 
 
 @pytest.mark.parametrize("dark", [False, True])
