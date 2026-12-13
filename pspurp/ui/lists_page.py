@@ -9,7 +9,7 @@ from typing import Optional
 
 from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMenu, QPlainTextEdit, QSplitter, QStackedWidget, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
@@ -22,7 +22,7 @@ from .context import AppContext
 from .lists_ui import MIME, ask_new_list, mosaic, ref_picture, refs_from_mime
 from .widgets import (FixedWrapLabel, ResponsiveRow, button, confirm, muted_label, primary_button, section_label, show_error, subtitle_label,
                       title_label)
-from .widgets import run_modal
+from .widgets import ask_text, run_modal
 
 ROLE_LIST = Qt.ItemDataRole.UserRole + 1
 ROLE_KEY = Qt.ItemDataRole.UserRole + 2
@@ -212,7 +212,7 @@ class GameRow(QWidget):
         col.setSpacing(1)
         rec = page.ctx.library.get(ref.library_id) if ref.library_id and ref.library_id in page.ctx.library else None
         title = QLabel(rec.title if rec is not None else (ref.title or ref.itch_url or "Unknown game"))
-        title.setStyleSheet("font-weight: 600;")
+        title.setStyleSheet("font-weight: bold;")
         col.addWidget(title)
         author = ""
         if ref.itch_url:
@@ -668,8 +668,8 @@ class GameListsPage(QWidget):
             return
         if gl.is_liked:
             return
-        name, ok = QInputDialog.getText(self, "Rename list", "New name:", text=gl.name)
-        if not ok:
+        name = ask_text(self, "Rename list", "New name:", text=gl.name, ok="Rename")
+        if not name:
             return
         try:
             self.ctx.lists.rename(list_id, name)
@@ -804,8 +804,8 @@ class GameListsPage(QWidget):
         ll = self.ctx.liked_lists.get(list_id)
         if ll is None:
             return None
-        name, ok = QInputDialog.getText(self, "Copy to my lists", "Name of your copy:", text=ll.name)
-        if not ok or not name.strip():
+        name = ask_text(self, "Copy to my lists", "Name of your copy:", text=ll.name, ok="Copy")
+        if not name:
             return None
         return self._copy(ll, name)
 

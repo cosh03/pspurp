@@ -257,8 +257,14 @@ def test_community_page_join_browse_like_and_add_all(ctx, server, qtbot, monkeyp
     page.open_list("a" * 16)
     qtbot.waitUntil(lambda: page.stack.currentIndex() == 1, timeout=5000)
     assert page.d_name.text() == "Spooky picks"
-    from PySide6.QtWidgets import QInputDialog
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("Spooky copy", True)))
+    from PySide6.QtWidgets import QDialog
+    from pspurp.ui import widgets
+
+    def answer(dlg):
+        assert dlg.windowTitle() == "Copy to my lists" and dlg.edit.text() == "Spooky picks"
+        dlg.edit.setText("Spooky copy")
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(widgets.TextPrompt, "exec", answer)
     assert page.add_all_btn.text() == "Copy to my lists"
     copied = []
     page.list_copied.connect(copied.append)
@@ -389,6 +395,73 @@ def test_share_dialog_asks_to_join_first(ctx, server, qtbot):
     qtbot.addWidget(dlg)
     qtbot.waitUntil(lambda: "Join the community" in dlg.text.text(), timeout=5000)
     assert not dlg.publish_btn.isEnabled()
+    # the step is a button right here, not "(Community page)"
+    assert "Community page" not in dlg.text.text()
+    assert dlg.member_btn.text() == "Join the community" and not dlg.member_btn.isHidden()
+    dlg.member_btn.click()
+    qtbot.waitUntil(lambda: server.joined and dlg.member_btn.isHidden(), timeout=5000)
+    assert ctx.community_me.joined
+
+
+def test_share_dialog_signs_in_here(ctx, server, qtbot, monkeypatch):
+    from pspurp.ui import discover_page
+    from pspurp.ui.community_page import ShareDialog
+    ctx.itch_token = ""
+    started = []
+    monkeypatch.setattr(discover_page, "start_itch_login", lambda c, owner=None: started.append(owner))
+    dlg = ShareDialog(ctx, ctx.lists.liked)
+    qtbot.addWidget(dlg)
+    assert dlg.text.text() == "Sign in to itch.io and join the community to share lists."
+    assert dlg.member_btn.text() == "Sign in to itch.io"
+    dlg.member_btn.click()
+    assert started == [dlg]
+
+
+def test_community_join_card_and_notices_do_the_step_in_place(ctx, server, qtbot, monkeypatch):
+    from pspurp.ui import discover_page
+    from pspurp.ui.community_page import CommunityPage, SupportPage
+    started = []
+    monkeypatch.setattr(discover_page, "start_itch_login", lambda c, owner=None: started.append(owner))
+    ctx.itch_token = ""
+    page = CommunityPage(ctx)
+    qtbot.addWidget(page)
+    assert page.join_btn.text() == "Sign in to itch.io" and "Discover" not in page.join_text.text()
+    page.join_btn.click()
+    assert started == [page]                     # no hop to the Discover page
+    # signing in: the browser is open
+    ctx.itch_login_job = object()
+    ctx.itch_changed.emit()
+    assert page.join_text.text() == "Finish the sign-in in your browser…" and not page.join_btn.isEnabled()
+    ctx.itch_login_job = None
+    # the roadmap ♥ only needs the sign-in: the notice offers it
+    sup = SupportPage(ctx)
+    qtbot.addWidget(sup)
+    sup.notice.show_membership(ctx, "give the roadmap a ♥", join=False)
+    assert sup.notice.text.text() == "Sign in to itch.io to give the roadmap a ♥."
+    assert sup.notice.step.text() == "Sign in to itch.io" and not sup.notice.step.isHidden()
+    sup.notice.step.click()
+    assert started[-1] is sup.notice and sup.notice.step.isHidden()
+    sup.notice.show_msg("Something else", "warn")          # a plain message has no step button
+    assert sup.notice.step.isHidden()
+
+
+def test_support_card_links_pspurps_itch_page_without_server_links(ctx, server, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+    from pspurp.core.version import ITCH_URL
+    from pspurp.ui import discover_page
+    from pspurp.ui.community_page import SupportPage
+    opened = []
+    monkeypatch.setattr(discover_page, "open_url", opened.append)
+    page = SupportPage(ctx)
+    qtbot.addWidget(page)
+    btn = page.findChild(QPushButton, "DonateItch")
+    assert btn is not None and btn.text() == "Support PSPURP on itch.io" and ITCH_URL in btn.toolTip()
+    assert ITCH_URL == "https://cosh03.itch.io/pspurp"
+    btn.click()
+    assert opened == [ITCH_URL]
+    page._set_donate([{"label": "Ko-fi", "url": "https://ko-fi.com/x"}])     # links from the server replace it
+    assert "Ko-fi" in [b.text() for b in page.findChildren(QPushButton)]
+    assert all("COMING SOON" not in b.text() for b in page.findChildren(QPushButton))
 
 
 def test_support_page_roadmap_says_loading_and_why_it_is_empty(ctx, server, qtbot):

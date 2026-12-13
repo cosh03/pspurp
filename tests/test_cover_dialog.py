@@ -112,6 +112,72 @@ def test_every_dialog_sets_its_margins():
     assert not tight, tight
 
 
+def _dialog_classes():
+    import ast
+    import pathlib
+    for path in sorted(pathlib.Path("pspurp/ui").glob("*.py")):
+        text = path.read_text()
+        for cls in ast.walk(ast.parse(text)):
+            if (isinstance(cls, ast.ClassDef) and cls.name != "_JobDialog"
+                    and any(getattr(b, "id", getattr(b, "attr", "")) in ("QDialog", "_JobDialog") for b in cls.bases)):
+                yield path.name, cls.name, ast.get_source_segment(text, cls)
+
+
+# a viewer with Previous / Next (Esc closes), and the game page whose title is an editable field over its info line
+NO_DIALOG_CHROME = {"ScreenshotViewer"}
+OWN_HEADING = {"GameDetailDialog"}
+
+
+def test_every_dialog_has_a_heading_and_the_shared_footer():
+    """B-X3 / B-X4: every dialog opens with a title and a muted line under it, and its buttons sit in one
+    dialog_footer row: Cancel / Close on the left, the main button on the right (no QDialogButtonBox, whose order
+    follows the platform)."""
+    names, bad = set(), []
+    for fname, name, src in _dialog_classes():
+        names.add(name)
+        if name in NO_DIALOG_CHROME:
+            continue
+        where = f"{fname}:{name}"
+        if "dialog_footer(" not in src or "QDialogButtonBox" in src:
+            bad.append(f"{where}: footer")
+        if name not in OWN_HEADING and "dialog_header(" not in src and not (
+                "title_label(" in src and "subtitle_label(" in src):
+            bad.append(f"{where}: heading")
+        if name not in OWN_HEADING and "section_label(" in src and "dialog_header(" not in src:
+            bad.append(f"{where}: section_label as the heading")
+    assert not bad, bad
+    assert NO_DIALOG_CHROME | OWN_HEADING <= names     # an exemption for a dialog that's gone fails here
+
+
+def test_dialog_footer_puts_cancel_left_and_the_main_button_right(qtbot):
+    from PySide6.QtWidgets import QDialog, QPushButton
+    from pspurp.ui.widgets import cancel_button, dialog_footer, dialog_layout, primary_button
+    d = QDialog()
+    qtbot.addWidget(d)
+    lay = dialog_layout(d)
+    cancel, side, main = cancel_button(d), QPushButton("Side"), primary_button("Go")
+    lay.addLayout(dialog_footer(main, cancel=cancel, left=[side]))
+    d.resize(500, 120)
+    d.show()
+    qtbot.waitExposed(d)
+    assert cancel.x() < side.x() < main.x()
+    assert main.geometry().right() > d.width() - 60 and cancel.x() < 60
+    with qtbot.waitSignal(d.rejected, timeout=1000):
+        cancel.click()
+
+
+def test_cover_dialog_footer_and_heading(dlg, qtbot):
+    """Cover put Cancel next to its main button on the right (B-X3); its info line is the muted subtitle (B-X4)."""
+    from PySide6.QtWidgets import QPushButton
+    dlg.resize(720, 480)
+    dlg.show()
+    qtbot.waitExposed(dlg)
+    cancel = next(b for b in dlg.findChildren(QPushButton) if b.text() == "Cancel")
+    assert cancel.x() < dlg.file_btn.x() < dlg.use_btn.x()
+    assert dlg.info.objectName() == "Subtitle"
+    assert "–" not in dlg.windowTitle()
+
+
 def test_one_picture_filter_for_cover_and_icon():
     """Change cover and the game page take the same pictures; RPG Maker's .xyz only where it can be read."""
     from pspurp.ui.image_tools import image_filter

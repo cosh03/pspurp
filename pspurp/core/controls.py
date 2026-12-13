@@ -11,6 +11,8 @@ At sync the app writes ``games/<id>/controls.cfg`` (only for games with an assig
 behaviour), ``PSP/PSPURP/controls/presets.cfg`` (built-ins + user presets) and, for RetroArch games, a per-game
 remap ``PSP/RETROARCH/CONFIG/<core name>/<ROM name>.rmp``. A card file the app didn't write that is newer than the
 library's assignment is never overwritten or removed: two-way sync takes it into the library (:func:`import_from_card`).
+EasyRPG games without an assignment use the library's EasyRPG default preset, written into EasyRPG's own config.ini
+(:func:`write_easyrpg_default`).
 """
 from __future__ import annotations
 
@@ -522,6 +524,12 @@ def write_to_card(lib, card_root: Path, game_ids: Optional[Iterable[str]] = None
             touched = True
     if touched:
         lib.save()
+    # EasyRPG's global buttons (config.ini) follow the library's EasyRPG default preset; buttons set there that the
+    # app didn't write come in first (one-way sync has no import step)
+    pid = take_in_easyrpg_buttons(lib, card_root)
+    if pid:
+        res.imported.append(pid)
+    res.written += [_rel(card_root, p) for p in write_easyrpg_default(lib, card_root)]
     if live or user_presets(lib):
         p = card_presets_path(card_root, create=True)
         text = card_presets_text(lib)
@@ -589,6 +597,9 @@ def import_from_card(lib, card_root: Path) -> CardResult:
     res = CardResult()
     card_root = Path(card_root)
     res.imported += import_card_presets(lib, card_root)
+    pid = take_in_easyrpg_buttons(lib, card_root)
+    if pid:
+        res.imported.append(pid)
     read_seen(lib, card_root)
     touched = False
     for rec, cg in _live_games(lib, card_root):
@@ -812,6 +823,11 @@ def delete_user_preset(lib, preset_id: str) -> list[str]:
     preset. Returns the titles of those games."""
     users = [(rec, resolve(lib, rec)) for rec in lib.games() if assignment(rec).get("preset") == preset_id]
     remove_user_preset(lib, preset_id)
+    for eng in DEFAULT_ENGINES:
+        st = _default_state(lib, eng)
+        if st.get("preset") == preset_id:     # it was the player's default: the built-in one takes over
+            st["preset"] = DEFAULT_PRESET[eng]
+            _save_default_state(lib, eng, st)
     for rec, m in users:
         eng = engine_for_system(rec.system)
         new = assignment_from_mapping(lib, Mapping(engine=eng, stick=m.stick, mouse=m.mouse,
@@ -1363,3 +1379,182 @@ def game_file_text(rows: list[GameControl]) -> str:
         src = "".join({SRC_ITCH: "i", SRC_DETECTED: "d", SRC_SEEN: "p"}[s] for s in r.sources) or "d"
         out.append("\t".join([" ".join(acts), src, card_label(r.name)[:23] or "-", card_label(r.verb)[:23]]))
     return "\n".join(out) + "\n"
+
+
+# ---- a player's default preset: EasyRPG's global buttons (Settings › Controls presets) ---------------------------
+# RPG Maker games without their own controls.cfg play with the buttons in EasyRPG's config.ini [Input]
+# (engine_config.py). The library picks an EasyRPG preset as that default (<library>/controls/defaults.json:
+# {"easyrpg": {"preset": id, "written": [sha, ...]}}) and the sync writes its buttons there. Buttons on the card the
+# app didn't write (the old Settings › "RPG Maker buttons" card, or EasyRPG's own settings menu on the PSP) come in
+# as a preset that becomes the default first, so they keep working.
+DEFAULT_ENGINES = ("easyrpg",)
+DEFAULTS_FILE = "defaults.json"
+TAKEN_IN_NAME = "RPG Maker buttons (from the memory stick)"
+_WRITTEN_MAX = 16
+_INPUT_BUTTON = {"UP": "Up", "DOWN": "Down", "LEFT": "Left", "RIGHT": "Right", "CROSS": "Cross", "CIRCLE": "Circle",
+                 "SQUARE": "Square", "TRIANGLE": "Triangle", "L": "L", "R": "R", "START": "Start",
+                 "SELECT": "Select"}
+
+
+def _defaults_file(lib) -> Path:
+    return Path(lib.root) / "controls" / DEFAULTS_FILE
+
+
+def _defaults(lib) -> dict:
+    import json
+    try:
+        d = json.loads(_defaults_file(lib).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _default_state(lib, engine: str) -> dict:
+    st = _defaults(lib).get(engine)
+    return dict(st) if isinstance(st, dict) else {}
+
+
+def _save_default_state(lib, engine: str, st: dict) -> None:
+    import json
+    d = _defaults(lib)
+    d[engine] = st
+    _write_text(_defaults_file(lib), json.dumps(d, indent=1, sort_keys=True))
+
+
+def engine_default(lib, engine: str) -> str:
+    """The preset a player's games use when they have no controls of their own: the library's pick (EasyRPG), else
+    the built-in default. A picked preset that was deleted falls back to the built-in one."""
+    pid = _default_state(lib, engine).get("preset", "") if lib is not None and engine in DEFAULT_ENGINES else ""
+    if pid and find_preset(pid, lib, engine) is not None:
+        return pid
+    return DEFAULT_PRESET.get(engine, "")
+
+
+def set_engine_default(lib, engine: str, preset_id: str) -> None:
+    """Make ``preset_id`` the player's default; the next sync writes it to the memory stick."""
+    if engine not in DEFAULT_ENGINES:
+        raise PSPURPError("This player's default controls can't be changed.")
+    if find_preset(preset_id, lib, engine) is None:
+        raise PSPURPError("That controls preset doesn't exist for this player.")
+    st = _default_state(lib, engine)
+    st["preset"] = preset_id
+    _save_default_state(lib, engine, st)
+
+
+def _rpg_actions() -> list[str]:
+    return [b.upper() for b in RPG_BUTTONS]
+
+
+def easyrpg_bindings(m: Mapping) -> dict[str, list[str]]:
+    """An EasyRPG preset as config.ini [Input] bindings: EasyRPG action → key names (JOY_A = Cross). Every action
+    the Settings page names is listed (empty = no button); a protected one (Confirm, Cancel, the directions, the
+    settings menu) without a button keeps its default, as the engine does."""
+    from .engine_config import ACTIONS, BUTTON_KEYS, DEFAULT_BINDINGS, PROTECTED
+    out: dict[str, list[str]] = {a: [] for a in ACTIONS}
+    for inp in INPUTS:
+        key = BUTTON_KEYS[_INPUT_BUTTON[inp]]
+        for act in value_actions(m.inputs.get(inp, "")):
+            kind, _, name = act.lstrip("~").partition(":")
+            if kind == "rpg" and name in RPG_BUTTONS and key not in out.setdefault(name.upper(), []):
+                out[name.upper()].append(key)
+    for a in PROTECTED:
+        if not out.get(a):
+            out[a] = list(DEFAULT_BINDINGS[a])
+    return out
+
+
+def easyrpg_preset_from_bindings(bindings: dict[str, list[str]], name: str) -> Mapping:
+    """config.ini bindings as an (unsaved) EasyRPG preset: each PSP button presses the actions bound to it."""
+    from .engine_config import PSP_BUTTONS
+    by_input = {inp: [] for inp in INPUTS}
+    button_input = {v: k for k, v in _INPUT_BUTTON.items()}
+    for action, keys in bindings.items():
+        if action.lower() not in RPG_BUTTONS:
+            continue
+        for k in keys:
+            inp = button_input.get(PSP_BUTTONS.get(k, ""))
+            if inp and f"rpg:{action.lower()}" not in by_input[inp]:
+                by_input[inp].append(f"rpg:{action.lower()}")
+    base = find_preset(DEFAULT_PRESET["easyrpg"], None, "easyrpg")
+    return Mapping(engine="easyrpg", name=name, stick=base.stick if base else "dpad", mouse=base.mouse if base else "",
+                   inputs={inp: " ".join(v) or "none" for inp, v in by_input.items()})
+
+
+def _norm_bindings(b: dict[str, list[str]]) -> dict[str, list[str]]:
+    return {a: sorted(set(ks)) for a, ks in b.items() if ks}
+
+
+def _bindings_sha(b: dict[str, list[str]]) -> str:
+    import json
+    return _sha(json.dumps(_norm_bindings(b), sort_keys=True).encode("utf-8"))
+
+
+def _easyrpg_config_files(card_root: Path) -> list[Path]:
+    from .engine_config import config_path, pspurp_config_path
+    return [p for p in (pspurp_config_path(card_root), config_path(card_root)) if p is not None and p.is_file()]
+
+
+def _remember_written(st: dict, sha: str) -> None:
+    w = [s for s in st.get("written") or [] if s != sha]
+    st["written"] = (w + [sha])[-_WRITTEN_MAX:]
+
+
+def take_in_easyrpg_buttons(lib, card_root: Path, name: str = TAKEN_IN_NAME) -> str:
+    """EasyRPG buttons on the card the app didn't write (and not the factory ones) become the EasyRPG default: the
+    preset with the same buttons, or a new user preset. Returns its id ("" when nothing came in)."""
+    from .engine_config import DEFAULT_BINDINGS, EngineConfig
+    card_root = Path(card_root)
+    if lib is None or not _easyrpg_config_files(card_root):
+        return ""
+    have = EngineConfig.load(card_root).bindings_for(_rpg_actions())
+    sha = _bindings_sha(have)
+    st = _default_state(lib, "easyrpg")
+    if sha in (st.get("written") or []) or _norm_bindings(have) == _norm_bindings(DEFAULT_BINDINGS):
+        return ""
+    cur = find_preset(engine_default(lib, "easyrpg"), lib, "easyrpg")
+    if st.get("preset") and cur is not None and _bindings_sha(easyrpg_bindings(cur)) == sha:
+        _remember_written(st, sha)       # the default's buttons already, e.g. set the same way on the PSP
+        _save_default_state(lib, "easyrpg", st)
+        return ""
+    same = next((p for p in all_presets(lib, "easyrpg") if _bindings_sha(easyrpg_bindings(p)) == sha), None)
+    pid = same.id if same is not None else add_user_preset(lib, easyrpg_preset_from_bindings(have, name)).id
+    st["preset"] = pid
+    _remember_written(st, sha)
+    _save_default_state(lib, "easyrpg", st)
+    return pid
+
+
+def write_easyrpg_default(lib, card_root: Path) -> list[Path]:
+    """Write the EasyRPG default preset's buttons into the card's EasyRPG config.ini (both copies, engine_config.py).
+    Nothing happens before a default was picked (or taken in): the card's file stays as it is. Returns the files
+    written."""
+    from .engine_config import EngineConfig, config_path, pspurp_config_path
+    card_root = Path(card_root)
+    st = _default_state(lib, "easyrpg") if lib is not None else {}
+    if not st.get("preset"):
+        return []
+    if not _easyrpg_config_files(card_root) and pspurp_config_path(card_root) is None \
+            and not config_path(card_root).parent.is_dir():
+        return []     # no EasyRPG on this card
+    m = find_preset(engine_default(lib, "easyrpg"), lib, "easyrpg")
+    if m is None:
+        return []
+    want = easyrpg_bindings(m)
+    cfg = EngineConfig.load(card_root)
+    have = cfg.bindings_for(_rpg_actions())
+    sha = _bindings_sha(want)
+    targets = [p for p in (pspurp_config_path(card_root), config_path(card_root)) if p is not None]
+    stale = [p for p in targets if not p.is_file()
+             or _bindings_sha(EngineConfig(p.read_text(encoding="utf-8", errors="replace"))
+                              .bindings_for(_rpg_actions())) != sha]
+    if not stale and _bindings_sha(have) == sha:
+        if sha not in (st.get("written") or []):
+            _remember_written(st, sha)
+            _save_default_state(lib, "easyrpg", st)
+        return []
+    for a in set(have) | set(want):
+        cfg.set_keys(a, want.get(a, []))
+    cfg.save(card_root)
+    _remember_written(st, sha)
+    _save_default_state(lib, "easyrpg", st)
+    return targets

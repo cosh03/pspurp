@@ -10,7 +10,7 @@ from typing import Optional
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QDialog, QFileDialog, QListView, QListWidget, QListWidgetItem,
                                QWidget)
 
 from pspurp.core import itch
@@ -19,7 +19,8 @@ from pspurp.core import covers
 from .context import AppContext
 from .image_tools import image_filter
 from .jobs import Job
-from .widgets import button, dialog_layout, primary_button, show_error, title_label
+from .widgets import (button, cancel_button, dialog_footer, dialog_header, dialog_layout, primary_button, show_error,
+                      subtitle_label)
 
 THUMB = QSize(200, 160)
 
@@ -63,14 +64,12 @@ class CoverDialog(QDialog):
         self.ctx, self.gid = ctx, game_id
         self.rec = ctx.library.get(game_id)
         self.choices: Optional[CoverChoices] = None
-        self.setWindowTitle(f"Change cover – {self.rec.title}")
+        self.setWindowTitle(f"Change cover — {self.rec.title}")
         self.resize(720, 480)
         lay = dialog_layout(self)
-        lay.addWidget(title_label("Change cover"))
-        self.info = QLabel("Looking at the game's itch.io page…" if (self.rec.itch_url or ctx.itch_signed_in)
-                           else "Pick a picture file for the cover.")
-        self.info.setWordWrap(True)
-        lay.addWidget(self.info)
+        self.info = subtitle_label("Looking at the game's itch.io page…" if (self.rec.itch_url or ctx.itch_signed_in)
+                                   else "Pick a picture file for the cover.")
+        lay.addLayout(dialog_header("Change cover", self.info))
         self.grid = QListWidget()
         self.grid.setViewMode(QListView.ViewMode.IconMode)
         self.grid.setIconSize(THUMB)
@@ -79,20 +78,13 @@ class CoverDialog(QDialog):
         self.grid.setSpacing(8)
         self.grid.itemDoubleClicked.connect(lambda _i: self._use_selected())
         lay.addWidget(self.grid, 1)
-        row = QHBoxLayout()
         self.file_btn = button("Choose a picture file…")
         self.file_btn.clicked.connect(self._choose_file)
-        row.addWidget(self.file_btn)
-        row.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
         self.use_btn = primary_button("Use this picture")
         self.use_btn.setEnabled(False)
         self.use_btn.clicked.connect(self._use_selected)
         self.grid.currentItemChanged.connect(lambda cur, _p: self.use_btn.setEnabled(cur is not None))
-        row.addWidget(cancel)
-        row.addWidget(self.use_btn)
-        lay.addLayout(row)
+        lay.addLayout(dialog_footer(self.use_btn, cancel=cancel_button(self), left=[self.file_btn]))
         self.job: Optional[Job] = None
         if self.rec.itch_url or ctx.itch_signed_in:
             gdir = ctx.library.game_dir(game_id)

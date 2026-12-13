@@ -18,9 +18,9 @@ from ..core import controls as C
 from ..core.errors import PSPURPError
 from ..core.report import plural
 from . import theme
-from .widgets import (button, confirm, dialog_layout, fit_to_screen, muted_label, primary_button, section_label,
-                      show_error)
-from .widgets import run_modal
+from .widgets import (button, cancel_button, confirm, dialog_footer, dialog_header, dialog_layout, fit_to_screen,
+                      muted_label, primary_button, section_label, show_error)
+from .widgets import ask_text, run_modal
 
 ENGINE_NAMES = {"love": "LÖVE", "pico8": "PICO-8", "tic80": "TIC-80", "ags": "AGS", "easyrpg": "EasyRPG (RPG Maker)",
                 "bitsy": "Bitsy", "retro": "RetroArch (GBA / GB / NES)"}
@@ -201,8 +201,8 @@ class ActionPicker(QDialog):
         self.setWindowTitle(f"{INPUT_NAMES.get(inp, inp)} button")
         self.resize(420, 520)
         lay = dialog_layout(self)
-        lay.addWidget(section_label(f"What {INPUT_NAMES.get(inp, inp)} does"))
-        lay.addWidget(muted_label(f"Tick up to {self.MAX}. They all happen together when you press it."))
+        lay.addLayout(dialog_header(f"What {INPUT_NAMES.get(inp, inp)} does",
+                                    f"Tick up to {self.MAX}. They all happen together when you press it."))
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("Search (space, jump, pad…)")
         self.filter.textChanged.connect(self._filter)
@@ -231,18 +231,11 @@ class ActionPicker(QDialog):
             self.list.addItem(it)
         self.list.itemChanged.connect(self._changed)
         self.order = list(current)
-        row = QHBoxLayout()
         clear = button("Nothing", kind="Flat")
         clear.clicked.connect(self._clear)
-        row.addWidget(clear)
-        row.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
         ok = primary_button("Use")
         ok.clicked.connect(self.accept)
-        row.addWidget(cancel)
-        row.addWidget(ok)
-        lay.addLayout(row)
+        lay.addLayout(dialog_footer(ok, cancel=cancel_button(self), left=[clear]))
 
     def _filter(self, text: str) -> None:
         q = text.strip().lower()
@@ -367,9 +360,9 @@ class BindGameControlDialog(QDialog):
         self.setWindowTitle("Choose a PSP button")
         self.resize(420, 480)
         lay = dialog_layout(self)
-        lay.addWidget(section_label(row.name + (f" — {row.verb.capitalize()}" if row.verb else "")))
         now = C.buttons_text(row.buttons, m.stick)
-        lay.addWidget(muted_label(f"Sent now by: {now}" if now else "No PSP button sends it now."))
+        lay.addLayout(dialog_header(row.name + (f" — {row.verb.capitalize()}" if row.verb else ""),
+                                    f"Sent now by: {now}" if now else "No PSP button sends it now.", wrap=True))
         self.list = QListWidget()
         lay.addWidget(self.list, 1)
         if row.directional:
@@ -384,15 +377,9 @@ class BindGameControlDialog(QDialog):
         self.list.itemActivated.connect(lambda _it: self._ok())
         self.keep = QCheckBox("Keep what the button already does (send both)")
         lay.addWidget(self.keep)
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
         ok = primary_button("Use")
         ok.clicked.connect(self._ok)
-        foot.addWidget(cancel)
-        foot.addWidget(ok)
-        lay.addLayout(foot)
+        lay.addLayout(dialog_footer(ok, cancel=cancel_button(self)))
 
     def _add(self, text: str, target: str) -> None:
         it = QListWidgetItem(text)
@@ -429,7 +416,7 @@ class ControlsEditorDialog(QDialog):
             a = C.assignment(self.rec)
             m = C.resolve(self.lib, self.rec)
             self.choice = (C.AUTO_ID if a.get("auto") else a.get("preset", "")) if m is not None else ""
-            self.m = m if m is not None else self._preset_copy(C.DEFAULT_PRESET[self.engine])
+            self.m = m if m is not None else self._preset_copy(C.engine_default(self.lib, self.engine))
             title = f"Controls — {self.rec.title}"
         else:
             p = C.find_preset(preset_id, self.lib)
@@ -443,11 +430,9 @@ class ControlsEditorDialog(QDialog):
         self.setWindowTitle(title)
         fit_to_screen(self, 1000 if self.rec is None else 1280, 760)
         lay = dialog_layout(self, spacing=10)
-        head = QHBoxLayout()
-        head.addWidget(section_label(title.split(" — ", 1)[-1]))
-        head.addWidget(muted_label(ENGINE_NAMES.get(self.engine, self.engine)))
-        head.addStretch(1)
-        lay.addLayout(head)
+        lay.addLayout(dialog_header(title.split(" — ", 1)[-1],
+                                    f"{ENGINE_NAMES.get(self.engine, self.engine)} · what each PSP button does"
+                                    + (" in this game" if self.rec is not None else " with this preset"), wrap=True))
 
         row = QHBoxLayout()
         if self.rec is not None:
@@ -519,15 +504,15 @@ class ControlsEditorDialog(QDialog):
             self.public_box.set_game(game_id)
             lay.addWidget(self.public_box)
 
-        foot = QHBoxLayout()
+        side: list[QWidget] = []
         if self.rec is not None:
             self.detect_btn = button("Detect")
             self.detect_btn.setToolTip("Scan the game's code (and its itch.io page) for the keys and buttons it uses.")
             self.detect_btn.clicked.connect(self._detect)
-            foot.addWidget(self.detect_btn)
+            side.append(self.detect_btn)
             save_as = button("Save as preset…")
             save_as.clicked.connect(self._save_as_preset)
-            foot.addWidget(save_as)
+            side.append(save_as)
             self.share_btn = button("Share this preset publicly…", "users")
             if C.can_share_public(self.rec):
                 self.share_btn.setToolTip("Let other PSPURP players with this game use these controls (Community)")
@@ -535,26 +520,21 @@ class ControlsEditorDialog(QDialog):
                 self.share_btn.setEnabled(False)
                 self.share_btn.setToolTip(C.LOCAL_GAME_TIP)
             self.share_btn.clicked.connect(self._share_public)
-            foot.addWidget(self.share_btn)
+            side.append(self.share_btn)
         elif self.read_only:
             dup = button("Duplicate to edit")
             dup.clicked.connect(self._duplicate)
-            foot.addWidget(dup)
-        foot.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
-        foot.addWidget(cancel)
+            side.append(dup)
         self.save_btn = primary_button("Save")
         self.save_btn.clicked.connect(self._save)
         self.save_btn.setEnabled(not self.read_only)
-        foot.addWidget(self.save_btn)
-        lay.addLayout(foot)
+        lay.addLayout(dialog_footer(self.save_btn, cancel=cancel_button(self), left=side))
         self._refresh()
 
     # --- data ------------------------------------------------------------------------------------------------
     def _preset_copy(self, pid: str) -> C.Mapping:
-        p = C.find_preset(pid, self.lib, self.engine) or C.find_preset(C.DEFAULT_PRESET[self.engine], self.lib,
-                                                                       self.engine)
+        p = (C.find_preset(pid, self.lib, self.engine)
+             or C.find_preset(C.engine_default(self.lib, self.engine), self.lib, self.engine))
         m = C._copy(p)
         m.preset, m.id = p.id, ""
         return m
@@ -563,7 +543,7 @@ class ControlsEditorDialog(QDialog):
         cb = self.preset_combo
         cb.blockSignals(True)
         cb.clear()
-        d = C.find_preset(C.DEFAULT_PRESET[self.engine], self.lib, self.engine)
+        d = C.find_preset(C.engine_default(self.lib, self.engine), self.lib, self.engine)
         cb.addItem(f"Player default ({d.name}), no controls file", "")
         if C.auto_mapping(self.lib, self.rec) is not None:
             cb.addItem("Auto (detected from the game)", C.AUTO_ID)
@@ -579,7 +559,7 @@ class ControlsEditorDialog(QDialog):
         if pid == C.AUTO_ID:
             self.m = C.auto_mapping(self.lib, self.rec)
         else:
-            self.m = self._preset_copy(pid or C.DEFAULT_PRESET[self.engine])
+            self.m = self._preset_copy(pid or C.engine_default(self.lib, self.engine))
         self._touch()
         self._refresh()
 
@@ -668,7 +648,7 @@ class ControlsEditorDialog(QDialog):
         self._touch()
         if self.preset_combo is not None and self.choice == "":
             # a change to the player default makes it a per-game mapping on the default preset
-            self.choice = C.DEFAULT_PRESET[self.engine]
+            self.choice = C.engine_default(self.lib, self.engine)
             self.preset_combo.blockSignals(True)
             self.preset_combo.setCurrentIndex(max(self.preset_combo.findData(self.choice), 0))
             self.preset_combo.blockSignals(False)
@@ -722,12 +702,12 @@ class ControlsEditorDialog(QDialog):
         self._refresh()
 
     def _save_as_preset(self) -> None:
-        name, ok = QInputDialog.getText(self, "Save as preset", "Name for the new preset:",
-                                        text=f"{self.rec.title} controls")
-        if not ok or not name.strip():
+        name = ask_text(self, "Save as preset", "Name for the new preset:", text=f"{self.rec.title} controls",
+                        ok="Save")
+        if not name:
             return
         m = C._copy(self.m)
-        m.id, m.name, m.engine = "", name.strip(), self.engine
+        m.id, m.name, m.engine = "", name, self.engine
         p = C.add_user_preset(self.lib, m)
         self.choice = p.id
         self._fill_presets()
@@ -811,6 +791,24 @@ class PresetsPanel(QWidget):
         top.addWidget(self.engine)
         top.addStretch(1)
         lay.addLayout(top)
+        # EasyRPG's global buttons (they were a card of their own in Settings): RPG Maker games without their own
+        # controls play with this preset; the sync writes it into EasyRPG's config.ini
+        self.default_box = QWidget()
+        dl = QVBoxLayout(self.default_box)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(4)
+        drow = QHBoxLayout()
+        drow.addWidget(QLabel("RPG Maker default:"))
+        self.easyrpg_default = QComboBox()
+        self.easyrpg_default.setObjectName("EasyrpgDefault")
+        self.easyrpg_default.activated.connect(self._default_chosen)
+        drow.addWidget(self.easyrpg_default)
+        drow.addStretch(1)
+        dl.addLayout(drow)
+        dl.addWidget(muted_label("The buttons of every RPG Maker (EasyRPG) game without its own controls. Written "
+                                 "to the memory stick at the next sync; buttons changed in EasyRPG's own settings "
+                                 "on the PSP come back as a preset of yours."))
+        lay.addWidget(self.default_box)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Preset", "Player", "Used by"])
         hdr = self.tree.header()
@@ -844,11 +842,54 @@ class PresetsPanel(QWidget):
             r.addStretch(1)
             lay.addLayout(r)
         ctx.library_changed.connect(self.reload)
+        if hasattr(ctx, "card_changed"):
+            ctx.card_changed.connect(self._card_changed)   # bound slot: no lambda keeps the panel alive
+        self._take_in_card()
+        self.reload()
+
+    def _take_in_card(self) -> bool:
+        """RPG Maker buttons saved on the connected stick (the old Settings card, EasyRPG's own menu) become the
+        EasyRPG default, so they keep working once the app writes the default there."""
+        card = getattr(self.ctx, "card", None)
+        if card is None or self.ctx.library is None:
+            return False
+        try:
+            return bool(C.take_in_easyrpg_buttons(self.ctx.library, card.root,
+                                                  f"RPG Maker buttons ({card.label})" if card.label else
+                                                  C.TAKEN_IN_NAME))
+        except (OSError, PSPURPError):
+            return False
+
+    def _card_changed(self, *_a) -> None:
+        if self._take_in_card():
+            self.ctx.library_changed.emit()     # the new preset shows here and in the games' controls
+
+    def _fill_default(self) -> None:
+        cb, lib = self.easyrpg_default, self.ctx.library
+        cur = C.engine_default(lib, "easyrpg")
+        cb.blockSignals(True)
+        cb.clear()
+        for p in C.all_presets(lib, "easyrpg"):
+            cb.addItem(("Built-in: " if not p.id.startswith(C.USER_PREFIX) else "Yours: ") + p.name, p.id)
+        cb.setCurrentIndex(max(cb.findData(cur), 0))
+        cb.blockSignals(False)
+
+    def _default_chosen(self, _i: int) -> None:
+        pid = self.easyrpg_default.currentData()
+        if not pid or pid == C.engine_default(self.ctx.library, "easyrpg"):
+            return
+        try:
+            C.set_engine_default(self.ctx.library, "easyrpg", pid)
+        except (OSError, PSPURPError) as e:
+            show_error(self, "The RPG Maker default couldn't be changed.", str(e))
         self.reload()
 
     def reload(self) -> None:
         lib = self.ctx.library
         eng = self.engine.currentData() or ""
+        self.default_box.setVisible(eng in ("", "easyrpg"))
+        self._fill_default()
+        default_id = C.engine_default(lib, "easyrpg")
         keep = self._current()    # library_changed fires for any game edit: keep the row the user picked
         self.tree.clear()
         use: dict[str, int] = {}
@@ -864,7 +905,10 @@ class PresetsPanel(QWidget):
             self.tree.addTopLevelItem(g)
             for p in items:
                 n = use.get(p.id, 0)
-                it = QTreeWidgetItem([p.name, ENGINE_NAMES.get(p.engine, p.engine), plural(n, "game") if n else ""])
+                used = [plural(n, "game")] if n else []
+                if p.id == default_id:
+                    used.insert(0, "RPG Maker default")
+                it = QTreeWidgetItem([p.name, ENGINE_NAMES.get(p.engine, p.engine), " · ".join(used)])
                 it.setData(0, Qt.ItemDataRole.UserRole, ("preset", p.id))
                 g.addChild(it)
             g.setExpanded(True)
@@ -925,10 +969,10 @@ class PresetsPanel(QWidget):
         if not ok:
             return
         eng = next(k for k, v in ENGINE_NAMES.items() if v == name)
-        title, ok = QInputDialog.getText(self, "New preset", "Name:", text=f"My {name} controls")
-        if not ok or not title.strip():
+        title = ask_text(self, "New preset", "Name:", text=f"My {name} controls", ok="Create")
+        if not title:
             return
-        p = C.duplicate_preset(self.ctx.library, C.DEFAULT_PRESET[eng], title.strip(), eng)
+        p = C.duplicate_preset(self.ctx.library, C.DEFAULT_PRESET[eng], title, eng)
         self.ctx.library_changed.emit()
         run_modal(ControlsEditorDialog(self.ctx, preset_id=p.id, parent=self))
         self.reload()
@@ -943,9 +987,9 @@ class PresetsPanel(QWidget):
     def _rename(self) -> None:
         _k, ident = self._current()
         p = C.find_preset(ident, self.ctx.library)
-        name, ok = QInputDialog.getText(self, "Rename preset", "Name:", text=p.name if p else "")
-        if ok and name.strip():
-            C.rename_user_preset(self.ctx.library, ident, name.strip())
+        name = ask_text(self, "Rename preset", "Name:", text=p.name if p else "", ok="Rename")
+        if name:
+            C.rename_user_preset(self.ctx.library, ident, name)
             self.ctx.library_changed.emit()
 
     def _delete(self) -> None:
@@ -977,8 +1021,9 @@ class AssignGamesDialog(QDialog):
         self.setWindowTitle(f"Use “{preset.name}” for…")
         self.resize(420, 480)
         lay = dialog_layout(self)
-        lay.addWidget(muted_label(f"{ENGINE_NAMES.get(preset.engine, preset.engine)} games. Per-game changes of a "
-                                  "ticked game are replaced by the preset."))
+        lay.addLayout(dialog_header(f"Use “{preset.name}” for…",
+                                    f"{ENGINE_NAMES.get(preset.engine, preset.engine)} games. Per-game changes of a "
+                                    "ticked game are replaced by the preset.", wrap=True))
         self.list = QListWidget()
         self.before: set[str] = set()
         for rec in C.games_for_engine(ctx.library, preset.engine):
@@ -993,15 +1038,9 @@ class AssignGamesDialog(QDialog):
         if not self.list.count():
             lay.addWidget(muted_label("No games for this player in the library yet."))
         lay.addWidget(self.list, 1)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
         ok = primary_button("Apply")
         ok.clicked.connect(self.accept)
-        row.addWidget(cancel)
-        row.addWidget(ok)
-        lay.addLayout(row)
+        lay.addLayout(dialog_footer(ok, cancel=cancel_button(self)))
 
     def apply(self) -> None:
         lib = self.ctx.library

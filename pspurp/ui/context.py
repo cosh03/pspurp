@@ -21,6 +21,7 @@ class AppContext(QObject):
     rtp_changed = Signal()                # RTP packs installed / removed, or the download job started/ended
     rtp_progress = Signal(float, str)     # progress of the shared RTP download job
     lists_changed = Signal()              # a like, or a game list made / renamed / reordered / filled
+    community_changed = Signal()          # joined / left the community, or a join started / ended (membership.py)
 
     def __init__(self, settings: Optional[Settings] = None, library: Optional[Library] = None) -> None:
         super().__init__()

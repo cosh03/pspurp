@@ -506,6 +506,66 @@ def test_disabled_danger_button_looks_disabled(qtbot, qapp, dark):
         theme.apply(qapp, dark=False)
 
 
+def test_indicator_png_is_what_was_drawn(tmp_path):
+    """The radio / tick pictures are plain-zlib PNGs: Qt reads back the same pixels, @2x is each pixel doubled."""
+    from PySide6.QtGui import QColor, QImage
+    rows = theme._radio_pixels("#102030", "#ffffff", "#ff0000")
+    for scale in (1, 2):
+        p = tmp_path / f"r{scale}.png"
+        p.write_bytes(theme._png(rows, scale))
+        img = QImage(str(p))
+        assert (img.width(), img.height()) == (14 * scale, 14 * scale)
+        assert img.pixelColor(0, 0).alpha() == 0                             # outside the circle: see-through
+        assert img.pixelColor(5 * scale, 0).name() == "#102030"              # the ring
+        assert img.pixelColor(2 * scale, 5 * scale).name() == "#ffffff"      # inside, not the dot
+        assert img.pixelColor(7 * scale, 7 * scale).name() == "#ff0000"      # the dot
+    assert theme._radio_pixels("#102030", "#ffffff", None)[7][7] == "#ffffff"
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_radio_looks_different_from_a_checkbox(qtbot, qapp, dark):
+    """B-X1: a radio is a stepped-pixel circle with a dot, a checkbox a square (with a tick when ticked): picked
+    radios read as squares before, so "one of" looked like "any of"."""
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QCheckBox, QRadioButton, QStyle, QStyleOptionButton, QVBoxLayout, QWidget
+    before = theme.tokens()
+    theme.apply(qapp, dark=dark)
+    t = theme.tokens()
+    try:
+        assert all(f'url("{p}")' in theme.stylesheet(t) for p in theme.indicator_images(t).values())
+        host = QWidget()
+        qtbot.addWidget(host)
+        lay = QVBoxLayout(host)
+        rb, cb = QRadioButton("One of"), QCheckBox("Any of")
+        rb.setChecked(True)
+        cb.setChecked(True)
+        lay.addWidget(rb)
+        lay.addWidget(cb)
+        host.show()
+        qtbot.waitExposed(host)
+
+        def indicator(w, element):
+            opt = QStyleOptionButton()
+            opt.initFrom(w)
+            r = w.style().subElementRect(element, opt, w)
+            return w.grab().toImage(), r
+
+        def close(c: QColor, want: str) -> bool:
+            q = QColor(want)
+            return abs(c.red() - q.red()) + abs(c.green() - q.green()) + abs(c.blue() - q.blue()) < 40
+
+        img, r = indicator(rb, QStyle.SubElement.SE_RadioButtonIndicator)
+        assert (r.width(), r.height()) == (14, 14)
+        assert not close(img.pixelColor(r.left(), r.top()), t.edge)          # round: no frame in the corner
+        assert close(img.pixelColor(r.left() + 6, r.top()), t.edge)          # the ring's top run
+        assert close(img.pixelColor(r.center()), t.accent)                   # the dot
+        img, r = indicator(cb, QStyle.SubElement.SE_CheckBoxIndicator)
+        assert close(img.pixelColor(r.left(), r.top()), t.edge)              # square: the frame reaches the corner
+        assert close(img.pixelColor(r.left() + 7, r.top() + 7), t.accent_text)   # the tick on the accent fill
+    finally:
+        theme.apply(qapp, dark=before.dark)
+
+
 def test_warning_labels_follow_a_theme_switch(ctx, qtbot, qapp):
     """The RTP download error (Settings) and the unmapped-controls warning (game details) took the warn colour once
     from a per-widget style sheet: after a theme switch they kept the old theme's orange."""
@@ -1735,6 +1795,98 @@ def test_manage_update_writes_psp_names_on_the_stick(ctx, qtbot, tmp_path, monke
     assert names.fat_name("café.wav") in got and "café.wav" not in got
 
 
+def test_sidebar_puts_content_first_and_settings_last(ctx, qtbot):
+    """Library, Discover, Game lists, PSP, Saves | Community, Support, Settings; page numbers stay the same."""
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    side = win.nav[0].parentWidget().layout()
+    order = [side.itemAt(i).widget() for i in range(side.count())]
+    texts = [w.label for w in order if w in win.nav]
+    assert texts == ["Library", "Discover", "Game lists", "PSP", "Saves", "Community", "Support", "Settings"]
+    rule = next(i for i, w in enumerate(order) if w is not None and w.objectName() == "NavRule")
+    assert order.index(win.nav[3]) < rule < order.index(win.nav[6])
+    win.show_page(4)
+    assert win.stack.currentWidget() is win.settings and win.nav[4].isChecked()
+    win.nav[5].click()
+    assert win.stack.currentWidget() is win.lists
+
+
+def test_settings_jump_chips_and_no_separate_rpg_maker_buttons_card(ctx, qtbot):
+    from PySide6.QtWidgets import QLabel
+    from pspurp.ui.settings_page import SettingsPage
+    page = SettingsPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(900, 620)
+    page.show()
+    qtbot.waitExposed(page)
+    names = list(page.jump_chips)
+    assert names == ["PSP", "Library", "RPG Maker", "Look", "Updates", "itch.io", "Translation", "Controls", "About"]
+    # the chips stay put above the scroll
+    assert page.jump_row.parentWidget() is page and not page.scroll.widget().isAncestorOf(page.jump_row)
+    assert page.jump_chips["PSP"].isChecked()
+    bar = page.scroll.verticalScrollBar()
+    page.jump_chips["Translation"].click()
+    card = dict(page._jumps)["Translation"]
+    assert bar.value() == min(card.y(), bar.maximum()) and page.jump_chips["Translation"].isChecked()
+    page.jump_chips["About"].click()                      # the end of the page: About stays lit
+    assert page.jump_chips["About"].isChecked()
+    bar.setValue(0)                                       # scrolling by hand lights the group in view
+    assert page.jump_chips["PSP"].isChecked()
+    bar.setValue(dict(page._jumps)["Look"].y() + 5)
+    assert page.jump_chips["Look"].isChecked()
+    # EasyRPG's buttons are the Controls presets' "RPG Maker default" now, not a card of their own
+    texts = [lb.text() for lb in page.findChildren(QLabel)]
+    assert "RPG Maker buttons" not in texts and "PSP buttons" not in texts
+    assert page.controls_presets.easyrpg_default.count() >= 1
+    assert not hasattr(page, "controls")
+
+
+def test_text_prompt_is_off_while_empty_and_answers_stripped(ctx, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QLabel
+    from pspurp.ui import widgets
+    dlg = widgets.TextPrompt(None, "New list", "Name of the new list:", ok="Create")
+    qtbot.addWidget(dlg)
+    assert dlg.windowTitle() == "New list" and dlg.ok_btn.text() == "Create"
+    assert any(lb.objectName() == "Title" and lb.text() == "New list" for lb in dlg.findChildren(QLabel))
+    assert not dlg.ok_btn.isEnabled()
+    dlg.edit.setText("   ")
+    assert not dlg.ok_btn.isEnabled()
+    dlg.accept()                                          # Enter on an empty line does nothing
+    assert dlg.result() != QDialog.DialogCode.Accepted
+    dlg.edit.setText("  Cozy  ")
+    assert dlg.ok_btn.isEnabled() and dlg.value() == "Cozy"
+    # Cancel on the left, the main button on the right
+    row = dlg.layout().itemAt(dlg.layout().count() - 1).layout()
+    assert row.itemAt(0).widget() is dlg.cancel_btn and row.itemAt(row.count() - 1).widget() is dlg.ok_btn
+    many = widgets.TextPrompt(None, "New roadmap item", "Description:", multiline=True, allow_empty=True)
+    qtbot.addWidget(many)
+    assert many.ok_btn.isEnabled() and many.value() == ""
+    # through the helper: ask_new_list makes the list from the answer; cancelled = None
+    from pspurp.ui import lists_ui
+
+    def answer(d):
+        d.edit.setText(" Picks ")
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(widgets.TextPrompt, "exec", answer)
+    gl = lists_ui.ask_new_list(None, ctx)
+    assert gl is not None and gl.name == "Picks"
+    monkeypatch.setattr(widgets.TextPrompt, "exec", lambda d: QDialog.DialogCode.Rejected)
+    assert lists_ui.ask_new_list(None, ctx) is None
+    assert widgets.ask_text(None, "x") is None
+
+
+def test_discover_support_button_is_not_a_second_heart(ctx, qtbot, monkeypatch):
+    from pspurp.ui import discover_page, icons
+    seen = []
+    real = icons.icon
+    monkeypatch.setattr(icons, "icon", lambda name, *a, **k: (seen.append(name), real(name, *a, **k))[1])
+    page = discover_page.DiscoverPage(ctx)
+    qtbot.addWidget(page)
+    btn = page.details.support_btn
+    assert btn.text() == "Support the developer" and "coin" in seen
+    assert "coin" in icons.names() and not icons.pixmap("coin", 16).isNull()
+
+
 def _rb_item(i, state="done", message="", error="", details=""):
     from types import SimpleNamespace
     return SimpleNamespace(state=state, title=f"Game {i}", message=message, error=error, details=details)
@@ -1804,3 +1956,13 @@ def test_dragging_a_file_over_the_window_shows_the_drop_overlay(ctx, qtbot, tmp_
     win.dragEnterEvent(QDragEnterEvent(QPointF(400, 300), a, plain, Qt.MouseButton.LeftButton,
                                        Qt.KeyboardModifier.NoModifier))
     assert not ov.isVisible()                                          # only files light it up
+
+
+def test_style_sheets_use_bold_not_semibold():
+    # B-X2: a sans font without a SemiBold face makes Qt pick an odd one for 600 (Nimbus Sans Bold Italic on Linux)
+    import re
+    ui = Path(__file__).resolve().parent.parent / "pspurp" / "ui"
+    bad = [f"{p.name}:{n}" for p in sorted(ui.rglob("*.py"))
+           for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+           if re.search(r"font-weight:\s*[1-68]00\b", line)]
+    assert not bad, bad
