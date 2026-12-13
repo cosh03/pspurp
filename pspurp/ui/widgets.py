@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QGuiApplication, QPainter, QPainterPath,
                            QPixmap)
 from PySide6.QtWidgets import (QAbstractButton, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
@@ -312,6 +312,25 @@ def fit_to_screen(w: QWidget, width: int, height: int) -> None:
         width = min(width, free.width() - 16)
         height = min(height, free.height() - 40)    # the window manager's title bar comes on top
     w.resize(max(width, w.minimumWidth()), max(height, w.minimumHeight()))
+
+
+FLASH_MS = 1500
+
+
+def flash_text(btn: QPushButton, text: str = "Copied ✓", ms: int = FLASH_MS) -> None:
+    """Show ``text`` on ``btn`` for ``ms``, then its own text again ("Copy log" → "Copied ✓"): a click that
+    leaves no other trace gets one. A second click meanwhile restarts the wait and keeps the original text."""
+    timer = getattr(btn, "_flash_timer", None)
+    if timer is None:
+        timer = QTimer(btn)
+        timer.setSingleShot(True)
+        btn._flash_timer = timer
+        btn._flash_orig = btn.text()
+        timer.timeout.connect(lambda: btn.setText(btn._flash_orig))
+    elif not timer.isActive():
+        btn._flash_orig = btn.text()
+    btn.setText(text)
+    timer.start(ms)
 
 
 def fit_control(*widgets: QWidget) -> None:
