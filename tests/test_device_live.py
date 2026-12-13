@@ -117,7 +117,13 @@ def test_wifi_transport_from_hello_and_remote_actions_gated(live):
     assert hello_transport(Hello(raw={"link_via": "usb"})) == T_USB_LINK
     dev, pend, psp = live(h)
     assert dev.link.transport == T_WIFI_LINK and dev.link.address == "192.168.12.40"
+    # the core can't send remote commands yet: none offered, whatever the hello lists
+    assert not any(dev.can(a) for a in ("launch", "quit", "screenshot", "restart"))
+    sent = []
+    pend.core.remote = lambda action, arg="": sent.append((action, arg))
     assert dev.can("screenshot") and dev.can("launch") and not dev.can("restart") and not dev.can("quit")
+    dev.act("launch", "Yume Nikki")
+    assert sent == [("launch", "Yume Nikki")]
     assert dev.can("disconnect") and not dev.can("usb_drive")      # USB drive needs the cable
     dev2, _p, _s = live()
     assert not any(dev2.can(a) for a in ("launch", "quit", "screenshot", "restart"))   # launcher doesn't offer them
@@ -272,3 +278,48 @@ def test_card_reader_is_not_the_usb_drive(live):
     assert dev.can("eject") and not dev.can("back_to_link")
     dev.reader_check = lambda: 1 / 0                 # a broken probe reads as the PSP's own USB drive
     assert dev.transport() == T_USB_DRIVE
+
+
+def test_set_model_writes_the_stick_and_the_shadow(live, tmp_path):
+    """"Set model…" (the PSP didn't report its model): PSP/PSPURP.JSON on the stick through the connection, other
+    keys kept, the shadow's copy too; the page's info reads it back; the PSP's own report still wins."""
+    import json as _json
+    from pspurp.core import psp_device
+    dev, pend, psp = live()
+    fs, root = pend.core.fs, pend.core.root
+    pushed = {}
+    fs.read_bytes = lambda rel: _json.dumps({"keep": 1}).encode() if rel == "PSP/PSPURP.JSON" else b""
+    fs.push_batch = lambda items: (pushed.update({i.rel: i.src for i in items}), BatchResult(done=list(pushed)))[1]
+    assert dev.can("set_model")
+    (root / "PSP" / "GAME" / "PSPURP" / "device.json").unlink()      # no report: the model is unknown
+    dev.refresh()
+    assert dev.info.model == ""
+    dev.set_model(psp_device.model_by_key("3000"), " 6.61 ")
+    data = _json.loads(pushed["PSP/PSPURP.JSON"])
+    assert data == {"keep": 1, "psp": {"model": "3000", "firmware": "6.61"}}
+    assert _json.loads((root / "PSP" / "PSPURP.JSON").read_text())["psp"]["model"] == "3000"
+    assert dev.info.model == psp_device.model_by_key("3000").name and dev.info.firmware == "6.61"
+    assert dev.info.ram_mb == psp_device.model_by_key("3000").ram_mb
+    assert "Model set" in dev.log[-1].text
+    fs.push_batch = lambda items: BatchResult(failed={items[0].rel: "no room"})
+    dev.set_model(psp_device.model_by_key("1000"))
+    assert dev.log[-1].level == "error" and dev.info.model == psp_device.model_by_key("3000").name
+    pend.core.connected = False
+    assert not dev.can("set_model")
+
+
+def test_reported_model_wins_over_the_picked_one(live):
+    from pspurp.core import psp_device
+    dev, pend, psp = live()
+    psp_device.write_card_model(pend.core.root, psp_device.model_by_key("go"), "6.20")
+    dev.refresh()
+    assert dev.info.model.startswith("PSP-2000") and dev.info.firmware == "6.61"
+
+
+def test_drive_hooks_reach_the_card_watcher(live):
+    dev, pend, psp = live()
+    assert dev.unmounted() == [] and not dev.drive_busy()
+    opened = []
+    dev.drive_hooks = (lambda: ["d"], lambda: True, opened.append)
+    dev.open_drive("/dev/sdc1")
+    assert dev.unmounted() == ["d"] and dev.drive_busy() and opened == ["/dev/sdc1"]

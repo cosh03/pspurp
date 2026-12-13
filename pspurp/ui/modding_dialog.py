@@ -5,7 +5,7 @@ copies them to the memory stick and explains the steps done on the PSP. The logi
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath, QPen
@@ -168,9 +168,13 @@ class ModelPicker(QWidget):
 class ModelDialog(QDialog):
     """“Unknown — choose your model”: model + firmware, remembered on this memory stick."""
 
-    def __init__(self, card_root: Path, current: Optional[PspModel], firmware: str, parent: QWidget | None = None) -> None:
+    def __init__(self, card_root: Optional[Path], current: Optional[PspModel], firmware: str,
+                 parent: QWidget | None = None, save: Optional[Callable[[Optional[PspModel], str], None]] = None) -> None:
+        """``save(model, firmware)`` instead of writing to ``card_root`` (the PSP page writes through the
+        connection: the link has no folder on this PC)."""
         super().__init__(parent)
-        self.card_root = Path(card_root)
+        self.card_root = Path(card_root) if card_root is not None else None
+        self.save = save
         self.setWindowTitle("Your PSP")
         lay = dialog_layout(self)
         lay.addWidget(title_label("Which PSP is this?"))
@@ -196,6 +200,10 @@ class ModelDialog(QDialog):
         lay.addLayout(btns)
 
     def _save(self) -> None:
+        if self.save is not None:
+            self.save(self.picker.model, self.fw.text())
+            self.accept()
+            return
         try:
             write_card_model(self.card_root, self.picker.model, self.fw.text())
         except PSPURPError as e:
