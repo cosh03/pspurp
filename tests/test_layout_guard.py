@@ -10,8 +10,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PSPURP_THEME", "light")
 
 from PySide6.QtCore import QEvent  # noqa: E402
-from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QApplication, QComboBox, QLabel,  # noqa: E402
-                               QLineEdit, QScrollArea)
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication,  # noqa: E402
+                               QComboBox, QLabel, QLineEdit, QScrollArea)
 
 from pspurp.core import ItchGame, Library, Settings, import_game  # noqa: E402
 from pspurp.ui import theme  # noqa: E402
@@ -68,6 +69,14 @@ def layout_problems(root) -> list[str]:
             continue
         if lb.heightForWidth(lb.width()) > lb.height() + 1:
             out.append(f"wrapped text clipped: {lb.text()[:40]!r} needs {lb.heightForWidth(lb.width())} has {lb.height()}")
+    for view in root.findChildren(QAbstractItemView):   # a placeholder laid out on a list's viewport
+        vp = view.viewport()
+        if not _shown(vp):
+            continue
+        for lb in vp.findChildren(QLabel):
+            x = lb.mapTo(vp, QPoint(0, 0)).x()
+            if _shown(lb) and lb.text() and (x < 0 or x + lb.width() > vp.width()):
+                out.append(f"text cut by a list's edge: {lb.text()[:40]!r} spans {x}..{x + lb.width()} of {vp.width()}")
     inputs = root.findChildren(QComboBox) + root.findChildren(QLineEdit) + root.findChildren(QAbstractButton)
     for w in inputs:
         if _shown(w) and not isinstance(w.parentWidget(), QLineEdit) and w.height() < w.sizeHint().height() - 1:
@@ -141,6 +150,24 @@ def test_sidebar_psp_entry_has_its_state_line_before_show(ctx, qtbot):
     _settle(qtbot, win, 400)
     assert b.sizeHint().height() == before
     assert b.height() >= b.sizeHint().height() - 1
+
+
+def test_game_lists_empty_hint_fits_a_narrow_window(ctx, qtbot):
+    """The Liked list's empty hint sits on the list's viewport at a fixed 380 px: at the minimum window size the
+    viewport is ~360 px, so its end ("…it shows up here.") was cut off. It now wraps within the viewport."""
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    win.resize(*MIN_SIZE)
+    win.show_page(win.PAGE_LISTS)
+    _settle(qtbot, win, 300)
+    lb = win.lists.empty_text
+    assert lb.isVisible() and "shows up here" in lb.text()
+    assert lb.width() <= lb.parentWidget().width()
+    assert not layout_problems(win), layout_problems(win)
+    win.resize(1180, 760)   # room again: back to its full width
+    _settle(qtbot, win, 300)
+    assert lb.width() == 380
 
 
 def test_settle_applies_a_late_size_hint_change(ctx, qtbot):
