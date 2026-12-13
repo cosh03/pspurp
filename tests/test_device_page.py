@@ -234,3 +234,91 @@ def test_storage_headline_after_sync_and_pending_legend(page, qapp):
 def QLabel_():  # noqa: N802
     from PySide6.QtWidgets import QLabel
     return QLabel
+
+
+def test_ticked_removals_make_room_in_the_storage_card(page, qapp):
+    """Removals from the PSP run first in a sync: the card counts the room they free, not "N short"."""
+    from pspurp.ui.psp_model import Change
+    MB = 1024 * 1024
+    dev, p = page("usb-link")
+    s = p.storage
+    dev.psp.set_status(free_bytes=100 * MB)
+    assert "short for this sync" in s.after_head.text()                     # ~155 MB ticked, 100 MB free
+    pines = next(r for r in dev.psp.on_psp if r.title == "In the Pines")      # 212 MB on the stick
+    dev.psp.set_changes(list(dev.psp.changes) + [Change(f"psprm:{pines.key}", "removed", pines.title,
+                                                        pines.size_bytes, "Remove from the PSP")])
+    assert "after sync" in s.after_head.text() and not s.bar.full
+    qapp.processEvents()
+    assert any(w.text().startswith("To remove  −") for w in s.findChildren(QLabel_()) if visible(w))
+
+
+def test_other_content_remove_waits_for_a_copy(page, qtbot, monkeypatch):
+    """A copy (or sync) running: Remove is greyed with why; a Remove that slips through says so and keeps the
+    dialog open instead of closing as if it had worked."""
+    from PySide6.QtCore import Qt
+    from pspurp.ui import widgets
+    dev, p = page("low-space")
+    dlg = OtherContentDialog(dev, p)
+    qtbot.addWidget(dlg)
+    dlg.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Checked)
+    assert dlg.rm_btn.isEnabled() and dlg.busy.isHidden()
+    dev.set_busy("Copying to this PC…")
+    assert not dlg.rm_btn.isEnabled() and "Copying" in dlg.busy.text() and not dlg.busy.isHidden()
+    errors = []
+    monkeypatch.setattr(widgets, "show_error", lambda _p, msg, *a, **k: errors.append(msg))
+    dlg._remove()
+    assert errors and "Wait for the copy" in errors[0] and dlg.result() == 0
+    assert "Persona.iso" in {o.label for o in dev.other}                    # nothing removed
+    dev.set_busy("")
+    assert dlg.rm_btn.isEnabled()
+
+
+def test_theme_switch_recolours_the_page(page, monkeypatch):
+    """theme.retheme_all calls retheme() on every widget: the page's baked colours (the active connection row, the
+    second text colour, the steps' rule and "or", the result edge) follow the new theme."""
+    from pspurp.ui import theme, theme_tokens
+    dev, p = page("usb-link")
+    dark_sel = theme.tokens().sel
+    assert dark_sel in p.conn.usb.styleSheet()
+    monkeypatch.setattr(theme, "_current", theme.LIGHT)
+    for w in (p.conn, p.storage, p.hero, p.hero.howto):
+        w.retheme()
+    light2 = theme_tokens.LIGHT["text2"]
+    assert theme.LIGHT.sel in p.conn.usb.styleSheet() and dark_sel not in p.conn.usb.styleSheet()
+    assert light2 in p.hero.state2.styleSheet()
+    assert light2 in p.hero.howto.watching.styleSheet() and light2 in p.hero.howto.orl.styleSheet()
+    assert theme.LIGHT.border in p.hero.howto.rules[0].styleSheet()
+    from pspurp.ui.widgets import _EdgeBar, edge_note
+    note = edge_note("warn", "x")
+    edge = note.findChild(_EdgeBar)
+    edge.retheme()
+    assert theme.LIGHT.warn in edge.styleSheet()
+
+
+def test_without_the_link_the_page_offers_usb_drive(page, monkeypatch):
+    """Off Linux the link's PC side doesn't run: no promise of a USB link that never connects."""
+    from pspurp.core import link_relay
+    monkeypatch.setattr(link_relay, "LINUX", False)
+    dev, p = page("never")
+    assert "Settings › USB Connection" in p.hero.howto.steps[1].text()
+    dev.set_state("offline")
+    c = p.conn
+    assert c.usb.line.text() == "Linux only for now" and c.usb.badge.isHidden()
+    assert c.drive.badge.text() == "Default" and not c.drive.badge.isHidden()
+    assert c.wifi.line.text() == "Linux only for now" and not c.wifi_box.isEnabled()
+    assert c.why_text.text().startswith("USB drive (default)")
+
+
+def test_page_wording_matches_what_it_shows(page):
+    """One name per thing: the tab and its card say "On the PSP", the WiFi row says when it can be allowed, the
+    Details' Firmware row says "—" when unknown, and moving PSPURP's result shows under Details."""
+    from PySide6.QtWidgets import QLabel
+    dev, p = page("usb-link")
+    assert any(lb.text() == "On the PSP" for lb in p.hub.psp_card.findChildren(QLabel))
+    dev.link.wifi_enabled = None
+    p.conn.render()
+    assert p.conn.wifi.line.text() == "Can be allowed once the PSP connects over the USB link"
+    dev.info.firmware = ""
+    assert dict(p.hero._rows())["Firmware"].startswith("—")
+    assert p.hero.details.isAncestorOf(p.hub.install_note)
+    assert "hotspot" in p.conn.wifi_box.toolTip() and "PSPLINK" not in p.conn.wifi_box.toolTip()

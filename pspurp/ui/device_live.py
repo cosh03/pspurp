@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, QTimer
 
-from pspurp.core import card_usage, psp_device, wifi_link
+from pspurp.core import card_usage, plural, psp_device, wifi_link
 from pspurp.core.link_log import LinkLog
 
 from .device_model import (T_NONE, T_READER, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK, U_GAMES, U_OTHER, U_SAVES,
@@ -100,6 +100,10 @@ class LiveDeviceModel(DeviceModel):
         self._extra: dict[str, dict] = {}       # card id -> what's outside the shadow's prefixes (ISO/, VIDEO/…)
         self._job: Optional[Job] = None         # that listing
         self._rm_job: Optional[Job] = None      # a removal (#81)
+        self._copy_job: Optional[Job] = None    # "Copy to PC first…": no removal while it reads the files
+        # main_window: True when the open memory stick is in a card reader / a folder picked by hand (no PSP
+        # behind it, so no link to go back to)
+        self.reader_check: Optional[Callable[[], bool]] = None
         self._since = 0.0
         self._prev = T_NONE
         self._usage_timer = QTimer(self)
@@ -136,7 +140,11 @@ class LiveDeviceModel(DeviceModel):
         if s.connection == LINK:
             return hello_transport(self.pending.connection().hello)
         if s.connection == USB:
-            return T_USB_DRIVE          # a card reader looks the same from here (psp_device.Connection.kind: later)
+            try:
+                reader = bool(self.reader_check and self.reader_check())
+            except Exception:  # noqa: BLE001 - a nicety: a failed probe reads as the PSP's own USB drive
+                reader = False
+            return T_READER if reader else T_USB_DRIVE
         return T_NONE
 
     def _refresh_link(self) -> None:
@@ -159,7 +167,9 @@ class LiveDeviceModel(DeviceModel):
     def _log_transport(self, old: str, new: str) -> None:
         from .device_model import TRANSPORT_LABEL
         if new:
-            self.add_log("info", f"Connected over the {TRANSPORT_LABEL[new]}", f"transport {new}")
+            text = {T_USB_DRIVE: "Opened as USB drive", T_READER: "Card reader opened"}.get(
+                new, f"Connected over the {TRANSPORT_LABEL[new]}")
+            self.add_log("info", text, f"transport {new}")
         elif old:
             self.add_log("info", "Disconnected", f"transport {old} -> none")
 
@@ -220,7 +230,9 @@ class LiveDeviceModel(DeviceModel):
             return ok and (action != "quit" or bool(p.status.running))
         if action == "usb_drive":
             return t == T_USB_LINK and p.can("connect_usb")
-        if action in ("back_to_link", "eject"):
+        if action == "back_to_link":            # a card reader has no link to go back to: Eject only
+            return t == T_USB_DRIVE and p.can("disconnect")
+        if action == "eject":
             return t in (T_USB_DRIVE, T_READER) and p.can("disconnect")
         if action == "disconnect":
             return linked and p.can("disconnect", LINK)
@@ -231,7 +243,8 @@ class LiveDeviceModel(DeviceModel):
         if action == "mod":
             return "mod" in getattr(p, "actions", {})
         if action == "remove_other":
-            return self._card()[0] is not None and not p.syncing and self._rm_job is None
+            return (self._card()[0] is not None and not p.syncing and self._rm_job is None
+                    and self._copy_job is None)
         return False
 
     def act(self, action: str, arg: str = "") -> None:
@@ -290,13 +303,15 @@ class LiveDeviceModel(DeviceModel):
         self._copy_job = job
 
         def done(res) -> None:
+            self._copy_job = None
             self.busy_action = ""
             failed = dict(getattr(res, "failed", {}) or {})
             self.add_log("ok" if not failed else "warn",
-                         f"Copied {len(files) - len(failed)} of {len(files)} files to {dest}",
+                         f"Copied {len(files) - len(failed)} of {plural(len(files), 'file')} to {dest}",
                          "pull " + " ".join(paths) + ("; failed: " + ", ".join(failed) if failed else ""))
 
         def fail(msg: str, details: str = "") -> None:
+            self._copy_job = None
             self.busy_action = ""
             self.add_log("error", f"Couldn't copy: {msg}", details)
         job.finished_ok.connect(done)
@@ -320,8 +335,8 @@ class LiveDeviceModel(DeviceModel):
             failed = dict(getattr(res, "failed", {}) or {})
             n_ok = len(files) - len(failed)
             self.add_log("ok" if not failed else "warn",
-                         f"Removed {len(paths)} item(s) from the memory stick" if not failed else
-                         f"Removed {n_ok} of {len(files)} files; {len(failed)} couldn't be removed",
+                         f"Removed {plural(len(paths), 'item')} from the memory stick" if not failed else
+                         f"Removed {n_ok} of {plural(len(files), 'file')}; {len(failed)} couldn't be removed",
                          "rm " + " ".join(paths) + ("; failed: " + ", ".join(failed) if failed else ""))
             self._extra.pop(self._card()[1], None)
             if hasattr(self.pending, "verify_now"):
