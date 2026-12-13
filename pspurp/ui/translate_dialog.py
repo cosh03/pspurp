@@ -202,7 +202,7 @@ class StageList(QWidget):
 
 class TranslateDialog(QDialog):
     sync_requested = Signal()
-    settings_requested = Signal()
+    settings_requested = Signal(str)    # a Settings section key ("translation"): the page scrolls to that card
 
     def __init__(self, ctx: AppContext, game_id: str, parent: QWidget | None = None,
                  provider_factory: Optional[Callable[[ProviderConfig], object]] = None,
@@ -297,13 +297,13 @@ class TranslateDialog(QDialog):
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
         row.addStretch(1)
-        self.start_btn = primary_button("Start")
+        self.start_btn = primary_button("Translate")
         self.start_btn.clicked.connect(self.start)
         row.addWidget(self.start_btn)
         return scrolling_page(content, row)
 
     def _open_settings(self) -> None:
-        self.settings_requested.emit()
+        self.settings_requested.emit("translation")
         self.reject()
 
     def _language_changed(self, *_: object) -> None:

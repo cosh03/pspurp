@@ -39,7 +39,7 @@ def engine_mb() -> str:
 
 
 SYSTEM_HOW = {
-    "rpgmaker": "through our EasyRPG engine.",
+    "rpgmaker": "through our EasyRPG player.",
     "retro": "through RetroArch 1.21.0, installed on the memory stick when you sync the first ROM.",
     "pico8": "with our FAKE-08 player.",
     "tic80": "with our TIC-80 player (Lua carts).",
@@ -114,8 +114,9 @@ class SettingsPage(QWidget):
         outer.setContentsMargins(*theme.PAGE_MARGINS)
         outer.setSpacing(theme.PAGE_GAP)
         outer.addWidget(title_label("Settings"))
-        scroll = QScrollArea()
+        scroll = self.scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        self.sections: dict[str, QWidget] = {}   # scroll_to keys → their card
         body = QWidget()
         lay = QVBoxLayout(body)
         lay.setContentsMargins(0, 0, 8, 0)
@@ -140,7 +141,7 @@ class SettingsPage(QWidget):
                                         "and comes back to it when a game quits."))
         card.body.addWidget(self.per_game)
         card.body.addWidget(muted_label("Every game shows up in the PSP menu with its own picture and title. Each one carries "
-                                        f"its own copy of the game engine (about {engine_mb()} per game)."))
+                                        f"its own copy of the player (about {engine_mb()} per game)."))
         for rb in (self.per_game, self.pspurp):
             rb.toggled.connect(lambda on: on and self._layout_changed())
         lay.addWidget(card)
@@ -308,7 +309,7 @@ class SettingsPage(QWidget):
         self.updates_cb.toggled.connect(self._updates_toggled)
         card.body.addWidget(self.updates_cb)
         card.body.addWidget(muted_label("Nothing is ever installed on its own. When a new version of the app or of the PSP "
-                                        "engine is available, you'll see what's new and decide."))
+                                        "player is available, you'll see what's new and decide."))
         self.check_now_btn = chk = button("Check now")
         chk.clicked.connect(self.check_updates_requested)
         card.body.addWidget(chk, 0, Qt.AlignmentFlag.AlignLeft)
@@ -342,6 +343,7 @@ class SettingsPage(QWidget):
         self.translation = TranslationSettings(ctx)
         card.body.addWidget(self.translation)
         lay.addWidget(card)
+        self.sections["translation"] = card
 
         # --- controls presets (per-game controls, stage 2) ---
         card = Card()
@@ -387,8 +389,8 @@ class SettingsPage(QWidget):
         about = QLabel(
             f"PSPURP ({APP_FULL_NAME}) {APP_VERSION} — free software under the GNU GPL version 3.<br>"
             f'<a href="{REPO_URL}">Website and source code</a><br><br>'
-            "The RPG Maker engine is EasyRPG Player (GPLv3) by the EasyRPG team, using the PSP port by xeonliu. "
-            f'<a href="{ENGINE_SRC_URL}">Source code of the engine used here</a>.<br>'
+            "The RPG Maker player is EasyRPG Player (GPLv3) by the EasyRPG team, using the PSP port by xeonliu. "
+            f'<a href="{ENGINE_SRC_URL}">Source code of the player used here</a>.<br>'
             "The other PSP players (FAKE-08, TIC-80, Adventure Game Studio, LÖVE, Bitsy, PSPURP's Ren'Py player and RetroArch) keep "
             f'their own licences: <a href="{THIRD_PARTY_URL}">every bundled part with its licence and source</a>.<br>'
             "Bundled helpers: FFmpeg (GPL) and 7-Zip (LGPL).")
@@ -403,6 +405,19 @@ class SettingsPage(QWidget):
         ctx.rtp_changed.connect(self._refresh)
         ctx.rtp_progress.connect(self.rtp_dl_progress.update_progress)
         self._refresh()
+
+    def scroll_to(self, section: str) -> None:
+        """Bring one card (a ``sections`` key) to the top of the page; unknown keys leave the scroll alone. Again
+        once the event loop has laid the page out (it may have only just been shown)."""
+        card = self.sections.get(section)
+        if card is None:
+            return
+        def go() -> None:
+            if shiboken6.isValid(card) and shiboken6.isValid(self.scroll):
+                self.scroll.widget().layout().activate()
+                self.scroll.verticalScrollBar().setValue(card.y())
+        go()
+        QTimer.singleShot(0, go)
 
     # --- refresh ------------------------------------------------------------
     def _refresh(self) -> None:

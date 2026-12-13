@@ -208,14 +208,23 @@ class CropWidget(QWidget):
 
 
 class PspPreview(QWidget):
-    """Approximation of the PSP's game menu: background picture, the game icon and its title."""
+    """Approximation of what the PSP shows for a game: the XMB game menu (background picture, icon, title) for the
+    one-icon-per-game layout, or the PSPURP cover launcher's home row (the icon as the selected cover, the title
+    and system under it) for the PSPURP layout (``set_launcher``)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.background: Optional[QPixmap] = None
         self.icon: Optional[QPixmap] = None
         self.title = ""
+        self.launcher = False
+        self.system = ""          # the launcher's info line under the title ("RPG Maker 2000/2003")
         self.set_display_width(420)
+
+    def set_launcher(self, on: bool, system: str = "") -> None:
+        if (on, system) != (self.launcher, self.system):
+            self.launcher, self.system = on, system
+            self.update()
 
     def set_display_width(self, w: int) -> None:
         """Shown smaller than the real 480x272 screen; everything is painted in PSP coordinates and scaled."""
@@ -242,6 +251,10 @@ class PspPreview(QWidget):
         path = QPainterPath()
         path.addRect(QRectF(r))
         p.setClipPath(path)
+        if self.launcher:
+            self._paint_launcher(p)
+            p.end()
+            return
         if self.background is not None:
             p.drawPixmap(r, self.background)
         else:
@@ -283,3 +296,61 @@ class PspPreview(QWidget):
         p.drawText(tr, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
                    self.title or "Game title")
         p.end()
+
+    def _paint_launcher(self, p: QPainter) -> None:
+        """The launcher's home screen in its default dark theme and covers row (pspurp-launcher src/main.c
+        draw_home / draw_row / draw_cover / draw_title_info), in PSP pixels: top bar, the selected cover 144x80 at
+        1.1x with its accent frame and hard shadow, dimmed neighbours, the title and the system line, the hints."""
+        from .theme_tokens import DARK as K
+
+        def c(key: str, alpha: int = 255) -> QColor:
+            q = QColor(K[key])
+            q.setAlpha(alpha)
+            return q
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.fillRect(0, 0, 480, 272, c("bg"))
+        p.fillRect(0, 0, 480, 47, c("surface"))
+        p.fillRect(0, 47, 480, 1, c("edge", 150))
+        p.fillRect(0, 48, 480, 1, c("shadow"))
+        p.fillRect(0, 236, 480, 1, c("edge", 150))
+        p.fillRect(0, 237, 480, 35, c("surface"))
+        for i in range(8):        # stepped glow band behind the row
+            p.fillRect(i * 30, 60, 30, 104, c("edge", 5 * (i + 1)))
+            p.fillRect(450 - i * 30, 60, 30, 104, c("edge", 5 * (i + 1)))
+        p.setFont(theme.pixel_font(16, theme.PIXEL_FAMILY))
+        p.setPen(c("accent"))
+        p.drawText(QRect(15, 12, 160, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "PSPURP")
+        p.setPen(QPen(c("edge"), 1))      # the filter pill
+        p.setBrush(c("sel"))
+        p.drawRect(QRect(212, 13, 56, 21))
+        p.setFont(theme.pixel_font(16))
+        p.setPen(c("text"))
+        p.drawText(QRect(212, 13, 56, 21), Qt.AlignmentFlag.AlignCenter, "All")
+        p.setPen(Qt.PenStyle.NoPen)
+        for cx in (84, 396):              # neighbours: 144x80, 70 % bright, a 1 px dark keyline
+            p.fillRect(cx - 73, 71, 146, 82, c("bar_bg"))
+            p.fillRect(cx - 72, 72, 144, 80, QColor(K["surface"]).darker(110))
+        w, h = 158, 88                    # the selected cover at 1.1x, centred on (240, 112)
+        x, y = 240 - w // 2, 112 - h // 2
+        p.fillRect(x + 2, y + 2, w + 4, h + 4, c("shadow", 200))
+        p.fillRect(x - 2, y - 2, w + 4, h + 4, c("accent"))
+        if self.icon is not None:
+            p.drawPixmap(QRect(x, y, w, h), self.icon)
+        else:
+            p.fillRect(x, y, w, h, c("bar_bg"))
+        p.setFont(theme.pixel_font(16, bold=True))
+        fm = p.fontMetrics()
+        title = fm.elidedText(self.title or "Game title", Qt.TextElideMode.ElideRight, 448)
+        p.setPen(c("shadow"))
+        p.drawText(QRect(17, 165, 448, 22), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, title)
+        p.setPen(c("text"))
+        p.drawText(QRect(16, 164, 448, 22), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, title)
+        if self.system:
+            p.setFont(theme.pixel_font(16))
+            p.setPen(c("accent"))
+            p.drawText(QRect(16, 198, 448, 20), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, self.system)
+        p.setFont(theme.pixel_font(16))
+        p.setPen(c("dim"))
+        p.drawText(QRect(16, 244, 448, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   "✕ Start    △ Details · Sort    START Settings    □ View")

@@ -125,8 +125,35 @@ def test_translate_dialog_not_ready_and_unsupported(ctx, qtbot, tmp_path):
     assert not dlg.start_btn.isEnabled()
     zh = dlg.lang.findData("zh")
     assert zh >= 0 and not dlg.lang.model().item(zh).isEnabled()
-    with qtbot.waitSignal(dlg.settings_requested):
+    assert dlg.start_btn.text() == "Translate"           # B-L8: the task's verb, as Export and Add say theirs
+    with qtbot.waitSignal(dlg.settings_requested) as sig:
         dlg._open_settings()
+    assert sig.args == ["translation"]                   # B-L11: Settings opens at the translation card
+
+
+def test_settings_scroll_to_the_translation_card(ctx, qtbot):
+    """B-L11: "Set up…" (game page → Translate) shows Settings scrolled to its Translation card, not the top."""
+    from pspurp.ui.game_detail import GameDetailDialog
+    from pspurp.ui.settings_page import SettingsPage
+    page = SettingsPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(900, 600)
+    page.show()
+    bar = page.scroll.verticalScrollBar()
+    assert bar.value() == 0
+    page.scroll_to("nothing-such")
+    assert bar.value() == 0
+    page.scroll_to("translation")
+    card = page.sections["translation"]
+    assert bar.value() > 0 and bar.value() == min(card.y(), bar.maximum())
+    top = card.mapTo(page.scroll.viewport(), card.rect().topLeft()).y()
+    assert 0 <= top < 40                                  # the card's top is at the top of the view
+    rec = import_game(make_text_game(ctx.library.root.parent / "src2" / "Relay"), ctx.library)
+    game = GameDetailDialog(ctx, rec.id)
+    qtbot.addWidget(game)
+    with qtbot.waitSignal(game.settings_requested) as sig:
+        game._relay_settings("translation")
+    assert sig.args == ["translation"]
 
 
 def test_translation_settings_save_without_leaking_keys(ctx, qtbot, app_home, monkeypatch):

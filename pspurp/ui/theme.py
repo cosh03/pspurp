@@ -289,6 +289,8 @@ def stylesheet(t: Tokens) -> str:
     QFrame#Card {{ background: {t.surface}; {raised} }}
     QFrame#DropZone {{ background: {t.surface}; border: {f}px dashed {t.border}; }}
     QFrame#DropZone[active="true"] {{ border: {f}px solid {t.edge}; background: {t.sel}; }}
+    QFrame#DropZone[overlay="true"] {{ border: {f}px solid {t.edge};
+        background: rgba({QColor(t.sel).red()}, {QColor(t.sel).green()}, {QColor(t.sel).blue()}, 225); }}
     QLabel#AppTitle {{ color: {t.accent}; }}
     QLabel#Title {{ color: {t.text}; padding-bottom: 2px; }}
     QLabel#Subtitle {{ font-size: 10pt; color: {t.text_muted}; }}

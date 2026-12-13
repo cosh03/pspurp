@@ -447,16 +447,18 @@ def test_check_now_answers_while_the_startup_check_runs_and_never_stacks_dialogs
 
 
 def test_updates_dialog_after_the_engine_update(ctx, qtbot):
-    """No dead "Update the engine" button and no "Updates available" headline once the only update is in."""
+    """No dead "Update the player" button and no "Updates available" headline once the only update is in; the PSP
+    side is called the player, as on the game page (engine = the game's maker tool, as in Discover)."""
     from pspurp.core import UpdateCheck
     from pspurp.core.updates import Release
     from pspurp.ui.updates_dialog import UpdatesDialog
     dlg = UpdatesDialog(ctx, UpdateCheck(engine=Release("e2", "Engine 2", "", "")), None)
     qtbot.addWidget(dlg)
     assert dlg.title.text() == "Updates available" and dlg.engine_btn.isVisibleTo(dlg)
+    assert dlg.engine_btn.text() == "Update the player"
     dlg._engine_done(None)
     assert not dlg.engine_btn.isVisibleTo(dlg) and dlg.title.text() == "You're up to date"
-    assert dlg.engine_result.headline.text() == "Engine updated"
+    assert dlg.engine_result.headline.text() == "Player updated"
 
 
 @pytest.mark.parametrize("dark", [False, True])
@@ -819,6 +821,24 @@ def test_manage_dialog_lists_deletes_and_moves(ctx, qtbot, tmp_path):
     dlg.reload()
     assert dlg.entries == [] and not dlg.checks and not dlg.delete_btn.isEnabled()
     assert dlg.note.text() == "No memory stick is connected."
+    assert dlg.empty is None                     # no stick: the note says so, no "No games on this stick" page
+
+
+def test_manage_dialog_with_no_games_shows_an_empty_state(ctx, qtbot, tmp_path):
+    """B-L7: a stick with no games: the Library's empty look ("No games on this memory stick" + what fills it),
+    not a muted line over blank space."""
+    from pspurp.ui.manage_dialog import ManageDialog
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(card_root))
+    dlg = ManageDialog(ctx, None)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qtbot.waitUntil(lambda: dlg.list_job.isFinished() and dlg.empty is not None, timeout=10000)
+    from PySide6.QtWidgets import QLabel
+    texts = [w.text().replace("\u200b", "") for w in dlg.empty.findChildren(QLabel)]
+    assert "No games on this memory stick" in texts and "Sync puts your library's games here." in texts
+    assert dlg.empty.isVisible() and dlg.entries == [] and not dlg.delete_btn.isEnabled()
 
 
 def test_manage_batch_stop_touches_no_further_game(ctx, qtbot, tmp_path):
@@ -1713,3 +1733,74 @@ def test_manage_update_writes_psp_names_on_the_stick(ctx, qtbot, tmp_path, monke
     assert not ran["res"].failed, ran["res"].failed
     got = {q.name for q in card_root.rglob("*")}
     assert names.fat_name("café.wav") in got and "café.wav" not in got
+
+
+def _rb_item(i, state="done", message="", error="", details=""):
+    from types import SimpleNamespace
+    return SimpleNamespace(state=state, title=f"Game {i}", message=message, error=error, details=details)
+
+
+def test_rebuild_end_shows_a_notice_bar_not_a_box(ctx, qtbot, monkeypatch):
+    """B-L2: no modal "Rebuild finished" box (the game page already says "Rebuilt ✓"): a note under the pages. A
+    plain success hides itself; a failure keeps a Details… button that opens the error with its details."""
+    from pspurp.ui import main_window as mw, rebuild_queue
+    boxes = []
+    monkeypatch.setattr(mw, "show_info", lambda *a, **k: boxes.append(("info", a)))
+    monkeypatch.setattr(mw, "show_error", lambda *a, **k: boxes.append(("error", a, k)))
+    monkeypatch.setattr(mw, "REBUILD_NOTICE_MS", 50)
+    win = mw.MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    bar = win.rebuild_notice
+    win._rebuilds_drained([_rb_item(0)])
+    assert boxes == [] and bar.isVisible() and bar.chip.kind == "ok" and not bar.action_btn.isVisibleTo(bar)
+    assert bar.text.text().startswith("Rebuilt: Game 0.")
+    qtbot.waitUntil(lambda: not bar.isVisible(), timeout=3000)          # goes away on its own
+    win._rebuilds_drained([_rb_item(0), _rb_item(1, rebuild_queue.FAILED, error="disk full", details="tb")])
+    assert boxes == [] and bar.isVisible() and bar.chip.kind == "warn" and bar.action_btn.isVisibleTo(bar)
+    qtbot.wait(150)
+    assert bar.isVisible()                                              # a failure stays until closed
+    bar.action_btn.click()
+    assert boxes[0][0] == "error" and "Game 1: disk full" in boxes[0][1][1] and boxes[0][1][2] == "tb"
+    assert boxes[0][2]["title"] == "Some rebuilds didn't work"
+    win._rebuilds_drained([_rb_item(0, message="Kept the old music")])     # a note: Details… shows it in a box
+    bar.action_btn.click()
+    assert boxes[1][0] == "info" and "Kept the old music" in boxes[1][1][2]
+
+
+def test_dragging_a_file_over_the_window_shows_the_drop_overlay(ctx, qtbot, tmp_path, monkeypatch):
+    """B-L6: a file dragged over the window dims the page under "Drop to add to your library" at once; leaving
+    or dropping takes it away, and the drop still opens Add game with the file."""
+    from PySide6.QtCore import QMimeData, QPointF, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from PySide6.QtWidgets import QLabel
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    added = []
+    monkeypatch.setattr(win, "add_game", added.append)
+    f = tmp_path / "game.zip"
+    f.write_bytes(b"x")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(f))])
+    ov = win.drop_overlay
+    assert not ov.isVisible()
+    a = Qt.DropAction.CopyAction
+    enter = QDragEnterEvent(QPointF(400, 300), a, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    win.dragEnterEvent(enter)
+    assert enter.isAccepted() and ov.isVisible() and ov.geometry() == win.stack.rect()
+    assert "Drop to add to your library" in [w.text() for w in ov.findChildren(QLabel)]
+    assert ov.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents) and ov.property("overlay") == "true"
+    win.dragLeaveEvent(None)
+    assert not ov.isVisible()
+    win.dragEnterEvent(QDragEnterEvent(QPointF(400, 300), a, mime, Qt.MouseButton.LeftButton,
+                                       Qt.KeyboardModifier.NoModifier))
+    win.dropEvent(QDropEvent(QPointF(400, 300), a, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+    assert not ov.isVisible()
+    qtbot.waitUntil(lambda: bool(added), timeout=2000)
+    assert added == [[f]]
+    plain = QMimeData()
+    plain.setText("not a file")
+    win.dragEnterEvent(QDragEnterEvent(QPointF(400, 300), a, plain, Qt.MouseButton.LeftButton,
+                                       Qt.KeyboardModifier.NoModifier))
+    assert not ov.isVisible()                                          # only files light it up

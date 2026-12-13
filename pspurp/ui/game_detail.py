@@ -12,7 +12,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, dates, fill_rtp_for, game_updates, human_size, plural,
+from pspurp.core import (GameRecord, GameStatus, Layout, PSPURPError, SyncState, dates, fill_rtp_for, game_updates, human_size, plural,
                          rtp_install, storage, runlog, translate)
 
 from .context import AppContext
@@ -44,7 +44,7 @@ def systems_experimental_note(rec: GameRecord) -> str:
 
 class GameDetailDialog(QDialog):
     sync_requested = Signal()
-    settings_requested = Signal()
+    settings_requested = Signal(str)   # a Settings section key (SettingsPage.scroll_to), "" = the top
 
     def _ref(self):
         from pspurp.core.lists import GameRef
@@ -131,6 +131,8 @@ class GameDetailDialog(QDialog):
         ll.setContentsMargins(0, 0, 8, 0)
         ll.setSpacing(10)
         ll.addWidget(section_label("How it looks on the PSP"))
+        self.preview_caption = muted_label("")     # which screen the preview draws (the memory stick's layout)
+        ll.addWidget(self.preview_caption)
         self.preview = PspPreview()
         self.preview.set_display_width(400)
         # keep the PSP-screen preview at its real 480:272 shape; a short window scrolls instead of squeezing it
@@ -146,10 +148,19 @@ class GameDetailDialog(QDialog):
         self.source_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.source_combo.currentIndexChanged.connect(self._source_changed)
         pick_row.addWidget(self.source_combo, 1)
+        ll.addLayout(pick_row)
+        # other pictures: a file, or the itch.io cover and screenshots (as Library › Change cover…), on their own
+        # row so the Picture list keeps the column's width
+        other_row = QHBoxLayout()
+        other_row.setSpacing(8)
         choose = button("Choose a file…", "image")
         choose.clicked.connect(self._choose_file)
-        pick_row.addWidget(choose)
-        ll.addLayout(pick_row)
+        other_row.addWidget(choose)
+        self.itch_cover_btn = button("From itch.io…", "download")
+        self.itch_cover_btn.clicked.connect(self._cover_from_itch)
+        other_row.addWidget(self.itch_cover_btn)
+        other_row.addStretch(1)
+        ll.addLayout(other_row)
         ll.addWidget(muted_label("Drag the box to choose which part becomes the icon. Drag the corner or scroll to resize."))
         self.crop = CropWidget()
         self.crop.box_changed.connect(self._box_changed)
@@ -332,11 +343,19 @@ class GameDetailDialog(QDialog):
                           + (f" · <b>{storage.STATE_CHIP[storage.state_of(self.rec)]}</b>"
                              if storage.state_of(self.rec) in storage.STATE_CHIP else ""))
         self.preview.set_files(self.lib.pic1_path(self.gid), self.lib.icon0_path(self.gid), self.rec.title)
+        launcher = self.ctx.layout == Layout.PSPURP     # one PSPURP icon: the game shows as a launcher cover
+        self.preview.set_launcher(launcher, self.rec.sys.long_label)
+        self.preview_caption.setText("Its cover in the PSPURP launcher (the picture is the icon)." if launcher else
+                                     "In the PSP's game menu: its icon, title and background.")
         self._fill_compat()
         self._fill_update()
         self._fill_languages()
         self._fill_space()
         self._fill_remove()
+        can = bool(self.rec.itch_url or self.ctx.itch_signed_in)
+        self.itch_cover_btn.setEnabled(can)
+        self.itch_cover_btn.setToolTip("The game's itch.io cover or one of its screenshots" if can else
+                                       "Link the game to its itch.io page first (Link to itch.io page… above)")
 
     def _fill_remove(self) -> None:
         """Removing deletes the game's folder: not while an update, rebuild or RTP fill works in it."""
@@ -496,8 +515,8 @@ class GameDetailDialog(QDialog):
         self.sync_requested.emit()
         self.accept()
 
-    def _relay_settings(self) -> None:
-        self.settings_requested.emit()
+    def _relay_settings(self, section: str = "") -> None:
+        self.settings_requested.emit(section)
         self.accept()
 
     def _remove_translation(self, t) -> None:
@@ -836,6 +855,13 @@ class GameDetailDialog(QDialog):
             self.source_combo.insertItem(0, Path(f).name, f)
             idx = 0
         self.source_combo.setCurrentIndex(idx)
+
+    def _cover_from_itch(self) -> None:
+        """Change cover's itch.io pictures; a picked one becomes icon + background, so the page reloads them."""
+        from .cover_dialog import CoverDialog
+        if run_modal(CoverDialog(self.ctx, self.gid, self)) and self.gid in self.lib:
+            self._refresh()
+            self._fill_sources()
 
     def _box_changed(self, _box) -> None:
         img = self.crop.cropped()

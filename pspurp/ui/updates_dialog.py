@@ -1,4 +1,4 @@
-"""Update dialog: what's new for the app and the PSP engine; engine update downloads on request."""
+"""Update dialog: what's new for the app and the PSP player; the player update downloads on request."""
 from __future__ import annotations
 
 from PySide6.QtCore import QUrl, Qt
@@ -31,7 +31,7 @@ class UpdatesDialog(QDialog):
             lay.addWidget(subtitle_label(check.error))
         elif not check.app and not check.engine:
             lay.addWidget(title_label("You're up to date"))
-            lay.addWidget(subtitle_label(f"PSPURP {APP_VERSION} is the newest version, and the PSP engine is current."))
+            lay.addWidget(subtitle_label(f"PSPURP {APP_VERSION} is the newest version, and the PSP player is current."))
         else:
             self.title = title_label("Updates available")
             lay.addWidget(self.title)
@@ -54,14 +54,14 @@ class UpdatesDialog(QDialog):
             lay.addWidget(card)
         if check.engine:
             card = Card()
-            card.body.addWidget(section_label(f"PSP engine update: {check.engine.name or check.engine.tag}"))
-            card.body.addWidget(muted_label("The engine is the part that runs on the PSP. After updating, games already on the "
+            card.body.addWidget(section_label(f"PSP player update: {check.engine.name or check.engine.tag}"))
+            card.body.addWidget(muted_label("The player is the part that runs your games on the PSP. After updating, games already on the "
                                             "memory stick show as “needs update”; the next sync refreshes them."))
             notes = QPlainTextEdit(check.engine.notes.strip() or "No release notes.")
             notes.setReadOnly(True)
             notes.setMaximumHeight(120)
             card.body.addWidget(notes)
-            self.engine_btn = primary_button("Update the engine", "download")
+            self.engine_btn = primary_button("Update the player", "download")
             self.engine_btn.clicked.connect(self._download_engine)
             card.body.addWidget(self.engine_btn, 0, Qt.AlignmentFlag.AlignLeft)
             self.engine_progress = ProgressPanel()
@@ -104,11 +104,11 @@ class UpdatesDialog(QDialog):
     def _engine_done(self, _path) -> None:
         self.job = None
         self.engine_progress.setVisible(False)
-        self.engine_btn.setVisible(False)        # done: no dead "Update the engine" button under the result
-        if not self.check.app:                   # the engine was the only update
+        self.engine_btn.setVisible(False)        # done: no dead "Update the player" button under the result
+        if not self.check.app:                   # the player was the only update
             self.title.setText("You're up to date")
         self.engine_result.setVisible(True)
-        self.engine_result.show_result("ok", "Engine updated", "Games on your memory stick now show as “needs update”. "
+        self.engine_result.show_result("ok", "Player updated", "Games on your memory stick now show as “needs update”. "
                                        "Run Sync to refresh them.")
         self.ctx.engine_changed.emit()
 
