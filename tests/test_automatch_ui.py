@@ -32,6 +32,17 @@ def test_liked_lists_section_read_only_copy_unlike(ctx, qtbot, monkeypatch):  # 
     assert page.readonly and page.copy_btn.isVisible() and not page.delete_btn.isVisible()
     rows = [page.games_view.itemWidget(page.games_view.item(i)) for i in range(2)]
     assert [r.action.text() for r in rows] == ["Open", "Get"]          # linked to the library by itch URL
+    # right-click names the row button's action as the Community page does
+    import pspurp.ui.lists_page as lp
+    menus = []
+
+    class RecMenu(lp.QMenu):
+        def exec(self, *a):
+            menus.append([x.text() for x in self.actions() if x.text()])
+    monkeypatch.setattr(lp, "QMenu", RecMenu)
+    for i in range(2):
+        page._game_menu(page.games_view.visualItemRect(page.games_view.item(i)).center())
+    assert [m[0] for m in menus] == ["Open in library", "Get (show in Discover)"]
     page.remove_games([GameRef(itch_url="https://x.itch.io/new").key])
     assert len(ctx.liked_lists.items[0].games) == 2                     # read-only
     opened = []
@@ -40,6 +51,8 @@ def test_liked_lists_section_read_only_copy_unlike(ctx, qtbot, monkeypatch):  # 
     assert opened == ["c" * 16]
     gl = page._copy(ctx.liked_lists.items[0], "My cozy")
     assert gl is not None and len(ctx.lists.get(gl.id).games) == 2 and page.current_id == gl.id
+    assert ctx.lists.get(gl.id).description == ("Rainy day games\n\n(copied from Alice's shared list on the "
+                                                "PSPURP community)")
     # unlike: server call (faked), then it leaves the section
     import pspurp.ui.community_page as cp
     monkeypatch.setattr(cp, "_bg", lambda owner, fn, done, fail: done(fn()))

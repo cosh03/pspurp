@@ -52,6 +52,13 @@ def now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def copied_description(description: str, owner: str) -> str:
+    """The description of the player's own copy of someone's shared list (Game lists' Liked lists and Community
+    both say it the same way): their text, then where it came from."""
+    note = f"(copied from {owner or 'a player'}'s shared list on the PSPURP community)"
+    return f"{description}\n\n{note}" if description else note
+
+
 def norm_url(url: str) -> str:
     """itch.io page URL in one spelling: https, lower-case host, no query / fragment / trailing slash."""
     url = (url or "").strip()

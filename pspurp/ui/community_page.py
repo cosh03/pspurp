@@ -16,9 +16,9 @@ from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, Q
                                QInputDialog, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from pspurp.core import community, itch
+from pspurp.core import community, itch, plural
 from pspurp.core.community import CommunityError, ReportBundle, RoadmapItem, SharedList
-from pspurp.core.lists import GameList, ListError
+from pspurp.core.lists import GameList, ListError, copied_description
 from pspurp.core.version import GITHUB_URL
 
 from . import icons, theme
@@ -254,6 +254,7 @@ class CommunityPage(QWidget):
     get_requested = Signal(object)          # GameRef: show it in Discover
     open_game = Signal(str)                 # library id
     discover_requested = Signal()           # "Sign in to itch.io" lives on the Discover page
+    list_copied = Signal(str)               # "Copy to my lists" made this Game lists list: show it
 
     TABS = (("liked", "Most liked"), ("new", "New"), ("trending", "Trending"))
     INTRO = "Chat, a forum, and game lists shared by other PSPURP players."
@@ -419,7 +420,8 @@ class CommunityPage(QWidget):
         self.d_heart = HeartButton()
         self.d_heart.toggled.connect(self._detail_liked)
         db.addWidget(self.d_heart)
-        self.add_all_btn = primary_button("Add all to my lists", "plus")
+        self.add_all_btn = primary_button("Copy to my lists", "plus")
+        self.add_all_btn.setToolTip("Make your own list with these games, then open it in Game lists")
         self.add_all_btn.clicked.connect(self.add_all)
         db.addWidget(self.add_all_btn)
         self.remove_btn = button("Remove (admin)", "trash", kind="Danger")
@@ -826,20 +828,20 @@ class CommunityPage(QWidget):
         sl = self.current
         if sl is None:
             return
-        name, ok = QInputDialog.getText(self, "Add to my lists", "Name of your copy of this list:", text=sl.name)
+        name, ok = QInputDialog.getText(self, "Copy to my lists", "Name of your copy:", text=sl.name)
         if not ok or not name.strip():
             return
         try:
             gl = self.ctx.lists.create(name)
-            if sl.description:
-                self.ctx.lists.set_description(gl.id, f"{sl.description}\n\n(from {sl.owner_name} on PSPURP community)")
+            self.ctx.lists.set_description(gl.id, copied_description(sl.description, sl.owner_name))
         except ListError as e:
             show_error(self, str(e))
             return
         n = self.ctx.add_to_list(gl.id, [community.GameRef(**{k: getattr(r, k) for k in ("itch_game_id", "itch_url",
                                                                                       "title", "cover_url")})
                                          for r in sl.games])
-        self.notice.show_msg(f"Added {n} game" + ("" if n == 1 else "s") + f" to your new list “{gl.name}”.", "ok")
+        self.notice.show_msg(f"Copied {plural(n, 'game')} to your new list “{gl.name}”.", "ok")
+        self.list_copied.emit(gl.id)       # opened in Game lists, as a copy made there is
 
     def admin_remove(self) -> None:
         sl = self.current

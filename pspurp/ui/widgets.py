@@ -885,14 +885,17 @@ def show_info(parent: QWidget | None, title: str, message: str) -> None:
     run_modal(box)
 
 
-def confirm(parent: QWidget | None, title: str, message: str, yes: str = "Continue", destructive: bool = False) -> bool:
+def confirm(parent: QWidget | None, title: str, message: str, yes: str = "Continue", destructive: bool = False,
+            no: str = "Cancel") -> bool:
+    """A yes/no question; True only for ``yes``. ``no`` names the other answer when it is a choice of its own
+    ("Keep it shared") rather than backing out."""
     box = QMessageBox(_live_parent(parent))
     box.setIcon(QMessageBox.Icon.Question if not destructive else QMessageBox.Icon.Warning)
     box.setWindowTitle(title)
     box.setText(title)
     box.setInformativeText(message)
     ok = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole if not destructive else QMessageBox.ButtonRole.DestructiveRole)
-    box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+    box.addButton(no, QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(ok)
     run_modal(box)
     return box.clickedButton() is ok
