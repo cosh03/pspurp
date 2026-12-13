@@ -12,7 +12,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, fill_rtp_for, game_updates, human_size, plural,
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, dates, fill_rtp_for, game_updates, human_size, plural,
                          rtp_install, storage, runlog, translate)
 
 from .context import AppContext
@@ -324,9 +324,10 @@ class GameDetailDialog(QDialog):
         label = {GameStatus.READY: "Ready", GameStatus.NEEDS_RTP: "Needs RTP files",
                  GameStatus.WARNINGS: "Ready, with notes"}[self.rec.status]
         self.status_chip.set(label, status_chip_kind(self.rec.status))
-        added = self.rec.added[:10] if self.rec.added else ""
+        from .library_page import added_text
+        added = added_text(self.rec)       # "added 11 Jun 2025", as the Library's list rows say it
         esc = html.escape   # a rich-text line: "<", "&" in a file name are text, not markup
-        self.meta.setText(f"{esc(self.rec.kind)} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
+        self.meta.setText(f"{esc(self.rec.kind)} · {human_size(self.rec.size_bytes)}" + (f" · {added}" if added else "")
                           + (f" · from “{esc(self.rec.source)}”" if self.rec.source else "")
                           + (f' · <a href="{esc(self.rec.itch_url)}">Open on itch.io</a>' if self.rec.itch_url
                              else f' · <a href="{LINK_ITCH}">Link to itch.io page…</a>')
@@ -417,7 +418,8 @@ class GameDetailDialog(QDialog):
         holder.setLayout(row)
         lay.addWidget(holder)
         older = sm.failed and runlog.PlayerAges(self.lib).older(run)
-        more = [b for b in (sm.details, f"read from the card {run.collected.replace('T', ' ')}" if run.collected else "",
+        read = dates.local_text(run.collected, with_time=True)
+        more = [b for b in (sm.details, f"read from the memory stick {read}" if read else "",
                             "older player (updated since)" if older else "") if b]
         if more:
             lay.addWidget(muted_label(" · ".join(more)))
@@ -697,8 +699,14 @@ class GameDetailDialog(QDialog):
         elif self._rebuild_hint:
             from pspurp.core.systems.base import rebuild_source
             self.rebuild_btn = primary_button("Try again" if rb is not None and rb.state == "failed" else "Rebuild")
-            self.rebuild_btn.setToolTip("Convert it again with this PSPURP (downloads it again when needed)")
-            self.rebuild_btn.setEnabled(bool(rebuild_source(rec)) and self.gid not in self.ctx.busy)
+            source, busy = bool(rebuild_source(rec)), self.gid in self.ctx.busy
+            self.rebuild_btn.setEnabled(source and not busy)
+            # a greyed button says why
+            self.rebuild_btn.setToolTip(
+                "Being worked on: rebuild it when that's finished" if source and busy else
+                "Convert it again with this PSPURP (downloads it again when needed)" if source else
+                "The original file isn't on this PC any more and the game isn't linked to itch.io: use "
+                "“Link to itch.io page…” above, or add it again")
             self.rebuild_btn.clicked.connect(self._rebuild)
             lay.addWidget(self.rebuild_btn, 0, Qt.AlignmentFlag.AlignLeft)
         if rec.needs_rtp and is_rpgmaker:

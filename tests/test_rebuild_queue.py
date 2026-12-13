@@ -318,6 +318,24 @@ def test_game_page_rebuild_button_becomes_progress(ctx, tmp_path, qtbot):
     d.close()
 
 
+def test_game_page_rebuild_button_says_why_it_is_off(ctx, tmp_path, qtbot, monkeypatch):
+    from pspurp.core.systems import base
+    from pspurp.ui.game_detail import GameDetailDialog
+    (a,) = _games(ctx, tmp_path, "Alpha")
+    monkeypatch.setattr(base, "rebuild_hint", lambda rec, gdir: "Built by an older PSPURP: rebuild it.")
+    d = GameDetailDialog(ctx, a, None)
+    qtbot.addWidget(d)
+    assert d.rebuild_btn.isEnabled() and d.rebuild_btn.toolTip().startswith("Convert it again")
+    ctx.set_busy(a, True)
+    d._fill_compat()
+    assert not d.rebuild_btn.isEnabled() and d.rebuild_btn.toolTip().startswith("Being worked on")
+    ctx.set_busy(a, False)
+    rec = ctx.library.get(a)
+    rec.source, rec.itch_url = str(tmp_path / "gone.zip"), ""      # nothing to rebuild from
+    d._fill_compat()
+    assert not d.rebuild_btn.isEnabled() and "isn't linked to itch.io" in d.rebuild_btn.toolTip()
+
+
 def test_game_page_is_not_kept_alive_by_its_own_rows(ctx, tmp_path, qtbot):
     """No row of the game page holds the page (a lambda with ``self`` in a child's connection does): when such a row
     went by deleteLater after the last other reference had gone, its destructor freed the page, which deleted the
