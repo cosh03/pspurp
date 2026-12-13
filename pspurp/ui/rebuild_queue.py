@@ -118,7 +118,7 @@ class RebuildQueue(QObject):
             elif gid in self.ctx.busy:
                 self._fail(it, "Something else is working on this game right now. Try again when it's done.")
             elif it.source == "itch" and self.ctx.itch_client() is None:
-                self._fail(it, "Sign in to itch.io first (Settings → itch.io account) so PSPURP can download "
+                self._fail(it, "Sign in to itch.io first (Settings › itch.io account) so PSPURP can download "
                                "the game again.")
             else:
                 self.ctx.set_busy(gid, True)

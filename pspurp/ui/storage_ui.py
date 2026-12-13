@@ -165,7 +165,7 @@ class FreeSpaceDialog(_JobDialog):
         self.cancel_btn.setText("Close")
         self.result.setVisible(True)
         self.result.show_result("ok", f"{human_size(freed)} freed",
-                                "The game stays in your library. Right-click it → Get the game files back… when you "
+                                "The game stays in your library. Right-click it › Get the game files back… when you "
                                 "need them again.")
 
 
@@ -191,7 +191,7 @@ class FilesBackDialog(_JobDialog):
             self.itch_btn.setToolTip("This game wasn't downloaded from itch.io.")
         elif ctx.itch_client() is None:
             self.itch_btn.setEnabled(False)
-            self.itch_btn.setToolTip("Sign in to itch.io (Settings → itch.io account) first.")
+            self.itch_btn.setToolTip("Sign in to itch.io (Settings › itch.io account) first.")
         self.card_btn = button("Copy back from PSP", "card")
         self.card_btn.clicked.connect(self._card)
         on_card = st == storage.NONE and storage.card_copy(ctx.library, game_id, _card_root(ctx)) is not None
@@ -254,7 +254,7 @@ def redownload_all(ctx: AppContext, game_ids: list[str], parent: QWidget | None 
     """Download every listed itch game again, one after the other, in the background. Returns the job."""
     client = ctx.itch_client()
     if client is None:
-        show_error(parent, "Sign in to itch.io first (Settings → itch.io account), then try again.")
+        show_error(parent, "Sign in to itch.io first (Settings › itch.io account), then try again.")
         return None
 
     def run(progress=None, cancel=None):

@@ -778,7 +778,7 @@ class PendingChanges:
             fs = self._fs
         if fs is None:
             return "Connect the PSP first."
-        both = ("On the PSP Go, quit to the XMB, put the Memory Stick in, open Settings → USB Connection, "
+        both = ("On the PSP Go, quit to the XMB, put the Memory Stick in, open Settings › USB Connection, "
                 "then pick the storage here again (both drives have to show on this PC).")
         if fs.kind != "usb-storage":
             return "Moving to the " + base.STORAGES.get(dev, dev) + " needs the PSP Go's own USB connection. " + both

@@ -219,7 +219,7 @@ class SharePresetDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(section_label(f"Share your controls for {self.rec.title}"))
         lay.addWidget(muted_label("Other PSPURP players who have this game will see it under “Community controls” "
-                                  "with your itch.io username. You can update or unshare it in Settings → Controls "
+                                  "with your itch.io username. You can update or unshare it in Settings › Controls "
                                   "presets."))
         lay.addWidget(QLabel("Name:"))
         self.name = QLineEdit(m.name if m.name and m.name != "Auto (detected)" else f"{self.rec.title} controls")
@@ -265,7 +265,7 @@ class SharePresetDialog(QDialog):
             me = _ensure_me(self.ctx)
             if not me.joined:
                 from ..core.community import CommunityError
-                raise CommunityError("Join the community first (Community page → Join), then share again.")
+                raise CommunityError("Join the community first (Community page › Join), then share again.")
             return _api(self.ctx).publish_preset(gid, url, engine, name, desc, payload)
 
         def done(pid: str) -> None:
@@ -320,7 +320,7 @@ class MySharedPresets(QWidget):
             self.reload()
 
     def _set_note(self, text: str = "") -> None:
-        self.note.setText(text or "Controls you shared with other players (from a game's Controls editor → "
+        self.note.setText(text or "Controls you shared with other players (from a game's Controls editor › "
                           "“Share this preset publicly…”).")
 
     def reload(self) -> None:

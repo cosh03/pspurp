@@ -85,7 +85,7 @@ def export_for_psp(lib: Library, game_ids: list[str], dest: Path, layout: Layout
     away = [lib.get(g).title for g in game_ids if lib.get(g).files_state == "none"]
     if away:
         raise PSPURPError("These games' files aren't on this PC, so they can't be exported: " + ", ".join(away)
-                          + ". Get their files back first (right-click the game → Get the game files back…).")
+                          + ". Get their files back first (right-click the game › Get the game files back…).")
     engine = Path(engine or paths.engine_eboot())
     rep = Reporter(progress)
     entries = _entries(lib, game_ids, layout, engine)
