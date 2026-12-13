@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QGuiApplication, QPainter, QPainterPath,
                            QPixmap)
 from PySide6.QtWidgets import (QAbstractButton, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
@@ -830,6 +830,50 @@ class ResultBanner(QWidget):
         self.headline.setText(headline)
         self.text.setText(text)
         self.text.setVisible(bool(text))
+
+
+class NoticeBar(QWidget):
+    """One line under the pages that never takes the focus (the itch.io auto-match note's look): a chip, the text,
+    an optional action button and a close cross. ``hide_after`` ms hides it on its own (0 = stays)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(28, 6, 28, 8)
+        lay.setSpacing(10)
+        self.chip = Chip()
+        lay.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.text = WrapLabel(name="Muted")
+        lay.addWidget(self.text, 1)
+        self.action_btn = button("")
+        self.action_btn.clicked.connect(self._action)
+        lay.addWidget(self.action_btn)
+        close = button("", "cross", kind="Flat")
+        close.setToolTip("Hide this note")
+        close.setFixedWidth(34)
+        close.clicked.connect(self.hide)
+        lay.addWidget(close)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+        self._on_action: Callable[[], None] | None = None
+        self.hide()
+
+    def show_notice(self, chip: str, kind: str, text: str, action: str = "",
+                    on_action: Callable[[], None] | None = None, hide_after: int = 0) -> None:
+        self.chip.set(chip, kind)
+        self.text.setText(text)
+        self._on_action = on_action
+        self.action_btn.setText(action)
+        self.action_btn.setVisible(bool(action and on_action))
+        self._timer.stop()
+        if hide_after:
+            self._timer.start(hide_after)
+        self.show()
+
+    def _action(self) -> None:
+        if self._on_action is not None:
+            self._on_action()
 
 
 # ---------------------------------------------------------------- dialogs

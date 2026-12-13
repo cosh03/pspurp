@@ -99,7 +99,7 @@ def build_report(game_dir: Path) -> CompatReport:
                                 "The PSP shows pictures that big as a checkerboard pattern.", big))
     if bad_img:
         rep.issues.append(Issue(Severity.WARNING, "unsupported_image",
-                                f"{plural(len(bad_img), 'picture')} {'uses' if len(bad_img) == 1 else 'use'} a format the PSP engine can't show "
+                                f"{plural(len(bad_img), 'picture')} {'uses' if len(bad_img) == 1 else 'use'} a format the PSP player can't show "
                                 "(only PNG, BMP and XYZ work).", bad_img))
     if bad_audio:
         rep.issues.append(Issue(Severity.WARNING, "unsupported_audio",

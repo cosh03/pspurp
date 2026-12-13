@@ -45,9 +45,10 @@ def test_steps_persist_and_skip_finishes(ctx, qtbot):
     qtbot.addWidget(dlg)
     dlg.show()
     assert dlg.step == 0 and "1 of 7" in dlg.step_label.text()
-    from PySide6.QtWidgets import QLabel
-    from pspurp.core.systems import SUPPORTED_GAMES
-    assert any(SUPPORTED_GAMES in lbl.text() for lbl in dlg.findChildren(QLabel))   # the same list as Library's
+    from pspurp.core.systems import SYSTEMS
+    # what PSPURP takes: a chip per system, experimental ones in the warn colour (the Library cards' look)
+    assert [(c.text(), c.kind) for c in dlg.format_chips] == \
+        [(s.label, "warn" if s.experimental else "neutral") for s in sorted(SYSTEMS.values(), key=lambda s: s.experimental)]
     dlg.next_btn.click()
     dlg.next_btn.click()
     assert dlg.step == 2 and Settings.load().extra["onboarding"] == {"step": 2}
@@ -257,3 +258,26 @@ def test_claude_code_version_stays_after_a_refresh(ctx, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: "2.1.0" in ts.claude_state.text())
     ts._refresh()
     assert ts.claude_state.text() == "Found at /opt/claude · 2.1.0 (Claude Code)"   # no ((nested)) brackets
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_welcome_fits_the_default_size_without_scrolling(ctx, qtbot, qapp, dark):
+    """B-L10: the guide's first page fits its default 880x600 (it used to cut the Sync row): short copy, the
+    formats as centred chips."""
+    from PySide6.QtWidgets import QScrollArea
+    theme.apply(qapp, dark=dark)
+    dlg = OnboardingDialog(ctx, resume=False)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    dlg.resize(880, 600)
+    assert (dlg.width(), dlg.height()) == (880, 600)
+    qtbot.wait(120)
+    scroll = dlg.stack.widget(0).findChild(QScrollArea)
+    assert scroll is not None and scroll.verticalScrollBar().maximum() == 0, scroll.verticalScrollBar().maximum()
+    first, last = dlg.format_chips[0], dlg.format_chips[-1]
+    host = first.parentWidget()
+    left = min(c.x() for c in dlg.format_chips if c.y() == first.y())
+    right = max(c.x() + c.width() for c in dlg.format_chips if c.y() == first.y())
+    assert abs(left - (host.width() - right)) <= 2                      # the chip line is centred
+    assert last.isVisible()
+    theme.apply(qapp, dark=False)

@@ -521,7 +521,7 @@ class BackupsCard(Card):
         arow.addWidget(self.keep)
         arow.addStretch(1)
         self.body.addLayout(arow)
-        self.body.addWidget(muted_label("One is also made automatically before an app or engine update."))
+        self.body.addWidget(muted_label("One is also made automatically before an app or player update."))
         brow = QHBoxLayout()
         self.kind = QComboBox()
         self.kind.addItem(backup.TYPE_LABEL[backup.SETTINGS], backup.SETTINGS)

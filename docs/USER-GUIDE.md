@@ -26,7 +26,7 @@ SmartScreen may say "Windows protected your PC" because the app isn't code-signe
 **Linux (x86-64):** download `PSPURP-…-linux-x86_64.AppImage`, make it executable
 (`chmod +x PSPURP-*.AppImage` or *Properties → Allow executing*) and run it.
 
-The app checks GitHub for new versions on start (turn this off in **Settings**). New PSP engine builds are offered
+The app checks GitHub for new versions on start (turn this off in **Settings**). New PSP player builds are offered
 the same way and installed on the memory stick at the next sync.
 
 Where the app keeps its data:
