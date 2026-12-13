@@ -123,6 +123,7 @@ def test_show_filter_offers_only_filters_with_games_and_counts_them(ctx, qtbot, 
     page.search.setText("charlie")
     assert page.stack.currentWidget() is page.no_match
     assert page.search_status_label.text() == "No games match “charlie” (on the PSP)"
+    assert page.no_match.button.isVisibleTo(page) and page.no_match.button.text() == "Search “charlie” on itch.io"
     page.clear_search_btn.click()
     assert _titles(page) == ["alpha", "Bravo", "Charlie"] and not page.search_status.isVisibleTo(page)
     assert not page.show_btn.isChecked()
@@ -132,6 +133,9 @@ def test_show_filter_offers_only_filters_with_games_and_counts_them(ctx, qtbot, 
     assert ("outdated", "Need an update on the PSP (0)") in page.show_options()
     assert page.stack.currentWidget() is page.no_match
     assert page.search_status_label.text() == "Every game on the PSP is up to date"
+    # filters only: no "clear the search" text, no itch.io search for an empty word
+    assert page.no_match.text_label.text() == "No games match these filters."
+    assert not page.no_match.button.isVisibleTo(page)
 
 
 def test_liked_filter_follows_likes(ctx, qtbot, games):

@@ -46,6 +46,8 @@ def test_detail_meta_shows_markup_in_the_source_name_as_text(ctx, qtbot, rec):
     plain = doc.toPlainText()
     assert "from “Quest <b>v2</b> & more.zip”" in plain
     assert "Open on itch.io" in plain
+    from pspurp.core import dates     # the date as the Library's list rows write it, not "2025-06-11"
+    assert f"added {dates.local_text(rec.added)}" in plain and rec.added[:10] not in plain
     import re   # the link keeps the whole URL (a quote in it no longer ends the attribute)
     assert re.search(r'href="([^"]*)"', dlg.meta.text()).group(1) == 'https://a.itch.io/q?x=&quot;1&quot;&amp;y=2'
 

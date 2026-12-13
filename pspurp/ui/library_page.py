@@ -43,6 +43,8 @@ SHOWS = (("", "All games", "", ""),
          ("liked", "Liked", "liked", "No liked games"),
          ("pc_only", "Kept on PC only", "kept on PC only", "No games are kept on PC only"))
 PSP_SHOWS = ("psp", "not_psp", "outdated")
+NO_MATCH_TEXT = ("Try another word, or clear the search. The game may be on itch.io: the Discover page can look for "
+                 "it there.")
 
 
 def _count(n: int, word: str) -> str:
@@ -56,12 +58,8 @@ def _popup(menu: QMenu, under: QWidget) -> None:
 
 def added_text(rec: GameRecord) -> str:
     """"added 11 Jun 2025" ("" when the date is unknown or unreadable); English month whatever the locale."""
-    from datetime import datetime
-    try:
-        d = datetime.fromisoformat(rec.added)
-    except (TypeError, ValueError):
-        return ""
-    return f"added {d.day} {dates.mon(d)} {d.year}"
+    day = dates.local_text(rec.added)
+    return f"added {day}" if day else ""
 
 
 def row_line(rec: GameRecord) -> str:
@@ -670,9 +668,7 @@ class LibraryPage(QWidget):
                                 "You can also drop a game file, folder or archive anywhere in this window.",
                                 "Add game")
         self.empty.button.clicked.connect(self.add_requested)
-        self.no_match = EmptyState("search", "Nothing matches", "Try another word, or clear the search. "
-                                   "The game may be on itch.io: the Discover page can look for it there.",
-                                   "Search on itch.io")
+        self.no_match = EmptyState("search", "Nothing matches", NO_MATCH_TEXT, "Search on itch.io")
         self.no_match.button.setIcon(icons.icon("compass", 18, theme.tokens().accent_text))
         self.no_match.button.clicked.connect(lambda: self.search_itch_requested.emit(self.search.text().strip()))
         self.stack.addWidget(self.view)
@@ -912,7 +908,10 @@ class LibraryPage(QWidget):
                     self.search_status_label.setText(none + (f" ({sys_label} only)" if sys_label else ""))
                 else:
                     self.search_status_label.setText(f"No {sys_label} games in your library")
-            self.no_match.button.setText(f"Search “{q}” on itch.io" if q else "Search on itch.io")
+            # filters only (no words): nothing to look up on itch.io; "Show all games" above is the way out
+            self.no_match.text_label.setText(NO_MATCH_TEXT if q else "No games match these filters.")
+            self.no_match.button.setText(f"Search “{q}” on itch.io")
+            self.no_match.button.setVisible(bool(q))
             self.clear_search_btn.setText("Clear search" if q and not (sys_label or show) else "Show all games")
         self.search.setVisible(total > 0)
         self.sort_btn.setVisible(total > 1)
