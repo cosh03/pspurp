@@ -940,7 +940,7 @@ class GameDetailDialog(QDialog):
 
     def _free_space(self) -> None:
         from .storage_ui import FreeSpaceDialog
-        FreeSpaceDialog(self.ctx, self.gid, self).exec()
+        run_modal(FreeSpaceDialog(self.ctx, self.gid, self))
         if self.gid not in self.lib:   # "Remove the game" was picked there
             self.removed = True
             self.accept()

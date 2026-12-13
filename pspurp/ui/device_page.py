@@ -340,13 +340,13 @@ class OtherContentDialog(QDialog):
             self.dev.copy_other(self.picked(), d)
 
     def _confirm_remove(self) -> None:
-        from PySide6.QtWidgets import QMessageBox
+        from .widgets import confirm, name_list
         p = set(self.picked())
         n = sum(o.size_bytes for o in self.dev.other if o.path in p)
-        names = ", ".join(o.label for o in self.dev.other if o.path in p)
-        if QMessageBox.question(self, "Remove from the memory stick?",
-                                f"Remove {names} ({human_size(n)}) from the memory stick? This can't be undone; "
-                                "use “Copy to PC first…” to keep a copy.") == QMessageBox.StandardButton.Yes:
+        names = name_list([o.label for o in self.dev.other if o.path in p])
+        if confirm(self, "Remove from the memory stick?",
+                   f"Remove {names} ({human_size(n)}) from the memory stick? This can't be undone; "
+                   "use “Copy to PC first…” to keep a copy.", yes="Remove", destructive=True):
             self._remove()
 
     def _remove(self) -> None:

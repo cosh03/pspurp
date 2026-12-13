@@ -13,7 +13,7 @@ from typing import Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu,
                                QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size, plural
@@ -25,7 +25,7 @@ from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING
 from .sync_progress import SyncProgressPanel, SyncSummaryBox
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
-from .widgets import run_modal
+from .widgets import confirm
 
 COVER = QSize(54, 30)   # the PSP's ICON0 is 144x80
 ITEM_RENDER_MS = 100     # row progress renders at most this often (ms)
@@ -880,9 +880,9 @@ class PspHubPage(QWidget):
         text = ("A computer copied these files into the game folders under names PSP games can't open. Renaming "
                 "gives them the names the PSP looks for; on a computer they look garbled (the PSP stores "
                 "“café” as “cafﾃｩ”).\n\n" + "\n".join(lines)
-                + (f"\n\n{stuck} name{'s' if stuck != 1 else ''} the PSP can't store at all (e.g. accented letters next to kanji) "
+                + (f"\n\n{plural(stuck, 'name')} the PSP can't store at all (e.g. accented letters next to kanji) "
                    "stay as they are." if stuck else ""))
-        if not self._confirm(f"Rename {len(fixable)} file name{'s' if len(fixable) != 1 else ''}?", text, "Rename"):
+        if not self._confirm(f"Rename {plural(len(fixable), 'file name')}?", text, "Rename"):
             return
         try:
             done = self.model.fix_names(fixes)
@@ -1264,14 +1264,7 @@ class PspHubPage(QWidget):
             self._render_on_psp()
 
     def _confirm(self, title: str, text: str, ok: str) -> bool:
-        box = QMessageBox(self)
-        box.setWindowTitle(title)
-        box.setText(title)
-        box.setInformativeText(text)
-        yes = box.addButton(ok, QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        run_modal(box)
-        return box.clickedButton() is yes
+        return confirm(self, title, text, ok)
 
     def _render_item(self, key: str) -> None:
         """One row's state / progress moved. The first change renders at once; more within ITEM_RENDER_MS wait
