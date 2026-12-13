@@ -342,3 +342,100 @@ def test_selection_survives_grid_list_switch_and_the_bar_follows_resets(ctx, qtb
     _select(page, "Bravo", "alpha")
     ctx.library_changed.emit()                               # a reload drops the selection: the bar goes too
     assert page.selected_ids() == [] and not page.sel_bar.isVisible()
+
+
+def test_grid_card_sync_chip_says_sync_needed(ctx, qtbot, games, monkeypatch):
+    """B-L1: a game whose PSP copy is old reads "Sync needed" on its card, never a bare "Update" (that is the
+    itch.io "New version" chip's word)."""
+    from pspurp.ui import library_page
+    page = _page(ctx, qtbot)
+    page.resize(1000, 700)
+    page.show()
+    page.set_sync_states({games["Bravo"].id: SyncState.OUTDATED, games["alpha"].id: SyncState.SYNCED})
+    painted = []
+    real = library_page.paint_chip
+    monkeypatch.setattr(library_page, "paint_chip", lambda p, x, y, text, kind, font: (
+        painted.append((text, kind)), real(p, x, y, text, kind, font))[1])
+    page.view.viewport().grab()
+    assert ("Sync needed", "warn") in painted
+    assert not any(text == "Update" for text, _k in painted)
+
+
+def test_one_game_menu_ends_with_sync_and_remove(ctx, qtbot, games, monkeypatch):
+    """B-L3: right-click on one game has the many-games menu's Sync to PSP and Remove from library… (last)."""
+    from pspurp.ui import library_page
+    page = _page(ctx, qtbot)
+    bravo, charlie = games["Bravo"].id, games["Charlie"].id
+    menu = page.game_menu(bravo)
+    acts = {a.text(): a for a in menu.actions() if not a.isSeparator()}
+    texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert texts[-1] == "Remove from library…" and "Sync to PSP" in texts
+    assert menu.actions()[-2].isSeparator()
+    synced = []
+    page.sync_games_requested.connect(synced.append)
+    acts["Sync to PSP"].trigger()
+    assert synced == [[bravo]]
+    assert not {a.text(): a for a in page.game_menu(charlie).actions()}["Sync to PSP"].isEnabled()   # PC only
+    ctx.busy.add(bravo)
+    assert not {a.text(): a for a in page.game_menu(bravo).actions()}["Remove from library…"].isEnabled()
+    ctx.busy.discard(bravo)
+    asked = []
+    monkeypatch.setattr(library_page, "confirm", lambda _p, title, *a, **k: (asked.append(title), True)[1])
+    _select(page, "alpha")                                   # the right-clicked game, not the selection, goes
+    acts = {a.text(): a for a in page.game_menu(bravo).actions()}
+    acts["Remove from library…"].trigger()
+    assert asked == ["Remove “Bravo”?"] and bravo not in ctx.library and games["alpha"].id in ctx.library
+
+
+def test_game_page_takes_a_cover_from_itch(ctx, qtbot, games, monkeypatch, tmp_path):
+    """B-L5: the game page's picture row has "From itch.io…" (Change cover's itch pictures) next to Choose a
+    file…; a picked picture shows at once. Off, with the reason, for a game with no itch.io page when signed out."""
+    from PIL import Image
+    from pspurp.core import covers
+    from pspurp.ui import game_detail
+    from pspurp.ui.game_detail import GameDetailDialog
+    rid = games["Bravo"].id
+    dlg = GameDetailDialog(ctx, rid)
+    qtbot.addWidget(dlg)
+    assert not dlg.itch_cover_btn.isEnabled() and "Link the game" in dlg.itch_cover_btn.toolTip()
+    ctx.library.get(rid).itch_url = "https://dev.itch.io/bravo"
+    dlg._refresh()
+    assert dlg.itch_cover_btn.isEnabled()
+    pic = tmp_path / "itch-cover.png"
+    Image.new("RGB", (315, 250), (200, 30, 30)).save(pic)
+
+    def fake_modal(cover_dlg):
+        assert type(cover_dlg).__name__ == "CoverDialog" and cover_dlg.gid == rid
+        covers.use_picture(ctx.library, ctx.library.get(rid), pic)
+        return 1
+    monkeypatch.setattr(game_detail, "run_modal", fake_modal)
+    dlg.itch_cover_btn.click()
+    assert dlg.current_source == str(pic) and dlg.current_image is not None
+
+
+def test_psp_preview_draws_the_launcher_cover_in_pspurp_layout(ctx, qtbot, games):
+    """B-L4: with the PSPURP layout the preview is the launcher's cover row (the icon as the framed cover, the
+    title under it), with one icon per game the XMB."""
+    from PySide6.QtGui import QColor, QPixmap
+    from pspurp.core import Layout
+    from pspurp.ui.game_detail import GameDetailDialog
+    from pspurp.ui.theme_tokens import DARK
+    ctx.settings.layout = Layout.PSPURP
+    dlg = GameDetailDialog(ctx, games["Bravo"].id)
+    qtbot.addWidget(dlg)
+    pv = dlg.preview
+    assert pv.launcher and pv.system == ctx.library.get(games["Bravo"].id).sys.long_label
+    assert "PSPURP launcher" in dlg.preview_caption.text()
+    red = QPixmap(144, 80)
+    red.fill(QColor(255, 0, 0))
+    pv.icon = red
+    img = pv.grab().toImage()
+    sx, sy = pv.width() / 480, pv.height() / 272
+    assert img.pixelColor(int(240 * sx), int(112 * sy)).red() > 200          # the cover, centred in the row
+    assert img.pixelColor(int(240 * sx), int(4 * sy)).name() == QColor(DARK["surface"]).name().lower()  # top bar
+    ctx.settings.layout = Layout.PER_GAME
+    dlg._refresh()
+    assert not pv.launcher and "game menu" in dlg.preview_caption.text()
+    pv.icon = red                                                             # (the refresh reloaded ICON0)
+    xmb = pv.grab().toImage()
+    assert xmb.pixelColor(int(100 * sx), int(130 * sy)).red() > 200          # the XMB icon spot, left of centre

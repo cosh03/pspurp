@@ -19,7 +19,7 @@ class RpgMakerSystem(GameSystem):
     long_label = "RPG Maker 2000/2003"
     manifest_kind = "game"
     keep_sfo_flags = False          # fresh SFO with MEMSIZE=1, as always
-    controls_hint = "Select + R opens the quick save menu. The engine's controls are shared by all RPG Maker games (Settings)."
+    controls_hint = "Select + R opens the quick save menu. The player's controls are shared by all RPG Maker games (Settings)."
     saves_hint = "Saves are the Save01.lsd… files in the game's folder on the memory stick."
 
     def detect(self, root: Path) -> Optional[Detected]:
