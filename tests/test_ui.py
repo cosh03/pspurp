@@ -1956,3 +1956,13 @@ def test_dragging_a_file_over_the_window_shows_the_drop_overlay(ctx, qtbot, tmp_
     win.dragEnterEvent(QDragEnterEvent(QPointF(400, 300), a, plain, Qt.MouseButton.LeftButton,
                                        Qt.KeyboardModifier.NoModifier))
     assert not ov.isVisible()                                          # only files light it up
+
+
+def test_style_sheets_use_bold_not_semibold():
+    # B-X2: a sans font without a SemiBold face makes Qt pick an odd one for 600 (Nimbus Sans Bold Italic on Linux)
+    import re
+    ui = Path(__file__).resolve().parent.parent / "pspurp" / "ui"
+    bad = [f"{p.name}:{n}" for p in sorted(ui.rglob("*.py"))
+           for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+           if re.search(r"font-weight:\s*[1-68]00\b", line)]
+    assert not bad, bad

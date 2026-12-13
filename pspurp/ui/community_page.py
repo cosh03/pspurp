@@ -206,7 +206,7 @@ class _GameRow(QWidget):
         col = QVBoxLayout()
         col.setSpacing(1)
         title = QLabel(ref.title or ref.itch_url)
-        title.setStyleSheet("font-weight: 600;")
+        title.setStyleSheet("font-weight: bold;")
         col.addWidget(title)
         author = itch_author(ref.itch_url)
         col.addWidget(muted_label("In your library" if rec is not None else

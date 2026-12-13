@@ -103,7 +103,7 @@ class ModelCard(QWidget):
         lay.addWidget(ModelArt(model.key), 0, Qt.AlignmentFlag.AlignHCenter)
         name = QLabel(model.short)
         name.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        name.setStyleSheet("font-weight: 600;")
+        name.setStyleSheet("font-weight: bold;")
         lay.addWidget(name)
         ram = muted_label(f"{model.ram_mb} MB memory")
         ram.setAlignment(Qt.AlignmentFlag.AlignHCenter)
@@ -240,7 +240,7 @@ class YourPspPanel(Card):
         head.addWidget(self.guide_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self.body.addLayout(head)
         self.line1 = WrapLabel("")
-        self.line1.setStyleSheet("font-weight: 600;")
+        self.line1.setStyleSheet("font-weight: bold;")
         self.body.addWidget(self.line1)
         self.line2 = WrapLabel("")
         self.body.addWidget(self.line2)
@@ -658,7 +658,7 @@ class ModdingDialog(QDialog):
 
     def _page_verify(self) -> None:
         self.verify_label = WrapLabel("")
-        self.verify_label.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self.verify_label.setStyleSheet("font-size: 15px; font-weight: bold;")
         self.page_lay.addWidget(self.verify_label)
         how = ("Start PSPURP on the PSP, then connect it again with USB mode (Settings › USB Connection)."
                if self.conn.kind == USB else

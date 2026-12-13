@@ -307,7 +307,7 @@ class SyncDialog(QDialog):
         head.addSpacing(ICON_W)
         for text, w in (("Game", TITLE_COL_W), ("Game data", GAME_COL_W), ("Save data", 0)):
             lbl = muted_label(text)
-            lbl.setStyleSheet(lbl.styleSheet() + " font-weight: 600;")
+            lbl.setStyleSheet(lbl.styleSheet() + " font-weight: bold;")
             lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             if w:
                 lbl.setFixedWidth(w)
@@ -334,7 +334,7 @@ class SyncDialog(QDialog):
         self.kept_toggle.setFlat(True)
         self.kept_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.kept_toggle.setObjectName("SectionTitle")
-        self.kept_toggle.setStyleSheet("QPushButton { border: none; padding: 0; text-align: left; font-weight: 600; }")
+        self.kept_toggle.setStyleSheet("QPushButton { border: none; padding: 0; text-align: left; font-weight: bold; }")
         self.kept_toggle.setText(("▾ " if self.kept_open else "▸ ") + "Kept on PC only")
         hrow.addWidget(self.kept_toggle)
         hrow.addWidget(Chip(str(len(items)), "neutral"))
@@ -407,7 +407,7 @@ class SyncDialog(QDialog):
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(1)
         t = WrapLabel(it.title)
-        t.setStyleSheet("font-weight: 600;")
+        t.setStyleSheet("font-weight: bold;")
         tl.addWidget(t)
         detail = []
         if it.hand_copied and it.card_game is not None:
@@ -436,7 +436,7 @@ class SyncDialog(QDialog):
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(1)
         t = WrapLabel(self.plan.runtime_label)
-        t.setStyleSheet("font-weight: 600;")
+        t.setStyleSheet("font-weight: bold;")
         tl.addWidget(t)
         tl.addWidget(WrapLabel("shared by every Game Boy / GBA / NES game", name="Muted"))
         tl.addStretch(1)

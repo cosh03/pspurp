@@ -194,7 +194,7 @@ class MessageRow(QWidget):
         head.setSpacing(8)
         name = QLabel(m.author.display_name)
         name.setTextFormat(Qt.TextFormat.PlainText)
-        name.setStyleSheet(f"color: {theme.tokens().accent}; font-weight: 600;")
+        name.setStyleSheet(f"color: {theme.tokens().accent}; font-weight: bold;")
         name.setToolTip(m.author.username)
         head.addWidget(name)
         head.addWidget(muted_label(_when(m.created)))

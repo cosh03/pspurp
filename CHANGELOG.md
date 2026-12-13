@@ -6,6 +6,30 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+### Added
+- Settings has a row of jump chips at the top (PSP · Library · RPG Maker · Look · Updates · itch.io · Translation · Controls · About); the section in view is lit.
+- Right-clicking one game in the Library offers "Sync to PSP" and, last, "Remove from library…", like the menu for several games.
+- The game page's picture row has "From itch.io…" next to "Choose a file…", for the game's itch.io cover and screenshots.
+- Dragging a file over the window shows "Drop to add to your library" straight away.
+- PSP page: "Set model…" in Details when the PSP didn't say which model it is (saved on the memory stick); a card reader's memory stick that wasn't opened shows "Found <drive>, not opened" with an Open button; "Choose memory stick folder…" stays in the More menu after the first connection.
+- Saves over the link says why one game can't be backed up or restored there, with an "Open as USB drive" button (over WiFi: it needs the cable).
+
+### Changed
+- Radio buttons are round pixel circles with a dot, and ticked boxes get a pixel tick, so "pick one" and "pick any" no longer look alike. Bold text uses plain bold instead of semi-bold, which some Linux fonts drew as bold italic.
+- Every dialog opens with a title and a short grey line saying what it's for, and puts Cancel/Close on the left and its main button on the right. Naming boxes (new list, rename, copy, category, presets, roadmap items) look the same and keep the main button greyed out while the name is empty.
+- Sidebar order: Library, Discover, Game lists, PSP, Saves, then Community, Support and Settings at the bottom.
+- Wherever you need to sign in to itch.io or join the community, one line and a button do it right there instead of sending you to another page.
+- The RPG Maker buttons card is gone: Controls presets has an "RPG Maker default", written to EasyRPG's settings on the memory stick at the next sync. Buttons already saved on the stick (or set in EasyRPG's own menu) come back as a preset and become that default.
+- The Support card no longer says "DONATION LINKS COMING SOON": without donation links from the server, "Support PSPURP on itch.io" opens cosh03.itch.io/pspurp (pay what you want). "Support the developer" in Discover has a coin icon, so the only heart is Like.
+- Library: a card whose PSP copy is old says "Sync needed" instead of "Update", so it isn't mixed up with the itch.io "New version" chip. A memory stick with no games says "No games on this memory stick".
+- Rebuilds no longer end with a "Rebuild finished" box: a note under the pages says what was rebuilt (Details… when something failed), and a plain success goes away by itself.
+- The game page's "How it looks on the PSP" draws the game as a cover in the PSPURP launcher with the launcher layout; with one icon per game it draws the XMB, and a caption says which.
+- The part that runs games on the PSP is called the "player" everywhere (Updates, Settings, LÖVE notes, the user guide); "engine" means the tool a game was made with.
+- The welcome guide's first page fits without scrolling (shorter copy, the supported systems as chips). Translate's main button says "Translate", and its "Set up…" opens Settings at the Translation card.
+- PSP page: the More menu only lists what works now (Start a game, Quit, Screenshot and Restart stay hidden until the PSP side takes them); USB drive mode has one button ("Back to link" for a PSP, "Eject" for a card reader); WiFi is an "Allow WiFi link" checkbox; "Copy details" and "Copy log" show "Copied ✓"; "Free up space…" is now "Make room on the stick…", so it isn't confused with space on the PC.
+- "Sync now" after a repair and Update in Manage sync on the PSP page instead of the old sync window.
+- `pspurp` exits 1 on a mistyped command or flag (2 still means "doesn't fit"), and `--help` lists the exit codes and the ID forms. README: the command line is Linux only for now.
+
 ## [0.6.0] — 2026-12-12
 
 ### Added
