@@ -131,6 +131,29 @@ def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):
     assert (tmp_path / "out.zip").exists()
 
 
+def test_detail_remove_waits_for_a_busy_game(ctx, qtbot, tmp_path, monkeypatch):
+    from pspurp.core import import_game
+    from pspurp.ui import game_detail
+    rec = import_game(make_game(tmp_path / "g", "Busy Quest"), ctx.library)
+    d = GameDetailDialog(ctx, rec.id, None)
+    qtbot.addWidget(d)
+    assert d.remove_btn.isEnabled()
+    ctx.set_busy(rec.id, True)                      # an update / rebuild / RTP fill works in its folder
+    assert not d.remove_btn.isEnabled() and "Being worked on" in d.remove_btn.toolTip()
+    asked = []
+    monkeypatch.setattr(game_detail, "confirm", lambda *a, **k: asked.append(a) or True)
+    d._remove()
+    assert not asked and rec.id in ctx.library
+    ctx.set_busy(rec.id, False)
+    assert d.remove_btn.isEnabled() and not d.remove_btn.toolTip()
+    # a file error is a message, not an unhandled exception
+    shown = []
+    monkeypatch.setattr(game_detail, "show_error", lambda _w, msg, **k: shown.append(msg))
+    monkeypatch.setattr(ctx.library, "remove", lambda _gid: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+    d._remove()
+    assert shown and "permission denied" in shown[0] and "Errno" not in shown[0] and not d.removed
+
+
 def test_export_skips_freed_games_and_names_a_failure(ctx, qtbot, tmp_path):
     from pspurp.core import import_game, storage
     a = import_game(make_game(tmp_path / "a", "Here Quest"), ctx.library)

@@ -30,6 +30,15 @@ IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
 LINK_ITCH = "pspurp:link-itch"
 
 
+def _error_text(e: Exception) -> str:
+    """A PSPURPError says it plainly already; a file error gets a sentence instead of "[Errno 13] …"."""
+    if isinstance(e, OSError):
+        return ("PSPURP couldn't change the game's files on this PC"
+                + (f" ({e.strerror.lower()})" if getattr(e, "strerror", None) else "")
+                + ". Is a file open in another program, or the folder read-only?")
+    return str(e)
+
+
 def systems_experimental_note(rec: GameRecord) -> str:
     from pspurp.core.systems import love
     return getattr(rec.sys, "experimental_note", "") or love.EXPERIMENTAL_NOTE
@@ -328,6 +337,13 @@ class GameDetailDialog(QDialog):
         self._fill_update()
         self._fill_languages()
         self._fill_space()
+        self._fill_remove()
+
+    def _fill_remove(self) -> None:
+        """Removing deletes the game's folder: not while an update, rebuild or RTP fill works in it."""
+        busy = self.gid in self.ctx.busy
+        self.remove_btn.setEnabled(not busy)
+        self.remove_btn.setToolTip("Being worked on: remove it when that's finished" if busy else "")
 
     def _meta_link(self, href: str) -> None:
         if href == LINK_ITCH:
@@ -523,6 +539,7 @@ class GameDetailDialog(QDialog):
     def _game_busy(self, gid: str, busy: bool) -> None:
         if gid == self.gid:
             self._fill_update()
+            self._fill_remove()
             if not busy and gid in self.lib:
                 self._fill_compat()        # a rebuild finished: its note goes
                 self._count_space()        # an update / rebuild / freeing changed the files
@@ -859,8 +876,8 @@ class GameDetailDialog(QDialog):
             return
         try:
             self.lib.set_icon(self.gid, self.current_source, self.crop.box)
-        except PSPURPError as e:
-            show_error(self, str(e))
+        except (PSPURPError, OSError) as e:      # PIL or the file write
+            show_error(self, _error_text(e))
             return
         self._refresh()
         self.ctx.library_changed.emit()
@@ -870,8 +887,8 @@ class GameDetailDialog(QDialog):
             return
         try:
             self.lib.set_background(self.gid, self.current_source)
-        except PSPURPError as e:
-            show_error(self, str(e))
+        except (PSPURPError, OSError) as e:
+            show_error(self, _error_text(e))
             return
         self._refresh()
         self.ctx.library_changed.emit()
@@ -949,14 +966,16 @@ class GameDetailDialog(QDialog):
         self._count_space()
 
     def _remove(self) -> None:
+        if self.gid in self.ctx.busy:           # the button is off then; a keyboard shortcut or a late click
+            return
         if not confirm(self, f"Remove “{self.rec.title}”?",
                        "The game and its save backups leave your library. Nothing on your PSP is changed. "
                        "You can add the game again later from the original file.", "Remove", destructive=True):
             return
         try:
             self.lib.remove(self.gid)
-        except PSPURPError as e:
-            show_error(self, str(e))
+        except (PSPURPError, OSError) as e:     # a file in use or a read-only folder
+            show_error(self, _error_text(e))
             return
         self.removed = True
         self.ctx.library_changed.emit()
