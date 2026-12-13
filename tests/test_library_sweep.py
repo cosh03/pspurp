@@ -186,3 +186,14 @@ def test_empty_state_text_is_not_clipped_once_styled(ctx, qtbot):
     qtbot.wait(20)
     texts = [w for w in page.findChildren(type(lb)) if w.text().startswith("One line")]
     assert texts and _fits(texts[0])
+
+
+def test_detail_controls_line_names_the_default_preset_once(ctx, qtbot, rec):
+    from pspurp.core import controls
+    dlg = GameDetailDialog(ctx, rec.id)
+    qtbot.addWidget(dlg)
+    if controls.summary(ctx.library, rec):
+        pytest.skip("this game has its own controls")
+    p = controls.find_preset(controls.DEFAULT_PRESET["easyrpg"], ctx.library, "easyrpg")
+    assert dlg._controls_line() == f"Controls — {p.name} (the player's own)."
+    assert dlg._controls_line().count("default") <= 1

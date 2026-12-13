@@ -308,7 +308,9 @@ class MainWindow(QMainWindow):
                     self.psp_model.error_changed, self.psp_model.item_changed):
             sig.connect(self._psp_nav_soon)
         self._psp_nav()   # the state line from the start: a late first one grew the entry (34 -> 46 px) after show
-        self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
+        # the headline is the box's big line: "That didn't work", not just "PSP" (the messages vary: a request that
+        # couldn't be sent, USB storage that can't be opened now, …)
+        self.psp_link.problem.connect(lambda msg: show_error(self, msg))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
         ctx.downloads.changed.connect(self._downloads_badge)

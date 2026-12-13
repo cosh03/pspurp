@@ -189,7 +189,7 @@ def test_show_and_order_menus_pick_with_one_click(ctx, qtbot, games, monkeypatch
     seen["pick"] = "Kept on PC only"
     page.show_btn.click()
     assert seen["checked"] == ["All games"]
-    assert seen["disabled"] == ["On the PSP or not: shown once the PSP was connected"]
+    assert seen["disabled"] == ["On the PSP or not: shown after the PSP has been connected once"]
     assert _titles(page) == ["Charlie"] and page.show_btn.isChecked()
     seen["pick"] = "Largest first"
     page.sort_btn.click()
@@ -233,7 +233,7 @@ def test_game_details_space_section(ctx, qtbot, games):
     assert dlg.space_parts.text().startswith("game files ")
     assert dlg.space_psp.text() == "On the PSP: 5.0 MB (the next sync updates it)"
     assert not dlg.free_btn.isHidden()
-    for state, pc_only, want in ((None, False, "On the PSP: known once the PSP was connected"),
+    for state, pc_only, want in ((None, False, "On the PSP: shown after the PSP has been connected once"),
                                  (SyncState.NOT_ON_PSP, False, "On the PSP: not yet (the next sync copies it)"),
                                  (SyncState.NOT_ON_PSP, True, "On the PSP: no, it is kept on PC only"),
                                  (SyncState.SYNCED, False, "On the PSP: up to date")):
