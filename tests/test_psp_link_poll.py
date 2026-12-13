@@ -93,3 +93,11 @@ def test_clear_uses_the_host0_the_command_went_to(tmp_path):
     c._clear_cmd = lambda: PspLinkController._clear_cmd(c)
     PspLinkController.stop(c)
     assert not (tmp_path / "pspurp-input").exists()
+
+
+def test_open_storage_without_a_link_host_is_a_user_message():
+    """"Open as USB drive" with no link helper running: what to do, no developer instructions."""
+    c = types.SimpleNamespace(root=None, m=pl.LinkMachine())
+    PspLinkController._do(c, "send_open")
+    assert c.m.state == pl.CONNECTED
+    assert "USB link helper" in c.m.message and "usbhostfs" not in c.m.message and ".sh" not in c.m.message
