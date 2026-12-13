@@ -402,7 +402,8 @@ class PspPage(QWidget):
         self.mount_job = None
         if find_psp_dir(Path(root)) is None:
             show_error(self, "This drive opened, but it has no PSP folder, so it doesn't look like a PSP memory "
-                             f"stick:\n{root}\n\nIf it is a freshly formatted card, use “Choose location…” to set it up.",
+                             f"stick:\n{root}\n\nIf it is a freshly formatted memory stick, use “Choose card folder…” "
+                             "and pick its top folder to set it up.",
                        title="Not a PSP memory stick")
         self.unmounted = [d for d in self.unmounted if d.device != self._mounting]
         self._update_mount_ui()
@@ -883,7 +884,7 @@ class PspPage(QWidget):
         remove = [gid for gid, cb in self.remove_checks.items() if cb.isChecked()]
         if remove and not confirm(self, "Remove games from the memory stick?",
                                   f"{plural(len(remove), 'game')} will be removed from the PSP. "
-                                  f"{'Its' if len(remove) == 1 else 'Their'} saves stay on the card.",
+                                  f"{'Its' if len(remove) == 1 else 'Their'} saves stay on the memory stick.",
                                   "Remove them", destructive=True):
             return
         self.sync_btn.setEnabled(False)
