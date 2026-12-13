@@ -485,6 +485,29 @@ def test_saves_page_empty_states_and_a_removed_last_game(ctx, qtbot, tmp_path):
     assert not page.backup_btn.isEnabled() and not page.restore_btn.isEnabled()
 
 
+def test_ctrl_f_focuses_the_page_search(ctx, qtbot, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from pspurp.core import import_game
+    import_game(make_game(tmp_path / "src", "Find Quest"), ctx.library)   # an empty library has no search box
+    ctx.library_changed.emit()
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.show()
+    win.activateWindow()
+    for page, box in ((0, win.library.search), (1, win.discover.search)):
+        win.show_page(page)
+        qtbot.wait(50)
+        box.setText("quest")
+        win.setFocus()
+        qtbot.keyClick(win, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        assert box.isVisible() and QApplication.focusWidget() is box and box.selectedText() == "quest"
+        assert "Search (" in box.toolTip()
+        box.clear()
+    win.show_page(4)                     # a page without a search: nothing happens, no error
+    qtbot.keyClick(win, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+
+
 def test_settings_hides_phoenix_logo_live(ctx, qtbot):
     from pspurp.core.settings import Settings
     win = MainWindow(ctx)

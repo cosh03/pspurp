@@ -315,6 +315,18 @@ class MainWindow(QMainWindow):
         self._downloads_badge()
         ctx.rebuilds.drained.connect(self._rebuilds_drained)
         self.show_page(0)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self._focus_search)   # Ctrl+F: the page's search
+        for page in (self.library, self.discover):
+            page.search.setToolTip(f"Search ({QKeySequence(QKeySequence.StandardKey.Find).toString(QKeySequence.SequenceFormat.NativeText)})")
+
+    def _focus_search(self) -> None:
+        """Ctrl+F puts the cursor in the shown page's search box (Library, Discover), its text selected."""
+        from PySide6.QtWidgets import QLineEdit
+        box = getattr(self.stack.currentWidget(), "search", None)
+        if isinstance(box, QLineEdit) and box.isVisible() and box.isEnabled():
+            box.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            box.selectAll()
 
     def _psp_nav_soon(self, *_) -> None:
         self._psp_nav()
