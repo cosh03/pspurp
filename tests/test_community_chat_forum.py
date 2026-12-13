@@ -32,6 +32,7 @@ class ForumServer(FakeServer):
                               "like_count": 0, "liked_by_me": False, "mine": False, "can_edit": False,
                               "edit_until": 0}]}
         self.admin_patches = []
+        self.refuse = ""   # set: new threads and edits are refused with this message (rate limit)
         self.history = [{"id": i, "user": {"username": "old", "display_name": "Old"}, "text": f"old {i}",
                          "created": now - 1000 + i} for i in range(1, 4)]
 
@@ -56,6 +57,8 @@ class ForumServer(FakeServer):
         if path.startswith("/forum/") or path.startswith("/admin/forum/") or path.startswith("/admin/chat"):
             if not authed:
                 return 401, json.dumps({"error": "signed_out", "message": "Please sign in with itch.io first."}).encode()
+            if self.refuse and (method == "PATCH" or (method == "POST" and path == "/forum/threads")):
+                return 429, json.dumps({"error": "rate_limited", "message": self.refuse}).encode()
             parts = path.split("?")[0].split("/")
             if path.startswith("/forum/threads/") and method == "GET":
                 t = self.threads[int(parts[3])]
@@ -261,6 +264,27 @@ def test_chat_read_only_and_offline(page, ctx, qtbot):
     assert "OFFLINE" in chat.online.text()
 
 
+def test_chat_empty_line_follows_the_connection_and_comes_back(page, qtbot):
+    chat = page.chat
+    assert not chat.empty.isHidden() and "isn't connected" in chat.empty.text()
+    chat._conn_state("connecting", "Connecting to the chat…")
+    assert chat.empty.text() == "Connecting to the chat…"
+    chat._conn_state("online", "")
+    chat._event({"type": "hello", "me": {}, "online": 1, "messages": []})
+    assert not chat.empty.isHidden() and chat.empty.text() == "No messages yet. Say hi!"
+    msg = {"id": 5, "user": {"username": "a", "display_name": "A"}, "text": "hi", "created": int(time.time())}
+    chat._event({"type": "message", "message": msg})
+    assert chat.empty.isHidden()
+    chat._event({"type": "deleted", "id": 5})          # the last message went: the empty line is back
+    assert not chat.empty.isHidden()
+    chat._event({"type": "hello", "me": {}, "online": 1, "messages": [msg]})
+    assert chat.empty.isHidden()
+    chat._event({"type": "hello", "me": {}, "online": 1, "messages": []})   # a reconnect with nothing to show
+    assert not chat.empty.isHidden()
+    chat._conn_state("offline", "Can't reach the chat.")
+    assert "isn't connected" in chat.empty.text()
+
+
 def test_chat_admin_tools(page, ctx, server, qtbot, monkeypatch):
     from pspurp.ui import chat_view
     from pspurp.ui.chat_view import MessageRow
@@ -322,6 +346,76 @@ def test_forum_tab_browse_read_reply_like(page, ctx, server, qtbot, monkeypatch)
     qtbot.waitUntil(lambda: fv.thread is not None and fv.thread.title == "My PSP setup", timeout=5000)
     assert fv.edit_btn.isVisible() and fv.del_btn.isVisible()
     assert any(c[1] == "/forum/threads" and c[3]["category_id"] == 2 for c in server.calls)
+
+
+def test_forum_like_answer_reaches_replies_rebuilt_meanwhile(page, ctx, server, qtbot):
+    """The replies are rebuilt (a reply, an edit, Try again) while a ♥ is on its way: the new row gets the count,
+    the deleted button is never touched."""
+    import shiboken6
+    from pspurp.ui.forum_view import ReplyRow
+    server.joined = True
+    qtbot.waitUntil(lambda: getattr(ctx, "community_me", None) is not None, timeout=5000)
+    ctx.community_me = community.Me(7, "cosh03", "cosh", True, False)
+    page.set_section("forum")
+    fv = page.forum
+    fv.open_thread(10)
+    qtbot.waitUntil(lambda: bool(page.findChildren(ReplyRow)), timeout=5000)
+    old = page.findChildren(ReplyRow)[0]
+    old.heart.click()
+    assert not old.heart.isEnabled()
+    fv._fill_replies()
+    new = [r for r in page.findChildren(ReplyRow) if r is not old][0]
+    assert not new.heart.isEnabled()                     # still on its way: no second request from the new row
+    qtbot.waitUntil(lambda: not shiboken6.isValid(old), timeout=5000)
+    qtbot.waitUntil(lambda: new.heart.text() == "1", timeout=5000)
+    assert new.heart.isChecked() and new.heart.isEnabled() and fv.replies[0].liked_by_me
+    fv._fill_replies()                                   # later rebuilds keep the count
+    qtbot.waitUntil(lambda: not shiboken6.isValid(new), timeout=5000)
+    assert page.findChildren(ReplyRow)[0].heart.text() == "1"
+
+
+def test_forum_failed_post_or_edit_reopens_the_editor_with_the_text(page, ctx, server, qtbot, monkeypatch):
+    """A refused new thread / edit gives the text back: the editor reopens with it and says why."""
+    from pspurp.ui import forum_view
+    from pspurp.ui.forum_view import CategoryRow, ReplyRow
+    server.joined = True
+    qtbot.waitUntil(lambda: getattr(ctx, "community_me", None) is not None, timeout=5000)
+    ctx.community_me = community.Me(7, "cosh03", "cosh", True, False)
+    page.set_section("forum")
+    fv = page.forum
+    qtbot.waitUntil(lambda: len(page.findChildren(CategoryRow)) == 2, timeout=5000)
+    server.refuse = "Slow down a little: try again in a minute."
+    opened = []
+
+    def fake_exec(dlg):
+        opened.append((dlg.values(), dlg.error.text(), dlg.error.isVisibleTo(dlg)))
+        if len(opened) == 1:
+            dlg.category.setCurrentIndex(1)
+            dlg.title.setText("My PSP setup")
+            dlg.body.setPlainText("Pictures soon.")
+            return True
+        return False
+    monkeypatch.setattr(forum_view.PostEditor, "exec", fake_exec)
+    fv.new_thread()
+    qtbot.waitUntil(lambda: len(opened) == 2, timeout=5000)
+    assert opened[0][1:] == ("", False)
+    assert opened[1] == ((2, "My PSP setup", "Pictures soon."), server.refuse, True)
+    assert server.refuse in page.notice.text.text()
+    # editing a reply
+    fv.open_thread(10)
+    qtbot.waitUntil(lambda: bool(page.findChildren(ReplyRow)), timeout=5000)
+    opened.clear()
+
+    def edit_exec(dlg):
+        opened.append((dlg.values(), dlg.error.text()))
+        if len(opened) == 1:
+            dlg.body.setPlainText("Try another cable, a short one.")
+            return True
+        return False
+    monkeypatch.setattr(forum_view.PostEditor, "exec", edit_exec)
+    fv.edit_reply(page.findChildren(ReplyRow)[0].reply)
+    qtbot.waitUntil(lambda: len(opened) == 2, timeout=5000)
+    assert opened[1] == ((0, "", "Try another cable, a short one."), server.refuse)
 
 
 def test_forum_admin_and_locked_and_not_joined(page, ctx, server, qtbot):
