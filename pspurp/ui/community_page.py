@@ -13,7 +13,7 @@ from typing import Callable, Optional
 import shiboken6
 from PySide6.QtCore import QEvent, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
-                               QInputDialog, QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStackedWidget,
+                               QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from pspurp.core import community, itch, plural
@@ -27,7 +27,7 @@ from .context import AppContext
 from .jobs import guarded, run_job
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       name_list, section_label, show_error, subtitle_label, title_label)
-from .widgets import dialog_layout, run_modal
+from .widgets import ask_text, dialog_layout, run_modal
 
 VIEW_KEY = "community_lists_view"   # Settings.extra: "grid" (default) or "list", for the lists and inside a list
 
@@ -73,7 +73,37 @@ class NoticeBar(QWidget):
         lay.addWidget(self.text, 1)
         self.retry = button("Try again", "sync")
         lay.addWidget(self.retry, 0, Qt.AlignmentFlag.AlignTop)
+        self.step = button("", "user")      # show_membership: does the missing step (sign in / join) right here
+        self.step.clicked.connect(self._do_step)
+        self.step.hide()
+        lay.addWidget(self.step, 0, Qt.AlignmentFlag.AlignTop)
+        self._member: tuple = ()
         self.hide()
+
+    def show_membership(self, ctx, what: str, join: bool = True) -> None:
+        """"Sign in to itch.io and join the community to <what>." with a button doing the missing step."""
+        from .membership import membership_text, membership_step, step_label
+        text = membership_text(ctx, what, join)
+        if not text:
+            return
+        self.show_msg(text, "info")
+        label = step_label(membership_step(ctx, join))
+        self._member = (ctx, join)
+        self.step.setText(label)
+        self.step.setVisible(bool(label))
+
+    def _do_step(self) -> None:
+        if not self._member:
+            return
+        from .membership import JOIN, SIGN_IN, do_step, membership_step
+        ctx, join = self._member
+        step = membership_step(ctx, join)
+        self.step.hide()
+        if step == JOIN:
+            self.text.setText("Joining…")
+        elif step == SIGN_IN:
+            self.text.setText("Finish the sign-in in your browser, then try again.")
+        do_step(ctx, self, join, on_joined=self.hide, on_fail=lambda m: self.show_msg(m, "warn"))
 
     def show_msg(self, text: str, kind: str = "warn", retry: bool = False) -> None:
         # "warn" is every failure (a server answer like a rate limit as much as no internet): OFFLINE only when it is
@@ -84,6 +114,8 @@ class NoticeBar(QWidget):
         self.chip.set(chip, kind)
         self.text.setText(text)
         self.retry.setVisible(retry)
+        self.step.hide()
+        self._member = ()
         self.show()
 
 
@@ -456,6 +488,7 @@ class CommunityPage(QWidget):
         self.sections.addWidget(self.forum)
 
         ctx.itch_changed.connect(self._itch_changed)
+        ctx.community_changed.connect(self._membership_changed)   # joined / left here or from another page
         self._show_me()
 
     def api(self) -> community.CommunityClient:
@@ -567,6 +600,7 @@ class CommunityPage(QWidget):
     def _show_me(self) -> None:
         me = getattr(self.ctx, "community_me", None)
         joined = bool(me and me.joined)
+        self._joined_shown = joined
         self.join_card.setVisible(not joined)
         self.leave_btn.setVisible(joined)
         if joined:
@@ -574,10 +608,16 @@ class CommunityPage(QWidget):
                              "your own from Game lists.")
         else:
             self.who.setText(self.INTRO)
-        if not self.ctx.itch_token:
-            self.join_text.setText("Sign in to itch.io first (on the Discover page): the community uses your itch.io "
-                                   "account so nobody needs a new password.")
-            self.join_btn.setText("Sign in on Discover")
+        from .membership import SIGNING_IN, membership_step
+        self.join_btn.setEnabled(not getattr(self.ctx, "community_joining", False))
+        if membership_step(self.ctx) == SIGNING_IN:
+            self.join_text.setText("Finish the sign-in in your browser…")
+            self.join_btn.setText("Sign in to itch.io")
+            self.join_btn.setEnabled(False)
+        elif not self.ctx.itch_token:
+            self.join_text.setText("Sign in to itch.io first: the community uses your itch.io account, so nobody "
+                                   "needs a new password.")
+            self.join_btn.setText("Sign in to itch.io")
         else:
             name = me.username if me else "your itch.io username"
             self.join_text.setText(f"Joining makes {name} visible to other players next to the lists you share. "
@@ -660,31 +700,26 @@ class CommunityPage(QWidget):
 
     # --- actions --------------------------------------------------------------
     def join(self) -> None:
+        """Join (signing in to itch.io first, right here, when needed); the page follows via ctx.community_changed."""
+        from .discover_page import start_itch_login
+        from .membership import join_community
         if not self.ctx.itch_token:
-            self.discover_requested.emit()
+            start_itch_login(self.ctx, self)
             return
-        self.join_btn.setEnabled(False)
+        join_community(self.ctx, self, lambda: self.notice.show_msg(
+            "Welcome! You can chat, post in the forum and like lists now, and share yours from Game lists.", "ok"),
+            lambda msg: self.notice.show_msg(msg, "warn"))
 
-        def work():
-            _ensure_me(self.ctx)
-            me = _api(self.ctx).join()
-            self.ctx.community_me = me
-            return me
-
-        def done(_me) -> None:
-            self.join_btn.setEnabled(True)
-            self._show_me()
+    def _membership_changed(self) -> None:
+        me = getattr(self.ctx, "community_me", None)
+        joined = bool(me and me.joined)
+        changed = joined != getattr(self, "_joined_shown", None)
+        self._show_me()
+        if changed:
             self.chat.identity_changed()
             if self.forum._loaded:
                 self.forum.reload()
-            self.notice.show_msg("Welcome! You can chat, post in the forum and like lists now, and share yours "
-                                 "from Game lists.", "ok")
             self._load(reset=True)
-
-        def fail(msg: str) -> None:
-            self.join_btn.setEnabled(True)
-            self.notice.show_msg(msg, "warn")
-        _bg(self, work, done, fail)
 
     def leave(self) -> None:
         if not confirm(self, "Leave the community?", "Your shared lists will be unpublished and your itch.io "
@@ -694,9 +729,7 @@ class CommunityPage(QWidget):
 
         def done(me) -> None:
             self.ctx.community_me = me
-            self._show_me()
-            self.chat.identity_changed()
-            self._load(reset=True)
+            self.ctx.community_changed.emit()     # this page (and the prompts elsewhere) follow
         _bg(self, lambda: _api(self.ctx).leave(), done, lambda m: self.notice.show_msg(m, "warn"))
 
     def _detail_liked(self, on: bool) -> None:
@@ -714,7 +747,7 @@ class CommunityPage(QWidget):
         me = getattr(self.ctx, "community_me", None)
         if not (me and me.joined):
             btn.set_state(btn.count, not on)
-            self.notice.show_msg("Join the community to like lists (the Join button is just above).", "info")
+            self.notice.show_membership(self.ctx, "like lists")
             return
         list_id = sl.id
 
@@ -828,8 +861,8 @@ class CommunityPage(QWidget):
         sl = self.current
         if sl is None:
             return
-        name, ok = QInputDialog.getText(self, "Copy to my lists", "Name of your copy:", text=sl.name)
-        if not ok or not name.strip():
+        name = ask_text(self, "Copy to my lists", "Name of your copy:", text=sl.name, ok="Copy")
+        if not name:
             return
         try:
             gl = self.ctx.lists.create(name)
@@ -869,6 +902,11 @@ class ShareDialog(QDialog):
         skipped = len(gl.games) - n_ok
         self.text = subtitle_label("Checking…")
         lay.addWidget(self.text)
+        # not signed in / not a member yet: the missing step, done right here (membership.py)
+        self.member_btn = primary_button("", "user")
+        self.member_btn.clicked.connect(self._member_step)
+        self.member_btn.hide()
+        lay.addWidget(self.member_btn, 0, Qt.AlignmentFlag.AlignLeft)
         bits = f"{plural(n_ok, 'itch.io game')} will be shared"
         if skipped:
             bits += f"; {skipped} game" + (" isn't" if skipped == 1 else "s aren't") + " on itch.io and stay private"
@@ -899,7 +937,20 @@ class ShareDialog(QDialog):
         close.clicked.connect(self.accept)
         row.addWidget(close)
         lay.addLayout(row)
+        ctx.itch_changed.connect(self.check)          # signed in / joined from this dialog (or anywhere): look again
+        ctx.community_changed.connect(self.check)
         self.check()
+
+    def _member_step(self) -> None:
+        from .membership import do_step
+        self.member_btn.setEnabled(False)
+        do_step(self.ctx, self, on_fail=self._fail)
+
+    def _show_step(self, step: str) -> None:
+        from .membership import step_label
+        self.member_btn.setText(step_label(step))
+        self.member_btn.setVisible(bool(step_label(step)))
+        self.member_btn.setEnabled(not getattr(self.ctx, "community_joining", False))
 
     def _fail(self, msg: str) -> None:
         self.text.setText(msg)
@@ -907,8 +958,15 @@ class ShareDialog(QDialog):
         self.unpublish_btn.setEnabled(True)
 
     def check(self) -> None:
-        if not self.ctx.itch_token:
-            self.text.setText("Sign in to itch.io (Discover page) and join the community (Community page) to share lists.")
+        from .membership import JOIN, membership_step, membership_text
+        step = membership_step(self.ctx)
+        if step != JOIN and step:          # not signed in, or the browser sign-in is under way
+            self.text.setText(membership_text(self.ctx, "share lists"))
+            self._show_step(step)
+            return
+        self._show_step("")
+        if getattr(self.ctx, "community_joining", False):
+            self.text.setText("Joining…")
             return
 
         def work():
@@ -918,10 +976,13 @@ class ShareDialog(QDialog):
 
     def _checked(self, res) -> None:
         me, mine = res
+        from .membership import JOIN
         if not me.joined:
-            self.text.setText("Join the community first (Community page): sharing shows your itch.io username "
+            self.text.setText(f"Join the community to share lists: sharing shows your itch.io username "
                               f"({me.username}) next to the list.")
+            self._show_step(JOIN)
             return
+        self._show_step("")
         shared = mine.get(self.gl.id)
         self.server_id = str(shared.get("id")) if shared else ""
         if shared:
@@ -1262,10 +1323,16 @@ class SupportPage(QWidget):
             it = self.donate_rows.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
-        if not links:
-            self.donate_rows.addWidget(Chip("DONATION LINKS COMING SOON", "neutral"), 0, Qt.AlignmentFlag.AlignLeft)
-            return
         from .discover_page import open_url
+        if not links:
+            # no links from the server: support goes to PSPURP's own itch.io page (name your own price)
+            from ..core.version import ITCH_URL
+            b = button("Support PSPURP on itch.io", "coin")
+            b.setObjectName("DonateItch")
+            b.setToolTip(f"Opens {ITCH_URL}: pay what you want for PSPURP there.")
+            b.clicked.connect(lambda _c=False: open_url(ITCH_URL))
+            self.donate_rows.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
+            return
         for link in links:
             if not isinstance(link, dict) or not link.get("url"):
                 continue
@@ -1333,7 +1400,7 @@ class SupportPage(QWidget):
     def heart(self, it: RoadmapItem, on: bool, btn: HeartButton) -> None:
         if not self.ctx.itch_token:
             btn.set_state(btn.count, not on)
-            self.notice.show_msg("Sign in to itch.io (Discover page) to give the roadmap a ♥.", "info")
+            self.notice.show_membership(self.ctx, "give the roadmap a ♥", join=False)
             return
         key = it.id
 
@@ -1365,13 +1432,14 @@ class SupportPage(QWidget):
         _bg(self, work, done, fail)
 
     def admin_add(self) -> None:
-        title, ok = QInputDialog.getText(self, "New roadmap item", "Title:")
-        if not ok or not title.strip():
+        title = ask_text(self, "New roadmap item", "Title:", ok="Next")
+        if not title:
             return
-        desc, ok = QInputDialog.getMultiLineText(self, "New roadmap item", "Description (optional):")
-        if not ok:
+        desc = ask_text(self, "New roadmap item", f"Description of “{title}” (optional):", ok="Add",
+                        multiline=True, allow_empty=True)
+        if desc is None:
             return
-        _bg(self, lambda: _api(self.ctx).admin_roadmap_add(title.strip(), desc.strip()),
+        _bg(self, lambda: _api(self.ctx).admin_roadmap_add(title, desc),
             lambda _i: self.reload(), lambda m: show_error(self, m))
 
     def admin_status(self, it: RoadmapItem, status: str) -> None:

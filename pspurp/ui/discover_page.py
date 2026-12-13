@@ -854,43 +854,10 @@ class ItchAccountBar(QWidget):
 
     # --- login --------------------------------------------------------------
     def start_login(self) -> None:
-        if getattr(self.ctx, "itch_login_job", None) is not None:
-            return
-        if not itch.login_available():
-            show_info(self, "Sign-in not available yet", NOT_SET_UP)
-            return
-        try:
-            server = itch.CallbackServer()
-            req = itch.new_auth_request(server.port)
-        except (itch.ItchError, OSError) as e:
-            show_error(self, str(e) if isinstance(e, itch.ItchError) else "Couldn't start the sign-in on this computer.")
-            return
-        self._server = server
-        open_url(req.url)
-        job = Job(itch.finish_login, server, req, http=self.ctx.itch_http)
-        self.ctx.itch_login_job = job
-        job.finished_ok.connect(self._logged_in)
-        job.failed.connect(self._login_failed)
-        job.cancelled.connect(self._login_ended)
-        job.start()
-        self.ctx.itch_changed.emit()
+        start_itch_login(self.ctx, self)
 
     def cancel_login(self) -> None:
-        job = getattr(self.ctx, "itch_login_job", None)
-        if job is not None:
-            job.cancel()
-
-    def _login_ended(self) -> None:
-        self.ctx.itch_login_job = None
-        self.ctx.itch_changed.emit()
-
-    def _logged_in(self, user) -> None:
-        self.ctx.itch_login_job = None
-        self.ctx.itch_signed_in_as(itch.load_token() or "", user)
-
-    def _login_failed(self, message: str, details: str) -> None:
-        self._login_ended()
-        show_error(self, message, details, title="Sign-in didn't finish")
+        cancel_itch_login(self.ctx)
 
     # --- logout -------------------------------------------------------------
     def logout(self) -> None:
@@ -899,6 +866,52 @@ class ItchAccountBar(QWidget):
         if token:
             # best effort, off the UI thread; the token file is already gone
             Job(itch.revoke_token, token, http=self.ctx.itch_http, with_progress=False).start()
+
+
+def start_itch_login(ctx: AppContext, parent: QWidget | None = None) -> None:
+    """Sign in to itch.io from any page (the account bars, the community's sign-in prompts): a loopback callback
+    server, the system browser on itch's sign-in page, a worker Job waiting for the redirect. The job lives on
+    ``ctx.itch_login_job`` and ends there whatever happens to ``parent``."""
+    if getattr(ctx, "itch_login_job", None) is not None:
+        return
+    if not itch.login_available():
+        show_info(parent, "Sign-in not available yet", NOT_SET_UP)
+        return
+    try:
+        server = itch.CallbackServer()
+        req = itch.new_auth_request(server.port)
+    except (itch.ItchError, OSError) as e:
+        show_error(parent, str(e) if isinstance(e, itch.ItchError) else "Couldn't start the sign-in on this computer.")
+        return
+    open_url(req.url)
+    job = Job(itch.finish_login, server, req, http=ctx.itch_http)
+    job.server = server     # held as long as the job
+    ctx.itch_login_job = job
+
+    def ended() -> None:
+        if getattr(ctx, "itch_login_job", None) is job:
+            ctx.itch_login_job = None
+        ctx.itch_changed.emit()
+
+    def logged_in(user) -> None:
+        if getattr(ctx, "itch_login_job", None) is job:
+            ctx.itch_login_job = None
+        ctx.itch_signed_in_as(itch.load_token() or "", user)
+
+    def failed(message: str, details: str) -> None:
+        ended()
+        show_error(parent, message, details, title="Sign-in didn't finish")
+    job.finished_ok.connect(logged_in)
+    job.failed.connect(failed)
+    job.cancelled.connect(ended)
+    job.start()
+    ctx.itch_changed.emit()
+
+
+def cancel_itch_login(ctx: AppContext) -> None:
+    job = getattr(ctx, "itch_login_job", None)
+    if job is not None:
+        job.cancel()
 
 
 # ---------------------------------------------------------------- details panel
@@ -1153,7 +1166,7 @@ class GameDetails(QWidget):
         self.open_btn = button("Open on itch.io", "external")
         self.open_btn.clicked.connect(lambda: open_url(self.game.url if self.game else ""))
         lay.addWidget(self.open_btn)
-        self.support_btn = button("Support the developer", "heart")
+        self.support_btn = button("Support the developer", "coin")   # not a heart: that one is Like
         self.support_btn.setToolTip("Opens the game's itch.io page where you can leave a tip.")
         self.support_btn.clicked.connect(lambda: open_url(self.game.url.rstrip("/") + "/purchase" if self.game else ""))
         lay.addWidget(self.support_btn)
