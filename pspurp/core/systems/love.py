@@ -41,7 +41,7 @@ from .base import (OUTDATED, CardFolderInfo, Detected, GameSystem, Prepared, Sav
 WRAPPER_FILES = ("boot.lua", "love_psp.lua", "psp_ffi.lua", "shared.lua", "extras.lua")
 AUDIO_CONVERT = (".wav", ".ogg", ".oga", ".flac")
 GENERAL_SHIM = "psp_shims_pspurp.lua"
-EXPERIMENTAL_NOTE = ("LÖVE support is experimental: the PSP engine covers 2D drawing, sound and input, but not "
+EXPERIMENTAL_NOTE = ("LÖVE support is experimental: the PSP player covers 2D drawing, sound and input, but not "
                      "shaders or pixel-by-pixel picture edits. The game may need fixes to play well.")
 
 # ---- compatibility check ------------------------------------------------------------------------------
@@ -51,7 +51,7 @@ COMPAT_RULES = (
      "The game uses shaders (special screen effects). The PSP has none, so those effects are skipped or look flat."),
     ("imagedata", re.compile(r"(love\.image\.newImageData\s*\(|:mapPixel\s*\(|:getPixel\s*\(|:setPixel\s*\()"),
      Severity.WARNING,
-     "The game edits pictures pixel by pixel (ImageData). The PSP engine can't do that; such pictures may stay blank."),
+     "The game edits pictures pixel by pixel (ImageData). The PSP player can't do that; such pictures may stay blank."),
     ("physics", re.compile(r"love\.physics\b"), Severity.INFO,
      "The game uses love.physics (Box2D): it starts with PSPURP's physics player (LÖVE 11's physics), which leaves "
      "the game about 0.5 MB less memory; scenes with very many bodies may run slower."),
@@ -61,7 +61,7 @@ COMPAT_RULES = (
      "The game draws through an off-screen canvas. Small canvases work; a canvas too big for the PSP's video memory "
      "is drawn straight to the screen, fitted (Select switches 1.5x fill / pixel-perfect)."),
     ("video", re.compile(r"love\.graphics\.newVideo\s*\("), Severity.WARNING,
-     "The game plays video files, which the PSP engine can't."),
+     "The game plays video files, which the PSP player can't."),
     ("mesh", re.compile(r"love\.graphics\.newMesh\s*\("), Severity.INFO,
      "The game draws meshes; simple textured meshes work on the PSP."),
     ("mouse", re.compile(r"love\.mouse(pressed|released|moved)\s*=|function\s+love\.mouse(pressed|released|moved)"),
@@ -314,7 +314,7 @@ def compat_note(game_dir: Path) -> Optional[Issue]:
         return None
     src = "its conf.lua says so" if how == "conf.lua" else f"found from its code: {how}"
     return Issue(Severity.INFO, "love_compat",
-                 f"Made for LÖVE {short_version(v)}, compatibility mode on ({src}). The PSP engine speaks LÖVE 11; "
+                 f"Made for LÖVE {short_version(v)}, compatibility mode on ({src}). The PSP player speaks LÖVE 11; "
                  f"colours in 0-255, the old love.filesystem calls (isFile, exists, …) and renamed functions are "
                  f"translated for it.")
 
@@ -337,11 +337,11 @@ _NATIVE_EXT = (".dll", ".so", ".dylib")
 _REQUIRE_RE = re.compile(r"""\brequire\s*\(?\s*["']([\w.]+)["']""")
 # (lfs is not here: the player's stand-in serves it from the game folder through love.filesystem)
 _NATIVE_MODULE_RE = re.compile(r"^(fmod\w*|luasteam|steamworks\w*|discord\w*|lpeg|lsqlite3\w*|luasql\w*)$", re.I)
-THREE_D_MSG = "This game draws in 3D (depth buffer and 3D meshes), which the PSP's LÖVE engine can't do."
+THREE_D_MSG = "This game draws in 3D (depth buffer and 3D meshes), which the PSP's LÖVE player can't do."
 THREE_D_ENGINE = "LÖVE (3D)"
 
 
-LUAJIT_MSG = ("This game's code is compiled LuaJIT bytecode, not Lua source. The PSP's LÖVE engine runs plain Lua "
+LUAJIT_MSG = ("This game's code is compiled LuaJIT bytecode, not Lua source. The PSP's LÖVE player runs plain Lua "
               "only, so it can't run on the PSP.")
 LUAJIT_ENGINE = "LÖVE (compiled LuaJIT code)"
 _LUAJIT_MAGIC = b"\x1bLJ"
@@ -1170,7 +1170,7 @@ def apply_general_fixes(gdir: Path, game_dir: Path, title: str, rep, cancel) -> 
         f"return {{ identity = {lua_quote(identity_for(title, conf))}, title = {lua_quote(title)}, "
         f"font = \"default.ttf\"{compat} }}\n", encoding="utf-8", newline="\n")
     if version:
-        notes.append(f"Made for LÖVE {short_version(version)}: it runs in the PSP engine's compatibility mode.")
+        notes.append(f"Made for LÖVE {short_version(version)}: it runs in the PSP player's compatibility mode.")
     write_manifest_lua(game_dir, gdir / "manifest.lua", read_audio_names(gdir))
     (gdir / "save").mkdir(exist_ok=True)
     rep(1.0, "LÖVE game ready.")
@@ -1449,7 +1449,7 @@ class LoveSystem(GameSystem):
 
     def rebuild_reason(self, state: str) -> str:
         if state == OUTDATED:
-            return ("an older PSPURP changed this game's own files to run it on the PSP; the engine now runs it "
+            return ("an older PSPURP changed this game's own files to run it on the PSP; the player now runs it "
                     "unchanged, so a rebuild brings back the original game.")
         return super().rebuild_reason(state)
 

@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTe
 from ..core import controls as C
 from ..core.community import PublicPreset
 from .community_page import _api, _bg, _ensure_me
-from .widgets import button, confirm, muted_label, primary_button, section_label, show_error
-from .widgets import dialog_layout, run_modal
+from .widgets import button, confirm, muted_label, primary_button, show_error
+from .widgets import cancel_button, dialog_footer, dialog_header, dialog_layout, run_modal
 
 
 def _engine_names() -> dict:
@@ -53,9 +53,8 @@ class PresetPreviewDialog(QDialog):
         self.setWindowTitle(f"Community preset — {p.name}")
         self.resize(940, 470)
         lay = dialog_layout(self)
-        lay.addWidget(section_label(p.name))
-        lay.addWidget(muted_label(f"by {p.author_name or 'a PSPURP player'} · {p.used_text}"
-                                  + (f" · {p.description}" if p.description else "")))
+        lay.addLayout(dialog_header(p.name, f"by {p.author_name or 'a PSPURP player'} · {p.used_text}"
+                                    + (f" · {p.description}" if p.description else ""), wrap=True))
         m = C.from_public(p.engine, p.controls, p.name)
         self.drawing = PspDrawing()
         self.drawing.setCursor(Qt.CursorShape.ArrowCursor)
@@ -64,16 +63,10 @@ class PresetPreviewDialog(QDialog):
         mouse = [f"{k[6:].title()}: {C.value_label(v)}" for k, v in m.ordered_inputs() if k.startswith("mouse.")]
         if mouse:
             lay.addWidget(muted_label("With the virtual mouse on: " + " · ".join(mouse)))
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        close = button("Close")
-        close.clicked.connect(self.reject)
-        foot.addWidget(close)
         self.use_btn = primary_button("Use this")
         self.use_btn.setVisible(can_use)
         self.use_btn.clicked.connect(self.accept)
-        foot.addWidget(self.use_btn)
-        lay.addLayout(foot)
+        lay.addLayout(dialog_footer(self.use_btn, cancel=cancel_button(self, "Close")))
 
 
 class PublicPresetsBox(QWidget):
@@ -217,10 +210,10 @@ class SharePresetDialog(QDialog):
         self.setWindowTitle("Share this preset publicly")
         self.resize(560, 560)
         lay = dialog_layout(self)
-        lay.addWidget(section_label(f"Share your controls for {self.rec.title}"))
-        lay.addWidget(muted_label("Other PSPURP players who have this game will see it under “Community controls” "
-                                  "with your itch.io username. You can update or unshare it in Settings › Controls "
-                                  "presets."))
+        lay.addLayout(dialog_header(f"Share your controls for {self.rec.title}",
+                                    "Other PSPURP players who have this game will see it under “Community controls” "
+                                    "with your itch.io username. You can update or unshare it in Settings › Controls "
+                                    "presets.", wrap=True))
         lay.addWidget(QLabel("Name:"))
         self.name = QLineEdit(m.name if m.name and m.name != "Auto (detected)" else f"{self.rec.title} controls")
         self.name.setMaxLength(60)
@@ -239,15 +232,9 @@ class SharePresetDialog(QDialog):
         from .membership import MembershipPrompt
         self.member = MembershipPrompt(ctx, "share presets", known_only=True)   # the missing step, done here
         lay.addWidget(self.member)
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
-        foot.addWidget(cancel)
         self.share_btn = primary_button("Share publicly")
         self.share_btn.clicked.connect(self.share)
-        foot.addWidget(self.share_btn)
-        lay.addLayout(foot)
+        lay.addLayout(dialog_footer(self.share_btn, cancel=cancel_button(self)))
         ctx.itch_changed.connect(self._member_changed)
         ctx.community_changed.connect(self._member_changed)
         self._member_changed()

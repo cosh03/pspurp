@@ -146,7 +146,7 @@ def target_language(code: str) -> TargetLanguage:
     c = code.lower().split("-")[0].split("_")[0]
     if c in UNSUPPORTED:
         raise UnsupportedLanguageError(
-            f"{UNSUPPORTED[c]} can't be shown on the PSP: the PSP version of the game engine has no font for it.")
+            f"{UNSUPPORTED[c]} can't be shown on the PSP: the PSP player has no font for it.")
     if c not in LANGUAGES:
         raise UnsupportedLanguageError("That language isn't available for translation yet.")
     return LANGUAGES[c]

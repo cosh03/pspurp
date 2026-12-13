@@ -57,6 +57,43 @@ class RebuildItem:
         return ""
 
 
+@dataclass
+class RebuildSummary:
+    """What a finished run of rebuilds says: ``line`` for the main window's notice bar, ``full`` (+ ``details``,
+    ``title``) for its "Details…" box."""
+    kind: str            # ok / warn (some failed) / danger (all failed)
+    line: str
+    full: str
+    title: str
+    details: str = ""
+    failed: bool = False
+    has_notes: bool = False
+
+
+def rebuild_summary(items: list) -> Optional[RebuildSummary]:
+    """The summary of a drained run (None for an empty one): a few names, then "and N more"."""
+    from .widgets import name_list
+    if not items:
+        return None
+    done = [it for it in items if it.state == DONE]
+    failed = [it for it in items if it.state != DONE]
+    done_names = name_list((it.title for it in done), 6)
+    build = "build" if len(done) == 1 else "builds"
+    lines = [f"Rebuilt: {done_names}. The next sync copies the new {build} to the PSP."] if done else []
+    notes = [it.message for it in done if it.message] + [f"{it.title}: {it.error}" for it in failed]
+    if notes:
+        lines.append(name_list(notes, 8, "\n"))      # a big run must not make the box taller than the screen
+    full = "\n".join(lines)
+    if not failed:
+        return RebuildSummary("ok", lines[0], full, "Rebuild finished", has_notes=bool(notes))
+    bad = name_list((it.title for it in failed), 4)
+    line = (f"Rebuilt {done_names}; {bad} didn't work." if done else
+            f"Rebuild didn't work: {bad}.")
+    return RebuildSummary("warn" if done else "danger", line, full,
+                          "Rebuild didn't work" if not done else "Some rebuilds didn't work",
+                          "\n\n".join(it.details for it in failed if it.details), failed=True, has_notes=True)
+
+
 class RebuildQueue(QObject):
     changed = Signal()          # an item was added / removed / changed state
     progress = Signal(object)   # RebuildItem: its percentage or step moved on

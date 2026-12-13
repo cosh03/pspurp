@@ -5,7 +5,7 @@ copies them to the memory stick and explains the steps done on the PSP. The logi
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath, QPen
@@ -24,7 +24,7 @@ from .context import AppContext
 from .jobs import Job, guarded
 from .widgets import (Card, Chip, ProgressPanel, WrapLabel, button, dialog_layout, confirm, muted_label, primary_button,
                       section_label, show_error, subtitle_label, title_label)
-from .widgets import run_modal
+from .widgets import cancel_button, dialog_footer, dialog_header, run_modal
 
 
 def open_url(url: str) -> None:
@@ -168,13 +168,16 @@ class ModelPicker(QWidget):
 class ModelDialog(QDialog):
     """“Unknown — choose your model”: model + firmware, remembered on this memory stick."""
 
-    def __init__(self, card_root: Path, current: Optional[PspModel], firmware: str, parent: QWidget | None = None) -> None:
+    def __init__(self, card_root: Optional[Path], current: Optional[PspModel], firmware: str,
+                 parent: QWidget | None = None, save: Optional[Callable[[Optional[PspModel], str], None]] = None) -> None:
+        """``save(model, firmware)`` instead of writing to ``card_root`` (the PSP page writes through the
+        connection: the link has no folder on this PC)."""
         super().__init__(parent)
-        self.card_root = Path(card_root)
+        self.card_root = Path(card_root) if card_root is not None else None
+        self.save = save
         self.setWindowTitle("Your PSP")
         lay = dialog_layout(self)
-        lay.addWidget(title_label("Which PSP is this?"))
-        lay.addWidget(subtitle_label("Saved on this memory stick, so it's remembered for this PSP."))
+        lay.addLayout(dialog_header("Which PSP is this?", "Saved on this memory stick, so it's remembered for this PSP."))
         self.picker = ModelPicker(current)
         lay.addWidget(self.picker)
         row = QHBoxLayout()
@@ -185,17 +188,15 @@ class ModelDialog(QDialog):
         row.addWidget(self.fw)
         row.addWidget(muted_label(FIRMWARE_HINT), 1)
         lay.addLayout(row)
-        btns = QHBoxLayout()
-        btns.addStretch(1)
-        cancel = button("Cancel")
-        cancel.clicked.connect(self.reject)
         ok = primary_button("Save")
         ok.clicked.connect(self._save)
-        btns.addWidget(cancel)
-        btns.addWidget(ok)
-        lay.addLayout(btns)
+        lay.addLayout(dialog_footer(ok, cancel=cancel_button(self)))
 
     def _save(self) -> None:
+        if self.save is not None:
+            self.save(self.picker.model, self.fw.text())
+            self.accept()
+            return
         try:
             write_card_model(self.card_root, self.picker.model, self.fw.text())
         except PSPURPError as e:
@@ -333,10 +334,9 @@ class ModdingDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 20, 24, 18)
         outer.setSpacing(10)
-        self.crumb = muted_label("")
-        outer.addWidget(self.crumb)
+        self.crumb = subtitle_label("")      # "Step 2 of 5 · …" under the step's title
         self.title = title_label("")
-        outer.addWidget(self.title)
+        outer.addLayout(dialog_header(self.title, self.crumb))
         self.page_host = QWidget()
         self.page_lay = QVBoxLayout(self.page_host)
         self.page_lay.setContentsMargins(0, 0, 0, 0)
@@ -345,18 +345,12 @@ class ModdingDialog(QDialog):
         self.blocker = muted_label("")
         self.blocker.setWordWrap(True)
         outer.addWidget(self.blocker)
-        row = QHBoxLayout()
-        self.cancel_btn = button("Close")
-        self.cancel_btn.clicked.connect(self.reject)
-        row.addWidget(self.cancel_btn)
-        row.addStretch(1)
-        self.back_btn = button("Back")
+        self.cancel_btn = cancel_button(self, "Close")
+        self.back_btn = button("Back")       # a wizard's Back stays next to Next
         self.back_btn.clicked.connect(self._back)
-        row.addWidget(self.back_btn)
         self.next_btn = primary_button("Next")
         self.next_btn.clicked.connect(self._next)
-        row.addWidget(self.next_btn)
-        outer.addLayout(row)
+        outer.addLayout(dialog_footer(self.back_btn, self.next_btn, cancel=self.cancel_btn))
         self.verify_timer = QTimer(self)
         self.verify_timer.setInterval(3000)
         self.verify_timer.timeout.connect(self._verify)

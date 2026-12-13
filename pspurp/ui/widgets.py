@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QGuiApplication, QPainter, QPainterPath,
                            QPixmap)
 from PySide6.QtWidgets import (QAbstractButton, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
@@ -243,6 +243,38 @@ def dialog_layout(dlg: QWidget, spacing: int = 12) -> QVBoxLayout:
     return lay
 
 
+def dialog_header(title: str | QLabel, subtitle: str | QLabel | None = None, wrap: bool = False) -> QVBoxLayout:
+    """A dialog's heading, the same in every dialog: the title, then a muted line saying what the dialog does.
+    ``wrap`` for a title that holds a name (a game or list title)."""
+    col = QVBoxLayout()
+    col.setContentsMargins(0, 0, 0, 0)
+    col.setSpacing(theme.TITLE_GAP)
+    col.addWidget(title_label(title, wrap=wrap) if isinstance(title, str) else title)
+    if subtitle is not None:
+        col.addWidget(subtitle_label(subtitle) if isinstance(subtitle, str) else subtitle)
+    return col
+
+
+def cancel_button(dlg: QDialog, text: str = "Cancel") -> QPushButton:
+    """The dialog's way out (Cancel / Close): rejects the dialog; goes first in dialog_footer."""
+    b = button(text)
+    b.clicked.connect(dlg.reject)
+    return b
+
+
+def dialog_footer(*main: QWidget, cancel: QWidget | None = None, left: Sequence[QWidget] = ()) -> QHBoxLayout:
+    """A dialog's button row, the same in every dialog: Cancel / Close on the left (then any side actions), the
+    main button(s) on the right."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    for w in ((cancel,) if cancel is not None else ()) + tuple(left):
+        row.addWidget(w)
+    row.addStretch(1)
+    for w in main:
+        row.addWidget(w)
+    return row
+
+
 def title_block(title: str | QLabel, subtitle: str | QLabel | None = None) -> QVBoxLayout:
     """Page title with its subtitle under it, at the same distance on every page."""
     col = QVBoxLayout()
@@ -280,6 +312,25 @@ def fit_to_screen(w: QWidget, width: int, height: int) -> None:
         width = min(width, free.width() - 16)
         height = min(height, free.height() - 40)    # the window manager's title bar comes on top
     w.resize(max(width, w.minimumWidth()), max(height, w.minimumHeight()))
+
+
+FLASH_MS = 1500
+
+
+def flash_text(btn: QPushButton, text: str = "Copied ✓", ms: int = FLASH_MS) -> None:
+    """Show ``text`` on ``btn`` for ``ms``, then its own text again ("Copy log" → "Copied ✓"): a click that
+    leaves no other trace gets one. A second click meanwhile restarts the wait and keeps the original text."""
+    timer = getattr(btn, "_flash_timer", None)
+    if timer is None:
+        timer = QTimer(btn)
+        timer.setSingleShot(True)
+        btn._flash_timer = timer
+        btn._flash_orig = btn.text()
+        timer.timeout.connect(lambda: btn.setText(btn._flash_orig))
+    elif not timer.isActive():
+        btn._flash_orig = btn.text()
+    btn.setText(text)
+    timer.start(ms)
 
 
 def fit_control(*widgets: QWidget) -> None:
@@ -832,6 +883,50 @@ class ResultBanner(QWidget):
         self.text.setVisible(bool(text))
 
 
+class NoticeBar(QWidget):
+    """One line under the pages that never takes the focus (the itch.io auto-match note's look): a chip, the text,
+    an optional action button and a close cross. ``hide_after`` ms hides it on its own (0 = stays)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(28, 6, 28, 8)
+        lay.setSpacing(10)
+        self.chip = Chip()
+        lay.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.text = WrapLabel(name="Muted")
+        lay.addWidget(self.text, 1)
+        self.action_btn = button("")
+        self.action_btn.clicked.connect(self._action)
+        lay.addWidget(self.action_btn)
+        close = button("", "cross", kind="Flat")
+        close.setToolTip("Hide this note")
+        close.setFixedWidth(34)
+        close.clicked.connect(self.hide)
+        lay.addWidget(close)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+        self._on_action: Callable[[], None] | None = None
+        self.hide()
+
+    def show_notice(self, chip: str, kind: str, text: str, action: str = "",
+                    on_action: Callable[[], None] | None = None, hide_after: int = 0) -> None:
+        self.chip.set(chip, kind)
+        self.text.setText(text)
+        self._on_action = on_action
+        self.action_btn.setText(action)
+        self.action_btn.setVisible(bool(action and on_action))
+        self._timer.stop()
+        if hide_after:
+            self._timer.start(hide_after)
+        self.show()
+
+    def _action(self) -> None:
+        if self._on_action is not None:
+            self._on_action()
+
+
 # ---------------------------------------------------------------- dialogs
 class _Reaper(QObject):
     """Frees a closed dialog once the last of its still-running jobs has finished (so their slots, e.g. clearing
@@ -970,10 +1065,8 @@ class TextPrompt(QDialog):
         self.setWindowTitle(title)
         self.allow_empty = allow_empty
         lay = dialog_layout(self)
-        lay.addWidget(title_label(title))
-        if label:
-            lb = WrapLabel(label)
-            lay.addWidget(lb)
+        lb = subtitle_label(label) if label else None
+        lay.addLayout(dialog_header(title, lb))
         if multiline:
             self.edit = QPlainTextEdit()
             self.edit.setPlainText(text)
@@ -985,20 +1078,15 @@ class TextPrompt(QDialog):
             self.edit.setPlaceholderText(placeholder)
             self.edit.selectAll()
             self.edit.textChanged.connect(self._changed)
-        if label:
+        if lb is not None:
             lb.setBuddy(self.edit)
         lay.addWidget(self.edit)
-        row = QHBoxLayout()
-        self.cancel_btn = button("Cancel")
+        self.cancel_btn = cancel_button(self)
         self.cancel_btn.setAutoDefault(False)
-        self.cancel_btn.clicked.connect(self.reject)
         self.ok_btn = primary_button(ok)
         self.ok_btn.setDefault(True)          # Enter in the line answers
         self.ok_btn.clicked.connect(self.accept)
-        row.addWidget(self.cancel_btn)
-        row.addStretch(1)
-        row.addWidget(self.ok_btn)
-        lay.addLayout(row)
+        lay.addLayout(dialog_footer(self.ok_btn, cancel=self.cancel_btn))
         self.setMinimumWidth(380)
         self.resize(420, self.sizeHint().height())
         self._changed()

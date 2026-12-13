@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 import shiboken6
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from pspurp.core import community
@@ -21,7 +21,7 @@ from .chat_view import open_itch_link
 from .community_page import HeartButton, _bg, _hearts
 from .widgets import (Card, Chip, ToolIconButton, VScrollArea, button, confirm, muted_label, primary_button,
                       section_label, subtitle_label, warn_label)
-from .widgets import dialog_layout, run_modal
+from .widgets import cancel_button, dialog_footer, dialog_header, dialog_layout, run_modal
 
 
 def ago(ts: int) -> str:
@@ -76,7 +76,8 @@ class PostEditor(QDialog):
         self.setWindowTitle(heading)
         self.setMinimumWidth(560)
         lay = dialog_layout(self, spacing=8)
-        lay.addWidget(section_label(heading))
+        lay.addLayout(dialog_header(heading, "Other players see it in the forum once you post it."
+                                    if categories is not None else "Everyone sees the change once you save it."))
         self.error = warn_label(error)
         self.error.setVisible(bool(error))
         lay.addWidget(self.error)
@@ -104,12 +105,10 @@ class PostEditor(QDialog):
         lay.addWidget(self.body, 1)
         self.counter = muted_label("")
         lay.addWidget(self.counter)
-        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        self.ok = self.buttons.addButton(ok_text, QDialogButtonBox.ButtonRole.AcceptRole)
-        self.ok.setObjectName("Primary")
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
-        lay.addWidget(self.buttons)
+        self.ok = primary_button(ok_text)
+        self.ok.clicked.connect(self.accept)
+        self.ok.setDefault(True)
+        lay.addLayout(dialog_footer(self.ok, cancel=cancel_button(self)))
         self._check()
 
     def values(self) -> tuple[int, str, str]:

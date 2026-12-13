@@ -38,8 +38,8 @@ from .download_queue import DONE, FAILED, QUEUED
 from .jobs import Job, guarded
 from .lists_ui import MIME as LIST_MIME, LikeButton, add_list_actions, fill_add_menu, paint_heart, refs_mime
 from .widgets import (Card, Chip, CoverView, EmptyState, FitGrid, ProgressPanel, ResultBanner, VScrollArea, WrapLabel,
-                      button, chip_colors, fit_control, fit_text_width, muted_label, page_layout, primary_button,
-                      show_error, show_info, subtitle_label, title_block, title_label)
+                      button, cancel_button, chip_colors, dialog_footer, dialog_header, fit_control, fit_text_width,
+                      muted_label, page_layout, primary_button, show_error, show_info, subtitle_label, title_block)
 from .widgets import run_modal
 
 ROLE_GAME = Qt.ItemDataRole.UserRole + 1
@@ -1006,9 +1006,8 @@ class PickUploadDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 20, 22, 18)
         lay.setSpacing(12)
-        lay.addWidget(title_label("Which file should PSPURP use?"))
         self.hint = subtitle_label(f"“{title}” comes with more than one download. " + itch.pick_hint(system))
-        lay.addWidget(self.hint)
+        lay.addLayout(dialog_header("Which file should PSPURP use?", self.hint))
         body = QWidget()
         rows = QVBoxLayout(body)
         rows.setContentsMargins(0, 0, 4, 0)
@@ -1027,16 +1026,10 @@ class PickUploadDialog(QDialog):
         lay.addWidget(self.scroll, 1)
         if self.rows:
             self.rows[0].radio.setChecked(True)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        c = button("Cancel")
-        c.clicked.connect(self.reject)
-        row.addWidget(c)
         ok = primary_button("Download this one", "download")
         ok.clicked.connect(self.accept)
         ok.setDefault(True)
-        row.addWidget(ok)
-        lay.addLayout(row)
+        lay.addLayout(dialog_footer(ok, cancel=cancel_button(self)))
         self.resize(560, min(640, 220 + 120 * len(uploads)))
 
     def _select(self, upload: itch.Upload) -> None:
@@ -1695,10 +1688,12 @@ class SegmentButton(QPushButton):
 class FlowLayout(QLayout):
     """Left-to-right layout that wraps onto new lines (Qt ships none); used for the tag chips."""
 
-    def __init__(self, parent: QWidget | None = None, h_spacing: int = 6, v_spacing: int = 6) -> None:
+    def __init__(self, parent: QWidget | None = None, h_spacing: int = 6, v_spacing: int = 6,
+                 center: bool = False) -> None:
         super().__init__(parent)
         self._items: list[QLayoutItem] = []
         self.h_spacing, self.v_spacing = h_spacing, v_spacing
+        self.center = center      # each line centred in the width (a chip list under a centred heading)
         self.setContentsMargins(0, 0, 0, 0)
 
     # Qt's own layouts invalidate in addItem / takeAt; a Python one must too, or re-filling it at the same size never
@@ -1762,8 +1757,10 @@ class FlowLayout(QLayout):
                 continue
             line_h = max(sz.height() for _it, _x, sz in line)
             if not dry:
+                _last, last_x, last_sz = line[-1]
+                shift = max(0, (r.right() + 1 - (last_x + last_sz.width())) // 2) if self.center else 0
                 for it, lx, sz in line:
-                    it.setGeometry(QRect(lx, y + (line_h - sz.height()) // 2, sz.width(), sz.height()))
+                    it.setGeometry(QRect(lx + shift, y + (line_h - sz.height()) // 2, sz.width(), sz.height()))
             y += line_h + self.v_spacing
         return max(0, y - self.v_spacing - r.y())
 

@@ -13,15 +13,16 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLa
                                QRadioButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from pspurp.core import Layout, Settings, find_cards, human_size, rtp_install
-from pspurp.core.systems import SUPPORTED_GAMES
+from pspurp.core.systems import SUPPORTED_GAMES, SYSTEMS
 from pspurp.core.version import APP_FULL_NAME
 from pspurp.core.card import can_mount, find_psp_dir, find_unmounted_drives, mount_drive
 
 from . import brand as brandmark, icons, theme
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, WrapLabel, button, muted_label, primary_button, scrolling_page, section_label,
-                      show_error, subtitle_label, title_label)
+from .discover_page import FlowLayout
+from .widgets import (Card, Chip, WrapLabel, button, dialog_footer, muted_label, primary_button, scrolling_page,
+                      section_label, show_error, subtitle_label, title_label)
 
 CFW_GUIDE_URL = "https://pspunk.com/psp-cfw/"
 STEPS = ("Welcome", "On the PSP", "Standard files", "Find games", "Translation", "Connect", "Done")
@@ -111,13 +112,6 @@ def _icon_row(name: str, head: str, text: str) -> QWidget:
     return holder
 
 
-def _link(text: str, url: str) -> QLabel:
-    lb = QLabel(f'<a href="{url}">{text}</a>')
-    lb.setOpenExternalLinks(True)
-    lb.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-    return lb
-
-
 class LayoutChoice(QFrame):
     """A selectable card: illustration + radio title + plain note."""
 
@@ -176,19 +170,14 @@ class OnboardingDialog(QDialog):
             self.stack.addWidget(scrolling_page(build()))
         outer.addWidget(self.stack, 1)
 
-        btns = QHBoxLayout()
         self.skip_btn = button("Skip the guide", kind="Flat")
         self.skip_btn.clicked.connect(self._skip)
-        btns.addWidget(self.skip_btn)
-        btns.addStretch(1)
-        self.back_btn = button("Back", "back")
+        self.back_btn = button("Back", "back")     # a wizard's Back stays next to Next
         self.back_btn.clicked.connect(lambda: self.go(self.stack.currentIndex() - 1))
-        btns.addWidget(self.back_btn)
         self.next_btn = primary_button("Next")
         self.next_btn.clicked.connect(self._next)
         self.next_btn.setDefault(True)
-        btns.addWidget(self.next_btn)
-        outer.addLayout(btns)
+        outer.addLayout(dialog_footer(self.back_btn, self.next_btn, cancel=self.skip_btn))
 
         ctx.rtp_changed.connect(self._refresh_rtp)
         ctx.rtp_progress.connect(self._rtp_progress)
@@ -210,21 +199,30 @@ class OnboardingDialog(QDialog):
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
         full = muted_label(APP_FULL_NAME)
         full.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # the one list of what PSPURP takes (Library, Add game too): which systems are experimental stays right
-        s = subtitle_label(f"Play itch.io games on your PSP: {SUPPORTED_GAMES}. Add a game, plug in the memory stick, "
-                           "sync.")
+        s = subtitle_label("Play itch.io games on your PSP. PSPURP takes:")
         s.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        cfw = WrapLabel("You need a PSP with custom firmware (one that can run homebrew). Most PSPs can get it in a "
-                        "few minutes; if yours doesn't have it yet, follow a guide first.", name="Muted")
+        # what PSPURP takes as chips, one per system (the sentence form, SUPPORTED_GAMES, is the tooltip); the
+        # experimental ones in the warn colour, as the Library cards show them
+        formats = QWidget()
+        formats.setToolTip(f"PSPURP takes {SUPPORTED_GAMES}.")
+        flow = FlowLayout(formats, 6, 6, center=True)
+        self.format_chips: list[Chip] = []
+        for sys_ in sorted(SYSTEMS.values(), key=lambda x: x.experimental):
+            chip = Chip(sys_.label, "warn" if sys_.experimental else "neutral")
+            chip.setToolTip(sys_.long_label + (" (experimental)" if sys_.experimental else ""))
+            flow.addWidget(chip)
+            self.format_chips.append(chip)
+        cfw = WrapLabel(f'You need a PSP with custom firmware (one that runs homebrew). '
+                        f'<a href="{CFW_GUIDE_URL}">How to install it (PSPunk guide)</a>', name="Muted")
+        cfw.setOpenExternalLinks(True)
+        cfw.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         cfw.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        link = _link("How to install custom firmware (PSPunk guide)", CFW_GUIDE_URL)
-        link.setAlignment(Qt.AlignmentFlag.AlignCenter)
         rows = _page(
-            _icon_row("plus", "Add a game", "Drop a game folder or archive into the window. PSPURP converts it for the PSP."),
-            _icon_row("card", "Connect your PSP", "Plug it in with its USB cable, or put the memory stick in a card reader."),
-            _icon_row("sync", "Sync", "Press Sync and the games are copied over. Your saves are always kept safe."),
-            spacing=14)
-        page = _page(ic, t, full, s, cfw, link, rows, spacing=10)
+            _icon_row("plus", "Add a game", "Drop a game folder or archive on the window."),
+            _icon_row("card", "Connect your PSP", "With its USB cable, or the memory stick in a card reader."),
+            _icon_row("sync", "Sync", "The games are copied over; your saves are kept safe."),
+            spacing=10)
+        page = _page(ic, t, full, s, formats, cfw, rows, spacing=10)
         return page
 
     def _layout(self) -> QWidget:
@@ -236,7 +234,7 @@ class OnboardingDialog(QDialog):
         row.setSpacing(14)
         self.choice_per_game = LayoutChoice(Layout.PER_GAME, "One icon per game",
                                             "Every game shows up in the PSP menu with its own picture and title. "
-                                            f"Each one carries its own copy of the engine (about {engine_mb()} per game).")
+                                            f"Each one carries its own copy of the player (about {engine_mb()} per game).")
         self.choice_launcher = LayoutChoice(Layout.PSPURP, "One “PSPURP” icon with game covers (recommended)",
                                             "A single entry on the PSP that opens a home screen of game covers for "
                                             "every system, and comes back to it when a game quits.")
