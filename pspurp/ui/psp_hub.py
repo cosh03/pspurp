@@ -520,7 +520,7 @@ class PspHubPage(QWidget):
         self.howto.body.addWidget(muted_label("PSPURP notices the PSP by itself within a few seconds; there's "
                                               "nothing to press here."))
         hrow = QHBoxLayout()
-        pick = button("Choose card folder…", "folder")
+        pick = button("Choose memory stick folder…", "folder")
         pick.setToolTip("If your memory stick doesn't show up, pick its top folder by hand")
         pick.clicked.connect(self._choose_folder)
         hrow.addWidget(pick)
@@ -662,7 +662,7 @@ class PspHubPage(QWidget):
         self.check_btn.setToolTip("Read the whole memory stick and look for missing or damaged game files "
                                   "(USB drive mode: the file system too)")
         self.check_btn.clicked.connect(self.model.check_card)
-        self.pick_btn = button("Choose card folder…", "folder")
+        self.pick_btn = button("Choose memory stick folder…", "folder")
         self.pick_btn.clicked.connect(self._choose_folder)
         for b in (self.usb_btn, self.eject_btn, self.folder_btn, self.check_btn, self.pick_btn):
             self.actions.add(b, compact=True)
