@@ -196,6 +196,14 @@ def test_editor_shows_uses_and_shares_presets(ctx, itch_rm, server, qtbot, monke
     assert my.tree.topLevelItem(0).text(1) == "Tiny Quest"
     my.tree.setCurrentItem(my.tree.topLevelItem(0))
     assert my.update_btn.isEnabled()
+    # signing out / in on the same Settings page updates the box
+    ctx.itch_token = None
+    ctx.itch_changed.emit()
+    assert my.tree.topLevelItemCount() == 0 and "Sign in" in my.note.text() and not my.unshare_btn.isEnabled()
+    ctx.itch_token = "itch-token"
+    ctx.itch_changed.emit()
+    qtbot.waitUntil(lambda: my.tree.topLevelItemCount() == 1, timeout=5000)
+    my.tree.setCurrentItem(my.tree.topLevelItem(0))
     monkeypatch.setattr(PP, "confirm", lambda *a, **k: True)
     my._unshare()
     qtbot.waitUntil(lambda: my.tree.topLevelItemCount() == 0, timeout=5000)
