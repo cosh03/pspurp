@@ -131,6 +131,29 @@ def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):
     assert (tmp_path / "out.zip").exists()
 
 
+def test_export_skips_freed_games_and_names_a_failure(ctx, qtbot, tmp_path):
+    from pspurp.core import import_game, storage
+    a = import_game(make_game(tmp_path / "a", "Here Quest"), ctx.library)
+    b = import_game(make_game(tmp_path / "b", "Away <Quest>"), ctx.library)
+    ctx.library.get(b.id).files_state = storage.NONE        # its files were freed
+    e = ExportDialog(ctx, None, preselect=[a.id, b.id])
+    qtbot.addWidget(e)
+    assert e.selected_ids() == [a.id]
+    away = next(e.list.item(i) for i in range(e.list.count()) if e.list.item(i).data(Qt.ItemDataRole.UserRole) == b.id)
+    assert not (away.flags() & Qt.ItemFlag.ItemIsEnabled) and away.toolTip() == storage.needs_files_tip(b)
+    e._set_all(False)
+    e._set_all(True)
+    assert e.selected_ids() == [a.id]          # Select all leaves it unticked
+    e._failed("The memory stick is full.", "")
+    assert e.done_title.text() == "Export didn't finish" and e.back_btn.isVisibleTo(e)
+    e.back_btn.click()
+    assert e.stack.currentIndex() == 0
+    e.as_zip = False
+    e._done(tmp_path / "<out>")
+    assert e.done_title.text() == "Export finished" and not e.back_btn.isVisibleTo(e)
+    assert "&lt;out&gt;" in e.steps.text()
+
+
 def test_psp_page_picks_manual_card(ctx, qtbot, tmp_path):
     card_root = tmp_path / "card2"
     (card_root / "PSP" / "GAME").mkdir(parents=True)
