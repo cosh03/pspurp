@@ -1,17 +1,18 @@
 """Export for PSP: pick games → folder or .zip → progress → done screen with copy instructions."""
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QRadioButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from pspurp.core import Layout, export_for_psp, human_size, plural
+from pspurp.core import Layout, export_for_psp, human_size, plural, storage
 
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, ProgressPanel, ResultBanner, button, muted_label, pixmap_from_file, primary_button,
+from .widgets import (Card, ProgressPanel, ResultBanner, button, dialog_layout, muted_label, pixmap_from_file, primary_button,
                       subtitle_label, title_label)
 
 
@@ -24,9 +25,7 @@ class ExportDialog(QDialog):
         self.as_zip = False
         self.setWindowTitle("Export for PSP")
         self.setMinimumSize(620, 520)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay = dialog_layout(self)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
 
@@ -46,7 +45,12 @@ class ExportDialog(QDialog):
             it.setIcon(pixmap_from_file(ctx.library.icon0_path(rec.id)))
             it.setData(Qt.ItemDataRole.UserRole, rec.id)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(Qt.CheckState.Checked if (not preselect or rec.id in preselect) else Qt.CheckState.Unchecked)
+            away = storage.state_of(rec) == storage.NONE      # its files were freed: the export would refuse it
+            it.setCheckState(Qt.CheckState.Checked if (not away and (not preselect or rec.id in preselect))
+                             else Qt.CheckState.Unchecked)
+            if away:
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+                it.setToolTip(storage.needs_files_tip(rec))
             self.list.addItem(it)
         self.list.itemChanged.connect(self._update_summary)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -107,7 +111,8 @@ class ExportDialog(QDialog):
         dl = QVBoxLayout(done)
         dl.setContentsMargins(0, 0, 0, 0)
         dl.setSpacing(12)
-        dl.addWidget(title_label("Export finished"))
+        self.done_title = title_label("Export finished")
+        dl.addWidget(self.done_title)
         card = Card()
         self.banner = ResultBanner()
         card.body.addWidget(self.banner)
@@ -118,6 +123,10 @@ class ExportDialog(QDialog):
         dl.addWidget(self.steps)
         dl.addStretch(1)
         row = QHBoxLayout()
+        self.back_btn = button("Back")       # after a failure: fix the choice and try again
+        self.back_btn.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        self.back_btn.setVisible(False)
+        row.addWidget(self.back_btn)
         row.addStretch(1)
         ok = primary_button("Done")
         ok.clicked.connect(self.accept)
@@ -128,7 +137,9 @@ class ExportDialog(QDialog):
 
     def _set_all(self, on: bool) -> None:
         for i in range(self.list.count()):
-            self.list.item(i).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+            it = self.list.item(i)
+            if it.flags() & Qt.ItemFlag.ItemIsEnabled:      # a game whose files are away stays unticked
+                it.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
 
     def selected_ids(self) -> list[str]:
         return [self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())
@@ -167,6 +178,8 @@ class ExportDialog(QDialog):
     def _done(self, dest: Path) -> None:
         self.job = None
         dest = Path(dest)
+        self.done_title.setText("Export finished")
+        self.back_btn.setVisible(False)
         if self.as_zip:
             self.banner.show_result("ok", "Your zip file is ready", str(dest))
             self.steps.setText(
@@ -179,7 +192,7 @@ class ExportDialog(QDialog):
             self.banner.show_result("ok", "The folder is ready", str(dest))
             self.steps.setText(
                 "<b>How to put the games on your PSP</b><br>"
-                f"1. Open <b>{dest}</b>. Inside is a folder called <b>PSP</b> and a READ-ME.<br>"
+                f"1. Open <b>{html.escape(str(dest))}</b>. Inside is a folder called <b>PSP</b> and a READ-ME.<br>"
                 "2. Connect the PSP with its USB cable (Settings › USB Connection) or put the memory stick in a card reader.<br>"
                 "3. Copy the <b>PSP</b> folder to the very top of the memory stick. If asked, choose to merge folders.<br>"
                 "4. Use “Safely Remove” / “Eject” before unplugging. The games appear under Game › Memory Stick.")
@@ -187,6 +200,8 @@ class ExportDialog(QDialog):
 
     def _failed(self, msg: str, details: str) -> None:
         self.job = None
+        self.done_title.setText("Export didn't finish")
+        self.back_btn.setVisible(True)
         self.banner.show_result("danger", "The export didn't finish", msg + ("\n\n" + details if details else ""))
         self.steps.setText("")
         self.stack.setCurrentIndex(2)

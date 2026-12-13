@@ -21,7 +21,7 @@ from pspurp.core.translate.providers import (DEFAULT_MODEL, LLMRequest, LLMRespo
 
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, ProgressPanel, ResultBanner, WrapLabel, button, muted_label, primary_button, scrolling_page,
+from .widgets import (Card, ProgressPanel, ResultBanner, WrapLabel, button, muted_label, primary_button, dialog_layout, scrolling_page,
                       subtitle_label, title_label)
 
 COMMON = ["en", "es", "fr", "de", "it", "pt", "pl", "ro", "ru", "ja"]
@@ -222,9 +222,7 @@ class TranslateDialog(QDialog):
         self.setWindowTitle(f"Translate “{self.rec.title}”")
         self.setMinimumSize(600, 500)
         self.resize(640, 560)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay = dialog_layout(self)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
         self.stack.addWidget(self._build_setup())

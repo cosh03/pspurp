@@ -18,7 +18,8 @@ from ..core import controls as C
 from ..core.errors import PSPURPError
 from ..core.report import plural
 from . import theme
-from .widgets import button, confirm, fit_to_screen, muted_label, primary_button, section_label, show_error
+from .widgets import (button, confirm, dialog_layout, fit_to_screen, muted_label, primary_button, section_label,
+                      show_error)
 from .widgets import run_modal
 
 ENGINE_NAMES = {"love": "LÖVE", "pico8": "PICO-8", "tic80": "TIC-80", "ags": "AGS", "easyrpg": "EasyRPG (RPG Maker)",
@@ -199,7 +200,7 @@ class ActionPicker(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"{INPUT_NAMES.get(inp, inp)} button")
         self.resize(420, 520)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(section_label(f"What {INPUT_NAMES.get(inp, inp)} does"))
         lay.addWidget(muted_label(f"Tick up to {self.MAX}. They all happen together when you press it."))
         self.filter = QLineEdit()
@@ -347,7 +348,7 @@ class GameControlsPanel(QWidget):
             self.summary.setStyleSheet(f"color: {t.text_muted};")
         elif bad:
             n = len(bad)
-            self.summary.setText(f"⚠ {n} control{'s' if n != 1 else ''} the game uses "
+            self.summary.setText(f"⚠ {plural(n, 'control')} the game uses "
                                  f"{'have' if n != 1 else 'has'} no PSP button.")
             self.summary.setStyleSheet(f"color: {t.warn};")
         else:
@@ -365,7 +366,7 @@ class BindGameControlDialog(QDialog):
         self.target: Optional[str] = None
         self.setWindowTitle("Choose a PSP button")
         self.resize(420, 480)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(section_label(row.name + (f" — {row.verb.capitalize()}" if row.verb else "")))
         now = C.buttons_text(row.buttons, m.stick)
         lay.addWidget(muted_label(f"Sent now by: {now}" if now else "No PSP button sends it now."))
@@ -441,8 +442,7 @@ class ControlsEditorDialog(QDialog):
         self.labels = C.labels_for(self.rec) if self.rec is not None else {}
         self.setWindowTitle(title)
         fit_to_screen(self, 1000 if self.rec is None else 1280, 760)
-        lay = QVBoxLayout(self)
-        lay.setSpacing(10)
+        lay = dialog_layout(self, spacing=10)
         head = QHBoxLayout()
         head.addWidget(section_label(title.split(" — ", 1)[-1]))
         head.addWidget(muted_label(ENGINE_NAMES.get(self.engine, self.engine)))
@@ -876,8 +876,9 @@ class PresetsPanel(QWidget):
             base = C.find_preset(a["preset"], lib)
             what = "Auto" if a.get("auto") else (base.name if base else a["preset"])
             ov = a.get("overrides") or {}
+            # under "Used by" a game row says what it *uses* ("uses Auto"), so it isn't read as a count of games
             it = QTreeWidgetItem([rec.title, ENGINE_NAMES.get(C.engine_for_system(rec.system), ""),
-                                  what + (f" + {plural(len(ov), 'change')}" if ov and not a.get("auto") else "")])
+                                  "uses " + what + (f" + {plural(len(ov), 'change')}" if ov and not a.get("auto") else "")])
             it.setData(0, Qt.ItemDataRole.UserRole, ("game", rec.id))
             g.addChild(it)
         g.setExpanded(True)
@@ -950,8 +951,8 @@ class PresetsPanel(QWidget):
     def _delete(self) -> None:
         _k, ident = self._current()
         p = C.find_preset(ident, self.ctx.library)
-        if p is None or not confirm(self, "Delete preset", f"Delete “{p.name}”? Games that use it keep their "
-                                    "buttons as their own per-game controls.", "Delete", destructive=True):
+        if p is None or not confirm(self, f"Delete “{p.name}”?", "Games that use it keep their buttons as their own "
+                                    "per-game controls.", "Delete", destructive=True):
             return
         C.delete_user_preset(self.ctx.library, ident)
         self.ctx.library_changed.emit()
@@ -975,7 +976,7 @@ class AssignGamesDialog(QDialog):
         self.ctx, self.preset = ctx, preset
         self.setWindowTitle(f"Use “{preset.name}” for…")
         self.resize(420, 480)
-        lay = QVBoxLayout(self)
+        lay = dialog_layout(self)
         lay.addWidget(muted_label(f"{ENGINE_NAMES.get(preset.engine, preset.engine)} games. Per-game changes of a "
                                   "ticked game are replaced by the preset."))
         self.list = QListWidget()

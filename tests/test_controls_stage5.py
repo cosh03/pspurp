@@ -173,7 +173,7 @@ def test_editor_shows_uses_and_shares_presets(ctx, itch_rm, server, qtbot, monke
     # preview draws the shared controls; "Use this" copies them into the game and pings once
     pv = PP.PresetPreviewDialog(box.items[0], {}, dlg)
     qtbot.addWidget(pv)
-    assert pv.drawing.texts["CROSS"] == "Shift" and pv.drawing.texts["SQUARE"] == "Decision"
+    assert pv.drawing.texts["CROSS"] == "Shift" and pv.drawing.texts["SQUARE"] == "Confirm"
     box.use(box.items[0])
     m = C.resolve(ctx.library, ctx.library.get(itch_rm.id))
     assert m.inputs["CROSS"] == "rpg:shift" and dlg.m.inputs["CROSS"] == "rpg:shift"

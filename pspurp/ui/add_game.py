@@ -13,7 +13,7 @@ from pspurp.core.systems import EXPERIMENTAL_NOTE, SUPPORTED_GAMES
 
 from .context import AppContext
 from .jobs import Job, guarded
-from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, muted_label, primary_button, subtitle_label,
+from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, muted_label, primary_button, dialog_layout, subtitle_label,
                       title_label)
 
 def _archive_filter() -> str:
@@ -66,9 +66,7 @@ class AddGameDialog(QDialog):
         self.added: list[GameRecord] = []
         self.failures: list[tuple[str, str]] = []
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(14)
+        lay = dialog_layout(self, spacing=14)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
 

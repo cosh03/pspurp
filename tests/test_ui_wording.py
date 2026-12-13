@@ -39,3 +39,13 @@ def test_add_game_file_filter_takes_every_system_and_archive():
     pats = ARCHIVE_FILTER.split("(", 1)[1].split(")", 1)[0].split()
     for e in list(archives.ARCHIVE_EXTS) + [x for s in systems.SYSTEMS.values() for x in s.extensions]:
         assert f"*{e}" in pats, e
+
+
+def test_menu_paths_use_one_separator():
+    """"Settings › USB Connection", "right-click the game › Get the game files back…": one separator for a place to
+    go, everywhere. → stays for directions ("PC → PSP", "1.2 → 1.3")."""
+    import re
+    path = re.compile(r"(Settings|[Rr]ight-click[^.“]*?|Controls…|Controls editor|Community page|game details) →")
+    hits = [f"{p.relative_to(PKG)}:{ln}" for p in sorted((PKG / "ui").rglob("*.py")) + sorted((PKG / "core").rglob("*.py"))
+            for ln, s in _strings(p) if path.search(s)]
+    assert not hits, hits

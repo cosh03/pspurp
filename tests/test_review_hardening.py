@@ -45,6 +45,22 @@ def test_python_errors_go_to_crash_log(tmp_path, monkeypatch):
     assert seen == ["sys", "thread"]   # the previous hooks still run
 
 
+def test_data_folder_error_at_start_is_a_message_box(monkeypatch):
+    """A permission / disk error on the data folder: "PSPURP can't start" with a sentence, not a console traceback."""
+    from pspurp.ui import app
+    shown = []
+    monkeypatch.setattr(app, "_enable_crash_log", lambda: None)
+    monkeypatch.setattr(app, "create_app", lambda argv=None: None)
+    monkeypatch.setattr(app, "_quit_on_signals", lambda _a: None)
+
+    def denied():
+        raise PermissionError(13, "Permission denied", "/home/x/.local/share/pspurp")
+    monkeypatch.setattr(app, "AppContext", denied)
+    monkeypatch.setattr(app, "show_error", lambda _p, msg, title="": shown.append((title, msg)))
+    assert app.main([]) == 1
+    assert shown[0][0] == "PSPURP can't start" and "Permission denied" in shown[0][1] and "Errno" not in shown[0][1]
+
+
 def test_stale_downloaded_engine_does_not_shadow_newer_bundled_one(tmp_path, monkeypatch):
     import json
     from pspurp.core import paths, updates

@@ -12,11 +12,11 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, fill_rtp_for, game_updates, human_size, plural,
+from pspurp.core import (GameRecord, GameStatus, PSPURPError, SyncState, dates, fill_rtp_for, game_updates, human_size, plural,
                          rtp_install, storage, runlog, translate)
 
 from .context import AppContext
-from .image_tools import CropWidget, PspPreview, pil_to_pixmap
+from .image_tools import CropWidget, PspPreview, image_filter, pil_to_pixmap
 from .jobs import Job
 from .lists_ui import LikeButton, fill_add_menu
 from .translate_dialog import TranslateDialog
@@ -24,10 +24,17 @@ from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, e
                       status_chip_kind, subtitle_label, sync_chip, title_label, warn_label)
 from .widgets import run_modal
 
-IMAGE_FILTER = "Pictures (*.png *.bmp *.xyz *.jpg *.jpeg);;All files (*)"
-
 
 LINK_ITCH = "pspurp:link-itch"
+
+
+def _error_text(e: Exception) -> str:
+    """A PSPURPError says it plainly already; a file error gets a sentence instead of "[Errno 13] …"."""
+    if isinstance(e, OSError):
+        return ("PSPURP couldn't change the game's files on this PC"
+                + (f" ({e.strerror.lower()})" if getattr(e, "strerror", None) else "")
+                + ". Is a file open in another program, or the folder read-only?")
+    return str(e)
 
 
 def systems_experimental_note(rec: GameRecord) -> str:
@@ -315,9 +322,10 @@ class GameDetailDialog(QDialog):
         label = {GameStatus.READY: "Ready", GameStatus.NEEDS_RTP: "Needs RTP files",
                  GameStatus.WARNINGS: "Ready, with notes"}[self.rec.status]
         self.status_chip.set(label, status_chip_kind(self.rec.status))
-        added = self.rec.added[:10] if self.rec.added else ""
+        from .library_page import added_text
+        added = added_text(self.rec)       # "added 11 Jun 2025", as the Library's list rows say it
         esc = html.escape   # a rich-text line: "<", "&" in a file name are text, not markup
-        self.meta.setText(f"{esc(self.rec.kind)} · {human_size(self.rec.size_bytes)}" + (f" · added {added}" if added else "")
+        self.meta.setText(f"{esc(self.rec.kind)} · {human_size(self.rec.size_bytes)}" + (f" · {added}" if added else "")
                           + (f" · from “{esc(self.rec.source)}”" if self.rec.source else "")
                           + (f' · <a href="{esc(self.rec.itch_url)}">Open on itch.io</a>' if self.rec.itch_url
                              else f' · <a href="{LINK_ITCH}">Link to itch.io page…</a>')
@@ -328,6 +336,13 @@ class GameDetailDialog(QDialog):
         self._fill_update()
         self._fill_languages()
         self._fill_space()
+        self._fill_remove()
+
+    def _fill_remove(self) -> None:
+        """Removing deletes the game's folder: not while an update, rebuild or RTP fill works in it."""
+        busy = self.gid in self.ctx.busy
+        self.remove_btn.setEnabled(not busy)
+        self.remove_btn.setToolTip("Being worked on: remove it when that's finished" if busy else "")
 
     def _meta_link(self, href: str) -> None:
         if href == LINK_ITCH:
@@ -349,7 +364,7 @@ class GameDetailDialog(QDialog):
                 return "Controls — " + lines[0] + ". " + " · ".join(lines[1:])
             eng = controls.engine_for_system(self.rec.system)
             p = controls.find_preset(controls.DEFAULT_PRESET.get(eng, ""), self.lib, eng) if eng else None
-            return f"Controls — the player's default ({p.name})." if p else ""
+            return f"Controls — {p.name} (the player's own)." if p else ""
         except (OSError, ValueError):
             return ""
 
@@ -372,7 +387,7 @@ class GameDetailDialog(QDialog):
             return
         from ..core import controls
         text = controls.game_controls_line(self.lib, self.rec)
-        lb.setText(("⚠ " + text + " (Controls… → Game controls)") if text else "")
+        lb.setText(("⚠ " + text + " (Controls… › Game controls)") if text else "")
         lb.setVisible(bool(text))
 
     def _fill_last_run(self) -> None:
@@ -401,7 +416,8 @@ class GameDetailDialog(QDialog):
         holder.setLayout(row)
         lay.addWidget(holder)
         older = sm.failed and runlog.PlayerAges(self.lib).older(run)
-        more = [b for b in (sm.details, f"read from the card {run.collected.replace('T', ' ')}" if run.collected else "",
+        read = dates.local_text(run.collected, with_time=True)
+        more = [b for b in (sm.details, f"read from the memory stick {read}" if read else "",
                             "older player (updated since)" if older else "") if b]
         if more:
             lay.addWidget(muted_label(" · ".join(more)))
@@ -523,6 +539,7 @@ class GameDetailDialog(QDialog):
     def _game_busy(self, gid: str, busy: bool) -> None:
         if gid == self.gid:
             self._fill_update()
+            self._fill_remove()
             if not busy and gid in self.lib:
                 self._fill_compat()        # a rebuild finished: its note goes
                 self._count_space()        # an update / rebuild / freeing changed the files
@@ -680,8 +697,14 @@ class GameDetailDialog(QDialog):
         elif self._rebuild_hint:
             from pspurp.core.systems.base import rebuild_source
             self.rebuild_btn = primary_button("Try again" if rb is not None and rb.state == "failed" else "Rebuild")
-            self.rebuild_btn.setToolTip("Convert it again with this PSPURP (downloads it again when needed)")
-            self.rebuild_btn.setEnabled(bool(rebuild_source(rec)) and self.gid not in self.ctx.busy)
+            source, busy = bool(rebuild_source(rec)), self.gid in self.ctx.busy
+            self.rebuild_btn.setEnabled(source and not busy)
+            # a greyed button says why
+            self.rebuild_btn.setToolTip(
+                "Being worked on: rebuild it when that's finished" if source and busy else
+                "Convert it again with this PSPURP (downloads it again when needed)" if source else
+                "The original file isn't on this PC any more and the game isn't linked to itch.io: use "
+                "“Link to itch.io page…” above, or add it again")
             self.rebuild_btn.clicked.connect(self._rebuild)
             lay.addWidget(self.rebuild_btn, 0, Qt.AlignmentFlag.AlignLeft)
         if rec.needs_rtp and is_rpgmaker:
@@ -805,7 +828,7 @@ class GameDetailDialog(QDialog):
         self._picture_actions()
 
     def _choose_file(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "", IMAGE_FILTER)
+        f, _ = QFileDialog.getOpenFileName(self, "Choose a picture", "", image_filter(self.rec.system == "rpgmaker"))
         if not f:
             return
         idx = self.source_combo.findData(f)
@@ -859,8 +882,8 @@ class GameDetailDialog(QDialog):
             return
         try:
             self.lib.set_icon(self.gid, self.current_source, self.crop.box)
-        except PSPURPError as e:
-            show_error(self, str(e))
+        except (PSPURPError, OSError) as e:      # PIL or the file write
+            show_error(self, _error_text(e))
             return
         self._refresh()
         self.ctx.library_changed.emit()
@@ -870,8 +893,8 @@ class GameDetailDialog(QDialog):
             return
         try:
             self.lib.set_background(self.gid, self.current_source)
-        except PSPURPError as e:
-            show_error(self, str(e))
+        except (PSPURPError, OSError) as e:
+            show_error(self, _error_text(e))
             return
         self._refresh()
         self.ctx.library_changed.emit()
@@ -931,7 +954,7 @@ class GameDetailDialog(QDialog):
         elif self.sync_state == SyncState.NOT_ON_PSP:
             psp = "On the PSP: not yet (the next sync copies it)"
         elif self.sync_state is None:
-            psp = "On the PSP: known once the PSP was connected"
+            psp = "On the PSP: shown after the PSP has been connected once"
         else:
             psp = f"On the PSP: {sync_chip(self.sync_state)[0].removeprefix('On PSP, ')}"
         self.space_psp.setText(psp)
@@ -949,14 +972,16 @@ class GameDetailDialog(QDialog):
         self._count_space()
 
     def _remove(self) -> None:
+        if self.gid in self.ctx.busy:           # the button is off then; a keyboard shortcut or a late click
+            return
         if not confirm(self, f"Remove “{self.rec.title}”?",
                        "The game and its save backups leave your library. Nothing on your PSP is changed. "
                        "You can add the game again later from the original file.", "Remove", destructive=True):
             return
         try:
             self.lib.remove(self.gid)
-        except PSPURPError as e:
-            show_error(self, str(e))
+        except (PSPURPError, OSError) as e:     # a file in use or a read-only folder
+            show_error(self, _error_text(e))
             return
         self.removed = True
         self.ctx.library_changed.emit()

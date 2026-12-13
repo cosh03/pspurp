@@ -131,6 +131,52 @@ def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):
     assert (tmp_path / "out.zip").exists()
 
 
+def test_detail_remove_waits_for_a_busy_game(ctx, qtbot, tmp_path, monkeypatch):
+    from pspurp.core import import_game
+    from pspurp.ui import game_detail
+    rec = import_game(make_game(tmp_path / "g", "Busy Quest"), ctx.library)
+    d = GameDetailDialog(ctx, rec.id, None)
+    qtbot.addWidget(d)
+    assert d.remove_btn.isEnabled()
+    ctx.set_busy(rec.id, True)                      # an update / rebuild / RTP fill works in its folder
+    assert not d.remove_btn.isEnabled() and "Being worked on" in d.remove_btn.toolTip()
+    asked = []
+    monkeypatch.setattr(game_detail, "confirm", lambda *a, **k: asked.append(a) or True)
+    d._remove()
+    assert not asked and rec.id in ctx.library
+    ctx.set_busy(rec.id, False)
+    assert d.remove_btn.isEnabled() and not d.remove_btn.toolTip()
+    # a file error is a message, not an unhandled exception
+    shown = []
+    monkeypatch.setattr(game_detail, "show_error", lambda _w, msg, **k: shown.append(msg))
+    monkeypatch.setattr(ctx.library, "remove", lambda _gid: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+    d._remove()
+    assert shown and "permission denied" in shown[0] and "Errno" not in shown[0] and not d.removed
+
+
+def test_export_skips_freed_games_and_names_a_failure(ctx, qtbot, tmp_path):
+    from pspurp.core import import_game, storage
+    a = import_game(make_game(tmp_path / "a", "Here Quest"), ctx.library)
+    b = import_game(make_game(tmp_path / "b", "Away <Quest>"), ctx.library)
+    ctx.library.get(b.id).files_state = storage.NONE        # its files were freed
+    e = ExportDialog(ctx, None, preselect=[a.id, b.id])
+    qtbot.addWidget(e)
+    assert e.selected_ids() == [a.id]
+    away = next(e.list.item(i) for i in range(e.list.count()) if e.list.item(i).data(Qt.ItemDataRole.UserRole) == b.id)
+    assert not (away.flags() & Qt.ItemFlag.ItemIsEnabled) and away.toolTip() == storage.needs_files_tip(b)
+    e._set_all(False)
+    e._set_all(True)
+    assert e.selected_ids() == [a.id]          # Select all leaves it unticked
+    e._failed("The memory stick is full.", "")
+    assert e.done_title.text() == "Export didn't finish" and e.back_btn.isVisibleTo(e)
+    e.back_btn.click()
+    assert e.stack.currentIndex() == 0
+    e.as_zip = False
+    e._done(tmp_path / "<out>")
+    assert e.done_title.text() == "Export finished" and not e.back_btn.isVisibleTo(e)
+    assert "&lt;out&gt;" in e.steps.text()
+
+
 def test_psp_page_picks_manual_card(ctx, qtbot, tmp_path):
     card_root = tmp_path / "card2"
     (card_root / "PSP" / "GAME").mkdir(parents=True)
@@ -398,6 +444,19 @@ def test_check_now_answers_while_the_startup_check_runs_and_never_stacks_dialogs
     win.check_updates()                               # quiet check, nothing new: no dialog of its own
     qtbot.waitUntil(lambda: win.update_job is None)
     assert sum(d.isVisible() for d in win.findChildren(UpdatesDialog)) == 1
+
+
+def test_updates_dialog_after_the_engine_update(ctx, qtbot):
+    """No dead "Update the engine" button and no "Updates available" headline once the only update is in."""
+    from pspurp.core import UpdateCheck
+    from pspurp.core.updates import Release
+    from pspurp.ui.updates_dialog import UpdatesDialog
+    dlg = UpdatesDialog(ctx, UpdateCheck(engine=Release("e2", "Engine 2", "", "")), None)
+    qtbot.addWidget(dlg)
+    assert dlg.title.text() == "Updates available" and dlg.engine_btn.isVisibleTo(dlg)
+    dlg._engine_done(None)
+    assert not dlg.engine_btn.isVisibleTo(dlg) and dlg.title.text() == "You're up to date"
+    assert dlg.engine_result.headline.text() == "Engine updated"
 
 
 @pytest.mark.parametrize("dark", [False, True])
@@ -678,16 +737,72 @@ def test_manage_dialog_lists_deletes_and_moves(ctx, qtbot, tmp_path):
     assert "Move to PC, then delete" in texts and "Delete anyway" in texts
     assert confirm_dlg.backup.isChecked() and not confirm_dlg.keep.isChecked()
     # the batch the dialog runs: Alpha deleted with its save backed up, Stranger moved to the PC first
-    done, failed = _run_batch(dlg.selected(), card_root, ctx.library, "move", True, False)
-    assert not failed and len(done) == 2
+    done, failed, stopped = _run_batch(dlg.selected(), card_root, ctx.library, "move", True, False)
+    assert not failed and not stopped and len(done) == 2
     assert not (card_root / "PSP" / "GAME" / "AlphaGame").exists() and not sd.exists()
     assert (card_root / "PSP" / "GAME" / "Emu").exists()
     assert saves.list_backups(ctx.library, a.id)[0].files == ["Save01.lsd"]
     assert [r.title for r in ctx.library.games()] == ["Alpha Game", "Stranger"]
     with qtbot.waitSignal(ctx.library_changed, timeout=5000):
-        dlg._finished((done, failed))
+        dlg._finished((done, failed, stopped))
     assert dlg.stack.currentIndex() == 2 and "freed" in dlg.banner.headline.text()
     assert list_card_games(ctx.library, card_root, Layout.PER_GAME) == []
+    # the stick goes: no old rows, ticks or an enabled "Delete selected" stay behind
+    dlg.reload()
+    qtbot.waitUntil(lambda: dlg.list_job.isFinished(), timeout=10000)
+    ctx.set_card(None)
+    dlg.reload()
+    assert dlg.entries == [] and not dlg.checks and not dlg.delete_btn.isEnabled()
+    assert dlg.note.text() == "No memory stick is connected."
+
+
+def test_manage_batch_stop_touches_no_further_game(ctx, qtbot, tmp_path):
+    """Stop during a multi-game delete: the games not reached stay on the stick, and the page says "Stopped",
+    not "N done, 1 failed"."""
+    from pspurp.core import import_game
+    from pspurp.core.jobs import CancelToken
+    from pspurp.core.manage import list_card_games
+    from pspurp.core.sync import plan_sync, run_sync
+    from pspurp.ui import manage_dialog
+    from pspurp.ui.manage_dialog import DeleteConfirm, ManageDialog, _entry_detail, _run_batch
+    from test_twoway import game_src
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    run_sync(plan_sync(ctx.library, card_root, Layout.PER_GAME, [a.id, b.id]))
+    entries = list_card_games(ctx.library, card_root, Layout.PER_GAME)
+    assert len(entries) == 2
+    # the chip says "In your library"; the muted line doesn't repeat it
+    assert "In your library" not in _entry_detail(entries[0]) and "Only on the PSP" not in _entry_detail(entries[0])
+    token = CancelToken()
+    real = manage_dialog.delete_card_game
+
+    def delete_then_stop(*a_, **kw):
+        out = real(*a_, **kw)
+        token.cancel()                   # Stop pressed while the first game was being deleted
+        return out
+    manage_dialog.delete_card_game = delete_then_stop
+    try:
+        done, failed, stopped = _run_batch(entries, card_root, ctx.library, "delete", False, False, cancel=token)
+    finally:
+        manage_dialog.delete_card_game = real
+    assert stopped and len(done) == 1 and not failed
+    assert len(list_card_games(ctx.library, card_root, Layout.PER_GAME)) == 1
+    dlg = ManageDialog(ctx, None)
+    qtbot.addWidget(dlg)
+    dlg._finished((done, failed, stopped))
+    assert dlg.done_title.text() == "Stopped"
+    assert dlg.banner.headline.text() == "1 game done before you stopped; the rest are still on the memory stick"
+    dlg._finished(([], {}, True))         # the job's own cancelled signal (Add to library stopped)
+    assert dlg.done_title.text() == "Stopped" and "failed" not in dlg.banner.headline.text()
+    # a big selection: the confirm lists 8 lines and "…and N more", never 40 rows taller than the screen
+    many = entries * 20
+    confirm_dlg = DeleteConfirm(many, None)
+    qtbot.addWidget(confirm_dlg)
+    from PySide6.QtWidgets import QLabel
+    assert any("…and 32 more" in lbl.text() for lbl in confirm_dlg.findChildren(QLabel))
+    assert confirm_dlg.windowTitle() == "Delete from the memory stick?"
 
 
 def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):

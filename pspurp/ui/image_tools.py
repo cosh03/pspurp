@@ -16,6 +16,13 @@ from . import theme
 
 Box = tuple[int, int, int, int]
 ASPECT = images.ICON0_SIZE[0] / images.ICON0_SIZE[1]
+PICTURE_PATTERNS = "*.png *.jpg *.jpeg *.bmp *.gif *.webp"     # what PIL opens for covers and icons
+
+
+def image_filter(xyz: bool = False) -> str:
+    """The file dialog filter for picking a picture: one list everywhere (game page, Change cover). ``xyz``: RPG
+    Maker's own picture format, which only an RPG Maker game's icon picker reads (images.load_image)."""
+    return f"Pictures ({PICTURE_PATTERNS}{' *.xyz' if xyz else ''});;All files (*)"
 
 
 def pil_to_pixmap(img: Image.Image) -> QPixmap:

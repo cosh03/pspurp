@@ -46,6 +46,8 @@ def test_detail_meta_shows_markup_in_the_source_name_as_text(ctx, qtbot, rec):
     plain = doc.toPlainText()
     assert "from “Quest <b>v2</b> & more.zip”" in plain
     assert "Open on itch.io" in plain
+    from pspurp.core import dates     # the date as the Library's list rows write it, not "2025-06-11"
+    assert f"added {dates.local_text(rec.added)}" in plain and rec.added[:10] not in plain
     import re   # the link keeps the whole URL (a quote in it no longer ends the attribute)
     assert re.search(r'href="([^"]*)"', dlg.meta.text()).group(1) == 'https://a.itch.io/q?x=&quot;1&quot;&amp;y=2'
 
@@ -184,3 +186,14 @@ def test_empty_state_text_is_not_clipped_once_styled(ctx, qtbot):
     qtbot.wait(20)
     texts = [w for w in page.findChildren(type(lb)) if w.text().startswith("One line")]
     assert texts and _fits(texts[0])
+
+
+def test_detail_controls_line_names_the_default_preset_once(ctx, qtbot, rec):
+    from pspurp.core import controls
+    dlg = GameDetailDialog(ctx, rec.id)
+    qtbot.addWidget(dlg)
+    if controls.summary(ctx.library, rec):
+        pytest.skip("this game has its own controls")
+    p = controls.find_preset(controls.DEFAULT_PRESET["easyrpg"], ctx.library, "easyrpg")
+    assert dlg._controls_line() == f"Controls — {p.name} (the player's own)."
+    assert dlg._controls_line().count("default") <= 1

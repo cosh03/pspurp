@@ -8,32 +8,28 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
 
-from pspurp.core import (CardEntry, DeleteResult, PSPURPError, SyncState, delete_card_game, human_size,
-                             import_from_card, list_card_games, move_to_pc)
+from pspurp.core import (Cancelled, CardEntry, DeleteResult, PSPURPError, SyncState, delete_card_game, human_size,
+                             import_from_card, list_card_games, move_to_pc, plural)
 from pspurp.core.jobs import Reporter
 
 from .context import AppContext
 from pspurp.core import systems
 from .jobs import Job, guarded
-from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label,
-                      primary_button, show_error, subtitle_label, title_label)
+from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, dialog_layout, muted_label,
+                      name_list, primary_button, show_error, subtitle_label, title_label)
 from .widgets import run_modal
 
 ICON_W = 54
 
 
 def _entry_detail(e: CardEntry) -> str:
+    """Size, saves and what to know. "In your library" / "Only on the PSP" is the row's chip, not repeated here."""
     parts = [human_size(e.size_bytes)]
-    parts.append(f"{e.saves} save file{'s' if e.saves != 1 else ''}" if e.saves else "no saves")
-    if e.in_library:
-        where = "In your library"
-        if e.hand_copied:
-            where += " · copied to the PSP by hand"
-        elif e.state == SyncState.OUTDATED:
-            where += " · needs an update"
-        parts.append(where)
-    else:
-        parts.append("Only on the PSP")
+    parts.append(plural(e.saves, "save file") if e.saves else "no saves")
+    if e.in_library and e.hand_copied:
+        parts.append("copied to the PSP by hand")
+    elif e.in_library and e.state == SyncState.OUTDATED:
+        parts.append("needs an update")
     return " · ".join(parts)
 
 
@@ -59,19 +55,17 @@ class DeleteConfirm(QDialog):
         total = sum(e.size_bytes for e in entries)
         self.setWindowTitle("Delete from the memory stick?")
         self.setFixedWidth(540)      # plain wrapped labels at a known width: the dialog grows to fit its text
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
-        lay.addWidget(title_label(f"Delete {n} game{'s' if n != 1 else ''} from the memory stick?"
+        lay = dialog_layout(self)
+        lay.addWidget(title_label(f"Delete {plural(n, 'game')} from the memory stick?"
                                   if n != 1 else f"Delete “{entries[0].title}” from the memory stick?"))
-        lines = [f"• {e.title} — {human_size(e.size_bytes)}" + (f", {e.saves} save file{'s' if e.saves != 1 else ''}"
-                                                                 if e.saves else "") for e in entries]
-        lay.addWidget(_wrapped("\n".join(lines)))
-        what = f"The game files are deleted from the card, freeing {human_size(total)}. "
+        lines = [f"• {e.title} — {human_size(e.size_bytes)}" + (f", {plural(e.saves, 'save file')}" if e.saves else "")
+                 for e in entries]
+        lay.addWidget(_wrapped(name_list(lines, 8, "\n")))     # 40 games must not make it taller than the screen
+        what = f"The game files are deleted from the memory stick, freeing {human_size(total)}. "
         if strangers:
-            names = ", ".join(f"“{e.title}”" for e in strangers)
-            what += (f"{names} {'is' if len(strangers) == 1 else 'are'} not in your library yet: the safe choice is "
-                     "to move it to this PC first, so you can put it back later.") if len(strangers) == 1 else (
+            names = name_list([f"“{e.title}”" for e in strangers], 6)
+            what += (f"{names} is not in your library yet: the safe choice is to move it to this PC first, "
+                     "so you can put it back later.") if len(strangers) == 1 else (
                      f"{names} are not in your library yet: the safe choice is to move them to this PC first, "
                      "so you can put them back later.")
         lay.addWidget(_wrapped(what, muted=True))
@@ -116,12 +110,15 @@ class DeleteConfirm(QDialog):
 
 
 def _run_batch(entries: list[CardEntry], card_root, lib, choice: str, backup: bool, keep: bool,
-               progress=None, cancel=None) -> tuple[list[DeleteResult], dict[str, str]]:
-    """Worker: move / delete each entry in turn. Never stops at the first problem."""
+               progress=None, cancel=None) -> tuple[list[DeleteResult], dict[str, str], bool]:
+    """Worker: move / delete each entry in turn. A problem with one game doesn't stop the rest; Stop does: no
+    further game is touched. Returns (done, failed, stopped)."""
     rep = Reporter(progress)
     done: list[DeleteResult] = []
     failed: dict[str, str] = {}
     for i, e in enumerate(entries):
+        if cancel is not None and cancel.cancelled:
+            return done, failed, True
         r = rep.sub(i / len(entries), (i + 1) / len(entries))
         try:
             if choice == "move" and not e.in_library:
@@ -129,11 +126,13 @@ def _run_batch(entries: list[CardEntry], card_root, lib, choice: str, backup: bo
             else:
                 r(0.0, f"Deleting “{e.title}”…")
                 done.append(delete_card_game(e.card_game, card_root, lib, backup_saves=backup, keep_saves=keep))
+        except Cancelled:
+            return done, failed, True
         except (OSError, PSPURPError) as ex:
             failed[e.title] = str(ex) if isinstance(ex, PSPURPError) else (
                 "Deleting failed. Is the memory stick still connected and not write-protected?")
     rep(1.0, "Done.")
-    return done, failed
+    return done, failed, False
 
 
 class ManageDialog(QDialog):
@@ -147,9 +146,7 @@ class ManageDialog(QDialog):
         self.last_failed: dict[str, str] = {}
         self.setWindowTitle("Games on the memory stick")
         self.setMinimumSize(720, 520)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay = dialog_layout(self)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
 
@@ -159,7 +156,7 @@ class ManageDialog(QDialog):
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(10)
         pl.addWidget(title_label("Games on the memory stick"))
-        pl.addWidget(subtitle_label("Every game PSPURP can see on this card. Other homebrew isn't listed "
+        pl.addWidget(subtitle_label("Every game PSPURP can see on this memory stick. Other homebrew isn't listed "
                                     "and is never touched. Deleting frees space right away."))
         self.space = SpaceBar()
         pl.addWidget(self.space)
@@ -228,6 +225,7 @@ class ManageDialog(QDialog):
         self.stack.setCurrentIndex(0)
         card = self.ctx.card
         if card is None:
+            self.show_entries([])        # no old rows, ticks or an enabled "Delete selected" for a stick that's gone
             self.note.setText("No memory stick is connected.")
             return
         self.space.set_space(card.free_bytes, card.total_bytes)
@@ -255,7 +253,7 @@ class ManageDialog(QDialog):
         n_lib = sum(1 for e in self.entries if e.in_library)
         n_only = len(self.entries) - n_lib
         total = sum(e.size_bytes for e in self.entries)
-        parts = [f"{len(self.entries)} game{'s' if len(self.entries) != 1 else ''} · {human_size(total)}"]
+        parts = [f"{plural(len(self.entries), 'game')} · {human_size(total)}"]
         if n_only:
             parts.append(f"{n_only} only on the PSP")
         self.note.setText(" · ".join(parts) if self.entries else "")
@@ -303,7 +301,7 @@ class ManageDialog(QDialog):
         acts.setSpacing(6)
         if not e.in_library:
             add = button("Add to library", "library")
-            add.setToolTip("Copy this game to your library on this PC (it stays on the card)")
+            add.setToolTip("Copy this game to your library on this PC (it stays on the memory stick)")
             add.clicked.connect(lambda _c, e=e: self._add(e))
             acts.addWidget(add)
         elif e.state == SyncState.OUTDATED:
@@ -358,7 +356,7 @@ class ManageDialog(QDialog):
             r = DeleteResult(e.title)
             r.moved_to_pc = rec
             r.notes.append("the game stays on the memory stick")
-            return [r], {}
+            return [r], {}, False
         self._start(run, title="Adding to the library…")
 
     def _update(self, e: CardEntry) -> None:
@@ -386,40 +384,44 @@ class ManageDialog(QDialog):
         self.job.progress.connect(self.progress.update_progress)
         ctx = self.ctx
 
-        def gone(result=None) -> None:   # the dialog went with its window: the app still learns what changed
-            if result is not None and any(r.moved_to_pc is not None for r in result[0]):
-                ctx.library_changed.emit()
+        def gone(result=None, moved_any: bool = False) -> None:   # the dialog went with its window: the app still
+            if moved_any or (result is not None and any(r.moved_to_pc is not None for r in result[0])):  # learns
+                ctx.library_changed.emit()                                                             # what changed
             ctx.refresh_card()
         self.job.finished_ok.connect(guarded(self, self._finished, gone=gone))
-        self.job.failed.connect(guarded(self, self._failed, gone=lambda *_: gone()))
-        self.job.cancelled.connect(guarded(self, lambda: self._finished(([], {"Stopped": "Nothing more was changed."})),
-                                           gone=gone))
+        # an error after some games were moved to the PC: the library may have changed all the same
+        self.job.failed.connect(guarded(self, self._failed, gone=lambda *_: gone(moved_any=True)))
+        self.job.cancelled.connect(guarded(self, lambda: self._finished(([], {}, True)), gone=gone))
         self.job.start()
 
     def _finished(self, result) -> None:
         self.job = None
-        done, failed = result
+        done, failed, stopped = result
         self.last_done, self.last_failed = list(done), dict(failed)
         freed = sum(r.freed_bytes for r in done)
         moved = [r for r in done if r.moved_to_pc is not None]
         lines = []
         for r in done:
             if r.moved_to_pc is not None and r.freed_bytes:
-                lines.append(f"✓ “{r.title}” moved to this PC and deleted from the card")
+                lines.append(f"✓ “{r.title}” moved to this PC and deleted from the memory stick")
             elif r.moved_to_pc is not None:
                 lines.append(f"✓ “{r.title}” added to the library")
             else:
-                lines.append(f"✓ “{r.title}” deleted from the card")
+                lines.append(f"✓ “{r.title}” deleted from the memory stick")
             lines += [f"    {n}" for n in r.notes]
         self.steps.setText("\n".join(lines))
-        if failed:
+        problems = "\n".join(f"• {t}: {m}" for t, m in failed.items())
+        if stopped:
+            self.done_title.setText("Stopped")
+            self.banner.show_result("warn", f"{plural(len(done), 'game')} done before you stopped; the rest are "
+                                    "still on the memory stick" if done else "Nothing more was changed.", problems)
+        elif failed:
             self.done_title.setText("Finished, with problems")
-            self.banner.show_result("warn", f"{len(done)} done, {len(failed)} failed",
-                                    "\n".join(f"• {t}: {m}" for t, m in failed.items()))
+            self.banner.show_result("warn", f"{len(done)} done, {len(failed)} failed", problems)
         elif freed:
             self.done_title.setText("Done")
             self.banner.show_result("ok", f"{human_size(freed)} freed on the memory stick",
-                                    f"{len(done)} game{'s' if len(done) != 1 else ''} removed from the card.")
+                                    f"{plural(len(done), 'game')} removed from the memory stick.")
         else:
             self.done_title.setText("Done")
             self.banner.show_result("ok", "Added to the library", "")
@@ -434,6 +436,7 @@ class ManageDialog(QDialog):
         self.banner.show_result("danger", msg, details)
         self.steps.setText("")
         self.stack.setCurrentIndex(2)
+        self.ctx.library_changed.emit()     # games moved to the PC before the error are in the library now
         self.ctx.refresh_card()
 
     def reject(self) -> None:

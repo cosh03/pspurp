@@ -15,8 +15,8 @@ from pspurp.core.twoway import selected_change
 
 from .context import AppContext
 from .jobs import Job
-from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, muted_label, pixmap_from_file,
-                      primary_button, subtitle_label, title_label, warn_label)
+from .widgets import (Card, Chip, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, dialog_layout, muted_label,
+                      pixmap_from_file, primary_button, subtitle_label, title_label, warn_label)
 
 SECTION_TEXT = {
     Direction.TO_PSP: ("PC → PSP", "Copy and update games on the memory stick, put save backups on it."),
@@ -110,9 +110,7 @@ class SyncDialog(QDialog):
         self.section_cards: dict[Direction, Card] = {}
         self.setWindowTitle("Sync with the memory stick")
         self.setMinimumSize(760, 560)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 20)
-        lay.setSpacing(12)
+        lay = dialog_layout(self)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
 

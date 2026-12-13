@@ -37,8 +37,8 @@ KEPT_INCOMPLETE = "incomplete-from-psp"  # in the entry: the real files of a gam
 
 NEEDS_FILES_TIP = {
     PSP_ONLY: "Only the PSP version of this game is on this PC. Get the game files back first "
-              "(right-click the game → Get the game files back…).",
-    NONE: "This game's files aren't on this PC. Get them back first (right-click the game → Get the game files back…).",
+              "(right-click the game › Get the game files back…).",
+    NONE: "This game's files aren't on this PC. Get them back first (right-click the game › Get the game files back…).",
 }
 
 
@@ -523,7 +523,7 @@ def rebuild(client, lib: Library, game_id: str, progress: Optional[ProgressFn] =
         return ""
     if where == "itch":
         if client is None:
-            raise PSPURPError(f"Sign in to itch.io first (Settings → itch.io account) so PSPURP can download "
+            raise PSPURPError(f"Sign in to itch.io first (Settings › itch.io account) so PSPURP can download "
                               f"“{rec.title}” again and rebuild it.")
         return redownload(client, lib, game_id, progress, cancel, rtp_dir=rtp_dir)
     raise PSPURPError(f"“{rec.title}”: {R.NO_SOURCE}")

@@ -28,7 +28,7 @@ from .psp_page import PspPage
 from .saves_page import SavesPage
 from .settings_page import SettingsPage
 from .updates_dialog import UpdatesDialog
-from .widgets import confirm, fit_to_screen, local_paths, muted_label, show_error
+from .widgets import confirm, fit_to_screen, local_paths, muted_label, name_list, show_error
 from .widgets import run_modal
 
 
@@ -311,7 +311,9 @@ class MainWindow(QMainWindow):
                     self.psp_model.error_changed, self.psp_model.item_changed):
             sig.connect(self._psp_nav_soon)
         self._psp_nav()   # the state line from the start: a late first one grew the entry (34 -> 46 px) after show
-        self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP link problem"))
+        # the headline is the box's big line: "That didn't work", not just "PSP" (the messages vary: a request that
+        # couldn't be sent, USB storage that can't be opened now, …)
+        self.psp_link.problem.connect(lambda msg: show_error(self, msg))
         self.psp.repair_started.connect(lambda: self._repairing(True))
         self.psp.repair_ended.connect(lambda: self._repairing(False))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
@@ -401,10 +403,11 @@ class MainWindow(QMainWindow):
         from .rebuild_queue import DONE
         done = [it for it in items if it.state == DONE]
         failed = [it for it in items if it.state != DONE]
-        lines = [f"Rebuilt: {', '.join(it.title for it in done)}. The next sync copies the new build to the PSP."] \
+        lines = [f"Rebuilt: {name_list((it.title for it in done), 6)}. The next sync copies the new build to the PSP."] \
             if done else []
-        lines += [it.message for it in done if it.message]
-        lines += [f"{it.title}: {it.error}" for it in failed]
+        notes = [it.message for it in done if it.message] + [f"{it.title}: {it.error}" for it in failed]
+        if notes:
+            lines.append(name_list(notes, 8, "\n"))      # a big run must not make the box taller than the screen
         if failed:
             show_error(self, "\n".join(lines), "\n\n".join(it.details for it in failed if it.details),
                        title="Rebuild didn't work" if not done else "Some rebuilds didn't work")
