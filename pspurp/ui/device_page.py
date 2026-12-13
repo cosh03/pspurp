@@ -24,7 +24,7 @@ from . import icons, theme, theme_tokens
 from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE, T_USB_LINK, T_WIFI_LINK,
                            TRANSPORT_LABEL, U_GAMES, U_OTHER, U_SAVES, U_SYSTEM, USAGE_LABEL, DeviceModel,
                            FakeDeviceModel)
-from .psp_hub import PspHubPage, StatusDot, ago
+from .psp_hub import PspHubPage, StatusDot, ago, sync_space
 from .psp_model import NOT_CONNECTED
 from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, chip_colors, edge_note, muted_label,
                       primary_button, run_modal, section_label)
@@ -49,6 +49,13 @@ def usage_color(kind: str) -> str:
 
 def rate_text(bps: float) -> str:
     return f"{bps / 1e6:.1f} MB/s" if bps >= 1e5 else f"{bps / 1e3:.0f} KB/s"
+
+
+def link_on_this_pc() -> bool:
+    """The USB / WiFi link's PC side (core/link_relay) runs on Linux only for now: elsewhere the PSP connects as a
+    USB drive."""
+    from pspurp.core import link_relay
+    return link_relay.LINUX
 
 
 def text2() -> str:
@@ -195,7 +202,7 @@ class StorageCard(Card):
         dev.psp.item_changed.connect(lambda _k: None)
         self.render()
 
-    LEGEND = {"free": "Free", "pending": "To sync", "pending-full": "To sync (doesn't fit)"}
+    LEGEND = {"free": "Free", "pending": "To sync", "pending-full": "To sync (doesn't fit)", "removing": "To remove"}
 
     def _legend_item(self, kind: str, n: int, row: int, col: int) -> None:
         hold = QWidget()
@@ -204,11 +211,13 @@ class StorageCard(Card):
         hl.setSpacing(theme.sp(2))
         hl.addWidget(swatch(kind), 0, Qt.AlignmentFlag.AlignVCenter)
         lb = QLabel(f"{USAGE_LABEL.get(kind) or self.LEGEND[kind]}  "
-                    + ("+" if kind.startswith("pending") else "") + human_size(n))
+                    + ("+" if kind.startswith("pending") else "−" if kind == "removing" else "") + human_size(n))
         if kind == U_GAMES:
             lb.setToolTip("Your games plus the PSPURP launcher, players and their files")
         elif kind.startswith("pending"):
             lb.setToolTip("What the ticked changes add (hatched in the bar)")
+        elif kind == "removing":
+            lb.setToolTip("What the ticked removals free; they run first in the sync")
         hl.addWidget(lb, 0, Qt.AlignmentFlag.AlignVCenter)
         hl.addStretch(1)
         self.legend.addWidget(hold, row, col)
@@ -234,11 +243,13 @@ class StorageCard(Card):
         if used > listed:   # FAT overhead, files outside PSP/ the scan hasn't sized yet: counted as other
             slices = [(k, n + (used - listed if k == U_OTHER else 0)) for k, n in slices] if any(
                 k == U_OTHER for k, _ in slices) else slices + [(U_OTHER, used - listed)]
-        sel = [c for c in m.selected() if c.group != "removed" and not c.key.startswith("psprm:")]
-        added = 0 if m.syncing else max(0, sum(c.net_bytes if c.net_bytes is not None else c.size_bytes for c in sel))
-        full = added > s.free_bytes
+        added, headroom, freed = (0, 0, 0) if m.syncing else sync_space(m)
+        room = s.free_bytes + freed               # removals run first in a sync (core/sync): their room counts
+        need = added + headroom                   # the biggest file sits next to its old version while it is written
+        full = need > room
         self.bar.set_data(s.total_bytes, slices, added, full)
-        items = slices + [("free", s.free_bytes)] + ([("pending-full" if full else "pending", added)] if added else [])
+        items = slices + [("free", s.free_bytes)] + ([("pending-full" if full else "pending", added)] if added else []) \
+            + ([("removing", freed)] if freed else [])
         for i, (k, n) in enumerate(items):
             self._legend_item(k, n, i // 3, i % 3)
         offline = s.connection == NOT_CONNECTED
@@ -247,10 +258,9 @@ class StorageCard(Card):
         self.free.setText(f"{human_size(s.free_bytes)} free")
         self.free.setToolTip(f"of {human_size(s.total_bytes)}")
         self.free.setStyleSheet(f"color: {t.danger if full else (t.warn if low_now else t.text)};")
-        if added:
-            after = s.free_bytes - added
-            self.after_head.setText(f"·  {human_size(after)} after sync" if not full else
-                                    f"·  {human_size(-after)} short for this sync")
+        if added or freed:
+            self.after_head.setText(f"·  {human_size(room - added)} after sync" if not full else
+                                    f"·  {human_size(need - room)} short for this sync")
             self.after_head.setStyleSheet(f"color: {t.danger if full else text2()};")
         else:
             self.after_head.setText(f"of {human_size(s.total_bytes)}")
@@ -261,13 +271,16 @@ class StorageCard(Card):
         self.review.setVisible(bool(self.dev.other) and not (low and other and not offline))
         self.low.setVisible(low and bool(other) and not offline)
         if full:
-            self.low_note.label.setText(f"The ticked changes need {human_size(added - s.free_bytes)} more than is "
+            self.low_note.label.setText(f"The ticked changes need {human_size(need - room)} more than is "
                                         f"free. {human_size(other)} on the stick isn't from PSPURP.")
         else:
             self.low_note.label.setText(f"Space is running low. {human_size(other)} on the stick isn't from PSPURP: "
                                         "see what it is and remove what you don't need.")
         self.as_of.setText(f"As of {ago(s.last_seen)} (PSP not connected)" if offline and s.last_seen else "")
         self.as_of.setVisible(bool(self.as_of.text()))
+
+    def retheme(self) -> None:   # theme.retheme_all: the free / after colours and the legend swatches follow
+        self.render()
 
     def open_other(self) -> None:
         run_modal(OtherContentDialog(self.dev, self))
@@ -306,6 +319,8 @@ class OtherContentDialog(QDialog):
         lay.addWidget(self.tree, 1)
         self.total = muted_label("")
         lay.addWidget(self.total)
+        self.busy = muted_label("")         # a copy / sync / removal runs: Remove waits for it
+        lay.addWidget(self.busy)
         bb = QDialogButtonBox()
         self.copy_btn = button("Copy to PC first…", "download")
         self.copy_btn.clicked.connect(self._copy)
@@ -316,6 +331,8 @@ class OtherContentDialog(QDialog):
         bb.addButton(QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        dev.log_changed.connect(self._sum)       # busy_action set / cleared (copy, removal)
+        dev.psp.sync_changed.connect(self._sum)
         self._sum()
 
     def picked(self) -> list[str]:
@@ -330,8 +347,11 @@ class OtherContentDialog(QDialog):
         p = set(self.picked())
         n = sum(o.size_bytes for o in self.dev.other if o.path in p)
         self.total.setText(f"{len(p)} ticked · frees {human_size(n)}" if p else "Tick what you want to remove.")
-        self.rm_btn.setEnabled(bool(p))
-        self.copy_btn.setEnabled(bool(p))
+        busy = self.dev.busy_action or ("Syncing…" if self.dev.psp.syncing else "")
+        self.busy.setText(f"{busy} Remove is available once it has finished." if busy else "")
+        self.busy.setVisible(bool(busy))
+        self.rm_btn.setEnabled(bool(p) and not busy)
+        self.copy_btn.setEnabled(bool(p) and not busy)
 
     def _copy(self) -> None:
         from PySide6.QtWidgets import QFileDialog
@@ -350,6 +370,10 @@ class OtherContentDialog(QDialog):
             self._remove()
 
     def _remove(self) -> None:
+        if not self.dev.can("remove_other"):
+            from .widgets import show_error
+            show_error(self, "Wait for the copy or sync to finish, then remove.", title="Not right now")
+            return                              # the dialog stays open with the ticks
         self.dev.remove_other(self.picked())
         self.accept()
 
@@ -435,7 +459,7 @@ class ConnectionCard(Card):
         self.usb.action_host.addWidget(self.usb_btn)
         self.wifi_box = button("Allowed", "check")
         self.wifi_box.setCheckable(True)
-        self.wifi_box.setToolTip("Let this PSP connect over WiFi (the laptop's PSPLINK hotspot) when the cable is out")
+        self.wifi_box.setToolTip("Let this PSP connect over WiFi (this PC's WiFi hotspot) when the cable is out")
         self.wifi_box.toggled.connect(self._wifi_toggled)
         self.wifi.action_host.addWidget(self.wifi_box)
         self.drive_btn = button("Open as USB drive", "card")
@@ -463,13 +487,20 @@ class ConnectionCard(Card):
         self.why_text = muted_label(
             "USB link (default): plug in the cable and leave the PSP in PSPURP; syncs run in the background and the "
             "PSP stays usable. WiFi link: the same without the cable, slower (about a third). USB drive: the PSP "
-            "pauses and shows its memory stick like a USB stick; fastest for a few big files, also for repairs.")
+            "pauses and shows its memory stick like a USB stick; fastest for a few big files, also for repairs."
+            if link_on_this_pc() else
+            "USB drive (default): on the PSP, open Settings › USB Connection (or PSPURP's Connect to PC); the PSP "
+            "shows its memory stick like a USB stick and syncs copy straight to it. The USB and WiFi links work on "
+            "Linux only for now.")
         self.why_text.setVisible(False)
         self.body.addWidget(self.why_text)
         self.body.addStretch(1)
         dev.link_changed.connect(self.render)
         dev.psp.status_changed.connect(self.render)
         dev.psp.sync_changed.connect(self.render)
+        self.render()
+
+    def retheme(self) -> None:   # theme.retheme_all: the active row's fill and frame follow
         self.render()
 
     def set_auto(self, box: QCheckBox) -> None:
@@ -486,17 +517,21 @@ class ConnectionCard(Card):
             if L.rate_bps else ""
         since = f" · since {time.strftime('%H:%M', time.localtime(L.since))}" if L.since and t else ""
         plugged = s.storage_closed and t == T_NONE
+        link = link_on_this_pc()
         self.usb.set(t == T_USB_LINK, ("Connected" + speed + since) if t == T_USB_LINK else
+                     "Linux only for now" if not link else
                      "Plugged in: open PSPURP on the PSP" if plugged else
-                     "Plug in the cable with PSPURP open on the PSP", "Default", "accent",
-                     dot="warn" if plugged else "")
+                     "Plug in the cable with PSPURP open on the PSP", "Default" if link else "", "accent",
+                     dot="warn" if plugged and link else "")
         self.usb_btn.setVisible(t == T_USB_LINK and self.dev.can("disconnect"))
         # WiFi: "allowed" (the switch, link.ini on the PSP) and "in use" (the line + dot) are two separate facts
         allowed = L.wifi_enabled
         if t == T_WIFI_LINK:
             wifi_line, dot = "In use" + speed + (f" · {L.address}" if L.address else ""), "ok"
+        elif not link:
+            wifi_line, dot = "Linux only for now", ""
         elif allowed is None:
-            wifi_line, dot = "Can be allowed once the PSP has connected", ""
+            wifi_line, dot = "Can be allowed once the PSP connects over the USB link", ""
         elif allowed:
             wifi_line = "Allowed · takes over when the cable is out"
             dot = ""
@@ -511,10 +546,11 @@ class ConnectionCard(Card):
         self.wifi_box.blockSignals(False)
         self.wifi_box.setText("Allowed" if allowed else "Allow")
         self.wifi_box.setIcon(icons.icon("check" if allowed else "plus", 18))
-        self.wifi_box.setEnabled(allowed is not None)
+        self.wifi_box.setEnabled(allowed is not None and link)
         drive_line = ("Open" + (f" · {s.card_folder}" if s.card_folder else "") if t in (T_USB_DRIVE, T_READER) else
-                      "For big copies and repairs; the PSP pauses meanwhile")
-        self.drive.set(t in (T_USB_DRIVE, T_READER), drive_line)
+                      "For big copies and repairs; the PSP pauses meanwhile" if link else
+                      "On the PSP: Settings › USB Connection")
+        self.drive.set(t in (T_USB_DRIVE, T_READER), drive_line, "" if link else "Default", "accent")
         self.drive.name.setText("Card reader" if t == T_READER else "USB drive")
         self.drive_btn.setVisible(self.dev.can("usb_drive"))
         self.back_btn.setVisible(self.dev.can("back_to_link"))
@@ -542,8 +578,10 @@ class ConnectSteps(QWidget):
         lay.setSpacing(theme.sp(2))
         lay.addWidget(section_label("Connect your PSP"))
         self.steps = []
-        for n, text in ((1, "Plug the PSP into this computer with its USB cable."),
-                        (2, "On the PSP, open PSPURP. It connects by itself: nothing to press here.")):
+        step2 = ("On the PSP, open PSPURP. It connects by itself: nothing to press here." if link_on_this_pc() else
+                 "On the PSP, open Settings › USB Connection (or PSPURP's Connect to PC). PSPURP finds the memory "
+                 "stick by itself: nothing to press here.")
+        for n, text in ((1, "Plug the PSP into this computer with its USB cable."), (2, step2)):
             row = QHBoxLayout()
             row.setSpacing(theme.sp(3))
             num = Chip(str(n), "accent")
@@ -555,11 +593,11 @@ class ConnectSteps(QWidget):
             self.steps.append(lb)
         orow = QHBoxLayout()
         orow.setSpacing(theme.sp(3))
-        orow.addWidget(hline(), 1, Qt.AlignmentFlag.AlignVCenter)
-        orl = QLabel("or")
-        orl.setStyleSheet(f"color: {text2()};")
-        orow.addWidget(orl)
-        orow.addWidget(hline(), 1, Qt.AlignmentFlag.AlignVCenter)
+        self.rules = (hline(), hline())
+        orow.addWidget(self.rules[0], 1, Qt.AlignmentFlag.AlignVCenter)
+        self.orl = QLabel("or")
+        orow.addWidget(self.orl)
+        orow.addWidget(self.rules[1], 1, Qt.AlignmentFlag.AlignVCenter)
         lay.addLayout(orow)
         rrow = QHBoxLayout()
         rrow.setSpacing(theme.sp(3))
@@ -576,7 +614,6 @@ class ConnectSteps(QWidget):
         self.live = StatusDot("ok", 8)
         wrow.addWidget(self.live, 0, Qt.AlignmentFlag.AlignVCenter)
         self.watching = QLabel("Watching for a PSP…")
-        self.watching.setStyleSheet(f"color: {text2()};")
         wrow.addWidget(self.watching, 0, Qt.AlignmentFlag.AlignVCenter)
         wrow.addStretch(1)
         self.mod = button("Mod this PSP…", "edit")
@@ -588,6 +625,14 @@ class ConnectSteps(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(self.BLINK_MS)
         self.timer.timeout.connect(self._blink)
+        self.retheme()
+
+    def retheme(self) -> None:
+        """theme.retheme_all (the Theme setting changed): the colours set here follow."""
+        for w in (self.orl, self.watching):
+            w.setStyleSheet(f"color: {text2()};")
+        for r in self.rules:
+            r.setStyleSheet(f"background: {theme.tokens().border};")
 
     def watch(self, on: bool) -> None:
         """Blink while this is shown (never connected); stopped otherwise so a hidden page costs nothing."""
@@ -634,7 +679,6 @@ class DeviceHero(Card):
         self.state = bold_label()
         srow.addWidget(self.state)
         self.state2 = QLabel()
-        self.state2.setStyleSheet(f"color: {text2()};")
         srow.addWidget(self.state2, 1)
         col.addLayout(srow)
         top.addLayout(col, 1)
@@ -686,6 +730,7 @@ class DeviceHero(Card):
         dl.addLayout(self.grid)
         dl.addWidget(hub.clock_row)
         dl.addWidget(hub.install_row)
+        dl.addWidget(hub.install_note)       # moving PSPURP (install folder / PSP Go storage): how it went
         lr = QHBoxLayout()
         lr.setSpacing(theme.sp(6))
         self.guide = link_button("Modding guide…")
@@ -703,6 +748,10 @@ class DeviceHero(Card):
             sig.connect(self.render)
         self.render()
 
+    def retheme(self) -> None:
+        """theme.retheme_all: the second text colour, the icons and the details grid follow the new theme."""
+        self.render()
+
     def _toggle_details(self) -> None:
         self.details.setVisible(self.details.isHidden())
         self.render()
@@ -711,7 +760,8 @@ class DeviceHero(Card):
         i, L, s = self.dev.info, self.dev.link, self.dev.psp.status
         perm = {True: "permanent", False: "not permanent", None: "permanence unknown"}[i.cfw_permanent]
         return [("Model", f"{i.model} · {i.ram_mb} MB RAM" if i.model else "Unknown"),
-                ("Firmware", f"{i.firmware}" + (f" · {i.cfw} ({perm}{', ' + i.cfw_how if i.cfw_how else ''})" if i.cfw else "")),
+                ("Firmware", (i.firmware or "—") + (f" · {i.cfw} ({perm}{', ' + i.cfw_how if i.cfw_how else ''})"
+                                                    if i.cfw else "")),
                 ("Memory stick", f"“{s.card_label or i.card_label}” · id {i.card_id}" if i.card_id else "—"),
                 ("Connection", f"{TRANSPORT_LABEL[L.transport]}" + (f" · {L.address}" if L.address else "")),
                 ("PSPURP on the PSP", f"launcher {i.launcher_version} · menu {i.menu_version} · link {i.link_version}"
@@ -726,6 +776,7 @@ class DeviceHero(Card):
     def render(self) -> None:
         d, s, L = self.dev, self.dev.psp.status, self.dev.link
         t = theme.tokens()
+        self.state2.setStyleSheet(f"color: {text2()};")
         connected = L.transport != T_NONE
         never = not s.ever_connected and not connected
         self.icon.setPixmap(icons.pixmap("psp", 48, t.accent if connected else t.text_muted))
@@ -772,6 +823,8 @@ class DeviceHero(Card):
             self.primary.setVisible(True)
         elif L.transport == T_READER:
             self.primary.setText("Eject")
+            self.primary.setIcon(icons.icon("eject", 18, t.accent_text))
+            self.primary.setToolTip("Close the memory stick so it can come out of the card reader safely")
             self.primary.setVisible(True)
         else:
             self.primary.setVisible(False)

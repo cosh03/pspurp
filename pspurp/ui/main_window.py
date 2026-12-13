@@ -243,6 +243,8 @@ class MainWindow(QMainWindow):
         # the PSP page: who the PSP is, how it's connected, what fills its stick, then Changes / On the PSP /
         # Activity (device_page.py); the classic page's 'Your PSP' survey and WiFi switch are folded into it
         self.device = LiveDeviceModel(self.psp_model, ctx.pending, self)
+        self.device.reader_check = self._card_is_reader
+        self.psp.survey_ready.connect(self.device._refresh_link)
         self.device_page = DevicePage(self.device)
         self.psp_hub = self.device_page.hub       # renders the Changes / On the PSP / Recent cards the page shows
         self.saves = SavesPage(ctx)
@@ -309,7 +311,9 @@ class MainWindow(QMainWindow):
                     self.psp_model.error_changed, self.psp_model.item_changed):
             sig.connect(self._psp_nav_soon)
         self._psp_nav()   # the state line from the start: a late first one grew the entry (34 -> 46 px) after show
-        self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP"))
+        self.psp_link.problem.connect(lambda msg: show_error(self, msg, title="PSP link problem"))
+        self.psp.repair_started.connect(lambda: self._repairing(True))
+        self.psp.repair_ended.connect(lambda: self._repairing(False))
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         self.settings.welcome_requested.connect(self.show_onboarding)
         ctx.downloads.changed.connect(self._downloads_badge)
@@ -359,6 +363,27 @@ class MainWindow(QMainWindow):
             "mod": self._mod_psp,                          # the modding guide / wizard
         }, rebuilds=self.ctx.rebuilds, parent=self)
 
+    def _card_is_reader(self) -> bool:
+        """The open memory stick sits in a card reader or is a folder picked by hand: no PSP behind it, so the PSP
+        page offers Eject, not "Back to link". The survey's answer (psp_device.detect_connection) wins."""
+        from pspurp.core import psp_device
+        card = self.ctx.card
+        if card is None:
+            return False
+        root = Path(card.root)
+        panel = self.psp.psp_panel
+        if getattr(panel, "card_root", None) is not None and Path(panel.card_root) == root:
+            kind = getattr(getattr(panel, "conn", None), "kind", psp_device.UNKNOWN)
+            if kind in (psp_device.USB, psp_device.READER):
+                return kind == psp_device.READER
+        manual = self.psp.manual
+        return manual is not None and Path(manual.root) == root
+
+    def _repairing(self, on: bool) -> None:
+        """A memory stick repair runs in the (hidden) classic page: the PSP page shows it and hides Repair…."""
+        self.device.set_busy("Repairing the memory stick… don't unplug" if on else "")
+        self.psp_hub.set_repairing(on)
+
     def _mod_psp(self) -> None:
         """The modding wizard writes to the memory stick: it needs the stick open (USB drive mode or a reader)."""
         panel = self.psp.psp_panel
@@ -392,12 +417,14 @@ class MainWindow(QMainWindow):
         model). Before the live model knows any card: the developer link's state, or how the PSP compared with the
         library at the last sync."""
         from pspurp.core import psp_link
+        from .device_model import TRANSPORT_LABEL
         from .psp_hub import nav_state
         state, label, icon = self._link
         b = self.nav[2]
         m = self.psp_model
         p = self.psp.offline_pending
-        sub, dot, badge, tip = nav_state(m)
+        t = self.device.transport()
+        sub, dot, badge, tip = nav_state(m, TRANSPORT_LABEL[t] if t else "")
         if m.status.connection == "none" and not m.status.storage_closed and not m.changes and not m.syncing:
             if state not in ("", psp_link.NOT_CONNECTED):
                 sub, badge, tip = label, "", label

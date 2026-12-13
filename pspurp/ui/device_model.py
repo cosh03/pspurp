@@ -13,6 +13,8 @@ from typing import Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from pspurp.core import plural
+
 from .psp_model import LINK, NOT_CONNECTED, USB, FakePspModel, HistoryEntry, OnPspRow, PspStatus, demo_changes
 
 # how the PSP is connected right now (finer than PspStatus.connection)
@@ -106,6 +108,11 @@ class DeviceModel(QObject):
 
     def can(self, action: str) -> bool:
         return False
+
+    def set_busy(self, text: str) -> None:
+        """What runs right now (the hero's info chip, e.g. a memory stick repair); "" when it ended."""
+        self.busy_action = text
+        self.log_changed.emit()
 
     def act(self, action: str, arg: str = "") -> None: ...
 
@@ -276,7 +283,8 @@ class FakeDeviceModel(DeviceModel):
         return {"launch": linked, "quit": linked and bool(self.psp.status.running), "screenshot": linked,
                 "restart": linked, "usb_drive": t == T_USB_LINK, "back_to_link": t == T_USB_DRIVE,
                 "eject": t in (T_USB_DRIVE, T_READER), "check": t != T_NONE, "fix_clock": linked,
-                "disconnect": linked, "mod": True}.get(action, False)
+                "disconnect": linked, "mod": True,
+                "remove_other": t != T_NONE and not self.psp.syncing and not self.busy_action}.get(action, False)
 
     def act(self, action: str, arg: str = "") -> None:
         text = {"launch": f"Starting {arg} on the PSP", "quit": "Back to the PSPURP launcher",
@@ -325,7 +333,7 @@ class FakeDeviceModel(DeviceModel):
         self.log_changed.emit()
 
     def copy_other(self, paths: list, dest: str) -> None:
-        self.log.append(LogEntry(time.time(), "ok", f"Copied {len(paths)} item(s) to {dest}",
+        self.log.append(LogEntry(time.time(), "ok", f"Copied {plural(len(paths), 'item')} to {dest}",
                                  "pull " + " ".join(paths)))
         self.log_changed.emit()
 

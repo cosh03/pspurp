@@ -16,7 +16,11 @@ from . import icons, theme
 
 
 # ---------------------------------------------------------------- text helpers
-def title_label(text: str) -> QLabel:
+def title_label(text: str, wrap: bool = False) -> QLabel:
+    """A dialog / page title. ``wrap`` for one that holds a name (a game title): a long one wraps instead of setting
+    the dialog's minimum width past the screen."""
+    if wrap:
+        return WrapLabel(text, name="Title")
     lb = QLabel(text)
     lb.setObjectName("Title")
     return lb
@@ -431,19 +435,34 @@ def chip_colors(kind: str) -> tuple[str, str]:
     }.get(kind, (t.text_muted, t.surface_alt))
 
 
+class _EdgeBar(QFrame):
+    """edge_note's coloured edge: its kind's colour, again after a theme switch (theme.retheme_all)."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__()
+        self.setFixedWidth(3)
+        self.set_kind(kind)
+
+    def set_kind(self, kind: str) -> None:
+        self.kind = kind
+        self.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
+
+    def retheme(self) -> None:
+        self.set_kind(self.kind)
+
+
 def edge_note(kind: str, text: str, muted: bool = False) -> QWidget:
     """One note with a thin coloured edge on its left (ok / warn / info / accent / danger), as in a game's
-    "Will it run well?" list."""
+    "Will it run well?" list. ``note.label`` is its text, ``note.set_kind(kind)`` recolours the edge."""
     holder = QWidget()
     row = QHBoxLayout(holder)
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(10)
-    bar = QFrame()
-    bar.setFixedWidth(3)
-    bar.setStyleSheet(f"QFrame {{ background: {chip_colors(kind)[0]}; border: none; }}")
+    bar = _EdgeBar(kind)
     row.addWidget(bar)
     lb = WrapLabel(text, name="Muted" if muted else "")
     holder.label = lb
+    holder.set_kind = bar.set_kind
     row.addWidget(lb, 1)
     return holder
 

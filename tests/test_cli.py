@@ -302,3 +302,31 @@ def test_help_and_version_answer_without_the_window(capsys):
     p = subprocess.run([sys.executable, "-m", "pspurp", "--help"], cwd=root, capture_output=True, text=True,
                        timeout=60, env={**__import__("os").environ, "QT_QPA_PLATFORM": "offscreen"})
     assert p.returncode == 0 and "{sync,card,names}" in p.stdout
+
+
+def test_card_line_leaves_an_unknown_free_space_out():
+    assert cli.card_line(1, cli.Conn(None, "link", "PSPURP", "x")) == "1 game · PSPURP"     # not "free 0 bytes of 0 bytes"
+    assert cli.card_line(3, cli.Conn(None, "usb-storage", "MS", "x", free=1024, total=2048)) == \
+        "3 games · free 1.0 KB of 2.0 KB · MS"
+
+
+def test_ctrl_c_stops_after_the_current_file_then_aborts(capsys):
+    import signal
+    from pspurp.core.jobs import CancelToken
+    tok = CancelToken()
+    before = signal.getsignal(signal.SIGINT)
+    with cli.StopOnCtrlC(tok) as s:
+        assert signal.getsignal(signal.SIGINT) == s.handler
+        s.handler()
+        assert tok.cancelled and "Stopping after the current file" in capsys.readouterr().err
+        with pytest.raises(KeyboardInterrupt):
+            s.handler()
+    assert signal.getsignal(signal.SIGINT) == before
+
+
+def test_ctrl_c_abort_is_a_message_not_a_traceback(lib, card, world, settings, capsys, monkeypatch):
+    def boom(args, opener=None):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "cmd_card", boom)
+    code, out, err = run(capsys, "card", "--card", str(card))
+    assert code == cli.EXIT_FAILED and "aborted" in err and "Traceback" not in err

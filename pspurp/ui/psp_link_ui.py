@@ -165,8 +165,10 @@ class PspLinkController(QObject):
         elif act == "send_open":
             root = self.root            # found / started by the poll thread (never start a host on the UI thread)
             if root is None:
-                self.m.state, self.m.message = pl.CONNECTED, ("PSPURP can't reach the PSP's link (usbhostfs_pc is not "
-                                                              "running). Start psplink-host/devhost.sh and try again.")
+                # (developer detail for the log: no usbhostfs_pc host runs; psplink-host/devhost.sh starts one)
+                self.m.state, self.m.message = pl.CONNECTED, ("PSPURP couldn't start its USB link helper. Unplug the "
+                                                              "PSP, plug it in again and retry; if it keeps happening, "
+                                                              "restart PSPURP.")
                 return
             try:
                 self.cmd_line, self.cmd_root = pl.send_storage_open(root), root

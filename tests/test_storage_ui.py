@@ -40,8 +40,8 @@ def test_free_space_and_files_back_dialogs(ctx, qtbot, tmp_path):
     dlg = FreeSpaceDialog(ctx, rec.id)
     qtbot.addWidget(dlg)
     assert not dlg.psp_only.isEnabled() and dlg.none.isChecked()     # an RPG Maker game: no separate PSP copy
-    assert dlg.psp_only.text() == "Keep only the PSP version"         # greyed: no "(recommended) · saves 0 bytes"
-    assert "saves" in dlg.none.text() and dlg.go.text() == "Free up space"
+    assert dlg.psp_only.text() == "Keep only the PSP version"         # greyed: no "(recommended) · frees 0 bytes"
+    assert "· frees " in dlg.none.text() and dlg.go.text() == "Free up space"   # "saves" means save files here
     dlg.remove.setChecked(True)                                       # the button says what it does
     assert dlg.go.text() == "Remove from library…"
     dlg.none.setChecked(True)
@@ -81,9 +81,12 @@ def test_settings_storage_backups_and_restore(ctx, qtbot, tmp_path):
     dlg = RestoreDialog(ctx, info.path)
     qtbot.addWidget(dlg)
     assert dlg.go.isEnabled()
+    from PySide6.QtWidgets import QLabel
+    assert any(lb.text().startswith("1 game (") for lb in dlg.findChildren(QLabel))      # not "1 games"
     dlg._go()
     qtbot.waitUntil(lambda: dlg.job is None, timeout=20000)
     assert not dlg.result.isHidden() and dlg.go.isHidden()
+    assert dlg.result.text.text().startswith("1 game in the library.")
     assert ctx.library.get(rec.id).files_state == "none"            # its files weren't in the backup
 
 
@@ -138,3 +141,16 @@ def test_auto_backup_date_is_saved_when_the_card_went(ctx, qtbot, monkeypatch):
     gate.set()
     qtbot.waitUntil(lambda: bool(saved) and not job.isRunning(), timeout=10000)
     assert saved == [1]
+
+
+def test_free_space_dialog_long_title_wraps(ctx, qtbot, tmp_path):
+    """A long game title wraps: a one-line title set the dialog's minimum width past 1000 px and cut its text."""
+    long = "The Very Long Adventure of a Hero Who Walked Across Every Kingdom of the Land"
+    rec = import_game(make_game(tmp_path / "src" / "Long", title=long, full_package=True), ctx.library)
+    dlg = FreeSpaceDialog(ctx, rec.id)
+    qtbot.addWidget(dlg)
+    assert dlg.minimumSizeHint().width() < 700
+    from PySide6.QtWidgets import QLabel
+    title = next(lb for lb in dlg.findChildren(QLabel) if lb.objectName() == "Title")
+    assert title.text().endswith(long) and title.wordWrap()
+    assert any("keep it in your library" in lb.text() for lb in dlg.findChildren(QLabel))

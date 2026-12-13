@@ -356,6 +356,24 @@ def test_settings_has_itch_account_card(ctx, qtbot):
     qtbot.addWidget(win)
     assert win.settings.itch_account.sign_in.isVisibleTo(win.settings)
     assert [b.text().strip() for b in win.nav][1] == "Discover"
+
+
+def test_psp_page_hears_the_classic_pages_repair_and_card_reader(ctx, qtbot, tmp_path):
+    """The repair runs in the hidden classic page: the PSP page shows it (busy chip, no Repair…). A memory stick
+    picked by hand is a card reader there (Eject, no "Back to link")."""
+    win = MainWindow(ctx)
+    qtbot.addWidget(win)
+    win.psp.repair_started.emit()
+    assert "Repairing" in win.device.busy_action and win.psp_hub.repairing
+    win.psp.repair_ended.emit()
+    assert win.device.busy_action == "" and not win.psp_hub.repairing
+    assert not win._card_is_reader()                             # no memory stick open
+    root = tmp_path / "stick"
+    (root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(root))
+    assert not win._card_is_reader()
+    win.psp.manual = card_from_path(root)
+    assert win._card_is_reader()
 def test_check_now_answers_while_the_startup_check_runs_and_never_stacks_dialogs(ctx, qtbot, monkeypatch):
     import threading
     from pspurp.core import UpdateCheck
@@ -693,11 +711,15 @@ def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):
     dlg._refresh_headers()
     assert dlg.warn_box.isVisible() and not dlg.start_btn.isEnabled()
     assert "Unticking “" in dlg.warn.text() and dlg.untick_btn.isVisible()
+    assert dlg.warn.objectName() == "Warn"           # the theme's warn colour, not the selection colour
     dlg._apply_unticks()
     assert dlg.start_btn.isEnabled() and not dlg.warn_box.isVisible()
     assert sum(1 for cb in dlg.game_checks.values() if cb.isChecked()) == 1
     dlg._open_manage()
     assert dlg.wants_manage
+    # a sync that fails partway may have written some files: no "Nothing was changed" promise
+    dlg._failed("The PSP stopped answering", "")
+    assert "needs update" in dlg.eject_text.text() and "Nothing was changed" not in dlg.eject_text.text()
 
 
 @pytest.mark.parametrize("dark", [False, True])
