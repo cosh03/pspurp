@@ -159,7 +159,8 @@ def test_move_holds_back_queues_and_pending_worker(page, qtbot, tmp_path, monkey
     gate.set()
     qtbot.waitUntil(lambda: bool(infos), timeout=10000)
     assert not ctx.library_moving and holds == [True, False] and kicks == ["d", "r"]
-    assert ctx.library.root == dest and page.move_btn.isEnabled()
+    assert ctx.library.root == dest
+    qtbot.waitUntil(page.move_btn.isEnabled, timeout=3000)   # the finished move job may still count as library work for a moment
 
 
 def test_pending_worker_waits_while_held(lib, monkeypatch):
