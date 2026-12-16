@@ -898,7 +898,8 @@ def test_manage_dialog_with_no_games_shows_an_empty_state(ctx, qtbot, tmp_path):
     from PySide6.QtWidgets import QLabel
     texts = [w.text().replace("\u200b", "") for w in dlg.empty.findChildren(QLabel)]
     assert "No games on this memory stick" in texts and "Sync puts your library's games here." in texts
-    assert dlg.empty.isVisible() and dlg.entries == [] and not dlg.delete_btn.isEnabled()
+    qtbot.waitUntil(dlg.empty.isVisible, timeout=3000)   # a widget added to a shown layout is shown one event later
+    assert dlg.entries == [] and not dlg.delete_btn.isEnabled()
 
 
 def test_manage_batch_stop_touches_no_further_game(ctx, qtbot, tmp_path):
