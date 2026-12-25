@@ -321,6 +321,19 @@ def test_cache_keeps_few_paks_and_drops_stale_work(tmp_path, monkeypatch):
     assert not any((root / f"k{i}" / "out-dead").exists() for i in range(4))
 
 
+def test_decompiler_loads_next_to_qt():
+    """The packaged app has PySide6 loaded in the Ren'Py worker; its import hook looks at every module's source and
+    looped on unrpyc's stand-in renpy package, so no game converted (forum report, 2026-12-10)."""
+    import subprocess
+    import sys
+    code = ("import sys, inspect, PySide6.QtCore; sys.path.insert(0, sys.argv[1]); import unrpyc; "
+            "from decompiler.renpycompat import renpy; inspect.unwrap(renpy.ast); "
+            "assert not hasattr(renpy, '__wrapped__') and renpy.ast.Say is not None; print('ok')")
+    r = subprocess.run([sys.executable, "-c", code, str(RC.vendor_dir() / "third_party" / "unrpyc")],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip() == "ok", r.stderr[-800:]
+
+
 def test_converter_ships_default_font(monkeypatch):
     """Ren'Py's default font (DejaVu Sans) is vendored next to convert.py: games that ship no font must convert on
     Windows and on distros without /usr/share/fonts/TTF/DejaVuSans.ttf."""

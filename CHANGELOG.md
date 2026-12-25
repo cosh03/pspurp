@@ -6,6 +6,11 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.6.1] — 2026-12-25
+
+### Fixed
+- Ren'Py games can be added again in the downloaded app: converting failed for every game whose scripts had to be decompiled ("wrapper loop when unwrapping")
+
 ## [0.6.0] — 2026-12-12
 
 ### Added
@@ -508,7 +513,8 @@ rebuild; the converter's output did not change.
   for the PSP, RTP filling, per-game EBOOTs with icons, memory stick sync, save backups, export for PSP, update
   check, Windows exe and Linux AppImage built by CI.
 
-[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/cosh03/pspurp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/cosh03/pspurp/compare/v0.5.9...v0.6.0
 [0.5.9]: https://github.com/cosh03/pspurp/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/cosh03/pspurp/compare/v0.5.7...v0.5.8

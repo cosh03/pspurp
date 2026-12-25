@@ -387,6 +387,9 @@ class FakePackage(FakeModule):
         raise TypeError("'{0}' FakePackage object is not callable".format(self.__name__))
 
     def __getattr__(self, name):
+        # PSPURP: no made-up special attributes (inspect.unwrap follows __wrapped__ forever)
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
         modname = self.__name__ + "." + name
         mod = sys.modules.get(modname, None)
         if mod is None:
