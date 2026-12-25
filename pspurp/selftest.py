@@ -40,6 +40,21 @@ def main(args: list[str]) -> int:
                                creationflags=0x08000000 if os.name == "nt" else 0)  # CREATE_NO_WINDOW
             print("7z runs:", r.returncode == 0)
             ok = ok and r.returncode == 0
+        # Ren'Py check in the real worker process: it loads the decompiler next to Qt, as adding a game does (0.6.0 failed here)
+        from pspurp.core import renpy_convert
+        vn, work, out = Path(tmp) / "vn", Path(tmp) / "vn-work", Path(tmp) / "vn.json"
+        (vn / "game").mkdir(parents=True)
+        (vn / "renpy").mkdir()
+        work.mkdir()
+        (vn / "game" / "script.rpy").write_text('label start:\n    "Hello."\n    return\n', encoding="utf-8")
+        try:
+            renpy_convert._run(["check", str(vn), str(work), str(out), str(vn / "game")], work, 180, None)
+            renpy_ok = out.is_file()
+        except Exception as e:  # noqa: BLE001 - printed, fails the self-test
+            print("renpy worker error:", str(e)[-1500:])
+            renpy_ok = False
+        print("renpy worker:", renpy_ok)
+        ok = ok and renpy_ok
         lib = Library(Path(tmp) / "Library")
         for g in args:
             rec = import_game(Path(g), lib)
