@@ -23,6 +23,15 @@ ROOT = Path(__file__).resolve().parent.parent
 DEST = ROOT / "pspurp" / "third_party" / "renpy_converter"
 FIXED_FILES = ("survey/analyze.py",)
 UNRPYC_KEEP = ("unrpyc.py", "deobfuscate.py", "LICENSE", "README.md", "decompiler")
+# Our one change to unrpyc: its stand-in "renpy" package answers every attribute, __wrapped__ too, with a new module.
+# PySide6's import hook (loaded in the packaged app) runs inspect.getsource on it: "wrapper loop when unwrapping".
+MAGIC_OLD = "    def __getattr__(self, name):\n        modname = self.__name__ + \".\" + name\n"
+MAGIC_NEW = """    def __getattr__(self, name):
+        # PSPURP: no made-up special attributes (inspect.unwrap follows __wrapped__ forever)
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        modname = self.__name__ + "." + name
+"""
 MIT = """MIT License
 
 Copyright (c) 2026 PSPURP contributors
@@ -66,6 +75,13 @@ def player_format_info(repo: Path, sha: str, history: list) -> dict:
     return {"player_formats": [lo_v, hi_v]}
 
 
+def patch_unrpyc(magic: Path) -> None:
+    src = magic.read_text(encoding="utf-8")
+    if src.count(MAGIC_OLD) != 1:
+        raise SystemExit(f"{magic}: FakePackage.__getattr__ changed upstream, check MAGIC_OLD / MAGIC_NEW")
+    magic.write_text(src.replace(MAGIC_OLD, MAGIC_NEW), encoding="utf-8")
+
+
 def sync(repo: Path, commit: str, same_output_as: str = "") -> dict:
     sha = git(repo, "rev-parse", commit).decode().strip()
     if DEST.exists():
@@ -91,6 +107,7 @@ def sync(repo: Path, commit: str, same_output_as: str = "") -> dict:
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
+    patch_unrpyc(DEST / "third_party" / "unrpyc" / "decompiler" / "magic.py")
     (DEST / "LICENSE").write_text(MIT, encoding="utf-8")
     pin = {"converter_repo": "renpy-study (PSPURP Ren'Py subset player, MIT; public: https://github.com/cosh03/pspurp-renpy)", "converter_commit": sha,
            "unrpyc_repo": "https://github.com/CensoredUsername/unrpyc (MIT)", "unrpyc_commit": un_sha,
