@@ -27,8 +27,8 @@ from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE
 from .psp_hub import PspHubPage, StatusDot, ago, sync_space
 from .psp_model import NOT_CONNECTED, tick_rows
 from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, cancel_button, chip_colors, dialog_footer,
-                      dialog_header, dialog_layout, edge_note, flash_text, muted_label, primary_button, run_modal,
-                      section_label)
+                      dialog_header, dialog_layout, edge_note, flash_text, keep_min_height, muted_label,
+                      primary_button, run_modal, section_label)
 
 WIDE = 980          # at least this wide: Connection and Storage side by side
 
@@ -1208,7 +1208,8 @@ class DevicePage(QWidget):
             hub_lead()
             b = self.hub.sync_btn
             b.setText(two_line(b.text()))
-            b.setMinimumHeight(b.fontMetrics().lineSpacing() * (b.text().count("\n") + 1) + 2 * theme.sp(3))
+            b.ensurePolished()      # the style sheet's font counts, and the first show doesn't lower the height again
+            keep_min_height(b, b.fontMetrics().lineSpacing() * (b.text().count("\n") + 1) + 2 * theme.sp(3))
         self.hub._render_lead = lead
         self.hub.sync_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(0))
         self._was_syncing = dev.psp.syncing

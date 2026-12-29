@@ -346,9 +346,31 @@ def test_tabs_badges_and_list_level_tick_all(page):
     assert p.tabs.currentIndex() == 1 and p.stack.currentIndex() == 1 and not visible(p.tick_all)
 
 
-def test_each_tab_is_as_tall_as_its_own_list(page, qtbot):
+def test_sync_button_keeps_its_height(page, qtbot, qapp):
+    """The style sheet's polish took the two-line button's minimum height away: it (and everything below) jumped by
+    11 px at the first change of the list."""
+    from pspurp.ui import theme
+    theme.apply(qapp)
+    dev, p = page("usb-link")
+    b = p.hub.sync_btn
+    qtbot.wait(50)
+    first = b.height()
+    assert "\n" in b.text() and first == b.minimumHeight() >= 2 * b.fontMetrics().lineSpacing() + 2 * theme.sp(3)
+    dev.psp.changes_changed.emit()
+    qtbot.wait(50)
+    assert b.height() == first
+    p.tabs.setCurrentIndex(1)
+    p.tabs.setCurrentIndex(0)
+    qtbot.wait(50)
+    assert b.height() == first
+
+
+def test_each_tab_is_as_tall_as_its_own_list(page, qtbot, qapp):
     """127 games on the PSP: Changes was stretched to the height of that list, its rows screens apart."""
     from dataclasses import replace
+
+    from pspurp.ui import theme
+    theme.apply(qapp)       # as in the app (and in a full run, where an earlier test has applied it)
     dev, p = page("usb-link")
     card = p.hub.changes_card
     qtbot.wait(50)

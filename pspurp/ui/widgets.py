@@ -290,17 +290,32 @@ def title_block(title: str | QLabel, subtitle: str | QLabel | None = None) -> QV
 
 class _KeepHeight(QObject):
     """Style-sheet polishing resets a widget's minimum height (QPushButton's min-height); this puts the shared
-    control height back whenever the widget is (re)polished and shown."""
+    control height (fit_control) or its own minimum (keep_min_height) back whenever the widget is (re)polished
+    and shown."""
 
     def eventFilter(self, obj, e) -> bool:  # noqa: N802
         if e.type() in (QEvent.Type.Show, QEvent.Type.StyleChange, QEvent.Type.FontChange):
             h = obj.property("control_h")
             if h and (obj.minimumHeight() != h or obj.maximumHeight() != h):
                 obj.setFixedHeight(h)
+            low = obj.property("control_min_h")
+            if low and obj.minimumHeight() != low:
+                obj.setMinimumHeight(low)
         return False
 
 
 _keep_height: _KeepHeight | None = None
+
+
+def keep_min_height(w: QWidget, h: int) -> None:
+    """``w.setMinimumHeight(h)`` that the style sheet's polish doesn't undo (see _KeepHeight)."""
+    global _keep_height
+    if _keep_height is None:
+        _keep_height = _KeepHeight()
+    if w.property("control_min_h") is None:
+        w.installEventFilter(_keep_height)
+    w.setProperty("control_min_h", h)
+    w.setMinimumHeight(h)
 
 
 def fit_to_screen(w: QWidget, width: int, height: int) -> None:
