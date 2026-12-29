@@ -280,6 +280,23 @@ def test_card_reader_is_not_the_usb_drive(live):
     assert dev.transport() == T_USB_DRIVE
 
 
+def test_set_model_leaves_a_file_it_cant_read(live, monkeypatch):
+    from pspurp.core import psp_device
+    from pspurp.core.cardfs import CardFSError
+    dev, _pend, _psp = live()
+    pushed = []
+
+    class Fs:
+        def read_bytes(self, rel):
+            raise CardFSError("memory stick I/O error")
+
+        def push_batch(self, items):
+            pushed.extend(items)
+    monkeypatch.setattr(dev, "_card", lambda: (Fs(), CID, None))
+    dev.set_model(psp_device.model_by_key("3000"))
+    assert not pushed and dev.log[-1].level == "error"
+
+
 def test_set_model_writes_the_stick_and_the_shadow(live, tmp_path):
     """"Set model…" (the PSP didn't report its model): PSP/PSPURP.JSON on the stick through the connection, other
     keys kept, the shadow's copy too; the page's info reads it back; the PSP's own report still wins."""

@@ -27,10 +27,10 @@ class FakeLink:
     def _n(self, k):
         self.calls[k] = self.calls.get(k, 0) + 1
 
-    def manifest(self, path):
-        self._n("manifest")
+    def manifest(self, path, recursive=True):
+        self._n("manifest" if recursive else "names")
         return {cardfs.ms0(r): {"size": fi.size, "mtime": fi.mtime, "dir": fi.is_dir}
-                for r, fi in self.fs.manifest(cardfs.card_rel(path)).items()}
+                for r, fi in self.fs.manifest(cardfs.card_rel(path), recursive).items()}
 
     def stat(self, path):
         self._n("stat")
@@ -40,7 +40,7 @@ class FakeLink:
     def pull(self, paths, dest_dir):
         self._n("pull")
         r = self.fs.pull([cardfs.card_rel(p) for p in paths], dest_dir)
-        return {"done": r.done, "failed": r.failed}
+        return {"done": r.done, "failed": r.failed, "missing": sorted(r.missing)}
 
     def push_batch(self, items, on_bytes=None, cancelled=None):
         self._n("push_batch")
@@ -698,13 +698,17 @@ def test_on_psp_lists_games_and_removals_run_with_sync(lib, card, world, model):
     alpha, stranger = by["Alpha Game"], by["Stranger"]
     assert alpha.state == "synced" and alpha.in_library and alpha.size_bytes > 0 and alpha.saves == 1
     assert stranger.state == "hand-copied" and stranger.can_move and not stranger.in_library
-    assert "backed up to this PC" in alpha.removal_note() and "stay on the PSP" in stranger.removal_note()
+    assert "stay on the PSP" in alpha.removal_note() and "stay on the PSP" in stranger.removal_note()  # default
+    assert "backed up to this PC" in alpha.removal_note(False)
+    assert "can't be backed up" in stranger.removal_note(False) and "backed up to" not in stranger.removal_note(False)
     assert model.on_psp_as_of > 0
-    model.request_removal([alpha.key, stranger.key])
+    model.request_removal([alpha.key, stranger.key], keep_saves=False)      # "Also delete saves" ticked
     rows = {i.key: i for i in model.items() if i.group == Group.REMOVED}
     assert {f"psprm:{alpha.key}", f"psprm:{stranger.key}"} <= set(rows) and all(r.selected for r in rows.values())
-    assert next(g for g in model.on_psp if g.key == alpha.key).removal
+    queued = next(g for g in model.on_psp if g.key == alpha.key)
+    assert queued.removal and not queued.removal_keep        # the row follows the queued choice (review run51 #3)
     model.cancel_removal(stranger.key)
+    assert next(g for g in model.on_psp if g.key == stranger.key).removal_keep     # back to the default
     assert f"psprm:{stranger.key}" not in {i.key for i in model.items()}
     # everything else unticked: only the removal runs
     for i in model.items():
@@ -714,11 +718,65 @@ def test_on_psp_lists_games_and_removals_run_with_sync(lib, card, world, model):
     out = model.last_outcome
     assert not out.failed, out.failed
     assert not (card / "PSP/GAME/AlphaGame").exists()
+    assert "“Alpha Game” removed from the PSP" in out.done                   # the outcome says so (was overwritten)
     assert (saves.list_backups(lib, a.id)[0].path / "Save01.lsd").read_bytes() == b"alpha-new"   # backed up first
     assert lib.get(a.id).psp_sync is False                          # not copied back by the next plan
     assert model.wait_idle(60)
     assert "Alpha Game" not in {g.title for g in model.on_psp}
     assert not any(i.game_id == a.id and i.group in (Group.NEW, Group.UPDATES) for i in model.items())
+
+
+def test_removal_keeps_saves_on_the_psp_by_default(lib, card, world, model):
+    """Owner 12-13: Remove from PSP leaves the saves on the memory stick unless "Also delete saves" was ticked
+    (library game and hand-copied game alike); only the game files go."""
+    a = world["a"]
+    connect(model, card)
+    by = {g.title: g for g in model.on_psp}
+    alpha, stranger = by["Alpha Game"], by["Stranger"]
+    assert alpha.saves and stranger.saves
+    model.request_removal([alpha.key, stranger.key])                 # no keep_saves: the default
+    rows = {i.key: i for i in model.items() if i.group == Group.REMOVED}
+    assert "stay on the PSP" in rows[f"psprm:{alpha.key}"].detail
+    for i in model.items():
+        if i.can_toggle and not i.key.startswith("psprm:"):
+            model.set_selected(i.key, False)
+    assert model.sync() and model.wait_idle(60)
+    out = model.last_outcome
+    assert not out.failed, out.failed
+    assert any("saves kept there" in d for d in out.done), out.done
+    left = sorted(p.name for p in (card / "PSP/GAME/AlphaGame").iterdir())
+    assert left == ["Save01.lsd", sync.MANIFEST] and (card / "PSP/GAME/AlphaGame/Save01.lsd").read_bytes() == b"alpha-new"
+    assert sync.read_manifest(card / "PSP/GAME/AlphaGame")["removed"]     # its folder, marked removed
+    sd = world["sd"]           # not in the library: nothing to mark, just its save
+    assert sorted(p.name for p in sd.iterdir()) == ["Save01.lsd"] and (sd / "Save01.lsd").read_bytes() == b"s-psp"
+
+    assert lib.get(a.id).psp_sync is False                          # not copied back by the next plan
+    assert model.wait_idle(60)
+    assert not {"Alpha Game", "Stranger"} & {g.title for g in model.on_psp}
+    assert not any(i.game_id == a.id and i.group in (Group.NEW, Group.UPDATES) for i in model.items())
+    # put back: the same folder, its save untouched (review run51 #1: was AlphaGame2 + an orphaned AlphaGame/)
+    sync.run_sync(sync.plan_sync(lib, card, Layout.PER_GAME, [a.id]))
+    assert not (card / "PSP/GAME/AlphaGame2").exists()
+    assert (card / "PSP/GAME/AlphaGame/Save01.lsd").read_bytes() == b"alpha-new"
+    assert sync.read_manifest(card / "PSP/GAME/AlphaGame").get("game_id") == a.id
+    assert sync.game_left_in(card / "PSP/GAME/AlphaGame", card)
+
+
+def test_kept_saves_removal_that_leaves_the_game_is_reported_failed(lib, card, world, model, monkeypatch):
+    """Review run51 #2: with the saves kept the folder stays, so the check is "no game left in it"."""
+    from pspurp.core import manage
+    connect(model, card)
+    alpha = next(g for g in model.on_psp if g.title == "Alpha Game")
+    monkeypatch.setattr(manage, "delete_card_game", lambda *a, **k: None)     # "succeeds" but deletes nothing
+    model.request_removal([alpha.key])
+    for i in model.items():
+        if i.can_toggle and not i.key.startswith("psprm:"):
+            model.set_selected(i.key, False)
+    assert model.sync() and model.wait_idle(60)
+    out = model.last_outcome
+    assert out.failed.get("Alpha Game") == "It is still on the PSP.", (out.failed, out.done)
+    assert not any("“Alpha Game” removed" in d for d in out.done), out.done
+    assert alpha.key in model._removals                       # still queued for the next Sync
 
 
 def _trash_dirs(card):
@@ -732,7 +790,7 @@ def _wait_no_trash(card, model, secs=20.0):
     return not _trash_dirs(card) and not model._shadow.meta.get("trash")
 
 
-def test_removed_game_folder_goes_to_trash_in_one_rename_and_is_freed_while_idle(lib, card, world, model, monkeypatch):
+def test_removed_game_goes_to_trash_by_parts_and_is_freed_while_idle(lib, card, world, model, monkeypatch):
     from pspurp.core import shadow as shmod
     monkeypatch.setattr(shmod, "TRASH_MIN_FILES", 1)
     link, fs = connect(model, card)
@@ -745,18 +803,18 @@ def test_removed_game_folder_goes_to_trash_in_one_rename_and_is_freed_while_idle
         return real_reclaim(self, *a, **kw)
     monkeypatch.setattr(shmod.ShadowCard, "reclaim", reclaim)
     alpha = next(g for g in model.on_psp if g.title == "Alpha Game")
-    model.request_removal([alpha.key])
+    model.request_removal([alpha.key], keep_saves=False)
     for i in model.items():
         if i.can_toggle and not i.key.startswith("psprm:"):
             model.set_selected(i.key, False)
     link.calls.clear()
     assert model.sync() and model.wait_idle(60)
     assert not model.last_outcome.failed, model.last_outcome.failed
-    assert not (card / "PSP/GAME/AlphaGame").exists()
-    trash = [b for _a, b in renames if cardfs.TRASH_TAG in b]
-    assert len(trash) == 1 and trash[0].startswith("ms0:/PSP/GAME/AlphaGame" + cardfs.TRASH_TAG)   # same parent
-    assert seen and any(k.startswith("PSP/GAME/AlphaGame" + cardfs.TRASH_TAG) and v > 0 for k, v in seen[0].items())
+    trash = [b for _a, b in renames if cardfs.TRASH_TAG in b]    # one rename per part, never the game's own folder:
+    assert trash and all(b.startswith("ms0:/PSP/GAME/AlphaGame/") for b in trash)  # a save nobody listed could be in it
+    assert seen and any(k.startswith("PSP/GAME/AlphaGame/") and v > 0 for k, v in seen[0].items())
     assert _wait_no_trash(card, model)              # freed by the worker afterwards (launcher running, idle)
+    assert model.wait_idle() and not (card / "PSP/GAME/AlphaGame").exists()        # and the emptied folder with it
     assert "Alpha Game" not in {g.title for g in model.on_psp}
     assert not any(cardfs.TRASH_TAG in r for r in model._shadow.entries)
 
@@ -813,16 +871,17 @@ def test_reclaim_steps_run_back_to_back_and_close_mid_step_is_quiet(lib, card, w
 def test_trash_only_when_the_sync_does_not_need_that_space(tmp_path, free, trashed):
     from pspurp.core import shadow as shmod
     card = tmp_path / "card"
-    (card / "PSP/GAME/Gone").mkdir(parents=True)
+    (card / "PSP/GAME/Gone/CharSet").mkdir(parents=True)
     for i in range(10):
-        (card / f"PSP/GAME/Gone/f{i}.dat").write_bytes(b"y" * 100)
+        (card / f"PSP/GAME/Gone/CharSet/f{i}.dat").write_bytes(b"y" * 100)
     fs = cardfs.LinkCardFS(FakeLink(card))
     sh = shmod.ShadowCard(tmp_path / "shadow")
     sh.verify(fs)
     before = sh.walk()
     rec = shmod._Recorder(sh)
     for i in range(10):
-        sh.path(f"PSP/GAME/Gone/f{i}.dat").unlink()
+        sh.path(f"PSP/GAME/Gone/CharSet/f{i}.dat").unlink()
+    sh.path("PSP/GAME/Gone/CharSet").rmdir()
     sh.path("PSP/GAME/Gone").rmdir()
     src = tmp_path / "big.dat"
     src.write_bytes(b"z" * 50)
@@ -836,7 +895,7 @@ def test_trash_only_when_the_sync_does_not_need_that_space(tmp_path, free, trash
     fs.free_bytes = lambda: free       # 60: the new file fits only once Gone's 1000 bytes are really free
     res = sh.replay(fs, ops)
     assert not res.failed
-    assert not (card / "PSP/GAME/Gone").exists() and (card / "PSP/GAME/New/big.dat").read_bytes() == b"z" * 50
+    assert not (card / "PSP/GAME/Gone/CharSet").exists() and (card / "PSP/GAME/New/big.dat").read_bytes() == b"z" * 50
     assert bool(_trash_dirs(card)) is trashed and bool(sh.meta.get("trash")) is trashed
     assert sh.trash_bytes() == (1000 if trashed else 0)
     if trashed:
@@ -868,7 +927,7 @@ def test_sync_clicked_mid_verify_waits_for_it_then_runs(lib, card, world, model,
     monkeypatch.setattr(shmod.ShadowCard, "verify", verify)
     monkeypatch.setattr(shmod.ShadowCard, "replay", replay)
     alpha = next(g for g in model.on_psp if g.title == "Alpha Game")
-    model.request_removal([alpha.key])
+    model.request_removal([alpha.key], keep_saves=False)
     for i in model.items():
         if i.can_toggle and not i.key.startswith("psprm:"):
             model.set_selected(i.key, False)
@@ -884,24 +943,24 @@ def test_sync_clicked_mid_verify_waits_for_it_then_runs(lib, card, world, model,
 
 
 def test_trashed_game_loses_its_eboot_right_away(tmp_path):
-    """The XMB lists any PSP/GAME folder with an EBOOT.PBP: the trashed one loses it in the same replay."""
+    """The XMB lists any PSP/GAME folder with an EBOOT.PBP: a removed one loses it in the same replay."""
     from pspurp.core import shadow as shmod
     card = tmp_path / "card"
-    (card / "PSP/GAME/Gone/data").mkdir(parents=True)
+    (card / "PSP/GAME/Gone/CharSet").mkdir(parents=True)
     (card / "PSP/GAME/Gone/EBOOT.PBP").write_bytes(b"e" * 64)
-    (card / "PSP/GAME/Gone/data/EBOOT.PBP").write_bytes(b"d" * 8)    # not the game's: freed later
+    (card / "PSP/GAME/Gone/CharSet/EBOOT.PBP").write_bytes(b"d" * 8)    # not the game's: freed later
     for i in range(9):
-        (card / f"PSP/GAME/Gone/f{i}.dat").write_bytes(b"y" * 10)
+        (card / f"PSP/GAME/Gone/CharSet/f{i}.dat").write_bytes(b"y" * 10)
     fs = cardfs.LinkCardFS(FakeLink(card))
     sh = shmod.ShadowCard(tmp_path / "shadow")
     sh.verify(fs)
     before = sh.walk()
     shutil.rmtree(sh.path("PSP/GAME/Gone"))
     res = sh.replay(fs, sh.diff(before, sh.walk(), shmod._Recorder(sh)))
-    assert not res.failed and not (card / "PSP/GAME/Gone").exists()
+    assert not res.failed and not (card / "PSP/GAME/Gone/EBOOT.PBP").exists()
     (trash,) = _trash_dirs(card)
-    assert not (trash / "EBOOT.PBP").exists() and (trash / "f3.dat").is_file() and (trash / "data/EBOOT.PBP").is_file()
-    assert sh.trash_bytes() == 64 + 8 + 90
+    assert (trash / "f3.dat").is_file() and trash.parent == card / "PSP/GAME/Gone" and len(list(trash.parent.iterdir())) == 1
+    assert sh.trash_bytes() == sum(f.stat().st_size for f in trash.iterdir()) >= 90
 
 
 class StuckLink(FakeLink):
@@ -1004,12 +1063,19 @@ def test_live_page_model_gets_on_psp_rows_and_queues_removals(lib, card, world, 
         core.link_connected(cardfs.LinkCardFS(FakeLink(card)), hello())
         qtbot.waitUntil(lambda: bool(live.on_psp), timeout=10000)
         row = next(r for r in live.on_psp if r.title == "Alpha Game")
-        assert row.in_library and row.state == "synced" and "backed up" in row.removal_note
+        assert row.in_library and row.state == "synced" and "stay on the PSP" in row.removal_note
         live.remove_from_psp([row.key])
+        assert core.core._removals[row.key] is True                     # saves stay unless "Also delete saves"
+        live.cancel_removal(row.key)
+        live.remove_from_psp([row.key], delete_saves=True)
+        assert core.core._removals[row.key] is False
         qtbot.waitUntil(lambda: any(c.key == f"psprm:{row.key}" for c in live.changes), timeout=5000)
         c = live.change(f"psprm:{row.key}")
         assert c.group == "removed" and c.selected
         assert next(r for r in live.on_psp if r.key == row.key).removal
+        # the row's note follows the queued choice (review run51 #3: it always said "stay on the PSP")
+        qtbot.waitUntil(lambda: "backed up to this PC" in next(r for r in live.on_psp if r.key == row.key).removal_note,
+                        timeout=5000)
     finally:
         core.close()
 
@@ -1124,6 +1190,8 @@ def test_selection_for_carries_the_page_ticks_to_a_fresh_plan(lib, card, world, 
     """The Sync dialog plans the card again; it must start from the page's ticks, not its own proposal."""
     from pspurp.core import twoway
     b = world["b"]
+    (card / "PSP/PSPURP").mkdir(parents=True, exist_ok=True)
+    (card / pending.CARD_ID_REL).write_text("card1\n")  # (what the hello says)
     connect(model, card)
     model.set_selected(f"game:{b.id}", False)          # the owner leaves the new game for later
     fresh = twoway.plan_two_way(lib, card, PG)
@@ -1235,3 +1303,45 @@ def test_usb_check_finds_bad_names_and_fix_names_renames_them(lib, card, world, 
     assert model.name_fixes() == []
     with pytest.raises(Exception, match="USB drive"):
         model.fix_names(fixes)
+
+
+@pytest.mark.parametrize("quit_first", [False, True])
+def test_backup_restored_while_the_psp_is_connected(lib, card, world, model, tmp_path, quit_first):
+    """Settings › Restore with the link up: the worker takes the restored library, reads the card again by itself, and
+    the next sync deletes nothing on the card. ``quit_first``: the same with the PSP gone meanwhile, then back."""
+    from pspurp.core import backup
+    from pspurp.core.library import Library
+    a = world["a"]
+    link, _fs = connect(model, card)
+    places = backup.Places(tmp_path / "app2", lib.root, tmp_path / "cache2")
+    places.app_dir.mkdir()
+    info = backup.create_backup(backup.SETTINGS, tmp_path / "bk", places)
+    old = model._shadow
+    assert old.verified
+    t = time.time() + 5
+    save = card / "PSP/GAME/AlphaGame/Save01.lsd"
+    save.write_bytes(b"played during the restore")          # the mirror doesn't know this one
+    os.utime(save, (t, t))
+    before = {p.relative_to(card) for p in card.rglob("*") if p.is_file()}
+    if quit_first:
+        model.link_disconnected()
+    backup.restore(info.path, places, safety_folder=tmp_path / "safety")
+    reads = link.calls["manifest"]
+    new = Library(lib.root)
+    model.set_library(new)
+    assert model.wait_idle()
+    if quit_first:
+        assert not model._shadow.verified                    # nothing to read it from yet
+        link, _fs = connect(model, card)
+        reads = 0
+    assert model.lib is new and model._shadow is not old
+    assert link.calls["manifest"] > reads and model._shadow.verified
+    assert model._shadow.path("PSP/GAME/AlphaGame/Save01.lsd").read_bytes() == b"played during the restore"
+    assert f"save:{a.id}" in keys(model, Group.SAVES_FROM_PSP)
+    assert not keys(model, Group.REMOVED)
+    assert model.sync() and model.wait_idle(60)
+    assert not model.last_outcome.failed
+    after = {p.relative_to(card) for p in card.rglob("*") if p.is_file()}
+    assert not before - after
+    assert save.read_bytes() == b"played during the restore"
+    assert any(p.read_bytes() == b"played during the restore" for p in new.saves_dir(a.id).rglob("Save01.lsd"))

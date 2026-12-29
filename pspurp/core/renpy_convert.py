@@ -21,15 +21,17 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
-from . import paths
+from . import paths, renpy_old_paks
 from .errors import Cancelled, PSPURPError, ToolMissingError
 from .jobs import CancelToken, ProgressFn, Reporter
+from .workdirs import keep_log, log_note
 
 SCRIPT_EXTS = (".rpy", ".rpyc", ".rpa", ".rpyb")
 CACHE_KEEP = 3                       # converted games kept in the cache (each is the full data.pak)
@@ -87,7 +89,7 @@ def outdated_build(info: dict) -> bool:
     return 0 <= r < (base if base >= 0 else build_rank(converter_version()))
 
 
-PLAYER_FORMATS = (3, 7)              # script.bin formats the bundled player reads (vn.c SCRIPT_FORMAT_MIN..SCRIPT_FORMAT)
+PLAYER_FORMATS = (3, 9)              # script.bin formats the bundled player reads (vn.c SCRIPT_FORMAT_MIN..SCRIPT_FORMAT)
 TOO_OLD, OUTDATED = "too-old", "outdated"
 
 
@@ -244,6 +246,7 @@ def _run(args: list[str], cwd: Path, timeout: float, cancel: Optional[CancelToke
         proc = subprocess.Popen(_worker_cmd() + [str(vendor_dir())] + args, cwd=str(cwd), stdout=lf,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=_env(), **kw)
         t0 = time.monotonic()
+        timed_out = False
         try:
             while True:
                 try:
@@ -254,17 +257,21 @@ def _run(args: list[str], cwd: Path, timeout: float, cancel: Optional[CancelToke
                 if cancel is not None and cancel.cancelled:
                     raise Cancelled()
                 if time.monotonic() - t0 > timeout:
-                    raise PSPURPError("The Ren'Py converter took too long and was stopped.")
+                    timed_out = True
+                    break
                 if tick is not None:
                     tick()
         finally:
             if proc.poll() is None:
                 _kill_tree(proc)
     out = log.read_text("utf-8", "replace")
+    kept = log_note(keep_log("renpy", log)) if timed_out or proc.returncode != 0 else ""
     log.unlink(missing_ok=True)
+    if timed_out:
+        raise PSPURPError(f"The Ren'Py converter took too long and was stopped.{kept}")
     if proc.returncode != 0:
         last = [ln for ln in out.strip().splitlines() if ln.strip()][-1:] or ["no output"]
-        raise PSPURPError(f"The Ren'Py converter stopped with an error: {last[0][:300]}")
+        raise PSPURPError(f"The Ren'Py converter stopped with an error: {last[0][:300]}{kept and '.' + kept}")
     return out
 
 
@@ -273,10 +280,13 @@ def cache_root() -> Path:
     return paths.app_cache_dir() / "renpy"
 
 
-def fingerprint(gamedir: Path, options: Optional[dict] = None) -> str:
-    """Files (path + size) of the game folder, the content of its small script files, the converter commit and
-    the options. Unpacking the same download again gives the same key."""
+def fingerprint(gamedir: Path, options: Optional[dict] = None, old: Iterable[str] = ()) -> str:
+    """Files (path + size) of the game folder, the content of its small script files, the converter commit, the
+    options and the earlier builds (``old``: their checksums; the new one holds their sound numbers). Unpacking the
+    same download again gives the same key."""
     h = hashlib.sha256()
+    for sha in old:
+        h.update(f"old {sha}\0".encode())
     h.update((pin().get("converter_commit", "") + json.dumps(options or {}, sort_keys=True)).encode())
     for p in sorted(Path(gamedir).rglob("*")):
         if not p.is_file():
@@ -684,16 +694,34 @@ def _options_args(options: Optional[dict]) -> list[str]:
     return args
 
 
+def sound_waves(pak: Path, cancel: Optional[CancelToken] = None) -> bytes:
+    """Prints of the numbered sounds of an earlier build, for its note (renpy_old_paks). OSError / PSPURPError: none."""
+    try:
+        cache_root().mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(prefix="waves-", dir=cache_root(), ignore_cleanup_errors=True)
+        room = Path(tmp.name) / "room"
+        room.write_bytes(bytes(4 << 20))
+        room.unlink()
+    except OSError:                    # a full disk (its files are about to be removed): the system's temp folder may have room
+        tmp = tempfile.TemporaryDirectory(prefix="pspurp-waves-", ignore_cleanup_errors=True)
+    with tmp as d:
+        out = Path(d) / "out"
+        _run(["waves", str(pak), str(out)], Path(d), CONVERT_TIMEOUT, cancel)     # (10 600 sounds: 9 minutes on a busy PC)
+        return out.read_bytes()
+
+
 def convert(src: Path, dst: Path, options: Optional[dict] = None, progress: Optional[ProgressFn] = None,
-            cancel: Optional[CancelToken] = None, expected_files: int = 0) -> ConvertReport:
+            cancel: Optional[CancelToken] = None, expected_files: int = 0, old_paks: Iterable[Path] = ()) -> ConvertReport:
     """Convert the Ren'Py game in ``src`` (a ``game/`` folder or the folder holding one) into the PSP game folder
     ``dst``: ``data.pak`` (+ ``title.png``). ``expected_files`` (images + sounds, from the check) drives the
-    progress bar. Cached: the same game, converter and options are converted once."""
+    progress bar. ``old_paks``: earlier builds of the game, newest first (saves keep their music, renpy_old_paks); only
+    read. Cached: the same game, converter, options and earlier builds are converted once."""
     from .audio import find_ffmpeg
     src, dst = Path(src), Path(dst)
     gamedir = src if (src.name in ("game", "x-game")) else (find_game_dir(src) or src)
     rep = Reporter(progress)
-    key = fingerprint(gamedir, options)
+    old = renpy_old_paks.usable(old_paks)
+    key = fingerprint(gamedir, options, [sha for _p, sha in old])
     cdir = cache_root() / key
     cdir.mkdir(parents=True, exist_ok=True)
     dst.mkdir(parents=True, exist_ok=True)
@@ -720,7 +748,8 @@ def convert(src: Path, dst: Path, options: Optional[dict] = None, progress: Opti
 
         rep(0.0, "Starting the Ren'Py converter…")
         try:
-            _run(["convert", str(gamedir), str(out), "--title-png", str(out / TITLE_FILE)] + _options_args(options),
+            _run(["convert", str(gamedir), str(out), "--title-png", str(out / TITLE_FILE)] + _options_args(options)
+                 + [a for p, _sha in old for a in ("--old-pak", str(p))],
                  cdir, CONVERT_TIMEOUT, cancel, tick)
             if not (out / PAK).is_file():
                 raise PSPURPError("The Ren'Py converter finished without making the game data.")

@@ -42,6 +42,42 @@ USB mount ──────┘        ▼
 * Instant plan on connect: hello + journal → `ShadowCard.apply_journal` (pulls only the changed small files) →
   re-plan. Full verification (`ShadowCard.verify`, a card listing + pulling changed small files) only on first
   contact, a journal gap, weekly, after an unclean USB-storage session, or `verify_now()`.
+* Saves are asked for by name before anything goes over them (`ShadowCard.ask_by_name`: `sync_core._ask_for_saves` at the
+  start of `run`, `saves._link_games` before a backup or restore): a listing the PSP cut short says nothing about a save the
+  shadow never knew. What is found is fetched and the item decided again (`twoway.recheck_saves`); what can't be read
+  leaves the game alone. A game's own folder and the ones systems keep saves in (`shadow.may_hold_saves`) are never
+  swapped or trashed whole: known files go by name, then `rmdir`, so what nobody has seen stays (`ReplayResult.stayed`,
+  `CoreResult.stayed`, `ShadowCard.stayed_games`). Only parts like `CharSet/` go with one rename; the emptied game
+  folder follows once they are freed (`_drop_emptied`). On a mounted stick `manage.delete_card_game` does the same.
+* What he chooses belongs to one memory stick: `PendingChanges._choices` by `card_key()` (ticks, removals, deferred). A tick
+  that puts saves on the PSP counts only for the offer it was made on (`pending._offer`). Questions keep the
+  `card_key()` / `save_origin.card_of` they were asked about; `sync_core.run` compares the stick's id file with the shadow.
+* Several PSPs, one library (`core/save_origin.py`): a backup's folder name ends in `-card-<card id>`. A PSP with saves of
+  its own, or one that has played the game, is only offered another PSP's saves (`SyncItem.save_ask`,
+  `PendingItem.asked`: unticked, skipped by "tick all"); a game new there gets them. Only the name makes a backup this
+  PSP's own: one without it (older builds, `-imported`) is offered, however many cards the library knows.
+* Nothing goes over a PSP's saves unasked, whatever the dates say (`twoway.choose_saves`): a set the library doesn't have
+  comes to the PC (also one dated earlier: the PSP's clock fell back), and for one it knows, the PSP's own later-dated
+  backup is only offered. After a restore, or saves he ticked over the PSP's own (`saves.note_restored`, from
+  `save_pushes.settle` once the PSP has all the files), what is on the card is copied into the library as
+  `<stamp>-restored-card-<id>`, so it is this PSP's newest and the backups made before it aren't offered again. What a
+  sync sends by itself gets no such mark: another PSP's newer saves are still offered.
+* Saves go to the PSP file by file. `core/save_pushes.py` writes down what is on its way before the first file goes
+  (`psp-shadow/<card>/save-pushes.json`: backup, what the PSP had, what it is to have); by that, `choose_saves` knows a
+  push or restore that broke off and proposes the rest, ticked. A sync stopped while it prepares writes no record and
+  leaves an earlier one alone. Any save that is neither from before nor from the push is
+  his own play: the record is dropped and the PSP's saves win. So does a later backup of this PSP in the library
+  (`save_pushes.current`), and a push he didn't pick of which nothing arrived is chosen afresh. A backup made of such a mix is `-partial`, never a head.
+* Names of saves are compared by `card_names.save_key`: the PSP's name first, then lower case (never the other way
+  round: "ﾌﾟ" shows as letters whose lower case is another name).
+* A game only on the PSP that a cut listing left out is in no list on the PC. `ShadowCard.find_unlisted` lists the game
+  folders once more by name (after a full check, on each connect, before each sync) and reads the ones it doesn't know.
+* A read error is never "not there". `manifest` / `stat` / `read_bytes` / `pull` say "missing" only for a real "not
+  found" (PSP status 80010002, `FileNotFoundError`; `pull`: `BatchResult.missing`), everything else raises or is in
+  `BatchResult.unread`. A listing that breaks off or lacks what is still there stops the check, the shadow stays; one
+  that breaks off while files are fetched leaves `needs_verify` set. A single file that can't be read is noted in
+  `ShadowCard.unread`: its game is left alone and named (`core/unread.py`), the others sync. Ask `ShadowCard.trusted`
+  (not `verified`) before relying on a shadow and read it with `check()`: `CHECKED_FIX` marks checks by builds that do this.
 * Checks are incremental on the PC side: one stat request for all scope paths, one listing per folder in it; the
   mirror compares the listing with the shadow index (one local scandir walk) and, when nothing differs, writes
   nothing, runs no rules pass and keeps `generation` (no replan). The rules pass (saves + hand-copy files made real,
@@ -130,6 +166,14 @@ PC zone (`Settings.extra["psp_clock_zone"]`; "yes" keeps it in line later). Manu
 says, only on the home screen. Model: `clockChanged` signal, `clock()` → ClockStatus (`line`, `notice`,
 `suggestion`, `suggest_zone`, `can_fix`, `error`), `fix_clock(zone=False)`, `answer_clock_zone(yes)`.
 
+Dates on the card (`core/card_times.py`): FAT keeps the PSP's local time. Every `CardFS` takes and gives UTC
+(`fs.times`); code that reads or writes a mounted stick itself (`saves`, `twoway.card_side`, `psp_snapshot`,
+`importer`) uses `card_times.of_card(lib, card_root)`. The PSP's zone comes from the hello and stays in the shadow card
+(`meta["psp_zone_s"]`); a PSP that never told it (always on Windows, card readers, launchers without the clock) is
+taken to be set like this PC, with the summer time of each file's own day. New code that opens a `MountedCardFS` for a
+sync calls `card_times.set_zone(fs, shadow)`. A folder that is no FAT stick has UTC dates and is left as it is. When the
+zone changes, the next check reads the small files and saves of the card once more.
+
 Per-row progress: `itemProgress(key, fraction)` signal / `model.item_progress(key)` while a sync writes.
 
 ## Events in (the link glue / the USB card watcher)
@@ -154,7 +198,7 @@ Remote paths are `ms0:/…`. Results: `{"done": [paths], "failed": {path: msg}, 
 | method | contract |
 |---|---|
 | `push_batch(items, on_bytes=None, cancelled=None)` | items = `(src: Path or bytes, dst, size, sha256, mtime or None)`; each written to `dst.pspurp-part`, verified, renamed; resumable; parents created; mtime set when given; `on_bytes(n)` progress; `cancelled()` checked between files |
-| `pull(paths, dest_dir)` | each file to `dest_dir/<card-relative path>` |
+| `pull(paths, dest_dir)` | each file to `dest_dir/<card-relative path>`; also `"missing": [paths]`, the failed ones the card doesn't have |
 | `delete_batch(paths)` | files only; missing = done |
 | `manifest(path)` | `{ms0 path: {"size", "mtime", "dir", "sha"?}}` for everything below `path` (recursive) |
 | `mkdirs(paths)`, `rmdirs(paths)` | rmdir of a non-empty folder is ignored |

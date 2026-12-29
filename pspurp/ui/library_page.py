@@ -14,7 +14,8 @@ from pspurp.core.lists import GameRef
 
 from . import icons, theme
 from .context import AppContext
-from .lists_ui import HEART, add_list_actions, paint_heart, refs_mime
+from .lists_ui import (HEART, SLIM_H, add_list_actions, lists_badge_width, lists_tip, paint_heart, paint_lists_badge,
+                       refs_mime)
 from .widgets import (EmptyState, FitGrid, ResponsiveRow, ToolIconButton, button, fit_control, fit_text_width,
                       confirm, name_list, page_layout, paint_chip, pixmap_from_file, primary_button, show_error, status_chip_kind,
                       subtitle_label, sync_chip, title_block)
@@ -44,7 +45,9 @@ SHOWS = (("", "All games", "", ""),
          ("attention", "Need attention", "need attention", "No game needs attention"),
          ("update", "New version on itch.io", "new version on itch.io", "No new versions on itch.io"),
          ("liked", "Liked", "liked", "No liked games"),
+         ("lists", "In my lists", "in your lists", "No games in your lists"),
          ("pc_only", "Kept on PC only", "kept on PC only", "No games are kept on PC only"))
+LIST_SHOW = "list:"     # + a list's id: the "Show" filter for one of the player's lists
 PSP_SHOWS = ("psp", "not_psp", "outdated")
 NO_MATCH_TEXT = ("Try another word, or clear the search. The game may be on itch.io: the Discover page can look for "
                  "it there.")
@@ -121,6 +124,10 @@ class LibraryModel(QAbstractListModel):
     def liked(self, rec: GameRecord) -> bool:
         return self.ctx.lists.is_liked(GameRef.from_record(rec))
 
+    def own_lists(self, rec: GameRecord) -> list:
+        """The player's own lists the game is in (Liked has its heart)."""
+        return self.ctx.lists.own_with(GameRef.from_record(rec))
+
     # drag a game onto a list (Game lists page, or the sidebar's Game lists entry)
     def flags(self, index: QModelIndex):
         f = super().flags(index)
@@ -166,6 +173,10 @@ class LibraryModel(QAbstractListModel):
             return bool(game_updates.available(rec))
         if show == "liked":
             return self.liked(rec)
+        if show == "lists":
+            return bool(self.own_lists(rec))
+        if show.startswith(LIST_SHOW):
+            return any(gl.id == show[len(LIST_SHOW):] for gl in self.own_lists(rec))
         if show == "pc_only":
             return not rec.psp_sync
         return True
@@ -230,11 +241,13 @@ class LibraryModel(QAbstractListModel):
             upd = game_updates.available(rec)
             sync = self.sync_states.get(rec.id)
             status = status_text(rec, rec.id in self.ctx.busy)[0]
+            lists = self.own_lists(rec)
             return f"{rec.title}\n{rec.kind} · {human_size(rec.size_bytes)} · {status}" + \
                 (f"\n{sync_chip(sync)[0]}" if sync is not None else "") + \
                 (f"\n{files}" + (f" · {human_size(freed)} freed" if freed else "") if files else "") + \
                 (f"\n{game_updates.describe(upd)}" if upd else "") + \
-                (f"\nLast run on the PSP: {self.last_run_for(rec)}" if self.last_run_for(rec) else "")
+                (f"\nLast run on the PSP: {self.last_run_for(rec)}" if self.last_run_for(rec) else "") + \
+                (f"\n{lists_tip(lists)}" if lists else "")
         return None
 
 
@@ -295,10 +308,16 @@ def system_chip(rec: GameRecord) -> tuple[str, str]:
     return rec.sys.label, ("warn" if rec.experimental else "neutral")
 
 
+MIGHT_NOT_WORK = "Might not work"   # = godot_convert.WARN_TITLE
+
+
 def status_text(rec: GameRecord, busy: bool) -> tuple[str, str]:
     if busy:
         return "Working…", "info"
     st = rec.status
+    if st == GameStatus.WARNINGS and any(getattr(i, "code", "").endswith("_might_not_work")
+                                         for i in rec.compat.warnings):
+        return MIGHT_NOT_WORK, "warn"     # Godot verdict "warn": features the PSP player lacks (godot.json missing)
     return {GameStatus.READY: "Ready", GameStatus.NEEDS_RTP: "Needs RTP files",
             GameStatus.WARNINGS: "Ready, with notes"}[st], status_chip_kind(st)
 
@@ -419,8 +438,13 @@ class GameDelegate(QStyledItemDelegate):
             sub.setPointSizeF(option.font.pointSizeF() - 1)
             p.setFont(sub)
             p.setPen(QColor(t.text_muted))
-            p.drawText(QRect(r.x() + 14, ir.bottom() + 8 + fm.height() + 2, r.width() - 28, 16),
-                       Qt.AlignmentFlag.AlignLeft, human_size(rec.size_bytes))
+            size = human_size(rec.size_bytes)
+            sy = ir.bottom() + 8 + fm.height() + 2
+            p.drawText(QRect(r.x() + 14, sy, r.width() - 28, 16), Qt.AlignmentFlag.AlignLeft, size)
+            # its lists at the right end of the size line: the chips below keep their whole row
+            lists = self.model.own_lists(rec)
+            lw = lists_badge_width(lists, r.width() - 28 - QFontMetrics(sub).horizontalAdvance(size) - 10)
+            paint_lists_badge(p, r.right() - 13 - lw, self.lists_badge_y(option.rect), lists, lw)
             cy = r.bottom() - 28
             stext_sys, skind_sys = system_chip(rec)
             fchip = theme.pixel_font()
@@ -478,12 +502,22 @@ class GameDelegate(QStyledItemDelegate):
             sub.setPointSizeF(option.font.pointSizeF() - 1)
             p.setFont(sub)
             p.setPen(QColor(t.text_muted))
-            p.drawText(QRect(tx, r.y() + 12 + fm.height(), tw, 16), Qt.AlignmentFlag.AlignLeft,
-                       QFontMetrics(sub).elidedText(row_line(rec), Qt.TextElideMode.ElideRight, tw))
+            sfm, line = QFontMetrics(sub), row_line(rec)
+            # its lists right after the second line's words, which keep at least half of the room
+            lists = self.model.own_lists(rec)
+            lw = lists_badge_width(lists, max(tw // 2, tw - sfm.horizontalAdvance(line)) - 8)
+            line = sfm.elidedText(line, Qt.TextElideMode.ElideRight, tw - (lw + 8 if lw else 0))
+            p.drawText(QRect(tx, r.y() + 12 + fm.height(), tw, 16), Qt.AlignmentFlag.AlignLeft, line)
+            paint_lists_badge(p, tx + sfm.horizontalAdvance(line) + 8, r.y() + 12 + fm.height(), lists, lw)
             cy = r.y() + (r.height() - (QFontMetrics(theme.pixel_font()).height() + 6)) // 2
             for text, ckind, x in placed:
                 paint_chip(p, x, cy, text, ckind, option.font)
         p.restore()
+
+    def lists_badge_y(self, item: QRect) -> int:
+        """Top of a grid card's list badge: on the size line, clear of the ♥ above and the chips below."""
+        heart, chips = self.heart_rect(item).bottom() + 1, self.card_rect(item).bottom() - 28
+        return heart + (chips - heart - SLIM_H) // 2 - 1   # the ♥ has some air of its own below
 
     on_heart = False   # the last press was on a ♥ (the click likes, it doesn't open the game)
 
@@ -685,6 +719,7 @@ class LibraryPage(QWidget):
         self.proxy.rowsRemoved.connect(self._update_state)
         self.proxy.modelReset.connect(self._update_state)
         self.proxy.layoutChanged.connect(self._update_state)
+        ctx.lists_changed.connect(self._lists_changed)   # after the model's own slot
         self._update_state()
         ctx.library_changed.connect(self._update_updates)
         if ctx.game_updates is not None:
@@ -752,12 +787,29 @@ class LibraryPage(QWidget):
 
     def set_show(self, show: str) -> None:
         """Show only the games of one SHOWS filter ("" = all); not remembered (a forgotten filter hides games)."""
-        show = show if show in {s[0] for s in SHOWS} else ""
+        show = show if self._show_words(show) else ""
         self.proxy.set_show(show)
+        self._show_changed()
+
+    def _show_words(self, show: str) -> tuple:
+        """(menu text, phrase, sentence when empty) of a "Show" filter; () for one that doesn't exist (any more)."""
+        if show.startswith(LIST_SHOW):
+            name = next((gl.name for gl in self.ctx.lists.own if gl.id == show[len(LIST_SHOW):]), "")
+            return (f"In “{name}”", f"in “{name}”", f"No games in “{name}”") if name else ()
+        return next((s[1:] for s in SHOWS if s[0] == show), ())
+
+    def _show_changed(self) -> None:
+        show = self.proxy.show
         self.show_btn.setChecked(bool(show))
-        text = next(s[1] for s in SHOWS if s[0] == show)
-        self.show_btn.setToolTip(f"Showing: {text}" if show else "Show only some games")
+        self.show_btn.setToolTip(f"Showing: {self._show_words(show)[0]}" if show else "Show only some games")
         self._update_state()
+
+    def _lists_changed(self) -> None:
+        """The chosen list was renamed (its new name is shown) or deleted (all games show again)."""
+        if self.proxy.show and not self._show_words(self.proxy.show):
+            self.set_show("")
+        else:
+            self._show_changed()
 
     def show_counts(self) -> dict[str, int]:
         """Games in each "Show" filter (SHOWS), whole library; the PSP ones only once a card was read."""
@@ -774,12 +826,19 @@ class LibraryPage(QWidget):
         chosen one stays while it is empty (a like removed, a sync done), so the menu shows how to get back."""
         counts = self.show_counts()
         return [(key, text if key == "" else f"{text} ({counts.get(key, 0)})") for key, text, *_ in SHOWS
-                if key == "" or counts.get(key) or key == self.proxy.show]
+                if key == "" or counts.get(key) or key == self.proxy.show
+                or (key == "lists" and self.proxy.show.startswith(LIST_SHOW))]
 
     def _show_menu(self) -> None:
         self.show_btn.setChecked(bool(self.proxy.show))   # the click toggled it; the menu decides
         menu = QMenu(self.show_btn)
         for key, text in self.show_options():
+            if key == "lists":
+                sub = menu.addMenu(text)     # ticked like the others while one of its entries is on
+                sub.menuAction().setCheckable(True)
+                sub.menuAction().setChecked(self.proxy.show == key or self.proxy.show.startswith(LIST_SHOW))
+                self._lists_menu(sub)
+                continue
             act = menu.addAction(text)
             act.setCheckable(True)
             act.setChecked(key == self.proxy.show)
@@ -790,6 +849,24 @@ class LibraryPage(QWidget):
             note = menu.addAction("On the PSP or not: shown after the PSP has been connected once")
             note.setEnabled(False)
         _popup(menu, self.show_btn)
+
+    def _lists_menu(self, menu: QMenu) -> None:
+        """"In my lists" of the "Show" menu: any of them, or one (those with games in the library)."""
+        recs = self.model.records
+        n: dict[str, int] = {}
+        for r in recs:
+            for gl in self.model.own_lists(r):
+                n[gl.id] = n.get(gl.id, 0) + 1
+        entries = [("lists", "Any of my lists")]
+        entries += [(LIST_SHOW + gl.id, f"{gl.name} ({n.get(gl.id, 0)})".replace("&", "&&")) for gl in self.ctx.lists.own
+                    if gl.id in n or self.proxy.show == LIST_SHOW + gl.id]
+        for key, text in entries:
+            act = menu.addAction(text)
+            act.setCheckable(True)
+            act.setChecked(key == self.proxy.show)
+            act.triggered.connect(lambda _c=False, k=key: self.set_show(k))
+            if key == "lists":
+                menu.addSeparator()
 
     def _sort_menu(self) -> None:
         menu = QMenu(self.sort_btn)
@@ -886,7 +963,7 @@ class LibraryPage(QWidget):
         q = self.search.text().strip()
         sys_label = self.system_combo.currentText() if self.system_combo.currentData() else ""
         show = self.proxy.show
-        phrase, none = next((tuple(s[2:]) for s in SHOWS if s[0] == show), ("", "")) if show else ("", "")
+        phrase, none = (self._show_words(show)[1:] or ("", "")) if show else ("", "")
         games = plural(total, "game")
         text, tip = self._summary()
         self.count_label.setText(text)

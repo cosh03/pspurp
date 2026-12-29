@@ -550,6 +550,7 @@ class AgsSystem(GameSystem):
                              "audio chip); the library keeps the original.")
         except ags_audio.AudioError:
             pass                                    # no ffmpeg: the original audio goes to the card
+        notes += ags_audio.midi_notes(gdir)
         missing = plugin_dlls(root)
         if missing:
             notes.append(f"The game comes with {'a plugin' if len(missing) == 1 else 'plugins'} the PSP player doesn't have: "
@@ -586,6 +587,15 @@ class AgsSystem(GameSystem):
     def prepare_card_copies(self, gdir: Path, progress=None, cancel=None) -> None:
         ags_repack.ensure_card_copies(Path(gdir), progress, cancel)
         ags_audio.make_card_copies(Path(gdir), None, progress, cancel)   # after the sprites: their size counts
+
+    def card_copies_due(self, gdir: Path) -> Optional[str]:
+        gdir = Path(gdir)
+        bits = []
+        if ags_repack.stale_card_copies(gdir):
+            bits.append("pack its libraries for the PSP")
+        if ags_audio.stale(gdir):
+            bits.append("convert its sounds for the PSP")
+        return " and ".join(bits) or None
 
     def card_copy_problem(self, gdir: Path) -> Optional[str]:
         """A library that needs a card copy but has none: never sent as the full original instead (IOAWN4T's

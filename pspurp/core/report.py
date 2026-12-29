@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from . import audio, images
+from . import audio, images, me_music
 
 MAX_TEXTURE = 2048
 PSP_FREE_RAM_HINT = 24 * 1024 * 1024
@@ -70,6 +70,7 @@ def build_report(game_dir: Path) -> CompatReport:
     game_dir = Path(game_dir)
     rep = CompatReport()
     big, bad_img, bad_audio, movies = [], [], [], []
+    mp3 = me_music.used_by(game_dir)
     for p in sorted(game_dir.rglob("*")):
         if not p.is_file():
             continue
@@ -79,7 +80,10 @@ def build_report(game_dir: Path) -> CompatReport:
         top = rel.parts[0].lower() if len(rel.parts) > 1 else ""
         ext = p.suffix.lower()
         if top in ("music", "sound"):
-            if ext not in audio.PLAYABLE_EXTS:
+            if ext == ".mp3" and top == "music" and mp3:
+                if audio.needs_conversion(p, True, True):
+                    bad_audio.append(rel.as_posix())
+            elif ext not in audio.PLAYABLE_EXTS:
                 bad_audio.append(rel.as_posix())
             elif ext == ".wav" and audio.needs_conversion(p, top == "music"):
                 bad_audio.append(rel.as_posix())

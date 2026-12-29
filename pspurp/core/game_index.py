@@ -220,9 +220,17 @@ def _row_tsv(rows: Iterable[Row]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+_PAGE = re.compile(r"https?://([a-z0-9_-]+)\.itch\.io/([^/?#]+)", re.I)
+
+
+def row_of(g: ItchGame) -> Row:
+    """Any game as a row, to put it in order among the index's."""
+    return _feed_row(g, "") or Row(id=g.game_id or 0, engine="", path=g.url, title=g.title, price=g.price_text)
+
+
 def _feed_row(g: ItchGame, engine: str) -> Optional[Row]:
     """An itch feed item as a provisional index row ("" fields where the feed says nothing)."""
-    m = re.match(r"https?://([a-z0-9_-]+)\.itch\.io/([^/?#]+)", g.url or "", re.I)
+    m = _PAGE.match(g.url or "")
     if not m:
         return None
     letters = {v: k for k, v in PLATFORM_LETTERS.items()}
@@ -568,6 +576,21 @@ class GameIndex:
         """There is a local copy of this source's engine (complete or still filling)."""
         return self.ready and self.serves(source_key) and self.engine_of(source_key) in (self.state.get("engines") or {})
 
+    def row(self, url: str, game_id: int = 0) -> Optional[Row]:
+        """The index's row of one itch.io page (or, without its address, of an itch game id)."""
+        with self._lock:
+            rows = self.rows
+        if url:
+            m = _PAGE.match(url)
+            r = rows.get(f"{m.group(1)}/{m.group(2)}".lower()) if m else None
+        else:
+            r = next((x for x in rows.values() if x.id == game_id), None) if game_id else None
+        return None if r is None or r.gone else r
+
+    def keeps(self, row: Row, source_keys: Iterable[str], filters: FeedFilters) -> bool:
+        """Is the game in the list these sources and filters give?"""
+        return self._keep(row, frozenset(source_keys), filters)
+
     @staticmethod
     def tag_filters(f: FeedFilters) -> FeedFilters:
         """What the index can do with a tag filter: itch-only orders fall back to Popular, "On sale" to paid."""
@@ -602,7 +625,7 @@ class GameIndex:
         return True
 
     @staticmethod
-    def _order_key(order: str) -> Callable[[Row], tuple]:
+    def order_key(order: str) -> Callable[[Row], tuple]:
         if order == "":     # Popular: ranked games by rank, then the unranked ones, recently updated first
             return lambda r: (r.pop == 0, r.pop, -(r.updated or r.created), r.path)
         if order == "newest":
@@ -621,7 +644,7 @@ class GameIndex:
             got = self._sorted.get(ck)
             rows = self.rows
         if got is None:
-            got = sorted((r for r in rows.values() if self._keep(r, keys, f)), key=self._order_key(order))
+            got = sorted((r for r in rows.values() if self._keep(r, keys, f)), key=self.order_key(order))
             with self._lock:
                 if rows is self.rows:
                     self._sorted[ck] = got

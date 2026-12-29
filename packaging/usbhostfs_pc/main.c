@@ -47,7 +47,7 @@
 #endif
 
 #include "psp_fileio.h"
-#include "plw_auth.h"   /* pspurp-link wnet/plw_auth.h */
+#include "plw_auth.h"
 
 #define MAX_FILES 256
 #define MAX_DIRS  256
@@ -585,6 +585,8 @@ static double mono_now(void)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ts.tv_sec + ts.tv_nsec / 1e9;
 }
+
+#include "droplog.h"
 
 /* at most one USB reset per RESET_MIN_GAP s: a PSP that fails every connect would otherwise be reset 4x a second
    (2026-12-11 Street: ~30 resets in 8 s, then the PSP died). *last = time of the last reset, 0 = never. */
@@ -2505,7 +2507,13 @@ libusb_device_handle *wait_for_device(void)
 	libusb_device **devs;
 	libusb_device_handle *usbdev = NULL;
 
-	if(g_wifiport) return wifi_wait();
+	if(g_wifiport)
+	{
+		dl_poll(&g_dl, mono_now() + DL_SETTLE, 0, 0);   /* a WiFi session has nothing more to wait for */
+		usbdev = wifi_wait();
+		dl_open(&g_dl, mono_now(), NULL, 0, 0);
+		return usbdev;
+	}
 	fprintf(stderr, "waiting for device...\n");
 
 #ifdef SYSFS_DISCOVERY
@@ -2513,7 +2521,8 @@ libusb_device_handle *wait_for_device(void)
 	{
 		const unsigned want[] = { (unsigned) g_pid, 0 };
 		unsigned bus, dev;
-		if(sysfs_find_sony(SYSFS_USB, want, &bus, &dev))
+		int found = sysfs_find_sony(SYSFS_USB, want, &bus, &dev);
+		if(found)
 		{
 			char node[64];
 			snprintf(node, sizeof node, "/dev/bus/usb/%03u/%03u", bus, dev);
@@ -2544,9 +2553,11 @@ libusb_device_handle *wait_for_device(void)
 			{
 				g_wrapfd = fd;
 				fprintf(stderr, "Connected to device\n");
+				dl_open(&g_dl, mono_now(), SYSFS_USB, bus, dev);
 				return usbdev;
 			}
 		}
+		dl_poll(&g_dl, mono_now(), found, dl_storage(SYSFS_USB, g_dl.port));
 		sleep(1);
 	}
 	return NULL;
@@ -2570,6 +2581,7 @@ libusb_device_handle *wait_for_device(void)
 					if (usbdev)
 					{
 						fprintf(stderr, "Connected to device\n");
+						dl_open(&g_dl, mono_now(), SYSFS_USB, libusb_get_bus_number(devs[i]), libusb_get_device_address(devs[i]));
 						libusb_free_device_list(devs, 1);
 						return usbdev;
 					}
@@ -2579,6 +2591,7 @@ libusb_device_handle *wait_for_device(void)
 
 		libusb_free_device_list(devs, 1);
 
+		dl_poll(&g_dl, mono_now(), 0, dl_storage(SYSFS_USB, g_dl.port));
 		/* Sleep for one second */
 		sleep(1);
 	}
@@ -2759,6 +2772,7 @@ void do_async(struct AsyncCommand *cmd, int readlen)
 	{
 		data = (uint8_t *) cmd + sizeof(struct AsyncCommand);
 		unsigned int chan = LE32(cmd->channel);
+		if(chan == ASYNC_STDOUT) dl_stdout(&g_dl, data, readlen - (int)sizeof(struct AsyncCommand));
 		if((chan < MAX_ASYNC_CHANNELS) && (g_clientsocks[chan] >= 0))
 		{
 			int size = readlen - (int)sizeof(struct AsyncCommand);
@@ -2827,7 +2841,8 @@ int start_hostfs(void)
 
 			magic = LE32(HOSTFS_MAGIC);
 
-			if(euid_usb_bulk_write(usbhdr, 0x2, (char *) &magic, sizeof(magic), 1000) == sizeof(magic))
+			readlen = euid_usb_bulk_write(usbhdr, 0x2, (char *) &magic, sizeof(magic), 1000);
+			if(readlen == sizeof(magic))
 			{
 				while(1)
 				{
@@ -2851,6 +2866,7 @@ int start_hostfs(void)
 						fprintf(stderr, "Error could not read magic\n");
 						break;
 					}
+					dl_rx(&g_dl, mono_now(), time(NULL));
 
 					if(LE32(data[0]) == HOSTFS_MAGIC)
 					{
@@ -2889,6 +2905,7 @@ int start_hostfs(void)
 				}
 			}
 
+			dl_drop(&g_dl, mono_now(), time(NULL), readlen < 0 ? readlen : 0, g_drives[0].rootdir);
 			close_device(usb_publish(NULL));
 			tun_device_gone();
 			int wait = reconnect_backoff(mono_now() - t0, &shorts);

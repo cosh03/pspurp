@@ -11,6 +11,13 @@ class Cancelled(PSPURPError):
         super().__init__(msg)
 
 
+class Declined(Cancelled):
+    """The user was told what will be missing or won't fit, and chose not to add the game."""
+
+    def __init__(self, msg: str = "You chose not to add this game.") -> None:
+        super().__init__(msg)
+
+
 class ArchiveError(PSPURPError):
     pass
 
@@ -33,6 +40,14 @@ class ToolMissingError(PSPURPError):
 
 class CardError(PSPURPError):
     pass
+
+
+class LibraryMissing(PSPURPError):
+    """The library folder the owner picked isn't there (its disk isn't connected, or it was moved)."""
+
+    def __init__(self, msg: str, root=None) -> None:
+        super().__init__(msg)
+        self.root = root
 
 
 class PlaceholderError(PSPURPError):

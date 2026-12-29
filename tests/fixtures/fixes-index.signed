@@ -1,0 +1,54 @@
+pspurp-fixes 1 fixes-1 aybWOTpfYCewgg6AlVQNvcbfdfqQSPTA6TWic2pmmfooCVsB2F6A+lKAVwRH19H4wTLbxxj8iaUQDjuydZV4Bw==
+{
+ "format": 1,
+ "serial": 1,
+ "made": "2026-12-29",
+ "packs": [
+  {
+   "id": "hotline-miami",
+   "version": 1,
+   "format": 1,
+   "engine": "gamemaker",
+   "game": "Hotline Miami",
+   "game_version": "Steam, Windows (HotlineMiami_Original.exe)",
+   "does": "Controls for the PSP's buttons, and their names in the game's hints.",
+   "needed": false,
+   "files": [
+    {
+     "name": "HotlineMiami_Original.exe",
+     "size": 20656136,
+     "sha256": "7ab75c3a72245cda4e0a09cba6296622391408c1c623770e528afd3a73514f48"
+    }
+   ],
+   "names": [
+    "HotlineMiami_Original.exe"
+   ],
+   "url": "dist/hotline-miami-1.zip",
+   "size": 2985,
+   "sha256": "87f7c6545978168f6593d4b85ec287b32f3c8c33c07012be89a7881871c8b493"
+  },
+  {
+   "id": "scarlet-prism",
+   "version": 1,
+   "format": 1,
+   "engine": "godot",
+   "game": "SCARLET PRISM",
+   "game_version": "1.2 (Linux)",
+   "does": "Bullets rebuilt for the PSP, aiming with the buttons, no online scoreboard.",
+   "needed": true,
+   "files": [
+    {
+     "name": "ScarletPrism.pck",
+     "size": 17895504,
+     "sha256": "7eb45e26800ce072239f9789b6803449669981972183e393874db5e51201cf99"
+    }
+   ],
+   "names": [
+    "ScarletPrism.pck"
+   ],
+   "url": "dist/scarlet-prism-1.zip",
+   "size": 15109,
+   "sha256": "3374f39f5493f720130a6d6c9e42cb840bd94c8d234a2ce2bea8f01b5897c4fc"
+  }
+ ]
+}

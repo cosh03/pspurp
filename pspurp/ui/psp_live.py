@@ -18,6 +18,7 @@ from PySide6.QtCore import QObject, QUrl
 from PySide6.QtGui import QDesktopServices
 
 from pspurp.core.link_watch import hello_via_wifi
+from pspurp.core.save_origin import OTHER_CARD
 
 from .psp_model import (ClockView, DONE, FAILED, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, HealthView,
                         HistoryEntry, InstallView, OnPspRow, PspModel, PspStatus, make_summary)
@@ -191,7 +192,8 @@ class LivePspModel(PspModel):
                 key=it.key, group=getattr(it.group, "value", it.group), title=it.title, size_bytes=it.bytes,
                 files=int(getattr(it, "files", 0) or 0),
                 reason=it.detail or it.subtitle, selected=it.selected, cover=it.icon_png or (it.icon_path or b""),
-                blocked=it.blocked, can_toggle=it.can_toggle, net_bytes=getattr(it, "net_bytes", None),
+                blocked=it.blocked, can_toggle=it.can_toggle, asked=bool(getattr(it, "asked", False)),
+                net_bytes=getattr(it, "net_bytes", None),
                 headroom=int(getattr(it, "headroom", 0) or 0), deferred=bool(getattr(it, "deferred", False)), state=state, progress=frac, message=msg,
                 game_id=getattr(it, "game_id", "") or "", rebuild=getattr(it, "rebuild", "") or "",
                 **self._rb(getattr(it, "game_id", "") or "")))
@@ -213,8 +215,9 @@ class LivePspModel(PspModel):
             err = getattr(core, "plan_error", "")
             msg = getattr(core.progress(), "message", "") or ""
             text = f"Couldn't work out what to sync: {err}" if err else (msg or "Getting the sync ready…")
-        changed = text != self.planning
-        self.planning = text
+        left = list(getattr(getattr(core, "plan", None), "warnings", None) or [])
+        changed = text != self.planning or left != self.left_out
+        self.planning, self.left_out = text, left
         return changed
 
     def change(self, key: str):
@@ -518,7 +521,7 @@ class LivePspModel(PspModel):
         rows = []
         for g in self.core.on_psp():
             rows.append(OnPspRow(g.key, g.title, g.system, g.size_bytes, g.state, g.in_library, g.saves,
-                                 g.icon_png or (g.icon_path or b""), g.removal, g.removal_note(),
+                                 g.icon_png or (g.icon_path or b""), g.removal, g.removal_note(g.removal_keep),
                                  getattr(g, "note", ""), getattr(g, "rebuild", "") or "", g.game_id or "",
                                  **self._rb(g.game_id or "")))
         self.on_psp = rows
@@ -526,21 +529,34 @@ class LivePspModel(PspModel):
         self.on_psp_error = self.core.card_op_error()
         self.on_psp_changed.emit()
 
-    def remove_from_psp(self, keys) -> None:
-        self.core.request_removal(list(keys))
+    def card_key(self) -> str:
+        return self.core.card_key()
+
+    def remove_from_psp(self, keys, delete_saves: bool = False, card: Optional[str] = None) -> None:
+        """Queue removals for the next Sync; saves stay on the PSP unless ``delete_saves`` (then library games'
+        saves are backed up to this PC first). ``card``: the card_key() of the list he picked them from."""
+        if not self.core.request_removal(list(keys), keep_saves=not delete_saves, card=card):
+            self.on_psp_error = OTHER_CARD
+            self.on_psp_changed.emit()
 
     def cancel_removal(self, key: str) -> None:
         self.core.cancel_removal(key)
 
-    def add_to_library(self, key: str, then_remove: bool = False) -> None:
-        if not self.core.add_to_library(key, then_remove):
-            self.on_psp_error = "Connect the PSP first (and wait for the sync to finish)."
+    def add_to_library(self, key: str, then_remove: bool = False, card: Optional[str] = None) -> None:
+        if not self.core.add_to_library(key, then_remove, card=card):
+            self.on_psp_error = OTHER_CARD if card not in (None, self.card_key()) else \
+                "Connect the PSP first (and wait for the sync to finish)."
             self.on_psp_changed.emit()
 
-    def rebuild(self, game_id: str) -> None:
+    def rebuild_needs_file(self, game_id: str) -> str:
+        if self.rebuilds is None or not self.rebuilds.needs_file(game_id):
+            return ""
+        return self.rebuilds.ctx.library.get(game_id).title
+
+    def rebuild(self, game_id: str, path: str = "") -> None:
         """Rebuild a Ren'Py game an older PSPURP converted (queued in the app's RebuildQueue)."""
         if self.rebuilds is not None:
-            self.rebuilds.enqueue([game_id])
+            self.rebuilds.enqueue([game_id], path)
         else:
             self._action("rebuild", game_id)
 
@@ -583,7 +599,9 @@ class LivePspModel(PspModel):
             return
         self._run.pop(key, None)
         self._run.pop(key + "#msg", None)
-        self.core.set_selected(key, True)
+        it = self.core.item(key)
+        if it is None or it.selected or not it.asked:      # (the row may ask something else by now)
+            self.core.set_selected(key, True)
         self.core.sync(keys={key})
 
 

@@ -1,6 +1,7 @@
 """Ren'Py (experimental, on by default): detection, the compatibility check's plain reasons, refusal, conversion through the pinned
 converter, the PSPURP launcher / per-game card layouts, the itch.io list and the experimental switch."""
 import json
+import sys
 import zipfile
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from PIL import Image
 
 from conftest import make_fake_engine
 from pspurp.core import Layout, import_game, itch, pspurp, renpy_convert as RC, sync
-from pspurp.core.errors import UnsupportedGameError
+from pspurp.core.errors import PSPURPError, UnsupportedGameError
 from pspurp.core.systems import renpy as R
 
 SCRIPT = '''define e = Character("Eileen", color="#c8ffc8")
@@ -321,6 +322,32 @@ def test_cache_keeps_few_paks_and_drops_stale_work(tmp_path, monkeypatch):
     assert not any((root / f"k{i}" / "out-dead").exists() for i in range(4))
 
 
+def test_decompiler_loads_next_to_qt():
+    """The packaged app has PySide6 loaded in the Ren'Py worker; its import hook looks at every module's source and
+    looped on unrpyc's stand-in renpy package, so no game converted (forum report, 2026-12-10)."""
+    import subprocess
+    import sys
+    code = ("import sys, inspect, PySide6.QtCore; sys.path.insert(0, sys.argv[1]); import unrpyc; "
+            "from decompiler.renpycompat import renpy; inspect.unwrap(renpy.ast); "
+            "assert not hasattr(renpy, '__wrapped__') and renpy.ast.Say is not None; print('ok')")
+    r = subprocess.run([sys.executable, "-c", code, str(RC.vendor_dir() / "third_party" / "unrpyc")],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip() == "ok", r.stderr[-800:]
+
+
+def test_converter_failure_names_a_log_that_stays(tmp_path, monkeypatch):
+    script = tmp_path / "w.py"
+    script.write_text("import sys, time\nprint('line one\\nValueError: bad label')\nsys.stdout.flush()\n"
+                      "time.sleep(60 if sys.argv[-1] == 'slow' else 0)\nraise SystemExit(1)\n")
+    monkeypatch.setattr(RC, "_worker_cmd", lambda: [sys.executable, "-I", str(script)])
+    for arg, timeout, text in (("x", 60, "stopped with an error: ValueError: bad label. Details: "), ("slow", 1, "was stopped. Details: ")):
+        with pytest.raises(PSPURPError) as e:
+            RC._run([arg], tmp_path, timeout, None)
+        head, log = str(e.value).split("Details: ")
+        assert text in str(e.value) and "line one" in Path(log).read_text()
+        assert not list(tmp_path.glob("worker-*.log"))
+
+
 def test_converter_ships_default_font(monkeypatch):
     """Ren'Py's default font (DejaVu Sans) is vendored next to convert.py: games that ship no font must convert on
     Windows and on distros without /usr/share/fonts/TTF/DejaVuSans.ttf."""
@@ -507,7 +534,7 @@ def test_build_state_tells_too_old_from_outdated(tmp_path):
     hist = [h[:12] for h in RC.pin()["history"]]
     since = RC.pin()["player_format_since"]
     lo, hi = RC.player_formats()
-    assert (lo, hi) == (3, 7) and since in hist
+    assert (lo, hi) == (3, 9) == RC.PLAYER_FORMATS and since in hist      # 9: parts of sounds, sounds named at run time
     owner_game = "82d03e2391f1"                      # the build the owner hit: script.bin format 2
     assert hist.index(owner_game) < hist.index(since)
     out = RC.pin().get("output_since") or RC.converter_version()
@@ -533,6 +560,9 @@ def test_build_state_tells_too_old_from_outdated(tmp_path):
     assert RC.script_format(ok) == 6
     assert RC.build_state(info(owner_game), ok) == RC.OUTDATED
     assert RC.build_state(info(RC.converter_version()), ok) == ""
+    stereo = tmp_path / "stereo"
+    _fake_pak(stereo, 8)
+    assert RC.script_format(stereo) == 8 and RC.build_state(info(RC.converter_version()), stereo) == ""
     # a shadow placeholder / junk: unreadable, the commit decides
     junk = tmp_path / "junk"
     junk.mkdir()
@@ -572,7 +602,7 @@ def test_rebuild_hint_and_source(tmp_path):
             return rec
     with pytest.raises(Exception) as e:
         storage.rebuild(None, Lib(), "x")
-    assert "can't rebuild it by itself" in str(e.value)
+    assert "can't rebuild it by itself" in str(e.value) and "press Rebuild and pick the download" in str(e.value)
     rec.itch_url = "https://x.itch.io/novel"
     with pytest.raises(Exception) as e:
         storage.rebuild(None, Lib(), "x")
@@ -581,9 +611,79 @@ def test_rebuild_hint_and_source(tmp_path):
     assert R.build_state(gdir) == RC.OUTDATED and "shows more of it" in R.rebuild_hint(rec, gdir)
 
 
+def test_rebuild_from_the_download_the_user_picks(tmp_path, lib, on, novel_zip):
+    """A novel added from a file: the library knows only the file's name. The picked download goes into the same game
+    (id, title, notes, backups stay); another novel's is refused and changes nothing."""
+    from pspurp.core import storage
+    rec = import_game(novel_zip, lib)
+    assert rec.source == novel_zip.name and R.rebuild_source(rec) == ""
+    lib.set_title(rec.id, "My title")
+    lib.set_notes(rec.id, "mine")
+    save = lib.entry_dir(rec.id) / "saves" / "20261201-101010" / "saves" / "1.sav"
+    save.parent.mkdir(parents=True)
+    save.write_bytes(b"save")
+    make_novel(tmp_path / "b" / "Other")
+    opt = tmp_path / "b" / "Other" / "game" / "options.rpy"
+    opt.write_text(opt.read_text("utf-8").replace("Tiny Novel", "Big Romance"), encoding="utf-8")
+    before = lib.file_index(rec.id)
+    with pytest.raises(PSPURPError, match="That's “Big Romance”, not “My title”"):
+        storage.rebuild(None, lib, rec.id, path=tmp_path / "b" / "Other")
+    assert lib.file_index(rec.id) == before and len(lib.games()) == 1
+    # a name inside another one is another game as well; a new version of the same is not
+    opt.write_text(opt.read_text("utf-8").replace("Big Romance", "Tiny Novel 2"), encoding="utf-8")
+    with pytest.raises(PSPURPError, match="That's “Tiny Novel 2”"):
+        storage.rebuild(None, lib, rec.id, path=tmp_path / "b" / "Other")
+    # the game's name comes from code: then it goes by its folder's
+    opt.write_text(opt.read_text("utf-8").replace('_("Tiny Novel 2")', "game_name"), encoding="utf-8")
+    with pytest.raises(PSPURPError, match="That's “Other”, not “My title”"):
+        storage.rebuild(None, lib, rec.id, path=tmp_path / "b" / "Other")
+    assert lib.file_index(rec.id) == before and len(lib.games()) == 1
+    # an old build: made again from the picked file
+    f = R._info_folder(lib.game_dir(rec.id)) / RC.INFO_FILE
+    info = json.loads(f.read_text())
+    info["convert"]["converter"] = info["check"]["converter"] = "82d03e2391f1"
+    f.write_text(json.dumps(info))
+    assert R.build_state(lib.game_dir(rec.id)) == RC.OUTDATED
+    assert storage.rebuild(None, lib, rec.id, path=novel_zip) == ""
+    now = lib.get(rec.id)
+    assert R.build_state(lib.game_dir(rec.id)) == "" and len(lib.games()) == 1
+    assert (now.title, now.notes) == ("My title", "mine") and save.read_bytes() == b"save"
+
+
+def test_an_old_build_the_psp_has_already_isnt_unticked_for_its_title(tmp_path, lib, card, on, novel_zip, monkeypatch):
+    """After an update of the app a converted game may differ from the card only in its title or controls: nothing
+    old is copied, so it goes along (it stayed in the list for good, "press Rebuild first")."""
+    from pspurp.core.pending import PendingChanges
+    from pspurp.core.settings import Settings
+    rec = import_game(novel_zip, lib)
+    f = R._info_folder(lib.game_dir(rec.id)) / RC.INFO_FILE
+    info = json.loads(f.read_text())
+    info["convert"]["converter"] = info["check"]["converter"] = "82d03e2391f1"
+    f.write_text(json.dumps(info))
+    lib.file_index(rec.id, refresh=True)
+    eb = make_fake_engine(tmp_path / "fake-launcher" / "EBOOT.PBP")
+    monkeypatch.setattr(pspurp, "launcher_eboot", lambda: eb)
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.PSPURP, [rec.id], [])).failed
+    lib.set_title(rec.id, "New title")
+    s = Settings()
+    s.layout, s.home_menu = Layout.PSPURP, None
+    m = PendingChanges(lib, s)
+    try:
+        m.usb_connected(card, "STICK")
+        assert m.wait_idle(120)
+        it = next(i for i in m.items() if i.game_id == rec.id)
+        assert it.selected and it.rebuild == RC.OUTDATED, it
+        assert it.detail == ("Update its title, cover or controls. Converted by an older PSPURP; rebuild to see more "
+                             "of it."), it.detail
+        assert m.sync() and m.wait_idle(120) and not m.last_outcome.failed
+        assert not [i for i in m.items() if i.game_id == rec.id]
+    finally:
+        m.close()
+
+
 def test_old_builds_are_listed_unticked_with_a_rebuild_note(tmp_path, lib, card, on, novel_zip, monkeypatch):
-    """The PSP page: a Ren'Py game an older PSPURP converted is offered unticked with the note and Rebuild (the
-    owner can still tick it); the copy on the PSP is marked under "On your PSP" too."""
+    """The PSP page: a Ren'Py game an older PSPURP converted is offered unticked with the note and Rebuild; one the
+    player refuses can't be ticked, an outdated one can. The copy on the PSP is marked under "On your PSP" too."""
     from pspurp.core.pending import Group, PendingChanges
     from pspurp.core.settings import Settings
     rec = import_game(novel_zip, lib)
@@ -606,25 +706,79 @@ def test_old_builds_are_listed_unticked_with_a_rebuild_note(tmp_path, lib, card,
         assert m.wait_idle(120)
         it = next(i for i in m.items() if i.game_id == rec.id and i.group == Group.NEW)
         assert not it.selected and it.rebuild == RC.TOO_OLD
-        assert "Needs a rebuild: converted by an older PSPURP, won't start on the PSP" in it.detail
-        assert "Not ticked" in it.detail
-        m.set_selected(it.key, True)                      # the owner can still tick it
-        assert m.wait_idle(60) and m.item(it.key).selected
-        for i in m.items():
-            if i.can_toggle and i.key != it.key:
-                m.set_selected(i.key, False)
-        assert m.sync() and m.wait_idle(120)
-        assert not m.last_outcome.failed, m.last_outcome.failed
-        assert m.wait_idle(60)
-        g = next(g for g in m.on_psp if g.game_id == rec.id)
-        assert g.rebuild == RC.TOO_OLD and g.note == R.TOO_OLD_NOTE
-        # only outdated (a format the player reads): the softer note, still unticked
+        assert "Not copied: " in it.detail and "won't start on the PSP" in it.detail and "Rebuild it first" in it.detail
+        assert not it.can_toggle
+        m.set_selected(it.key, True)                      # not even when asked for (all of a group, an old tick)
+        assert m.wait_idle(60) and not m.item(it.key).selected
+        # only outdated (a format the player reads): the softer note, unticked until the owner ticks it
         _set_pak_format(folder / RC.PAK, 6)
         lib.file_index(rec.id, refresh=True)
+        m.set_selected(it.key, False)
         m.library_changed(rec.id)
         assert m.wait_idle(60)
-        up = next(i for i in m.items() if i.game_id == rec.id and i.group == Group.UPDATES)
-        assert not up.selected and up.rebuild == RC.OUTDATED
-        assert "Converted by an older PSPURP; rebuild to see more of it" in up.detail
+        new = m.item(it.key)
+        assert not new.selected and new.can_toggle and new.rebuild == RC.OUTDATED
+        assert "Converted by an older PSPURP; rebuild to see more of it" in new.detail
+        for i in m.items():
+            if i.can_toggle:
+                m.set_selected(i.key, i.key == it.key)
+        assert m.sync() and m.wait_idle(120)
+        assert not m.last_outcome.failed, m.last_outcome.failed
+        # the card's copy is one the player refuses: marked under "On your PSP"
+        _set_pak_format(card / "PSP/GAME/PSPURP/games" / pspurp.card_id(rec.id) / RC.PAK, 2)
+        m.usb_disconnected()
+        m.usb_connected(card, "STICK")
+        assert m.wait_idle(120)
+        g = next(g for g in m.on_psp if g.game_id == rec.id)
+        assert g.rebuild == RC.TOO_OLD and g.note == R.TOO_OLD_NOTE
     finally:
         m.close()
+
+
+@pytest.mark.parametrize("fmt", [2, 99])
+def test_a_build_the_player_refuses_never_replaces_the_one_on_the_card(tmp_path, lib, card, on, novel_zip,
+                                                                      monkeypatch, fmt):
+    """#754: every way to a sync (planned directly, the two-way proposal, a tick, a plan made before) leaves the
+    working copy on the PSP alone while the library holds a build the player refuses; its saves still sync."""
+    from pspurp.core import cli, twoway
+    rec = import_game(novel_zip, lib)
+    eb = make_fake_engine(tmp_path / "fake-launcher" / "EBOOT.PBP")
+    monkeypatch.setattr(pspurp, "launcher_eboot", lambda: eb)
+    assert not sync.run_sync(sync.plan_sync(lib, card, Layout.PSPURP, [rec.id], [])).failed
+    folder = card / "PSP/GAME/PSPURP/games" / pspurp.card_id(rec.id)
+    good = (folder / RC.PAK).read_bytes()
+    pak = R._info_folder(lib.game_dir(rec.id)) / RC.PAK
+
+    # a plan made while the library's build was fine (another one than the card's), run after it no longer is
+    other = 5 if RC.script_format(pak.parent) != 5 else 6
+    _set_pak_format(pak, other)
+    lib.file_index(rec.id, refresh=True)
+    before = twoway.plan_two_way(lib, card, Layout.PSPURP)
+    sel = twoway.Selection.proposed(before)
+    assert sel.game_on(before.get(rec.id))
+    _set_pak_format(pak, fmt)
+    lib.file_index(rec.id, refresh=True)
+    res = twoway.run_two_way(before, sel, lib=lib)
+    assert "won't start" in res.failed[rec.title] and (folder / RC.PAK).read_bytes() == good
+
+    p = sync.plan_sync(lib, card, Layout.PSPURP, [rec.id], [])
+    assert not any(a.game_id == rec.id for a in p.actions) and "won't start" in p.left_out[rec.id]
+
+    (folder / "saves").mkdir(exist_ok=True)
+    (folder / "saves/save1.bin").write_bytes(b"save")
+    p = twoway.plan_two_way(lib, card, Layout.PSPURP)
+    it = p.get(rec.id)
+    assert it.game_action == twoway.Direction.TO_PSP and "won't start" in it.refused
+    sel = twoway.Selection.proposed(p)
+    assert not sel.games[it.key] and sel.save_dir(it) == twoway.Direction.TO_PC
+    sel.games[it.key] = True
+    assert not sel.game_on(it)
+    assert not cli.select(p, only=[it], narrow=True).game_on(it)
+    res = twoway.run_two_way(p, sel, lib=lib)
+    assert not res.failed and (folder / RC.PAK).read_bytes() == good
+    assert (lib.entry_dir(rec.id) / "saves").is_dir()            # the save came to this PC all the same
+
+    _set_pak_format(pak, other)                             # built again: it goes
+    lib.file_index(rec.id, refresh=True)
+    p = twoway.plan_two_way(lib, card, Layout.PSPURP)
+    assert not p.get(rec.id).refused and twoway.Selection.proposed(p).game_on(p.get(rec.id))

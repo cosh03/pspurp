@@ -153,9 +153,55 @@ def test_delete_can_keep_saves_on_the_card(lib, card, stick):
     e = next(e for e in manage.list_card_games(lib, card, PG) if e.game_id == a.id)
     res = manage.delete_card_game(e.card_game, card, lib, backup_saves=False, keep_saves=True)
     assert res.saves_kept and res.saves_backed_up == 0
-    assert sorted(p.name for p in ad.iterdir()) == ["Save01.lsd"]
-    assert res.freed_bytes == e.size_bytes - len(b"alpha-psp")
+    assert sorted(p.name for p in ad.iterdir()) == ["Save01.lsd", sync.MANIFEST]
+    m = sync.read_manifest(ad)       # marked removed like a sync's own removal: still this game's folder
+    assert m["removed"] and m["game_id"] == a.id and m["files"] == {}
+    assert res.freed_bytes == e.size_bytes - len(b"alpha-psp") - (ad / sync.MANIFEST).stat().st_size
     assert saves.list_backups(lib, a.id) == []
+    assert not sync.game_left_in(ad, card)          # the keep-aware "still on the PSP" check (pending)
+    assert sync.card_status(lib, card, PG).games[a.id].state == SyncState.NOT_ON_PSP
+    assert [s.name for s in saves.saves_on_card(lib, a.id, card)] == ["Save01.lsd"]    # Saves page finds them
+
+
+@pytest.mark.parametrize("layout", [PG, LA])
+def test_put_back_after_keep_saves_reuses_the_folder(lib, card, tmp_path, layout):
+    """Review run51 #1: a game removed with its saves kept goes back into the same folder, save untouched
+    (it made "AlphaGame2" and orphaned AlphaGame/ in the per-game layout)."""
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), lib)
+    sync.run_sync(sync.plan_sync(lib, card, layout, [a.id]))
+    cg = next(c for c in sync.scan_card(card) if c.game_id == a.id)
+    ad = cg.path
+    (ad / "Save01.lsd").write_bytes(b"alpha-progress")
+    manage.delete_card_game(cg, card, lib, backup_saves=True, keep_saves=True)
+    assert sync.card_status(lib, card, layout).games[a.id].state == SyncState.NOT_ON_PSP
+    sync.run_sync(sync.plan_sync(lib, card, layout, [a.id]))
+    live = [c for c in sync.scan_card(card) if c.game_id == a.id and not c.removed]
+    assert [c.path for c in live] == [ad] and not ad.with_name(ad.name + "2").exists()
+    assert (ad / "Save01.lsd").read_bytes() == b"alpha-progress"
+    assert sync.game_left_in(ad, card)
+    assert sync.card_status(lib, card, layout).games[a.id].state == SyncState.SYNCED
+
+
+def test_put_back_reuses_an_older_saves_only_folder_matching_a_backup(lib, card, tmp_path):
+    """Folders an older "keep the saves" left without a manifest: reused when their saves are this game's
+    (byte-identical to a backup on this PC); anything else keeps its folder and the game gets a new one."""
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), lib)
+    sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
+    ad = card / "PSP" / "GAME" / "AlphaGame"
+    (ad / "Save01.lsd").write_bytes(b"alpha-progress")
+    cg = next(c for c in sync.scan_card(card) if c.game_id == a.id)
+    manage.delete_card_game(cg, card, lib, backup_saves=True, keep_saves=True)
+    (ad / sync.MANIFEST).unlink()                   # how fd569a1 / Manage "Keep saves" left it
+    assert not sync.game_left_in(ad, card)
+    (ad / "Save01.lsd").write_bytes(b"someone-else")     # not this game's backup: left alone
+    sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
+    assert (card / "PSP" / "GAME" / "AlphaGame2").is_dir() and sync.read_manifest(ad) is None
+    cg = next(c for c in sync.scan_card(card) if c.game_id == a.id)
+    manage.delete_card_game(cg, card, lib, backup_saves=False)
+    (ad / "Save01.lsd").write_bytes(b"alpha-progress")   # matches the backup: its old folder
+    sync.run_sync(sync.plan_sync(lib, card, PG, [a.id]))
+    live = [c for c in sync.scan_card(card) if c.game_id == a.id and not c.removed]
+    assert [c.path for c in live] == [ad] and (ad / "Save01.lsd").read_bytes() == b"alpha-progress"
 
 
 def test_delete_refuses_non_games_links_and_outside_paths(lib, card, stick, tmp_path):

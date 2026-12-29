@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
-from . import audio, lcf, paths
+from . import audio, lcf, me_music, paths
 from .jobs import CancelToken, ProgressFn, Reporter, check
 
 RTP_FOLDERS = ("Backdrop", "Battle", "Battle2", "BattleCharSet", "BattleWeapon", "CharSet", "ChipSet",
@@ -241,6 +241,7 @@ def fill_rtp(game_dir: Path, rtp_root: Path, progress: Optional[ProgressFn] = No
     plan = plan_fill(game_dir, RtpIndex.scan(rtp_root), kind)
     res = RtpResult()
     fm = _folder_map(game_dir)
+    mp3 = me_music.used_by(game_dir)
     for i, item in enumerate(plan.missing):
         check(cancel)
         rep(i / max(len(plan.missing), 1), f"Adding RTP files ({i + 1} of {len(plan.missing)})…")
@@ -253,7 +254,7 @@ def fill_rtp(game_dir: Path, rtp_root: Path, progress: Optional[ProgressFn] = No
         rel = f"{d.name}/{item.name}"
         try:
             shutil.copyfile(item.src, dst)
-            if d.name.lower() in ("music", "sound") and audio.needs_conversion(dst, d.name.lower() == "music"):
+            if d.name.lower() in ("music", "sound") and audio.needs_conversion(dst, d.name.lower() == "music", mp3):
                 dst = audio.convert_path_in_place(dst, game_dir)
                 rel = f"{d.name}/{dst.name}"
             res.copied.append(rel)

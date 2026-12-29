@@ -477,6 +477,46 @@ def test_left_out_note_names_the_player_a_tiny_game_brings(tmp_path, lib, card, 
         m.close()
 
 
+def test_updating_every_player_needs_room_for_one_of_them(tmp_path, lib, card, monkeypatch, launcher):
+    """The first sync after an update of the app replaces all players: the parts add up to what the stick grows plus
+    the biggest file, not to all their megabytes; an update that takes no room is never left out "for space"."""
+    from pspurp.core import pspurp
+    from pspurp.core.pending import PendingChanges
+    g = _p8(tmp_path, lib)
+    r = import_game(game_src(tmp_path / "rpg", "Tiny Quest"), lib)
+    s = Settings()
+    s.layout, s.home_menu = TU, None
+    real, new, build = pspurp.player_sources, {}, [b"1"]
+
+    def newer(player, engine):
+        out = dict(real(player, engine))
+        f = new[player] = tmp_path / f"player-{player}-{build[0].decode()}"
+        if not f.is_file():
+            f.write_bytes(out["EBOOT.PBP"].read_bytes() + build[0] * (3 << 20))
+        return {**out, "EBOOT.PBP": f}
+    monkeypatch.setattr(pspurp, "player_sources", newer)
+    plan = twoway.plan_two_way(lib, card, TU)
+    assert not twoway.run_two_way(plan, twoway.Selection.proposed(plan), lib=lib).failed
+    build[0] = b"2"
+    lib.set_title(g.id, "New title")
+    p = twoway.plan_two_way(lib, card, TU)
+    sizes = {f.stat().st_size for f in new.values()}
+    assert len(new) >= 2 and r.id
+    need = twoway.runtime_bytes_for(p, twoway.Selection.proposed(p))
+    assert max(sizes) <= need <= max(sizes) + (1 << 20) < sum(f.stat().st_size for f in new.values()), need
+    m = PendingChanges(lib, s)
+    try:
+        connect(m, card)
+        m.link_hello(hello(card_free_mb=1))
+        m.library_changed()
+        assert m.wait_idle(60)
+        it = m.item(f"game:{g.id}")
+        assert it.selected and it.detail == "Update its title, cover or controls", it
+        assert not m.totals().fits
+    finally:
+        m.close()
+
+
 # ---- review fixes (REVIEW-S4) -------------------------------------------------------------------------------
 def test_meter_empty_files_count_only_when_their_turn_passed():
     m = SyncMeter([(f"G/e{i}.txt", 0, "game:a") for i in range(50)])

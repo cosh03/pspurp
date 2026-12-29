@@ -20,7 +20,7 @@ import shutil
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .. import renpy_convert as RC
+from .. import renpy_convert as RC, renpy_old_paks
 from ..errors import UnsupportedGameError
 from ..report import CompatReport, Issue, Severity, human_size, plural
 from .base import (CardFolderInfo, Detected, GameSystem, Prepared, SaveFile, bundled_runtime, file_sha256,
@@ -164,6 +164,17 @@ class RenpySystem(GameSystem):
     def build_state(self, gdir: Path, rec=None) -> str:
         return build_state(gdir)
 
+    def refused(self, gdir: Path, rec=None) -> str:
+        d = _info_folder(Path(gdir))
+        if RC.script_format(d) > RC.player_formats()[1]:
+            return ("this game was converted by a newer PSPURP and won't start on this one's Ren'Py player. "
+                    "Update PSPURP first.")
+        return super().refused(gdir, rec)
+
+    def own_name(self, gdir: Path) -> str:
+        info = library_info(gdir)
+        return str((info.get("convert") or {}).get("name") or info.get("title") or "")
+
     def rebuild_reason(self, state: str) -> str:
         return ("this game was converted by an older PSPURP and won't start on the PSP's Ren'Py player."
                 if state == RC.TOO_OLD else
@@ -226,7 +237,8 @@ class RenpySystem(GameSystem):
             err.check = chk          # the itch.io download reports it to the shared verdict cache
             raise err
         rep(0.15, "Converting the visual novel for the PSP…")
-        conv = RC.convert(det.root, gdir, None, rep.sub(0.15, 1.0), cancel, expected_files=chk.images + chk.audio)
+        conv = RC.convert(det.root, gdir, None, rep.sub(0.15, 1.0), cancel, expected_files=chk.images + chk.audio,
+                          old_paks=renpy_old_paks.current())
         title, title_auto = det.title, det.title_auto
         if conv.name and (title_auto or not title):
             title, title_auto = tidy_title(conv.name, 60), False
@@ -238,6 +250,9 @@ class RenpySystem(GameSystem):
         notes.append(f"Converted for the PSP: {human_size(conv.source_bytes)} → {human_size(conv.pak_bytes)}"
                      + (" (from the cache)." if conv.cached else "."))
         return Prepared(title, RC.PAK, notes, title_auto=title_auto)
+
+    def files_note(self, entry: Path, cancel=None) -> dict[str, bytes]:
+        return renpy_old_paks.note(entry, cancel=cancel)
 
     def report(self, gdir: Path, rom: str = "") -> CompatReport:
         rep = super().report(gdir, rom)

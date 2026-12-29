@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import controls as C
+from .gamemaker_controls import KEY_CODES
 
 # ---- LÖVE --------------------------------------------------------------------------------------------------------
 _STR = re.compile(r"""["']([^"'\n]{1,14})["']""")
@@ -513,6 +514,63 @@ def detect_easyrpg(game_dir: Path) -> dict:
     return {"engine": "easyrpg", "used": sorted(set(used)), "inputs": {}, "base": "", "labels": {}, "notes": notes}
 
 
+def detect_godot(lib, rec) -> dict:
+    """Godot: the game declares its controls (godot.json controls.actions, InputMap order). The player's default
+    already is the game's own map (psp_map), so there is no Auto mapping, except for games whose menus need a pointer
+    (godot.json controls.mouse_ui, the converter's scan: clickable buttons and no keyboard focus): their Auto is the
+    stick as the mouse cursor and Cross as the left click (on top of what the game's map gives Cross)."""
+    info = {"engine": "godot", "used": C.godot_actions(lib, rec), "inputs": {}, "base": "", "labels": {},
+            "notes": [], "godot_json": _godot_stamp(lib, rec)}
+    mu = godot_mouse_ui(lib, rec)
+    if mu.get("mouse"):
+        cross = ["mouse:1"]
+        for a in C.value_actions(C.godot_default(lib, rec).get("CROSS", "")):
+            if a not in cross and C.value_fits(" ".join(cross + [a])):
+                cross.append(a)
+        info["stick"] = "mouse"
+        info["inputs"] = {"CROSS": " ".join(cross)}
+        info["used"] = ["mouse:1"] + [a for a in info["used"] if a != "mouse:1"]
+        info["notes"].append("Menus are clicked with the mouse: the stick moves the cursor, Cross clicks")
+    return info
+
+
+def godot_mouse_ui(lib, rec) -> dict:
+    """The converter's verdict on mouse-driven menus ({"mouse": bool, "why": [...], …}). Games converted before the
+    converter reported it: the same scan over the kept source when it is a project folder, else {}."""
+    mu = C._godot_info(lib, rec).get("mouse_ui")
+    if isinstance(mu, dict):
+        return mu
+    from . import godot_convert
+    try:
+        src = godot_convert.kept_source(lib.game_dir(rec.id))
+        if src is None or not (src / "project.godot").is_file():
+            return {}
+        scan = _converter_mouseui()
+        if scan is None:
+            return {}
+        files = []
+        for p in src.rglob("*"):
+            rel = p.relative_to(src).parts
+            if p.suffix.lower() in (".tscn", ".gd") and not any(x.startswith(".") for x in rel):
+                files.append(str(p))
+        return scan(files)
+    except Exception:  # noqa: BLE001 - detection is a nicety, never fails an import
+        return {}
+
+
+def _converter_mouseui():
+    """The pinned converter's mouseui.scan (a plain module: loaded by path, no converter imports in the app)."""
+    import importlib.util
+    from . import godot_convert
+    p = godot_convert.vendor_dir() / "importer" / "gdimport" / "mouseui.py"
+    if not p.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("pspurp_gd_mouseui", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return getattr(mod, "scan", None)
+
+
 def detect_bitsy() -> dict:
     return {"engine": "bitsy", "used": [f"bitsy:{b}" for b in ("up", "down", "left", "right", "a", "start")],
             "inputs": {}, "base": "", "labels": {}, "notes": []}
@@ -607,12 +665,15 @@ def labels_from_text(text: str, engine: str) -> dict[str, str]:
         for k in keys:
             acts = []
             if k.startswith("mouse:"):
-                acts.append(table.get(k, k) if engine in ("love", "ags") else "")
+                acts.append(table.get(k, k) if engine in ("love", "ags", "gamemaker") else "")
             else:
                 if k in table:
                     acts.append(table[k])
                 if engine in ("love", "ags", "tic80"):
                     acts.append(f"key:{'shift' if k == 'lshift' and engine == 'tic80' else k}")
+                elif engine == "gamemaker":     # "Shift" on a page: vk_shift, not the left key alone
+                    k = {"lshift": "shift", "lctrl": "ctrl", "lalt": "alt", ",": "comma", ".": "period", "/": "slash"}.get(k, k)
+                    acts.append(f"key:{k}" if k in KEY_CODES else "")
             for a in acts:
                 if a:
                     out.setdefault(a, verb)
@@ -665,6 +726,8 @@ def detect_game(lib, rec, page_text: Optional[str] = None) -> dict:
         info = detect_easyrpg(gdir)
     elif eng == "bitsy":
         info = detect_bitsy()
+    elif eng == "godot":
+        info = detect_godot(lib, rec)
     else:
         info = {"engine": eng, "used": [], "inputs": {}, "base": "", "labels": {}, "notes": []}
     old = C.auto_info(rec)
@@ -684,17 +747,30 @@ def detect_game(lib, rec, page_text: Optional[str] = None) -> dict:
     return info
 
 
-DETECT_VERSION = 3   # 2: LÖVE library copies scanned without the wrapper's own Lua (it gave false keys: r, /, -)
+DETECT_VERSION = 4   # 2: LÖVE library copies scanned without the wrapper's own Lua (it gave false keys: r, /, -)
                      # 3: LÖVE games whose player 1 reads gamepad 2 (second_pad_first)
+                     # 4: Godot games whose menus need the mouse (stick = mouse, Cross = click)
+
+
+def _godot_stamp(lib, rec) -> str:
+    """Changes when the game is converted again (its actions may differ)."""
+    from . import godot_convert
+    try:
+        st = (lib.game_dir(rec.id) / godot_convert.INFO_FILE).stat()
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return ""
 
 
 def ensure_detected(lib, rec) -> bool:
     """A game never scanned (imported before detection existed): scan it now, offline (labels from the itch page
     come with the next import / Detect), and give it its Auto mapping when it has no controls of its own yet, as an
-    import does. True when it scanned. Never fails."""
+    import does. Godot games are scanned again after a reconversion. True when it scanned. Never fails."""
     if rec is None or not C.engine_for_system(getattr(rec, "system", "")):
         return False
-    if (C.auto_info(rec).get("version") or 0) >= DETECT_VERSION:
+    stale = (C.engine_for_system(rec.system) == "godot"
+             and C.auto_info(rec).get("godot_json", "") != _godot_stamp(lib, rec))
+    if (C.auto_info(rec).get("version") or 0) >= DETECT_VERSION and not stale:
         return False
     detect_at_import(lib, rec)
     return (C.auto_info(lib.get(rec.id)).get("version") or 0) >= DETECT_VERSION
@@ -725,14 +801,16 @@ def page_text(url: str, http=None) -> str:
 
 
 def detect_at_import(lib, rec, http=None, fetch_page: bool = False) -> None:
-    """Import hook: detect, and give LÖVE / TIC-80 / AGS games their Auto mapping when they have no controls yet.
-    Never fails the import."""
+    """Import hook: detect, and give LÖVE / TIC-80 / AGS games (and Godot games with mouse menus) their Auto mapping
+    when they have no controls yet. Never fails the import."""
     try:
         text = page_text(rec.itch_url, http) if fetch_page and rec.itch_url else None
         detect_game(lib, rec, text)
         rec = lib.get(rec.id)
         a = C.assignment(rec)
-        if (not a or a.get("auto")) and C.engine_for_system(rec.system) in ("love", "tic80", "ags"):
-            C.use_auto(lib, rec.id)
+        eng = C.engine_for_system(rec.system)
+        if (not a or a.get("auto")) and eng in ("love", "tic80", "ags", "godot"):
+            if not C.use_auto(lib, rec.id) and eng == "godot" and a.get("auto"):
+                C.set_assignment(lib, rec.id, "")     # reconverted without mouse menus: back to the game's own map
     except Exception:  # noqa: BLE001
         pass

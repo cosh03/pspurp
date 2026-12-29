@@ -15,6 +15,30 @@ lint / predict / warp / translation_strings / label / post_execute hooks, run-ti
 (execute_init results) is only used here (memo + parse), never shipped as game variables."""
 import ast, io, re, signal, string, posixpath, inspect, collections, math
 
+def start_alarm(handler, first, again):
+    """Call ``handler`` in the main thread after ``first`` seconds, then every ``again``, whatever Python runs there;
+    -> stop(). Windows has no SIGALRM (every statement failed there with an AttributeError, so games lost all their
+    creator-defined statements): a system timer asks for the SIGINT handler instead, through the one Python call that
+    needs no GIL, so a regex that never lets another thread run is stopped too. (64-bit only: the callback's two
+    arguments are in registers.)"""
+    if hasattr(signal, 'setitimer'):
+        old = signal.signal(signal.SIGALRM, handler)
+        signal.setitimer(signal.ITIMER_REAL, first, again)
+        def stop():
+            signal.setitimer(signal.ITIMER_REAL, 0); signal.signal(signal.SIGALRM, old)
+        return stop
+    import ctypes as c
+    k32 = c.WinDLL('kernel32', use_last_error=True); timer = c.c_void_p()
+    k32.CreateTimerQueueTimer.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p, c.c_void_p, c.c_ulong, c.c_ulong, c.c_ulong]
+    k32.DeleteTimerQueueTimer.argtypes = [c.c_void_p] * 3
+    old = signal.signal(signal.SIGINT, handler)
+    if not k32.CreateTimerQueueTimer(c.byref(timer), None, c.cast(c.pythonapi.PyErr_SetInterruptEx, c.c_void_p),
+                                     int(signal.SIGINT), int(first * 1000), int(again * 1000), 0):
+        signal.signal(signal.SIGINT, old); raise c.WinError(c.get_last_error())
+    def stop():
+        k32.DeleteTimerQueueTimer(None, timer, c.c_void_p(-1)); signal.signal(signal.SIGINT, old)    # -1: waits for a running callback
+    return stop
+
 class Skip(BaseException): pass          # not catchable by the game's `except Exception`
 class Timeout(BaseException): pass
 
@@ -261,12 +285,12 @@ class Sandbox:
         armed = [True]
         def alarm(*_):
             if armed[0]: raise Timeout()
-        old = signal.signal(signal.SIGALRM, alarm); import time; t = time.time()
-        signal.setitimer(signal.ITIMER_REAL, 2.0, 0.25)     # repeats: a `finally:` loop after the first Timeout ends too
+        import time; t = time.time()
+        stop = start_alarm(alarm, 2.0, 0.25)     # repeats: a `finally:` loop after the first Timeout ends too
         try: return fn(*a)
         finally:
             armed[0] = False; self._in_timed = False
-            signal.setitimer(signal.ITIMER_REAL, 0); signal.signal(signal.SIGALRM, old); self.used += time.time() - t
+            stop(); self.used += time.time() - t
 
     def exec_src(self, src, env, where, hide=False):
         """run a block statement by statement; unsafe / failing statements are skipped (counted). -> statements run"""

@@ -19,6 +19,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from pspurp.core import itch, paths
 
+from .import_ask import ImportAsker, ram_mb, top_window
 from .jobs import Job
 
 QUEUED, DOWNLOADING, CONVERTING, DONE, FAILED = "queued", "downloading", "converting", "done", "failed"
@@ -100,6 +101,7 @@ class DownloadQueue(QObject):
         self.ctx = ctx
         self.path = path or queue_file()
         self.runner = runner or itch.download_and_import   # tests swap in a fake
+        self.asker = ImportAsker(self, window=top_window)
         self.items: list[DownloadItem] = []
         self.job: Optional[Job] = None
         self._load()
@@ -181,7 +183,8 @@ class DownloadQueue(QObject):
             return   # waits until signed in (itch_changed kicks again)
         it.state, it.fraction, it.message = DOWNLOADING, 0.0, "Starting…"
         job = Job(self.runner, client, it.game, it.upload, self.ctx.library,
-                  rtp_dir=self.ctx.settings.rtp_path, auto_rtp=self.ctx.settings.auto_rtp, work="an itch.io download")
+                  rtp_dir=self.ctx.settings.rtp_path, auto_rtp=self.ctx.settings.auto_rtp, work="an itch.io download",
+                  ask=self.asker.ask, ram_mb=ram_mb(self.ctx))
         job.item = it
         job.progress.connect(self._progress)
         job.finished_ok.connect(self._done)

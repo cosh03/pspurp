@@ -2175,8 +2175,7 @@ def act_node(n, out):
     elif fn in ('Play', 'Queue') and len(a) >= 2:
         ch = try_sval(src(a[0])); fname = src(a[1])
         chan = cv.CHANNELS.get(ch, 4)
-        f = cv.audio_file(fname, 1 if chan == 0 else chan) if chan != 0 else cv.audio_file(fname, 0)
-        if f >= 0: out.append((A['PLAY'], chan, f))
+        for f in cv.AUD.items(fname, chan)[:1]: out.append((A['PLAY'], chan, f))
     elif fn == 'Stop' and a:
         out.append((A['STOP'], cv.CHANNELS.get(try_sval(src(a[0])), 4)))
     elif fn == 'Start':

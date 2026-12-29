@@ -270,14 +270,18 @@ class PendingChangesModel(QObject):
     def card_op_error(self) -> str:
         return self.core.card_op_error
 
-    def request_removal(self, keys, keep_saves=None) -> None:
-        self.core.request_removal(keys, keep_saves)
+    def card_key(self) -> str:
+        """The memory stick the lists are about (core/pending.py)."""
+        return self.core.card_key()
+
+    def request_removal(self, keys, keep_saves=None, card=None) -> bool:
+        return self.core.request_removal(keys, keep_saves, card)
 
     def cancel_removal(self, key: str) -> None:
         self.core.cancel_removal(key)
 
-    def add_to_library(self, key: str, then_remove: bool = False) -> bool:
-        return self.core.add_to_library(key, then_remove)
+    def add_to_library(self, key: str, then_remove: bool = False, card=None) -> bool:
+        return self.core.add_to_library(key, then_remove, card)
 
     def disconnect_link(self) -> None:
         """Close the pspurp-link connection (the PSP page's Disconnect); it comes back when the PSP reconnects."""

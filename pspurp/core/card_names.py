@@ -27,6 +27,7 @@ class NameFix:
     old: str                 # path on the stick now (relative to its root)
     new: Optional[str]       # path it gets (parent folders repaired too); None: no name the PSP can hold
     is_dir: bool
+    stand_in: str = ""       # (new None) the ASCII stand-in lying next to it: the PSP has the file, this copy is spare
     result: str = ""         # after apply: renamed | duplicate removed | merged | kept: <why> | skipped: <why>
 
     @property
@@ -67,8 +68,10 @@ def scan(root: Path, prefixes: Iterable[str] = SCAN_PREFIXES) -> list[NameFix]:
                 good = names.psp_name(e.name) is not None
                 fixed = e.name if good else names.repaired_name(e.name)
                 if not good:
+                    alias = names.fat_name(e.name) if fixed is None else None
                     out.append(NameFix(Path(e.path).relative_to(root).as_posix(),
-                                       f"{new_rel}/{fixed}" if fixed is not None else None, is_dir))
+                                       f"{new_rel}/{fixed}" if fixed is not None else None, is_dir,
+                                       alias if alias and _child_ci(d, alias) is not None else ""))
                 if is_dir and fixed is not None:
                     stack.append((Path(e.path), f"{new_rel}/{fixed}"))
     return out
@@ -105,8 +108,11 @@ def apply(root: Path, fixes: list[NameFix]) -> list[NameFix]:
     different is kept for the user to look at. Returns ``fixes`` with ``result`` set."""
     root = Path(root)
     for f in sorted(fixes, key=lambda f: f.old.count("/"), reverse=True):
+        if f.new is None and f.stand_in:
+            f.result = "skipped: a spare copy, the PSP uses the one PSPURP wrote as " + f.stand_in
+            continue
         if f.new is None:
-            f.result = "skipped: the PSP can't hold this name (no Shift-JIS form: e.g. accented letters next to kanji)"
+            f.result = "skipped: the PSP can't open this name (no Shift-JIS form: e.g. accented letters next to kanji)"
             continue
         src = root / f.old
         dst = src.with_name(f.new.rsplit("/", 1)[-1])
@@ -132,9 +138,10 @@ def apply(root: Path, fixes: list[NameFix]) -> list[NameFix]:
 
 
 def summary(fixes: list[NameFix]) -> str:
-    fixable = sum(1 for f in fixes if f.fixable)
+    fixable, spare = sum(1 for f in fixes if f.fixable), sum(1 for f in fixes if f.stand_in)
     return (f"{len(fixes)} name(s) PSP programs can't open: {fixable} can be renamed, "
-            f"{len(fixes) - fixable} can't be stored on the PSP")
+            f"{len(fixes) - fixable - spare} can't be stored on the PSP"
+            + (f", {spare} spare (the PSP uses another copy)" if spare else ""))
 
 
 def on_stick(base: Path, rel: str) -> Path:
@@ -168,6 +175,12 @@ def psp_part(fat: str) -> str:
 
 def psp_rel_of(rel: str) -> str:
     return "/".join(psp_part(p) for p in rel.split("/"))
+
+
+def save_key(rel: str, stick: bool) -> str:
+    """What two names of one save are compared by: the PSP's name, then lower case. (In that order: "ﾌﾟ" and its like are
+    bytes of the PSP's name, some of them shown as Greek or wide letters whose lower case is another name.)"""
+    return (psp_rel_of(rel) if stick else rel).lower()
 
 
 def has_fat_names(path: Path) -> bool:

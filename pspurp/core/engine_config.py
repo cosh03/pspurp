@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
+from .cardfs import NOT_THERE
 
 CONFIG_DIR = "EasyRPG"
 CONFIG_NAME = "config.ini"
@@ -75,7 +76,7 @@ class EngineConfig:
                 continue
             try:
                 return cls(p.read_text(encoding="utf-8", errors="replace"))
-            except OSError:
+            except NOT_THERE:         # (one that can't be read raises: saved from the defaults, it would lose the rest)
                 continue
         return cls()
 

@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-SKIP = {"license", "license.md", "license.txt", "licence.txt", "source.txt"}
+SKIP = {"license", "license.md", "license.txt", "licence.txt", "source.txt"}      # + a folder licenses/
 
 
 def sha256(p: Path) -> str:
@@ -32,7 +32,7 @@ def sha256(p: Path) -> str:
 def runtime_files(folder: Path) -> dict:
     out = {}
     for p in sorted(folder.rglob("*")):
-        if p.is_file() and p.name.lower() not in SKIP and "__pycache__" not in p.parts:
+        if p.is_file() and p.name.lower() not in SKIP and not {"__pycache__", "licenses"} & set(p.parts[len(folder.parts):]):
             out[p.relative_to(folder).as_posix()] = [p.stat().st_size, sha256(p)]
     return out
 

@@ -122,14 +122,24 @@ def resolve_includes(code: str, folder: Path, missing: Optional[list[str]] = Non
     return _INCLUDE_RE.sub(one, code)
 
 
+# what the PSP player takes for an include (fake08 cart.cpp _includeRegex), also inside a --[[ comment ]]
+_PLAYER_NAME_RE = re.compile(r"[\\/A-Za-z0-9_\-.]+")
+_LONG_COMMENT_RE = re.compile(r"--\[(=*)\[.*?\]\1\]", re.S)
+
+
 def unresolved_includes(path: Path) -> list[str]:
-    """Files a .p8 text cart ``#include``s that are not next to it (the player can't start such a cart)."""
+    """Files a .p8 text cart ``#include``s that are not next to it (the player can't start such a cart). A line in a
+    long comment that the player doesn't take for an include ("#include the files below") is only text."""
     missing: list[str] = []
     if path.name.lower().endswith(".p8"):
         try:
-            resolve_includes(_lua_section(path.read_text(encoding="utf-8", errors="replace")), path.parent, missing)
+            code = _lua_section(path.read_text(encoding="utf-8", errors="replace"))
         except OSError:
-            pass
+            return missing
+        resolve_includes(code, path.parent, missing)
+        if missing and not any(_PLAYER_NAME_RE.fullmatch(n) for n in missing):
+            missing = []
+            resolve_includes(_LONG_COMMENT_RE.sub("", code), path.parent, missing)
     return missing
 
 
@@ -256,8 +266,9 @@ class Pico8System(GameSystem):
     controls_hint = ("Cross or Triangle = PICO-8 “O”, Circle or Square = “X”. Start opens the pause menu, Select "
                      "switches the screen size, HOME quits (saves first).")
     saves_hint = "Cart save data is kept in the cdata folder of the game on the memory stick."
-    settings_hint = ("Optional psp.ini next to the game on the memory stick: audiorate=22050 (original sound "
-                     "quality, more CPU; default 11025), maxskip=3 (frames that may be skipped to keep full speed).")
+    settings_hint = ("Optional psp.ini next to the game on the memory stick: audiorate=22050 or 11025 fixes the "
+                     "sound quality (without it: the original 22050, and 11025 while a game is too slow), "
+                     "maxskip=3 (frames that may be skipped to keep full speed).")
 
     def detect(self, root: Path) -> Optional[Detected]:
         files = walk_files(root)

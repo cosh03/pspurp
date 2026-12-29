@@ -15,6 +15,7 @@ The library game folder holds the game exactly as it goes onto the card, minus E
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -193,8 +194,9 @@ def folder_game_size(folder: Path, user_file) -> int:
 TOO_OLD, OUTDATED = "too-old", "outdated"        # build states (same values as renpy_convert's)
 TOO_OLD_NOTE = "Needs a rebuild: converted by an older PSPURP, won't start on the PSP"
 OUTDATED_NOTE = "Converted by an older PSPURP; rebuild to see more of it"
-NO_SOURCE = ("The original download isn't on this PC any more and the game didn't come from itch.io, so PSPURP "
-             "can't rebuild it by itself: download the game again and add it to the library.")
+NO_SOURCE = ("PSPURP didn't keep the game's original download and the game isn't linked to itch.io, so it can't rebuild "
+             "it by itself: press Rebuild and pick the download (get it again if you deleted it). "
+             "Saves, cover and settings stay.")
 
 
 def build_note(state: str) -> str:
@@ -202,12 +204,18 @@ def build_note(state: str) -> str:
     return TOO_OLD_NOTE if state == TOO_OLD else OUTDATED_NOTE if state == OUTDATED else ""
 
 
-def rebuild_source(rec) -> str:
-    """Where a rebuild takes the game from: "file" (``rec.source`` is still on this PC), "itch" (its itch.io page)
-    or "" (nowhere)."""
+def rebuild_source(rec, gdir: Optional[Path] = None) -> str:
+    """Where a rebuild takes the game from: "kept" (the library keeps the game as added, maybe in another folder,
+    Godot: ``gdir`` = its game folder, else the library's), "file" (``rec.source`` is still on this PC), "itch" (its itch.io page) or ""
+    (nowhere)."""
+    if getattr(rec, "system", "") == "godot" and gdir is not None:
+        from .. import godot_convert
+        if (godot_convert.kept_source(Path(gdir)) is not None or godot_convert.source_away(Path(gdir))) \
+                and not godot_convert.player_files(Path(gdir)):
+            return "kept"
     src = str(getattr(rec, "source", "") or "")
     try:
-        if src and Path(src).exists():
+        if src and Path(src).is_absolute() and Path(src).exists():     # (a bare name says nothing about where)
             return "file"
     except (OSError, ValueError):
         pass
@@ -230,7 +238,12 @@ def rebuild_hint(rec, gdir: Path, system=None) -> str:
     if not state:
         return ""
     head = "Rebuild for the PSP: " + system.rebuild_reason(state) + " "
-    where = rebuild_source(rec)
+    where = rebuild_source(rec, gdir)
+    if where == "kept":
+        from ..godot_convert import source_away
+        if away := source_away(gdir):
+            return head + f"Rebuild gets the game's original files from {away} and converts it again."
+        return head + "Rebuild converts it again from the game's files kept on this PC."
     if where == "file":
         return head + f"Rebuild makes it again from {rec.source}."
     if where == "itch":
@@ -255,6 +268,8 @@ class GameSystem:
     settings_hint: str = ""
     keep_sfo_flags: bool = True     # branding keeps the player's own SFO flags
     sfo_memsize: Optional[bool] = None   # None = as the player ships it
+    own_player_names: tuple = ()    # files in player/ of a game that make a player of its own (EBOOT.PBP, …); () = never
+    fix_names: tuple = ()           # files a fix pack may put into the game folder (game_fixes.put_files)
 
     # ---- detection ----------------------------------------------------------------------------
     def detect(self, root: Path) -> Optional[Detected]:
@@ -272,10 +287,27 @@ class GameSystem:
     def prepare(self, det: Detected, gdir: Path, rep: Reporter, cancel: Optional[CancelToken]) -> Prepared:
         raise NotImplementedError
 
+    def files_note(self, entry: Path, cancel: Optional[CancelToken] = None) -> dict[str, bytes]:
+        """The game files in ``entry`` (games/<id>) are about to be replaced or removed: what saves made with them
+        need, as {file to keep in the entry: content} (written by renpy_old_paks.write). Can take a minute."""
+        return {}
+
     def build_state(self, gdir: Path, rec=None) -> str:
         """TOO_OLD (an older PSPURP made this game folder, library or card, and the PSP can't run it) / OUTDATED
         (a newer PSPURP makes a better one) / "" (current). ``rec`` = the library record when known. A non-empty
         state offers "Rebuild for the PSP" (``storage.rebuild``: made again from its download)."""
+        return ""
+
+    def refused(self, gdir: Path, rec=None) -> str:
+        """Why the PSP player this app brings would refuse the library's copy ("" = it takes it, or can't tell): a
+        sync never copies such a build (sync.plan_sync), it would replace one that runs."""
+        if build_state_of(rec, gdir, self) != TOO_OLD:
+            return ""
+        return self.rebuild_reason(TOO_OLD).rstrip(".") + ". Rebuild it first."
+
+    def own_name(self, gdir: Path) -> str:
+        """The name the game gives itself, read from its library folder ("" = not known): a file picked for a rebuild
+        must be the same game (storage.restore_from_path)."""
         return ""
 
     def rebuild_reason(self, state: str) -> str:
@@ -314,6 +346,20 @@ class GameSystem:
     def engine_eboot(self) -> Path:
         raise NotImplementedError
 
+    def game_engine(self, gdir: Path) -> Path:
+        """The player EBOOT this game starts with (engine_eboot, unless the game brings its own: Godot)."""
+        return self.engine_eboot()
+
+    def before_add(self, det: "Detected", ram_mb: Optional[int] = None) -> list[str]:
+        """Sentences the user should read before a game is converted and added (he can go on): what it will lack, that it
+        will hardly fit. ram_mb: of his PSP, None = not known. Quick; raises when the game cannot be added at all."""
+        return []
+
+    def takes_controls(self, gdir: Path) -> bool:
+        """False: the player this game starts with cannot read a controls.cfg (one the game brought along), so the app
+        offers no Controls for it."""
+        return True
+
     def engine_version(self) -> str:
         return pbp.engine_version(self.engine_eboot())
 
@@ -329,9 +375,30 @@ class GameSystem:
     def prepare_card_copies(self, gdir: Path, progress=None, cancel=None) -> None:
         """Make missing / outdated card copies (see card_sources) before a sync plans this game."""
 
+    def card_copies_due(self, gdir: Path) -> Optional[str]:
+        """What ``prepare_card_copies`` would do for this game now (a short phrase, e.g. "convert again"), None
+        when it has nothing to do. Cheap (no conversion): dry runs report it instead of doing the work."""
+        return None
+
+    def fix_source(self, gdir: Path) -> Path | dict | None:
+        """The folder with the game's original files, to look for a fix pack made for them (core/game_fixes.py), or the
+        list of them when they are kept in another folder, which isn't looked at (originals_store); None =
+        this engine takes no packs, or the originals aren't here, so the game can't be converted again."""
+        return None
+
     def card_copy_problem(self, gdir: Path) -> Optional[str]:
         """Why this game cannot go to the card now (a card copy it needs could not be made), else None."""
         return None
+
+    def player_files_in(self, folder: Optional[Path]) -> dict[str, Path]:
+        """{name: path} of the player a game folder (library or card) brings itself in ``player/``, whatever is in the
+        files: in the shadow of a card (core/shadow.py) their content is empty; {} = none, or not all of it is there."""
+        return player_files_in(folder, self.own_player_names)
+
+    def own_player_files(self, gdir: Optional[Path] = None) -> dict[str, Path]:
+        """Files the per-game layout puts next to the game's own EBOOT besides it (the player's shared data, e.g.
+        Godot's rt.pak; from ``gdir`` when the game brings its own player): {rel: file}."""
+        return {}
 
     def effective_layout(self, layout: Layout) -> Layout:
         """The PSPURP launcher starts every system's shared player, so every game follows the stick's layout."""
@@ -342,6 +409,8 @@ class GameSystem:
         return {"kind": self.manifest_kind, "title": title}
 
     # ---- saves & settings ----------------------------------------------------------------------
+    usual_saves: tuple = ()        # the names (save_target labels) this system's saves always have, if it has such
+
     def save_files(self, folder: Path, card_root: Optional[Path], rom: str = "") -> list[SaveFile]:
         return []
 
@@ -355,8 +424,35 @@ class GameSystem:
     def is_card_extra(self, rel: str) -> bool:
         return rel.lower() in CARD_EXTRAS or self.is_user_file(rel)
 
+    def card_moves(self, folder: Path) -> dict[str, str]:
+        """{library file: card file} for game files that have another place in this card folder than in the library
+        (Godot: a game's own player is the EBOOT.PBP + rt.pak of a folder with its own XMB icon)."""
+        return {}
+
     def saves_moved(self, folder: Path, labels: list[str]) -> None:
         """Called after saves with these labels were moved to the game in ``folder`` (layout switch)."""
+
+
+PLAYER_DIR = "player"               # a game's own player build in its folder, library and card (GameSystem.own_player_names)
+
+
+def player_files_in(folder: Optional[Path], names: tuple) -> dict[str, Path]:
+    out = {n: Path(folder) / PLAYER_DIR / n for n in names} if folder is not None else {}
+    try:
+        return out if out and all(p.is_file() and p.stat().st_size for p in out.values()) else {}
+    except OSError:
+        return {}
+
+
+def own_player_moves(folder: Path, names: tuple) -> dict[str, str]:
+    """{"player/EBOOT.PBP": "EBOOT.PBP", …}: where a game's own player lies in a card folder with its own XMB icon (there
+    it is the folder's EBOOT.PBP and what belongs to it, and pspurp.json says so); {} = the folder has the shared one."""
+    try:
+        m = json.loads((Path(folder) / "pspurp.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    mine = isinstance(m, dict) and m.get("own_player") and m.get("layout") == Layout.PER_GAME.value
+    return {f"{PLAYER_DIR}/{n}": n for n in names} if mine else {}
 
 
 def pspurp_player_dir(folder: Path, player: str) -> Optional[Path]:

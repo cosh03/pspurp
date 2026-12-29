@@ -103,11 +103,14 @@ def _as_sjis(raw: bytes) -> Optional[str]:
 #   2. else its Shift-JIS (cp932) bytes, when the name has them and they aren't UTF-8: kanji, half-width katakana,
 #      kana whose UTF-8 isn't Shift-JIS ("日本語" -> on the stick "日本語", the real name). The EasyRPG player and
 #      the link convert these (player src/platform/psp/psp_names.cpp: the same rules).
-# Reading bytes back: UTF-8 when they are UTF-8, else Shift-JIS, so the two forms never collide. A name with neither
-# form ("café日本", "€") can't be stored. ``psp_bytes`` / ``from_psp_bytes`` are the PSP side (the link);
-# ``fat_name`` / ``psp_name`` the same names as a computer sees them on the mounted stick.
+#   3. else an ASCII stand-in, each run of other characters as "~u" + its UTF-16 code units in hex + "~"
+#      ("スポット.xyz" -> "~u30b930dd30c330c8~.xyz"): names with a Shift-JIS trail byte 0x5C / 0x7C (ソ, ポ, 表, 弓, …),
+#      extension kanji, characters outside Shift-JIS ("café日本", "€"). GitHub issue #1: ten Yume Nikki files.
+# Reading bytes back: a stand-in is its name, else UTF-8 when they are UTF-8, else Shift-JIS, so the forms never
+# collide. ``psp_bytes`` / ``from_psp_bytes`` are the PSP side (the link); ``fat_name`` / ``psp_name`` the same names
+# as a computer sees them on the mounted stick.
 
-# Systems whose PSP player converts names (form 2); the other engines pass UTF-8 only, so for their games a name
+# Systems whose PSP player converts names (forms 2 and 3); the other engines pass UTF-8 only, so for their games a name
 # without form 1 is as good as unstorable (sync leaves it out).
 SJIS_NAME_SYSTEMS = frozenset({"rpgmaker"})
 
@@ -128,10 +131,45 @@ def _ext_kanji(raw: bytes) -> bool:
     return False
 
 
+_ALIAS = re.compile("~u((?:[0-9a-f]{4})+)~", re.I)     # (any case: FAT keeps an 8.3 name's case only as flags)
+_ALIAS_MAX = 200      # bytes of one stand-in part: longer ones would outgrow the PSP's path length
+_NO_ALIAS = re.compile("[\ufffd<>:\"/\\\\|?*\x00-\x1f]")   # bytes that were no name (U+FFFD), characters FAT refuses
+
+
+def _alias(name: str) -> Optional[bytes]:
+    """Form 3 of a name part (the player's PspNames::Canonical writes the same); None when it has none."""
+    if _NO_ALIAS.search(name):
+        return None
+    try:
+        raw = re.sub(r"[^\x00-\x7f]+", lambda m: f"~u{m[0].encode('utf-16-be').hex()}~", name).encode()
+    except UnicodeEncodeError:       # lone surrogates
+        return None
+    return raw if len(raw) <= _ALIAS_MAX else None
+
+
+def _from_alias(part: str) -> Optional[str]:
+    """The name an ASCII part stands for; None when it isn't a stand-in this module (or the player) writes."""
+    if "~" not in part or not part.isascii():
+        return None
+    try:
+        name = _ALIAS.sub(lambda m: bytes.fromhex(m[1]).decode("utf-16-be"), part)
+    except UnicodeDecodeError:
+        return None
+    if name.isascii():
+        return None
+    raw = _part_bytes(name)
+    return name if raw is not None and raw.lower() == part.lower().encode() else None
+
+
+def real_name(rel: str) -> str:
+    """A path copied off a memory stick by hand: each stand-in part (form 3) as the name it stands for."""
+    return "/".join(_from_alias(p) or p for p in rel.split("/"))
+
+
 def _part_bytes(name: str, sjis: bool = True) -> Optional[bytes]:
     """The bytes one name part (no "/") has on the PSP; None when it can't have any (``sjis`` False: form 1 only)."""
-    if name.isascii():
-        return name.encode()
+    if name.isascii():       # (a file really called "~u5341~.wav" would read back as "十.wav")
+        return name.encode() if _from_alias(name) is None else None
     try:
         raw = name.encode("utf-8")
     except UnicodeEncodeError:       # lone surrogates (a name that wasn't text)
@@ -143,15 +181,15 @@ def _part_bytes(name: str, sjis: bool = True) -> Optional[bytes]:
     try:
         raw = name.encode("cp932")
     except UnicodeEncodeError:
-        return None
+        return _alias(name)
     if _as_sjis(raw) != name or _ext_kanji(raw) or b"\\" in raw or b"|" in raw:
         # a character the PSP refuses, one cp932 maps to another ("¬" -> "￢"), an extension kanji (two codes each),
         # or a trail byte 0x5C / 0x7C ("十", "表", "ソ"): the link refuses "\\" in paths (HW 2026-12-12: "十.txt"
         # 8F580001) and the PSP's driver is unverified for both
-        return None
+        return _alias(name)
     try:
         raw.decode("utf-8")
-        return None                  # it would read back as UTF-8: another name
+        return _alias(name)          # it would read back as UTF-8: another name
     except UnicodeDecodeError:
         return raw
 
@@ -174,7 +212,8 @@ def _part_name(raw: bytes) -> Optional[str]:
     """The name of one part from its PSP bytes; None when no name has these bytes (a computer wrote a name that isn't
     in its PSP form: "ひらがな" as itself where programs use its UTF-8, or Shift-JIS the player can't read)."""
     try:
-        return raw.decode("utf-8")
+        name = raw.decode("utf-8")
+        return _from_alias(name) or name
     except UnicodeDecodeError:
         pass
     name = _as_sjis(raw)
@@ -212,7 +251,7 @@ def psp_name(fat: str) -> Optional[str]:
     """The name PSP programs see for a name read off the mounted stick; None when no program opens it by a name: a
     name a computer wrote as itself where the PSP name differs ("café", "ひらがな": programs pass their UTF-8)."""
     if fat.isascii():
-        return fat
+        return _from_alias(fat) or fat
     if _NOT_ON_PSP.search(fat):
         return None
     for enc in ("cp932", "shift_jis"):     # the PSP's table may map a few symbols (〜 ∥ －) the JIS way
@@ -249,4 +288,6 @@ def repaired_name(fat: str) -> Optional[str]:
     the same name; None when the PSP can't hold that name (psp_storable)."""
     if psp_name(fat) is not None:
         return None
-    return fat_name(fat)
+    good = fat_name(fat)
+    # a stand-in only the RPG Maker player reads: a sync writes it where it is wanted, the computer's file stays
+    return None if good is None or good.isascii() else good

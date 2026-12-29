@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QRadioButton, QSpinBox,
                                QTreeWidget, QTreeWidgetItem, QWidget)
 
-from pspurp.core import PSPURPError, backup, human_size, plural, storage
+from pspurp.core import PSPURPError, backup, human_size, originals_store, plural, storage
 
 from .context import AppContext
 from .jobs import Job, alive, guarded
@@ -62,8 +62,20 @@ class _JobDialog(QDialog):
         if error is None and on_done is not None:
             on_done(result)
         elif error:
-            self.result.setVisible(True)
-            self.result.show_result("danger", "That didn't work", error)
+            self._show_result("danger", "That didn't work", error)
+
+    def _show_result(self, kind: str, headline: str, text: str) -> None:
+        self.result.setVisible(True)
+        self.result.show_result(kind, headline, text)
+        QTimer.singleShot(0, self, self._grow)     # once the caller has shown and hidden its buttons
+
+    def _grow(self) -> None:
+        """Tall enough for the result: wrapped text gives a window no minimum height, it was cut."""
+        lay = self.layout()
+        lay.activate()
+        need = lay.totalHeightForWidth(self.width())
+        if need > self.height():
+            self.resize(self.width(), need)
 
     def _busy(self, on: bool) -> None:
         pass
@@ -104,8 +116,11 @@ class FreeSpaceDialog(_JobDialog):
         self.lay.addWidget(why)
         self.psp_only.setEnabled(self.info.psp_only > 0)
         self.lay.addWidget(self.none)
-        nl = muted_label("The game and its PSP copy are deleted. Kept: cover, saves, notes, controls, play history, "
-                         "lists and translations. A copy on your PSP is never removed and its saves keep syncing.")
+        away = originals_store.away(ctx.library.entry_dir(game_id))
+        nl = muted_label("The game and its PSP copy are deleted." + (
+            f" Its original files in {originals_store.place_of(away).dir} stay there until you delete them in Settings."
+            if away else "") + " Kept: cover, saves, notes, controls, play history, "
+            "lists and translations. A copy on your PSP is never removed and its saves keep syncing.")
         nl.setWordWrap(True)
         self.lay.addWidget(nl)
         self.none.setEnabled(self.info.none > 0)
@@ -156,10 +171,9 @@ class FreeSpaceDialog(_JobDialog):
     def _done(self, freed: int) -> None:
         self.go.setVisible(False)
         self.cancel_btn.setText("Close")
-        self.result.setVisible(True)
-        self.result.show_result("ok", f"{human_size(freed)} freed",
-                                "The game stays in your library. Right-click it › Get the game files back… when you "
-                                "need them again.")
+        self._show_result("ok", f"{human_size(freed)} freed",
+                         "The game stays in your library. Right-click it › Get the game files back… when you "
+                         "need them again.")
 
 
 class FilesBackDialog(_JobDialog):
@@ -212,9 +226,8 @@ class FilesBackDialog(_JobDialog):
     def _ok(self, note: str) -> None:
         for b in (self.itch_btn, self.card_btn, self.locate_btn):
             b.setVisible(False)                     # the files are here now
-        self.result.setVisible(True)
-        self.result.show_result("warn" if note else "ok", "The game files are back", note or
-                                "Everything works as before: sync, convert and translate.")
+        self._show_result("warn" if note else "ok", "The game files are back", note or
+                         "Everything works as before: sync, convert and translate.")
 
     def _itch(self) -> None:
         self._run(storage.redownload, self.ctx.itch_client(), self.ctx.library, self.gid,
@@ -273,6 +286,13 @@ def redownload_all(ctx: AppContext, game_ids: list[str], parent: QWidget | None 
     job.failed.connect(lambda m, d: show_error(parent, m, d))
     job.start()
     return job
+
+
+def pick_original(parent: QWidget | None, title: str) -> str:
+    """The original download of a game PSPURP can't rebuild without it, asked from the user ("" = not now)."""
+    path, _ = QFileDialog.getOpenFileName(parent, f"Pick the original download of “{title}”", str(Path.home()),
+                                          "Game downloads (*.zip *.7z *.rar *.tar.bz2 *.exe *.apk *.p8 *.png);;All files (*)")
+    return path
 
 
 def rebuild_games(ctx: AppContext, game_ids: list[str], parent: QWidget | None = None) -> list:
@@ -485,7 +505,8 @@ class BackupsCard(Card):
         self.body.addWidget(section_label("Backups"))
         intro = muted_label("A backup is one .pspurp-backup file. “Settings & progress” is small: saves, settings, "
                             "translations, notes, covers, controls, lists and every game's record (not the game files, "
-                            "not your sign-ins). “Complete” adds the game files.")
+                            "not your sign-ins). “Complete” adds the game files. Neither holds original downloads that "
+                            "you keep in another folder: a backup only notes where they are.")
         intro.setWordWrap(True)
         self.body.addWidget(intro)
         frow = QHBoxLayout()
@@ -526,6 +547,7 @@ class BackupsCard(Card):
         brow.addStretch(1)
         self.body.addLayout(brow)
         self.last = muted_label("")
+        self.last.setWordWrap(True)
         self.body.addWidget(self.last)
         self.progress = ProgressPanel()
         self.progress.setVisible(False)
@@ -543,9 +565,12 @@ class BackupsCard(Card):
         if bs:
             b = bs[0]
             self.last.setText(f"Newest: {b.when.strftime('%Y-%m-%d %H:%M')} · {b.label} · {human_size(b.size)} "
-                              f"({len(bs)} in the folder)")
+                              f"({len(bs)} in the folder)" + (f"\n{b.warning}" if b.warning else ""))
         else:
             self.last.setText("No backups yet.")
+        problem = backup.config(self.ctx.settings).get("problem")
+        if problem:
+            self.last.setText(f"{self.last.text()}\nThe last automatic backup wasn't made: {problem}")
 
     def _save_config(self, *_a) -> None:
         backup.set_config(self.ctx.settings, auto=self.auto.currentData(), keep=self.keep.value())
@@ -562,7 +587,7 @@ class BackupsCard(Card):
     def _places(self) -> backup.Places:
         return backup.Places.current(self.ctx.library.root)
 
-    def _start(self, fn, *args, on_done=None, app_done=None, quiet: bool = False, **kw) -> None:
+    def _start(self, fn, *args, on_done=None, app_done=None, app_failed=None, quiet: bool = False, **kw) -> None:
         """``on_done(result)``: the card's answer (dropped once it is gone); ``app_done(result)``: the app's part
         (the auto backup's saved settings), runs first and also after the card went."""
         self.job = Job(fn, *args, **kw)
@@ -588,22 +613,30 @@ class BackupsCard(Card):
             end()
             if on_done is not None and alive(self.progress):
                 on_done(r)
+        def failed(m, d):
+            if app_failed is not None:
+                app_failed()
+            end()
+            if not quiet and alive(self.progress):
+                show_error(self, m, d)
         self.job.finished_ok.connect(ok)
-        self.job.failed.connect(lambda m, d: (end(), None if quiet or not alive(self.progress)
-                                              else show_error(self, m, d)))
+        self.job.failed.connect(failed)
         self.job.cancelled.connect(end)
         self.job.start()
 
     def _backup_now(self) -> None:
         self._start(backup.create_backup, self.kind.currentData(), backup.folder_of(self.ctx.settings),
                     self._places(), work="a backup", on_done=lambda info: show_info(
-                        self, "Backup saved", f"{info.path.name}\n{human_size(info.size)} in {info.path.parent}"))
+                        self, "Backup saved", f"{info.path.name}\n{human_size(info.size)} in {info.path.parent}"
+                        + (f"\n\n{info.warning}" if info.warning else "")
+                        + (f"\n\n{_elsewhere_text(info)}" if info.originals_elsewhere else "")))
 
     def auto_check(self) -> None:
         if self.job is not None or not backup.auto_due(self.ctx.settings):
             return
         settings, ctx = self.ctx.settings, self.ctx
         self._start(backup.run_auto, settings, self._places(), quiet=True, work="a backup",
+                    app_failed=ctx.save_settings,              # why it failed
                     app_done=lambda _i: ctx.save_settings())   # the backup's date is kept even if the card went
 
     def _restore(self) -> None:
@@ -612,6 +645,29 @@ class BackupsCard(Card):
         if path:
             run_modal(RestoreDialog(self.ctx, Path(path), self))
             self._refresh_last()
+
+
+def _elsewhere_text(info: backup.BackupInfo) -> str:
+    n = info.originals_elsewhere
+    return (f"The original download{'' if n == 1 else 's'} of {plural(n, 'game')} {'is' if n == 1 else 'are'} not in this "
+            f"backup: {'it was' if n == 1 else 'they were'} kept in another folder, and PSPURP needs that folder to "
+            f"convert {'the game' if n == 1 else 'those games'} again. Playing and syncing don't.")
+
+
+def _no_original_text(titles: list) -> str:
+    if not titles:
+        return ""
+    shown = ", ".join(titles[:3]) + (f" and {len(titles) - 3} more" if len(titles) > 3 else "")
+    return (f" The original download of {shown} is gone from the folder it was kept in: "
+            f"{'it plays' if len(titles) == 1 else 'they play'} as before, but converting again needs a new download.")
+
+
+def _newer_saves_text(titles: list) -> str:
+    if not titles:
+        return ""
+    shown = ", ".join(titles[:3]) + (f" and {len(titles) - 3} more" if len(titles) > 3 else "")
+    return (f" This PC had newer saves of {shown}: they stay the newest; the backup's are in the same save history "
+            "(Saves page).")
 
 
 class RestoreDialog(_JobDialog):
@@ -643,6 +699,10 @@ class RestoreDialog(_JobDialog):
                                "backup stay. Your sign-ins aren't touched.")
             note.setWordWrap(True)
             self.lay.addWidget(note)
+            if self.info.originals_elsewhere:
+                away = muted_label(_elsewhere_text(self.info))
+                away.setWordWrap(True)
+                self.lay.addWidget(away)
         self.lay.addWidget(self.progress)
         self.lay.addWidget(self.result)
         self.itch_btn = button("Download again from itch", "download")
@@ -660,6 +720,7 @@ class RestoreDialog(_JobDialog):
         self.close_btn.setEnabled(not on)
 
     def _go(self) -> None:
+        self.ctx.originals.pause()       # the restore swaps the library
         self._run(backup.restore, self.path, backup.Places.current(self.ctx.library.root),
                   backup.folder_of(self.ctx.settings), work="restoring a backup",
                   app_done=self._reload_app, on_done=self._done)
@@ -684,14 +745,14 @@ class RestoreDialog(_JobDialog):
         self.close_btn.setText("Close")
         self.linked = [g for g in res.itch_linked if g in ctx.library]
         local = len(res.not_on_pc) - len(self.linked)
-        self.result.setVisible(True)
         k = len(self.linked)
-        self.result.show_result("ok", "Backup restored",
-                                f"{plural(res.games, 'game')} in the library." +
-                                (f" {plural(k, 'itch.io game')} {'is' if k == 1 else 'are'} “Not on PC”: download "
-                                 f"{'it' if k == 1 else 'them'} again below." if k else "") +
-                                (f" {plural(local, 'game')} added by hand {'stays' if local == 1 else 'stay'} “Not on "
-                                 "PC” until you locate or copy back the files." if local > 0 else ""))
+        self._show_result("ok", "Backup restored",
+                         f"{plural(res.games, 'game')} in the library." +
+                         (f" {plural(k, 'itch.io game')} {'is' if k == 1 else 'are'} “Not on PC”: download "
+                          f"{'it' if k == 1 else 'them'} again below." if k else "") +
+                         (f" {plural(local, 'game')} added by hand {'stays' if local == 1 else 'stay'} “Not on "
+                          "PC” until you locate or copy back the files." if local > 0 else "") +
+                         _newer_saves_text(res.newer_saves) + _no_original_text(res.no_original))
         self.itch_btn.setVisible(bool(self.linked))
         self.itch_btn.setText(f"Download again from itch ({len(self.linked)})")
 

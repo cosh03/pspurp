@@ -63,6 +63,7 @@ class Change:
     cover: bytes | str = b""          # PNG bytes or an image path
     blocked: str = ""                 # why it can't sync right now ("" = it can)
     can_toggle: bool = True
+    asked: bool = False               # saves for a PSP that has its own: only a tick of its own takes them
     net_bytes: Optional[int] = None   # what the PSP holds more afterwards (None = size_bytes; < 0 frees room)
     headroom: int = 0                 # room needed while it's written
     deferred: bool = False            # ticked but blocked: syncs by itself once the running game quits
@@ -251,6 +252,7 @@ class PspModel(QObject):
         # what to sync isn't known yet (connected, first plan still running): "" = known. The page then says
         # this instead of "Everything is in sync" / "No games on the PSP yet"
         self.planning = ""
+        self.left_out: list[str] = []     # games the sync leaves alone, each with its title and the reason
         self.clock = ClockView()
         self.install = InstallView()
         # while syncing: the copy's numbers (core.sync_stats.SyncStats; None before the copy starts) and the step
@@ -304,13 +306,27 @@ class PspModel(QObject):
     def repair_card(self) -> None: ...
     def name_fixes(self) -> list: return []          # noqa: E704 - card_names.NameFix list (dry run)
     def fix_names(self, fixes: list) -> list: return []      # noqa: E704 - renames; fixes with results
-    def remove_from_psp(self, keys) -> None: ...
+    def card_key(self) -> str:
+        """The memory stick the lists are about: kept while he is asked something, it says whether his answer counts."""
+        return ""
+
+    def remove_from_psp(self, keys, delete_saves: bool = False, card: Optional[str] = None) -> None: ...
     def cancel_removal(self, key: str) -> None: ...
-    def add_to_library(self, key: str, then_remove: bool = False) -> None: ...
-    def rebuild(self, game_id: str) -> None: ...
+    def add_to_library(self, key: str, then_remove: bool = False, card: Optional[str] = None) -> None: ...
+    def rebuild_needs_file(self, game_id: str) -> str:
+        """The game's title when a rebuild needs its original download from the user, else ""."""
+        return ""
+
+    def rebuild(self, game_id: str, path: str = "") -> None: ...
     def cancel_rebuild(self, game_id: str) -> None: ...
     def move_install(self, category: str) -> None: ...
     def move_storage(self, dev: str) -> None: ...
+
+
+def tick_rows(changes) -> list:
+    """The rows "Tick all" / "Untick all" is about: not those the running game blocks, nor those that are listed
+    but can't be ticked (a build the PSP's player refuses), nor another PSP's saves over this one's (each its own tick)."""
+    return [c for c in changes if not c.blocked and (c.can_toggle and not c.asked or c.selected)]
 
 
 def sync_games(m: PspModel, game_ids) -> bool:
@@ -321,7 +337,7 @@ def sync_games(m: PspModel, game_ids) -> bool:
     if m.status.connection == NOT_CONNECTED or m.syncing or m.planning:
         return False
     want = set(game_ids)
-    rows = [c for c in m.changes if c.game_id and c.can_toggle and not c.blocked]
+    rows = [c for c in m.changes if c.game_id and c.can_toggle and not c.blocked and not c.asked]
     if not any(c.game_id in want for c in rows):
         return False
     for c in rows:
@@ -411,8 +427,8 @@ class FakePspModel(PspModel):
         self.on_psp, self.on_psp_as_of = list(rows), as_of
         self.on_psp_changed.emit()
 
-    def remove_from_psp(self, keys) -> None:
-        self.calls.append(("remove", tuple(keys)))
+    def remove_from_psp(self, keys, delete_saves: bool = False, card: Optional[str] = None) -> None:
+        self.calls.append(("remove", tuple(keys), delete_saves))
         self.on_psp = [replace(r, removal=True) if r.key in keys else r for r in self.on_psp]
         self.on_psp_changed.emit()
 
@@ -421,10 +437,10 @@ class FakePspModel(PspModel):
         self.on_psp = [replace(r, removal=False) if r.key == key else r for r in self.on_psp]
         self.on_psp_changed.emit()
 
-    def add_to_library(self, key: str, then_remove: bool = False) -> None:
+    def add_to_library(self, key: str, then_remove: bool = False, card: Optional[str] = None) -> None:
         self.calls.append(("add", key, then_remove))
 
-    def rebuild(self, game_id: str) -> None:
+    def rebuild(self, game_id: str, path: str = "") -> None:
         self.calls.append(("rebuild", game_id))
 
     def cancel_rebuild(self, game_id: str) -> None:

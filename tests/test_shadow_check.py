@@ -192,6 +192,24 @@ def test_scoped_check_is_one_stat_request_and_one_listing_per_folder(rig):
     assert rig.cmds[pt.T_MANIFEST] == 0
 
 
+@pytest.mark.parametrize("error", [pt.LinkLost("The PSP link dropped."), pt.TransferError("manifest: I/O error", 0x80010005)])
+@pytest.mark.parametrize("scope", [{}, {"scope": [G, "SEPLUGINS"], "full": False}])
+def test_a_listing_that_breaks_off_is_no_empty_card(rig, monkeypatch, error, scope):
+    rig.sh.verify(rig.fs)
+    before, meta, files = dict(rig.sh.entries), dict(rig.sh.meta), shadow_state(rig)
+    real = rig.t.manifest
+
+    def broken(folder, *a, **k):
+        raise error
+    monkeypatch.setattr(rig.t, "manifest", broken)
+    with pytest.raises(pt.LinkError):
+        rig.sh.verify(rig.fs, **scope)
+    assert rig.sh.entries == before and rig.sh.meta == meta and shadow_state(rig) == files
+    monkeypatch.setattr(rig.t, "manifest", real)
+    rig.sh.verify(rig.fs)
+    assert_true_to_card(rig)
+
+
 def test_check_pending_rereads_the_pending_folder(rig):
     rig.sh.verify(rig.fs)
     rig.sh.meta["pending_check"] = True
@@ -199,7 +217,7 @@ def test_check_pending_rereads_the_pending_folder(rig):
     rig.reset()
     assert rig.sh.check_pending(rig.fs)
     assert "PSP/PSPURP/pending/x.txt" not in rig.sh.entries and not rig.sh.meta["pending_check"]
-    assert rig.cmds[pt.T_STAT] == 1
+    assert rig.cmds[pt.T_STAT] == 2       # the check itself, and once more: is what the listing lacks really gone?
 
 
 def test_journal_play_rereads_that_folder_only_and_finds_its_saves(rig):
@@ -277,11 +295,17 @@ def test_a_failed_rules_pull_is_tried_again(rig, monkeypatch):
 
 def test_check_after_our_own_sync_finds_nothing(lib, card, world, tmp_path):
     """What a sync wrote (installs, pushes, manifests, the game list) is in the shadow with the card's own times:
-    the next check (a play session's folder re-read, the weekly full check) fetches nothing."""
+    the next check (a play session's folder re-read, the weekly full check) fetches nothing. The library's files are
+    hours old (as in real use; a freshly made fixture is within FAT's 2 s of the write, which hid that only the
+    last game of a one-stream install read its card times back: flaky under load)."""
     from pspurp.core import sync_core, twoway
     from pspurp.core.twoway import Selection
     from test_sync_core import LA, clone
     lib2, card2 = clone(lib, card, tmp_path)
+    old = time.time() - 6 * 3600
+    for p in lib2.root.rglob("*"):
+        if p.is_file() and not p.is_symlink():
+            os.utime(p, (old, old))
     fake = FakePsp(card2)
     with pt.PspTransfer.connect(fake.connector) as t:
         fs = cardfs.link_cardfs(t)
@@ -296,3 +320,7 @@ def test_check_after_our_own_sync_finds_nothing(lib, card, world, tmp_path):
         gen = sh.generation
         res = sh.verify(fs)
         assert not res["changed"] and pulled == [] and sh.generation == gen, (res, pulled)
+        games = [r for r in sh.entries if r.startswith("PSP/GAME/PSPURP/games/")]
+        assert len({r.split("/")[4] for r in games}) > 1          # several games: one install stream
+        for r in games:
+            assert abs(sh.entries[r][1] - fs.stat(r).mtime) <= shm.FAT_TIME_S, r

@@ -272,15 +272,17 @@ def plan_files(card_root: Path, ini_planned: bool) -> dict[str, Path]:
 def apply_live(fs, cid: str, on: bool, shadow_root: Optional[Path] = None) -> bool:
     """Write wifi= (and the key) to a connected PSP now (any CardFS: link or mounted stick). False: kept for the
     next sync. The shadow's copies follow so the next plan sees the card as it is."""
-    from .cardfs import PushItem
+    from .cardfs import CardFSNotFound, NOT_THERE, PushItem
     from .errors import PSPURPError
+    absent = (*NOT_THERE, CardFSNotFound)       # any other failure to read ends it below: the PSP's own link.ini and
+    #                                             key are never replaced because they couldn't be read once
     if not valid_card_id(cid):
         return False
     set_wanted(cid, on)
     try:
         try:
             cur = fs.read_bytes(INI_REL)
-        except (OSError, PSPURPError):
+        except absent:
             cur = _bundled_ini()
         if not cur:
             return False
@@ -291,7 +293,7 @@ def apply_live(fs, cid: str, on: bool, shadow_root: Optional[Path] = None) -> bo
         key = card_key_bytes(cid)
         try:
             have = fs.read_bytes(KEY_REL)
-        except (OSError, PSPURPError):
+        except absent:
             have = None
         if have != key:
             items.append(PushItem(KEY_REL, key))

@@ -191,3 +191,40 @@ def test_list_refs_follow_the_library_record_and_count_as_shareable(tmp_path):
     assert lists.link_records([rec])
     again = GameLists(tmp_path / "lists.json").get(gl.id)
     assert again.games[0].itch_url == rec.itch_url and again.games[0].itch_game_id == 9
+
+
+def test_lists_with_follows_every_change_like_a_plain_search(lists, tmp_path):
+    a, b = lists.create("Horror"), lists.create("Short")
+    lists.add_game(a.id, ref(1))
+    lists.add_game(b.id, ref(1))
+    lists.set_liked(ref(1), True)
+    names = lambda r: [gl.name for gl in lists.own_with(r)]   # noqa: E731
+    assert names(ref(1)) == ["Horror", "Short"] and names(ref(2)) == []
+    assert names(GameRef(itch_game_id=1)) == ["Horror", "Short"]          # by its id alone
+    # two different pages are two games, whatever else they share (same_game)
+    assert names(GameRef(itch_url="https://other.itch.io/x", itch_game_id=1)) == []
+    lists.rename(a.id, "Scary")
+    assert names(ref(1)) == ["Scary", "Short"]
+    lists.move_list(b.id, 1)
+    assert names(ref(1)) == ["Short", "Scary"]
+    lists.remove_game(b.id, ref(1))
+    assert names(ref(1)) == ["Scary"]
+    lists.link_records([SimpleNamespace(id="g1", title="Game 1", itch_url=ref(1).itch_url, itch_game_id=1)])
+    assert names(GameRef(library_id="g1")) == ["Scary"]                   # found by its library record now
+    lists.delete(a.id)
+    assert names(ref(1)) == [] and lists.is_liked(ref(1))
+    lists.set_liked(ref(1), False)
+    assert not lists.is_liked(ref(1))
+    late = lists.create("Late")
+    GameLists(lists.file).add_game(late.id, ref(3))
+    lists.load()                                                          # the file was changed elsewhere
+    assert names(ref(3)) == ["Late"]
+
+
+def test_a_change_the_disk_refuses_still_shows(lists, monkeypatch):
+    a = lists.create("Horror")
+    assert lists.own_with(ref(1)) == []
+    monkeypatch.setattr("pspurp.core.lists.atomic_write_json", lambda *_a: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError):
+        lists.add_game(a.id, ref(1))
+    assert lists.own_with(ref(1)) == [a]

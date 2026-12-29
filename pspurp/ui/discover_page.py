@@ -25,6 +25,7 @@ from pspurp.core import detect
 from pspurp.core import game_index, game_info
 from pspurp.core import compat_cache, upload_sizes
 from pspurp.core.discover_merge import MergedFeed
+from pspurp.core.listed_games import from_ref, listed_games, page_key
 from pspurp.core.lists import GameRef
 from pspurp.core.settings import RENPY_UPGRADE
 from pspurp.core.library_match import TITLE as TITLE_MATCH, link_to_itch, match_game
@@ -36,7 +37,8 @@ from .context import AppContext
 from .discover_widgets import MiniCard, ScreenshotViewer, Thumb
 from .download_queue import DONE, FAILED, QUEUED
 from .jobs import Job, guarded
-from .lists_ui import MIME as LIST_MIME, LikeButton, add_list_actions, fill_add_menu, paint_heart, refs_mime
+from .lists_ui import (MIME as LIST_MIME, AddListButton, LikeButton, ListLinks, add_list_actions, fill_add_menu, lists_tip,
+                       paint_heart, paint_lists_badge, refs_mime)
 from .widgets import (Card, Chip, CoverView, EmptyState, FitGrid, ProgressPanel, ResultBanner, VScrollArea, WrapLabel,
                       button, cancel_button, chip_colors, dialog_footer, dialog_header, fit_control, fit_text_width,
                       muted_label, page_layout, primary_button, show_error, show_info, subtitle_label, title_block)
@@ -45,6 +47,8 @@ from .widgets import run_modal
 ROLE_GAME = Qt.ItemDataRole.UserRole + 1
 OWNED_KEY = "owned"
 ENGINES_VIEW = "engines"
+LISTED_VIEW = "listed"      # a list state's key while "In my lists" is on
+ANY_LIST = "*"              # the list filter: any of the player's own lists (else a list's id; "" = off)
 LOVE_DOWNLOAD_NOTE = ("Experimental: LÖVE games may need fixes to run well on the PSP. PSPURP checks the game after "
                       "downloading and lists what it found.")
 WEB_EXPORT_CHIP = "Browser version – converted for PSP"
@@ -421,6 +425,10 @@ class GamesModel(QAbstractListModel):
     def liked(self, game: ItchGame) -> bool:
         return self.ctx.lists.is_liked(self.ref_for(game))
 
+    def own_lists(self, game: ItchGame) -> list:
+        """The player's own lists the game is in (Liked has its heart)."""
+        return self.ctx.lists.own_with(self.ref_for(game))
+
     # drag a game onto a game list
     def flags(self, index: QModelIndex):
         f = super().flags(index)
@@ -502,7 +510,8 @@ class GamesModel(QAbstractListModel):
             v = self.verdict(g)
             eng = ", ".join(itch.SOURCES_BY_KEY[k].label for k in (g.engines or []) if k in itch.SOURCES_BY_KEY)
             bits = [g.title, f"by {g.author}" if g.author else "", f"In: {eng}" if eng else "", g.price_label,
-                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build, Bitsy, LÖVE, PICO-8 or TIC-80 game)" if g.browser_only else g.availability)]
+                    itch.verdict_chip(v) if v else ("Browser version (EasyRPG web build, Bitsy, LÖVE, PICO-8 or TIC-80 game)" if g.browser_only else g.availability),
+                    lists_tip(self.own_lists(g))]
             return "\n".join(b for b in bits if b)
         return None
 
@@ -680,8 +689,11 @@ class GameCardDelegate(QStyledItemDelegate):
         x = r.x() + 12
         chips = []
         dl = self.model.ctx.downloads.item_for(g.url)
-        if dl is not None and dl.running:
+        loading = dl is not None and dl.running
+        if loading:
             self._draw_progress(p, cr, dl.fraction, t)
+        bx, by, room = self.lists_badge_place(cr, loading)
+        paint_lists_badge(p, bx, by, self.model.own_lists(g), room, over_picture=True)
         if dl is not None and (dl.active or dl.state == FAILED):
             chips.append((dl.badge(), "danger" if dl.state == FAILED else "info"))
         elif verdict:
@@ -693,7 +705,8 @@ class GameCardDelegate(QStyledItemDelegate):
         elif dim:
             chips.append((g.availability, "neutral"))
         else:
-            chips.append((g.price_label, "ok" if g.is_free else "accent"))
+            if g.price_label:   # "" = not known (a game only a list knows)
+                chips.append((g.price_label, "ok" if g.is_free else "accent"))
             if g.browser_only:
                 chips.append(("Browser version", "info"))
             if self.model.library_record(g) is not None:
@@ -705,6 +718,13 @@ class GameCardDelegate(QStyledItemDelegate):
         for text, kind in chips:
             x += self._chip(p, x, cy, text, kind, option.font, r.right() - x) + 6
         p.restore()
+
+    @staticmethod
+    def lists_badge_place(cover: QRect, loading: bool = False) -> tuple[int, int, int]:
+        """(x, y, room) of the list badge: the cover's bottom-left corner, above the download bar; the engine chips
+        and the ♥ have the top, the state chips their own row under the cover."""
+        h = QFontMetrics(theme.pixel_font()).height() + 6
+        return cover.x() + 6, cover.bottom() - 5 - h - (10 if loading else 0), cover.width() - 12
 
     HEART = 24
 
@@ -1051,6 +1071,7 @@ class GameDetails(QWidget):
     """Right-hand panel: cover, description, price, links, Download & add with progress."""
 
     sign_in_requested = Signal()
+    list_requested = Signal(str)   # open this game list
     other_shown = Signal()       # a 'More by this developer' game replaced the one picked in a list
 
     def __init__(self, ctx: AppContext, model: GamesModel, parent: QWidget | None = None) -> None:
@@ -1090,12 +1111,14 @@ class GameDetails(QWidget):
         self.like_btn = LikeButton()
         self.like_btn.clicked.connect(self._like_clicked)
         like_row.addWidget(self.like_btn)
-        self.add_list_btn = button("Add to list", "lists")
-        self.add_list_btn.setToolTip("Put this game in one of your game lists (it doesn't need to be downloaded)")
+        self.add_list_btn = AddListButton("Put this game in one of your game lists (it doesn't need to be downloaded)")
         self.add_list_btn.clicked.connect(self._add_to_list_menu)
         like_row.addWidget(self.add_list_btn)
         like_row.addStretch(1)
         lay.addLayout(like_row)
+        self.list_links = ListLinks()
+        self.list_links.open_list.connect(self.list_requested)
+        lay.addWidget(self.list_links)
         self.chips = FlowLayout(h_spacing=6, v_spacing=6)
         self.price_chip = Chip()
         self.state_chip = Chip()
@@ -1186,6 +1209,7 @@ class GameDetails(QWidget):
         model.covers.loaded.connect(self._image_loaded)
         ctx.itch_changed.connect(self._refresh_actions)
         ctx.library_changed.connect(self._refresh_actions)
+        ctx.library_changed.connect(self._refresh_like)
         ctx.downloads.changed.connect(self._queue_changed)
         ctx.downloads.progress.connect(self._queue_progress)
         ctx.lists_changed.connect(self._refresh_like)
@@ -1194,6 +1218,9 @@ class GameDetails(QWidget):
     def _refresh_like(self) -> None:
         if self.game is not None:
             self.like_btn.set_liked(self.model.liked(self.game))
+            lists = self.model.own_lists(self.game)
+            self.add_list_btn.set_lists(lists)
+            self.list_links.set_lists(lists)
 
     def _like_clicked(self) -> None:
         if self.game is not None:
@@ -1218,6 +1245,7 @@ class GameDetails(QWidget):
         self.title.setText(game.title)
         self._set_authors(game, None)
         self.price_chip.set(game.price_label, "ok" if game.is_free else "accent")
+        self.price_chip.setVisible(bool(game.price_label))
         for c in self.engine_chips:
             self.chips.removeWidget(c)
             c.deleteLater()
@@ -1675,6 +1703,7 @@ class ListState:
     queue: list = field(default_factory=list)  # engines still to fetch in the round under way
     round_total: int = 0
     round_done: int = 0
+    left_out: int = 0        # "In my lists" only: listed games the engines / filters leave out
 
 
 class SegmentButton(QPushButton):
@@ -2003,7 +2032,9 @@ class DiscoverPage(QWidget):
                                                  "between the engines, so no engine fills the top.")
         self.price_box = self._combo(itch.PRICES, "Price")
         self.genre_box = self._combo(itch.GENRES, "Genre, as the developer set it on itch.io")
-        for w in (self.sort_box, self.price_box, self.genre_box):
+        self.list_box = self._combo((("", "All games"),), "Only games in your own game lists: any of them, or one")
+        self.list_box.currentIndexChanged.connect(self._list_picked)
+        for w in (self.sort_box, self.price_box, self.genre_box, self.list_box):
             self.opts_flow.addWidget(w)
         self.windows_only = QCheckBox("Windows downloads only")
         self.windows_only.setToolTip("Hide games that itch.io only has as a browser version or for other systems. "
@@ -2043,7 +2074,7 @@ class DiscoverPage(QWidget):
         self.more_tags.setVisible(False)   # only while the index can filter the list's tags
         self.tags_flow.addWidget(self.more_tags)
         fb.addWidget(tags)
-        fit_control(self.sort_box, self.price_box, self.genre_box, self.windows_only, self.clear_btn, self.other_tag,
+        fit_control(self.sort_box, self.price_box, self.genre_box, self.list_box, self.windows_only, self.clear_btn, self.other_tag,
                     self.more_tags)
         lay.addWidget(self.filters_box)
         self.filters_hint = muted_label("Filters and ordering apply to the itch.io lists; your own games are all shown here.")
@@ -2197,6 +2228,8 @@ class DiscoverPage(QWidget):
         self.proxy.modelReset.connect(self._update_footer)
         for k, b in self.segments.items():
             b.setChecked(k == self.view_key)
+        self._fill_list_box()
+        ctx.lists_changed.connect(self._lists_changed)   # after the models' own slots
         self._restore_filters()
         self._restore_engines()
         self._exp_shown = itch.experimental_on()
@@ -2347,22 +2380,122 @@ class DiscoverPage(QWidget):
     def _filters_changed(self, *_: object) -> None:
         self._filters_cache = None
         f = self._filters()
-        self.clear_btn.setVisible(f.active)
+        self.clear_btn.setVisible(f.active or bool(self.list_filter))
         self._save_extra(self.FILTERS_SETTING, f.to_dict())
         if self.started:
             self._activate()
 
     def clear_filters(self) -> None:
-        widgets = [self.sort_box, self.price_box, self.genre_box, *self.tag_chips.values()]
+        widgets = [self.sort_box, self.price_box, self.genre_box, self.list_box, *self.tag_chips.values()]
         for w in widgets:
             w.blockSignals(True)
-        for c in (self.sort_box, self.price_box, self.genre_box):
+        for c in (self.sort_box, self.price_box, self.genre_box, self.list_box):
             c.setCurrentIndex(0)
         for chip in self.tag_chips.values():
             chip.setChecked(False)
         for w in widgets:
             w.blockSignals(False)
         self._filters_changed()
+
+    # --- "In my lists" ------------------------------------------------------------
+    LIST_NAME_W = 200     # px of a list's name in the filter before it is cut
+
+    @property
+    def list_filter(self) -> str:
+        """"" = off, ANY_LIST, or a list's id. Not remembered: a forgotten one would hide nearly everything."""
+        return self.list_box.currentData() or ""
+
+    def _listing(self) -> bool:
+        """The page shows the games of the player's lists (also ones no feed brought), not itch.io's lists."""
+        return bool(self.list_filter) and self.view_key == ENGINES_VIEW
+
+    def _fill_list_box(self) -> None:
+        """All games · In my lists · each own list · Liked; hidden while there is no list to pick."""
+        keep, box, lists = self.list_filter, self.list_box, self.ctx.lists
+        liked = lists.liked if lists.liked.games or keep == lists.liked.id else None
+        box.blockSignals(True)
+        box.clear()
+        box.addItem("All games", "")
+        if lists.own:
+            box.addItem("In my lists", ANY_LIST)
+            box.insertSeparator(box.count())
+        fm = box.fontMetrics()
+        for gl in lists.own + ([liked] if liked else []):
+            box.addItem(fm.elidedText(gl.name, Qt.TextElideMode.ElideRight, self.LIST_NAME_W), gl.id)
+            box.setItemData(box.count() - 1, gl.name, Qt.ItemDataRole.ToolTipRole)
+        box.setCurrentIndex(max(0, box.findData(keep) if keep else 0))
+        box.blockSignals(False)
+        box.setVisible(box.count() > 1)
+
+    def _list_picked(self, *_: object) -> None:
+        self.clear_btn.setVisible(self._filters().active or bool(self.list_filter))
+        if self.started and self.view_key == ENGINES_VIEW:   # his own itch.io games are not narrowed
+            self._activate()
+
+    def _lists_changed(self) -> None:
+        """A list was made, filled, renamed or deleted: the filter offers the new ones, and the games follow."""
+        was = self.list_filter
+        self._fill_list_box()
+        if was and not self.list_filter:   # the chosen list is gone: back to every game
+            self._drop_listed()
+            self._list_picked()
+        elif was:
+            self._refresh_listed()
+
+    def _drop_listed(self) -> None:
+        for key in [k for k in self.states if k[0] == LISTED_VIEW]:
+            del self.states[key]
+
+    def _refresh_listed(self) -> None:
+        """The lists or what is known about their games changed: same place, same picked card, new games."""
+        self._drop_listed()
+        if not self.started or not self._listing() or not self.engine_keys:
+            return
+        games = self._state().games
+        if games != self.model.games:
+            picked = self.view.currentIndex().data(ROLE_GAME)
+            sb = self.view.verticalScrollBar()
+            pos = sb.value()
+            self.model.set_games(games)
+            self.view.doItemsLayout()
+            row = next((i for i, g in enumerate(games) if picked is not None and g.url == picked.url), -1)
+            idx = self.proxy.mapFromSource(self.model.index(row)) if row >= 0 else QModelIndex()
+            if idx.isValid():     # the details already show it
+                sm = self.view.selectionModel()
+                sm.blockSignals(True)
+                sm.setCurrentIndex(idx, sm.SelectionFlag.ClearAndSelect)
+                sm.blockSignals(False)
+            sb.setValue(pos)
+        self._show_list()
+        self._update_footer()
+
+    def _chosen_lists(self) -> list:
+        f = self.list_filter
+        return [gl for gl in self.ctx.lists.lists if (not gl.is_liked if f == ANY_LIST else gl.id == f)]
+
+    def _listed_words(self) -> str:
+        """"your lists" / "“Horror”"."""
+        return "your lists" if self.list_filter == ANY_LIST else "“" + "”, “".join(
+            gl.name for gl in self._chosen_lists()) + "”"
+
+    def _listed_state(self) -> ListState:
+        """The listed games: details from the index and the feeds loaded so far, else what the list knows."""
+        loaded: dict[str, ItchGame] = {}
+        for games in [*self.feed_cache.values(), *(st.games + st.held for st in self.states.values())]:
+            for g in games:
+                loaded[page_key(g.url)] = g
+        feed = self.states.get((ENGINES_VIEW, self._filters(), self.engine_keys))
+        games, left_out = listed_games(self.index, [r for gl in self._chosen_lists() for r in gl.games],
+                                       self.engine_keys, self._filters(), loaded,
+                                       {page_key(g.url) for g in feed.games + feed.held} if feed is not None else ())
+        return ListState(games=games, loaded=True, exhausted=True, left_out=left_out)
+
+    def _listed_status(self, st: ListState, shown: int) -> str:
+        n = len(st.games)
+        text = (f"{shown} of {plural(n, 'game')}" if shown != n else plural(n, "game")) + f" in {self._listed_words()}"
+        if st.left_out:
+            text += f" · {st.left_out} more left out by the engines or filters"
+        return text
 
     # --- engines ----------------------------------------------------------------
     def _experimental_changed(self) -> None:
@@ -2444,12 +2577,16 @@ class DiscoverPage(QWidget):
     def _key(self) -> tuple:
         if self.view_key == OWNED_KEY:
             return (OWNED_KEY, None, ())
+        if self._listing():
+            return (LISTED_VIEW, self._filters(), self.engine_keys, self.list_filter)
         return (ENGINES_VIEW, self._filters(), self.engine_keys)
 
     def _state(self) -> ListState:
         key = self._key()
         st = self.states.get(key)
-        if st is None:
+        if st is None and key[0] == LISTED_VIEW:
+            st = self.states[key] = self._listed_state()
+        elif st is None:
             st = self.states[key] = ListState()
             if key[0] == ENGINES_VIEW:
                 st.merge = MergedFeed(self.selected_sources(), key[1])
@@ -2492,6 +2629,7 @@ class DiscoverPage(QWidget):
             self._update_footer()
             self._schedule_api_search()
             return
+        self._drop_listed()   # read afresh: the feeds may know more by now
         st = self._state()
         self._release_held(st)
         self.model.set_games(st.games)
@@ -2522,6 +2660,19 @@ class DiscoverPage(QWidget):
                 set_empty_text(self.no_results, f"No games named “{self.search.text().strip()}” for "
                                                 f"{self._engines_text()} on itch.io. Try other words or more engines.")
                 self.stack.setCurrentWidget(self.no_results)
+            return
+        if self._listing() and not self.proxy.rowCount():
+            if st.games:
+                self.no_results_further.setVisible(False)
+                set_empty_text(self.no_results, f"No games named “{self.search.text().strip()}” in "
+                                                f"{self._listed_words()}.")
+                self.stack.setCurrentWidget(self.no_results)
+            elif st.left_out:
+                self.stack.setCurrentWidget(self.no_match)
+            else:
+                set_empty_text(self.nothing, f"No itch.io games in {self._listed_words()} yet. "
+                                             "“Add to list” in a game's details puts it in one.")
+                self.stack.setCurrentWidget(self.nothing)
             return
         if not st.games:
             if self.view_key != OWNED_KEY and self._filters().active:
@@ -2584,7 +2735,7 @@ class DiscoverPage(QWidget):
         return bool(self.jobs) or self._job is not None or self._pump_timer.isActive()
 
     def _searching(self) -> bool:
-        return bool(self.search.text().strip()) and self.view_key != OWNED_KEY
+        return bool(self.search.text().strip()) and self.view_key != OWNED_KEY and not self._listing()
 
     def _can_search_more(self, st: ListState) -> bool:
         """A search keeps loading while it has checked fewer than ``search_limit`` games (all engines together)."""
@@ -2632,7 +2783,7 @@ class DiscoverPage(QWidget):
     # --- loading: the owned list (one API call) or a round over the engines ---------
     def load_more(self) -> None:
         key = self._key()
-        if key in self.jobs:
+        if key in self.jobs or key[0] == LISTED_VIEW:
             return
         if key[0] == ENGINES_VIEW and not key[2]:
             return
@@ -2892,7 +3043,9 @@ class DiscoverPage(QWidget):
         shown = self.proxy.rowCount()
         loading = self._loading()
         err = self._error_text(st)
-        if self._index_searching():
+        if self._listing():
+            self.status.setText(self._listed_status(st, shown))
+        elif self._index_searching():
             self.status.setText(f"{plural(shown, 'game')} match" + ("es" if shown == 1 else ""))
         elif n == 0:
             self.status.setText("")
@@ -2926,6 +3079,8 @@ class DiscoverPage(QWidget):
         """'all engines · Newest · Free · horror': the lists and the filters a search runs in."""
         if self.view_key == OWNED_KEY:
             return "your itch.io games"
+        if self._listing():
+            return self._listed_words()
         bits = [self._engines_text()]
         f = self._filters()
         for value, options in ((f.sort, itch.ORDERS), (f.price, itch.PRICES), (f.genre, itch.GENRES)):
@@ -3026,8 +3181,8 @@ class DiscoverPage(QWidget):
                 return
         self._unpick(self.view)
         self._unpick(self.api_view)
-        self._show_details(ItchGame(url=url, title=title or url, cover_url=cover_url, game_id=game_id or None),
-                           self.model)
+        self._show_details(from_ref(GameRef(itch_url=url, title=title or url, cover_url=cover_url,
+                                            itch_game_id=game_id)), self.model)
         if cover_url:
             self.model._ensure_cover(cover_url)
 
@@ -3115,6 +3270,9 @@ class DiscoverPage(QWidget):
         for key in [k for k in self.states if k[0] == ENGINES_VIEW and
                     (k[1].tags or any(self.index.can_serve(e, k[1]) for e in k[2]))]:
             del self.states[key]
+        if self._listing():
+            self._refresh_listed()
+            return
         if self.started and self.view_key == ENGINES_VIEW and (
                 self._index_searching() or self._filters().tags
                 or any(self.index.can_serve(e, self._filters()) for e in self.engine_keys)):

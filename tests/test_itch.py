@@ -548,6 +548,13 @@ def test_engine_markers_from_listings():
     assert detect.engine_from_names(["g/renpy/common/00start.rpy", "g/game.exe"]) == "Ren'Py"
     assert detect.engine_from_names(["g/www/js/rpg_core.js"]) == "RPG Maker MV"
     assert detect.engine_from_names(["g/js/rmmz_core.js"]) == "RPG Maker MZ"
+    # NW.js / Electron ship Chromium's .pak files: not Unreal
+    nw = ["g/Game.exe", "g/nw.dll", "g/package.json", "g/resources.pak", "g/nw_100_percent.pak", "g/locales/en-US.pak"]
+    assert detect.engine_from_names(nw + ["g/js/rmmz_core.js"]) == "RPG Maker MZ"
+    assert detect.engine_from_names(nw + ["g/www/js/rpg_core.js"]) == "RPG Maker MV"
+    assert detect.engine_from_names(nw) == "RPG Maker MV/MZ"
+    assert detect.engine_from_names(["g/app.exe", "g/resources.pak", "g/locales/de.pak"]) is None
+    assert detect.engine_from_names(["g/MyGame/Content/Paks/MyGame-WindowsNoEditor.pak"]) == "Unreal Engine"
     assert detect.engine_from_names(["g/package.json", "g/nw.dll"]) == "RPG Maker MV/MZ"
     assert detect.engine_from_names(["g/Game.rgss3a"]) == "RPG Maker VX Ace"
     assert detect.engine_from_names(["g/Game.rgss2a"]) == "RPG Maker VX"
@@ -563,6 +570,15 @@ def test_engine_markers_from_listings():
     assert detect.engine_message("Godot", "Tiny") == "Tiny is a Godot game. It's made for modern PCs, so it can't run on the PSP."
     assert "RPG Maker 2000 or RPG Maker 2003" in detect.engine_message("RPG Maker MV", "X")
     assert "web browser" in detect.engine_message(detect.BROWSER_ONLY, "Tag")
+
+
+def test_old_unreal_verdicts_are_dropped(home):
+    f = itch.verdicts_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"_v": 2, "id:1": "Unreal Engine", "id:2": "Unity", "id:3": "Browser game"}))
+    assert itch.load_verdicts() == {"id:2": "Unity", "id:3": "Browser game"}
+    itch.remember_verdict(itch.ItchGame("https://a.itch.io/b", "B", game_id=4), "Unreal Engine")
+    assert itch.load_verdicts()["id:4"] == "Unreal Engine" and "id:1" not in itch.load_verdicts()
 
 
 def test_precheck_refuses_unreal_before_downloading(tmp_path, home):

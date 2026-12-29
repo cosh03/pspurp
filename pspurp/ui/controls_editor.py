@@ -23,7 +23,7 @@ from .widgets import (button, cancel_button, confirm, dialog_footer, dialog_head
 from .widgets import ask_text, run_modal
 
 ENGINE_NAMES = {"love": "LÖVE", "pico8": "PICO-8", "tic80": "TIC-80", "ags": "AGS", "easyrpg": "EasyRPG (RPG Maker)",
-                "bitsy": "Bitsy", "retro": "RetroArch (GBA / GB / NES)"}
+                "bitsy": "Bitsy", "retro": "RetroArch (GBA / GB / NES)", "godot": "Godot", "gamemaker": "GameMaker"}
 INPUT_NAMES = {"UP": "Up", "DOWN": "Down", "LEFT": "Left", "RIGHT": "Right", "CROSS": "Cross", "CIRCLE": "Circle",
                "SQUARE": "Square", "TRIANGLE": "Triangle", "L": "L", "R": "R", "START": "Start", "SELECT": "Select"}
 STICK_NAMES = {"": "Player default", "dpad": "Stick = d-pad", "mouse": "Stick moves the mouse / cursor",
@@ -231,6 +231,9 @@ class ActionPicker(QDialog):
             self.list.addItem(it)
         self.list.itemChanged.connect(self._changed)
         self.order = list(current)
+        self.full = muted_label("That's all this button can hold on the PSP: untick one first.")
+        self.full.setVisible(False)
+        lay.addWidget(self.full)
         clear = button("Nothing", kind="Flat")
         clear.clicked.connect(self._clear)
         ok = primary_button("Use")
@@ -251,6 +254,12 @@ class ActionPicker(QDialog):
                     self.list.blockSignals(True)
                     it.setCheckState(Qt.CheckState.Unchecked)
                     self.list.blockSignals(False)
+                    return
+                if not C.value_fits(" ".join(self.order + [a])):    # the PSP reads at most 95 bytes per button
+                    self.list.blockSignals(True)
+                    it.setCheckState(Qt.CheckState.Unchecked)
+                    self.list.blockSignals(False)
+                    self.full.setVisible(True)
                     return
                 self.order.append(a)
         elif a in self.order:
@@ -569,8 +578,13 @@ class ControlsEditorDialog(QDialog):
     def _key(self, inp: str) -> str:
         return f"mouse.{inp}" if self.mouse_layer else inp
 
+    def shown(self) -> C.Mapping:
+        """The mapping as the PSP plays it (Godot, GameMaker: empty buttons keep the game's own map)."""
+        return C.shown_mapping(self.lib, self.rec, self.m) if self.rec is not None else self.m
+
     def _refresh(self) -> None:
-        m = self.m
+        m = self.shown()
+        own = {k for k in C.INPUTS if not self.m.inputs.get(k) and m.inputs.get(k)}   # Godot: the game's own map
         dim = C.unused_inputs(m, self.rec) if self.rec is not None else set()
         texts = {}
         for inp in C.INPUTS:
@@ -591,7 +605,8 @@ class ControlsEditorDialog(QDialog):
             it = QTreeWidgetItem([INPUT_NAMES[inp] + (" (mouse on)" if self.mouse_layer else ""),
                                   C.action_verb(v, self.labels) or ("not used by the game" if inp in dim and
                                                                     not self.mouse_layer else ""),
-                                  ", ".join(C.action_label(a) for a in C.value_actions(v)) or "Nothing"])
+                                  (", ".join(C.action_label(a) for a in C.value_actions(v)) or "Nothing")
+                                  + ("  (the game's own)" if inp in own and not self.mouse_layer else "")])
             it.setData(0, Qt.ItemDataRole.UserRole, inp)
             if inp in dim and not self.mouse_layer:
                 for c in range(3):
@@ -630,7 +645,8 @@ class ControlsEditorDialog(QDialog):
             return
         seen = C.seen_unmapped(self.m, self.rec) if self.rec is not None else []
         used = C.used_actions(self.rec) if self.rec is not None else []
-        dlg = ActionPicker(self.engine, inp, self.m.inputs.get(self._key(inp), ""), self.labels, seen, self, used=used)
+        dlg = ActionPicker(self.engine, inp, self.shown().inputs.get(self._key(inp), ""), self.labels, seen, self,
+                           used=used)
         if run_modal(dlg) == QDialog.DialogCode.Accepted:
             self.bind(inp, dlg.value())
 
@@ -666,7 +682,7 @@ class ControlsEditorDialog(QDialog):
 
     def bind_game_control(self, row, target: str, keep: bool = False) -> None:
         """Make a PSP button (or "DPAD", "" = none) send one of the game's controls (also used by tests)."""
-        C.bind_game_control(self.m, row, target, keep)
+        C.bind_game_control(self.m, row, target, keep, base=self.shown())
         self._mark_custom()
         self._refresh()
 

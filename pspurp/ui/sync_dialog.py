@@ -371,14 +371,14 @@ class SyncDialog(QDialog):
             cb = QCheckBox()
             cb.setChecked(self.sel.game_on(it))
             cb.toggled.connect(lambda on, k=it.key: self._game_toggled(k, on))
-            self.game_checks[it.key] = cb
+            self._keep_check(it, cb)
             r = QHBoxLayout()
             r.setSpacing(6)
             r.addWidget(cb, 0, Qt.AlignmentFlag.AlignTop)
             c = QVBoxLayout()
             c.setSpacing(1)
             c.addWidget(ClickLabel(it.game_label + " (this sync only)", cb))
-            c.addWidget(WrapLabel(it.game_detail(), name="Muted"))
+            c.addWidget(WrapLabel(self._detail(it), name="Muted"))
             r.addLayout(c, 1)
             col.addLayout(r)
         if it.can_remove:
@@ -481,16 +481,26 @@ class SyncDialog(QDialog):
         cb = QCheckBox()
         cb.setChecked(self.sel.game_on(it))
         cb.toggled.connect(lambda on, k=it.key: self._game_toggled(k, on))
-        self.game_checks[it.key] = cb
+        self._keep_check(it, cb)
         hl.addWidget(cb, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(1)
         col.addWidget(ClickLabel(it.game_label, cb))
-        detail = WrapLabel(it.game_detail(), name="Muted")
+        detail = WrapLabel(self._detail(it), name="Muted")
         detail.setToolTip(self._game_tip(it))
         col.addWidget(detail)
         hl.addLayout(col, 1)
         return w
+
+    def _keep_check(self, it: SyncItem, cb: QCheckBox) -> None:
+        if it.refused:          # the PSP's player won't take this build: listed with the reason, never copied
+            cb.setEnabled(False)
+        else:
+            self.game_checks[it.key] = cb
+
+    @staticmethod
+    def _detail(it: SyncItem) -> str:
+        return f"Not copied: {it.refused}" if it.refused else it.game_detail()
 
     @staticmethod
     def _game_tip(it: SyncItem) -> str:
@@ -596,22 +606,26 @@ class SyncDialog(QDialog):
         for it in self._items_for(d):
             if it.game_action == d and it.key in self.game_checks:
                 self.game_checks[it.key].setChecked(on)
-            if self.save_dir.get(it.key) == d and it.key in self.save_checks and self.save_checks[it.key].isEnabled():
+            if self.save_dir.get(it.key) == d and it.key in self._bulk_saves(on):
                 self.save_checks[it.key].setChecked(on)
         self._refresh_headers()
+
+    def _bulk_saves(self, on: bool) -> dict[str, QCheckBox]:
+        """The save ticks a "tick all" box sets: not another PSP's saves over this one's own (each its own tick)."""
+        return {k: cb for k, cb in self.save_checks.items() if cb.isEnabled() and not (
+            on and self.plan.get(k).save_ask and self.save_dir.get(k) == Direction.TO_PSP)}
 
     def _section_saves_clicked(self, d: Direction) -> None:
         on = self.section_save_checks[d].checkState() != Qt.CheckState.Unchecked
         for it in self._items_for(d):
-            if self.save_dir.get(it.key) == d and it.key in self.save_checks and self.save_checks[it.key].isEnabled():
+            if self.save_dir.get(it.key) == d and it.key in self._bulk_saves(on):
                 self.save_checks[it.key].setChecked(on)
         self._refresh_headers()
 
     def _all_saves_clicked(self) -> None:
         on = self.all_saves.checkState() != Qt.CheckState.Unchecked
-        for cb in self.save_checks.values():
-            if cb.isEnabled():
-                cb.setChecked(on)
+        for cb in self._bulk_saves(on).values():
+            cb.setChecked(on)
         self._refresh_headers()
 
     def _refresh_headers(self) -> None:
@@ -620,9 +634,10 @@ class SyncDialog(QDialog):
                 continue
             try:
                 items = self._items_for(d)
-                g_total = [it for it in items if it.game_action == d]
-                s_total = [it for it in items if self.save_dir.get(it.key) == d and self.save_checks.get(it.key) is not None
-                           and self.save_checks[it.key].isEnabled()]
+                g_total = [it for it in items if it.game_action == d and not it.refused]
+                bulk = self._bulk_saves(True)
+                s_total = [it for it in items if self.save_dir.get(it.key) == d and
+                           (it.key in bulk or it.key in self.save_checks and self.save_checks[it.key].isChecked())]
                 g_on = sum(1 for it in g_total if self.sel.game_on(it))
                 s_on = sum(1 for it in s_total if self.sel.save_dir(it) == d)
                 _tri(self.section_checks[d], g_on + s_on, len(g_total) + len(s_total))
@@ -630,7 +645,7 @@ class SyncDialog(QDialog):
                 self.section_chips[d].setText(str(g_on + s_on))
             except RuntimeError:   # widgets of a section being rebuilt
                 pass
-        enabled = [cb for cb in self.save_checks.values() if cb.isEnabled()]
+        enabled = [cb for k, cb in self.save_checks.items() if k in self._bulk_saves(True) or cb.isChecked()]
         _tri(self.all_saves, sum(1 for cb in enabled if cb.isChecked()), len(enabled))
         need = selected_bytes(self.plan, self.sel)
         added, freed = selected_change(self.plan, self.sel)

@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import game_fixes, renpy_old_paks
 from .errors import Cancelled, PSPURPError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, now_iso, rmtree_force
@@ -346,12 +347,13 @@ def apply_update(client, lib: Library, game_id: str, progress: Optional[Progress
     was = {"filename": (rec.origin or {}).get("filename", ""), "date": (rec.origin or {}).get("version", "")}
     new = None
     try:
-        new = itch.download_and_import(client, game, up, lib, rtp_dir=rtp_dir, progress=rep.sub(0.0, 0.95),
-                                       auto_rtp=auto_rtp, cancel=cancel)
+        with game_fixes.instead_of(lib.entry_dir(game_id)), renpy_old_paks.replacing(lib.entry_dir(game_id)):
+            new = itch.download_and_import(client, game, up, lib, rtp_dir=rtp_dir, progress=rep.sub(0.0, 0.95),
+                                           auto_rtp=auto_rtp, cancel=cancel)
         if new.system != rec.system:
             raise PSPURPError(f"The new version of “{rec.title}” is a different kind of game ({new.sys.label}), so it "
                               "wasn't put in place of the one you have.")
-        _adopt_import(lib, game_id, new)
+        _adopt_import(lib, game_id, new, cancel)
         new = None
     except BaseException:
         if kept is not None and kept.exists():

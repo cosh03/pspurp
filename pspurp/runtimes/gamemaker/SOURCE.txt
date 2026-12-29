@@ -1,0 +1,5 @@
+GameMaker player for the PSP: Butterscotch (AGPL-3.0) with a PSP platform layer (MIT), as one program under the AGPL-3.0.
+Built from gamemaker-psp commit eab655730708 (branch main): psp/build.sh psp '-DGM_WADS=ENABLE_WAD14;ENABLE_WAD16;ENABLE_WAD17'.
+Source: cosh03/pspurp-gamemaker, tag pspurp-0.7.0: the complete source of exactly this
+build, the build script and the toolchain's commits (AGPL-3.0 section 6: no release without it).
+Source of this build: https://github.com/cosh03/pspurp-gamemaker/tree/pspurp-0.7.0

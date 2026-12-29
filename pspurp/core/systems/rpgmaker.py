@@ -56,6 +56,8 @@ class RpgMakerSystem(GameSystem):
     def effective_layout(self, layout: Layout) -> Layout:
         return layout
 
+    usual_saves = tuple(f"Save{n:02d}.lsd" for n in range(1, 16))
+
     def save_files(self, folder: Path, card_root: Optional[Path], rom: str = "") -> list[SaveFile]:
         try:
             return [SaveFile(p.name, p) for p in sorted(Path(folder).iterdir())

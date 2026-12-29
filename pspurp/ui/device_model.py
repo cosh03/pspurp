@@ -1,7 +1,7 @@
 """The device page's extra view state on top of ``PspModel`` (psp_model.py): what the PSP is, how it is connected,
 what fills its memory stick, other content on it, the link's activity log and which remote actions it takes.
 
-PROTOTYPE (branch device-page, design: claude-raw state/duo/0851959d/DESIGN-device.md). ``DeviceModel`` is the
+PROTOTYPE (branch device-page, its own design notes). ``DeviceModel`` is the
 interface the page binds to; ``FakeDeviceModel`` drives the clickable demo and the offscreen renders. The live
 adapter (psp_live.LivePspModel) fills the same fields from the hello, device.json, the shadow card and link_watch.
 """
@@ -211,7 +211,7 @@ class FakeDeviceModel(DeviceModel):
         d = dict(connection=USB if transport in (T_USB_DRIVE, T_READER) else LINK, ever_connected=True,
                  battery=None if transport == T_READER else 72, charging=transport == T_USB_LINK,
                  free_bytes=821 * MB, total_bytes=3826 * MB, card_label="PSPURP",
-                 card_folder="/run/media/lish/PSP" if transport in (T_USB_DRIVE, T_READER) else "")
+                 card_folder="/run/media/me/PSP" if transport in (T_USB_DRIVE, T_READER) else "")
         d.update(kw)
         return PspStatus(**d)
 
@@ -227,7 +227,7 @@ class FakeDeviceModel(DeviceModel):
             name, T_USB_LINK)
         self.link = LinkView(transport, wifi_enabled=transport == T_WIFI_LINK or name == "usb-link",
                              address={T_USB_LINK: "USB · 054c:01c9", T_WIFI_LINK: "192.168.12.40 · PSPLINK hotspot",
-                                      T_USB_DRIVE: "USB drive · /run/media/lish/PSP"}.get(transport, ""),
+                                      T_USB_DRIVE: "USB drive · /run/media/me/PSP"}.get(transport, ""),
                              rate_bps={T_USB_LINK: 1.6e6, T_WIFI_LINK: 0.55e6, T_USB_DRIVE: 6e6}.get(transport, 0),
                              since=now - 1260)
         self.other = demo_other()
@@ -348,7 +348,7 @@ class FakeDeviceModel(DeviceModel):
     def open_drive(self, device: str) -> None:
         self.drives = [d for d in self.drives if d.device != device]
         self.drives_changed.emit()
-        self.choose_folder(f"/run/media/lish/{device.rsplit('/', 1)[-1]}")
+        self.choose_folder(f"/run/media/me/{device.rsplit('/', 1)[-1]}")
 
     def set_model(self, model, firmware: str = "") -> None:
         self.info.model = model.name if model is not None else ""

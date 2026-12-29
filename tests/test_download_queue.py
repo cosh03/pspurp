@@ -41,7 +41,8 @@ class Runner:
     def release(self, slug):
         self.gate(slug).set()
 
-    def __call__(self, client, game, upload, library, rtp_dir=None, auto_rtp=False, progress=None, cancel=None):
+    def __call__(self, client, game, upload, library, rtp_dir=None, auto_rtp=False, progress=None, cancel=None, ask=None,
+                 ram_mb=None):
         self.started.append(game.slug)
         progress(0.2, "Downloading… 1.0 of 5.0 MB")
         while not self.gate(game.slug).wait(0.02):

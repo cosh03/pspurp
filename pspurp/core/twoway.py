@@ -9,10 +9,15 @@ Save clash rule (owner decision): when both sides have saves and they differ, th
 writes one slot per save, so the most recently touched slot tells which side was played last, and a
 per-slot merge would leave the player with a mix of two play-throughs. Before any save on the PSP is
 replaced it is backed up into the library first, so nothing is ever lost; saves are never deleted.
+
+Several PSPs share the library: each keeps its own saves (core/save_origin.py). Saves another PSP wrote are only
+offered (``SyncItem.save_ask``: unticked) to one that has its own or has played the game. So are the PC's later-dated
+saves of this very PSP when it holds older ones the PC knows; ones the PC doesn't know come to the PC first.
 """
 from __future__ import annotations
 from .dates import mon
 
+import os
 import stat as stat_mod
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -21,7 +26,8 @@ from pathlib import Path
 from typing import Optional
 
 from . import card as cardmod
-from . import importer, paths, plancache, saves as savesmod, sync, sync_report, systems
+from . import card_names, card_times, fat_space, importer, paths, plancache, save_origin, save_pushes, saves as savesmod
+from . import sync, sync_report, systems
 from . import pspurp as pspurp_mod
 from .errors import Cancelled, PSPURPError
 from .report import plural
@@ -50,7 +56,7 @@ class SaveSide:
         return len(self.files)
 
 
-def _side(files: list[Path]) -> Optional[SaveSide]:
+def _side(files: list[Path], stick: bool = False, times: card_times.CardTimes = card_times.AS_IS) -> Optional[SaveSide]:
     stats = [(f, plancache.stat(f)) for f in files]
     stats = [(f, st) for f, st in stats if st is not None and stat_mod.S_ISREG(st.st_mode)]
     if not stats:
@@ -60,19 +66,97 @@ def _side(files: list[Path]) -> Optional[SaveSide]:
     newest = None
     for f, st in stats:
         # hashed once per size + time (a save on the card is read again only when it changed)
-        fp.add((f.name.lower(), st.st_size, sync._cached_sha(f)))
-        t = datetime.fromtimestamp(st.st_mtime)
+        fp.add((card_names.save_key(f.name, stick), st.st_size, sync._cached_sha(f)))
+        t = datetime.fromtimestamp(times.utc(st.st_mtime))
         newest = t if newest is None or t > newest else newest
     return SaveSide(sorted(files), newest, frozenset(fp))
 
 
-def _pc_side(lib: Library, game_id: str) -> tuple[Optional[SaveSide], str]:
-    """Newest save backup in the library (+ its id)."""
+def card_side(cg: CardGame, times: card_times.CardTimes = card_times.AS_IS) -> Optional[SaveSide]:
+    """A game's saves on the card, under the names PSP programs know (also off a mounted stick; ``newest`` is right
+    there only with its ``times``: card_times.of_card)."""
+    return _side(cg.saves(), card_names.is_stick(cg.path), times)
+
+
+def _backup_side(b) -> Optional[SaveSide]:
+    return _side([b.path / n for n in b.files])
+
+
+def _latest(backups: list) -> tuple[Optional[SaveSide], str]:
+    """The backup whose saves were written last (+ its id); the first of them when the dates don't tell."""
+    best: tuple[Optional[SaveSide], str] = (None, "")
+    for b in backups:
+        s = _backup_side(b)
+        if s is not None and (best[0] is None or _newer(s.newest, best[0].newest)):
+            best = s, b.id
+    return best
+
+
+def _kept_of(backups: list, psp: SaveSide) -> tuple[Optional[SaveSide], str]:
+    """The backup that holds exactly the saves ``psp``, if there is one."""
+    names = {(name, size) for name, size, _sha in psp.fingerprint}
+    for b in backups:
+        try:
+            if {(Path(n).name.lower(), (b.path / n).stat().st_size) for n in b.files} != names:
+                continue
+        except OSError:
+            continue
+        s = _backup_side(b)
+        if s is not None and s.fingerprint == psp.fingerprint:
+            return s, b.id
+    return None, ""
+
+
+
+@dataclass
+class SaveChoice:
+    """What to do with a game's saves: the library's side, the direction, and whether that waits for his tick."""
+    pc: Optional[SaveSide] = None
+    backup_id: str = ""
+    action: Optional[Direction] = None
+    clash: bool = False
+    ask: bool = False
+    own: bool = False              # (ask) this PSP's own from before
+    missing: int = 0               # a copy to the PSP broke off: this many files of it still have to go
+
+
+def choose_saves(lib: Library, game_id: str, psp: Optional[SaveSide], card: "save_origin.Card") -> SaveChoice:
+    """The rule of core/save_origin.py for one game on this card (``psp``: its saves there)."""
     backups = savesmod.list_backups(lib, game_id)
-    if not backups:
-        return None, ""
-    b = backups[0]
-    return _side([b.path / n for n in b.files]), b.id
+    rec = save_pushes.current(lib, card.id, game_id, backups)
+    if rec is not None:
+        sent = next(b for b in backups if b.id == rec["backup"])
+        now = psp.fingerprint if psp is not None else frozenset()
+        st = save_pushes.state(rec, now)
+        if st == save_pushes.UNFINISHED and not rec.get("picked") and not save_pushes.arrived(rec, now):
+            pass                                   # the sync's own choice, and nothing of it there: choose afresh
+        elif st == save_pushes.UNFINISHED:         # (he can still take the PSP's: only while nothing has arrived)
+            return SaveChoice(_backup_side(sent), sent.id, Direction.TO_PSP, missing=save_pushes.missing(rec, now),
+                              clash=psp is not None and not save_pushes.arrived(rec, now))
+        elif st == save_pushes.DONE and rec.get("picked"):
+            return SaveChoice(_backup_side(sent), sent.id)
+    h = save_origin.heads(backups, card)
+    pc, bid = (_backup_side(h.own), h.own.id) if h.own is not None else (None, "")
+    if psp is None:
+        ask = False
+        if pc is None:
+            pc, bid = _latest(h.other)
+            ask = card.has_played(game_id)
+        return SaveChoice(pc, bid, Direction.TO_PSP, ask=ask) if pc is not None else SaveChoice()
+    if pc is None or pc.fingerprint != psp.fingerprint:
+        # what the PSP holds is this PSP's progress, whatever its dates say (a clock that fell back, a restore)
+        kept = _kept_of([b for b in backups if b is not h.own], psp)
+        if kept[0] is None:
+            return SaveChoice(pc, bid, Direction.TO_PC, clash=pc is not None)
+        if pc is not None and _newer(pc.newest, psp.newest):
+            return SaveChoice(pc, bid, Direction.TO_PSP, clash=True, ask=True, own=True)
+        pc, bid = kept
+    elif h.own.restored:                 # he chose these over the backups there were: only later ones are news
+        h.other = [b for b in h.other if b.created > h.own.created]
+    other, oid = _latest(h.other)
+    if other is not None and other.fingerprint != psp.fingerprint and _newer(other.newest, psp.newest):
+        return SaveChoice(other, oid, Direction.TO_PSP, clash=True, ask=True)
+    return SaveChoice(pc, bid)
 
 
 def _newer(a: Optional[datetime], b: Optional[datetime]) -> bool:
@@ -108,16 +192,24 @@ class SyncItem:
     pc_backup_id: str = ""
     save_action: Optional[Direction] = None   # proposed direction, None = nothing to do
     save_clash: bool = False                  # both sides have saves and they differ: the user may flip
+    save_ask: bool = False                    # saves for a PSP that has its own (save_origin): only when he ticks it
+    save_own: bool = False                    # (save_ask) they are this PSP's own from before, not another's
+    save_missing: int = 0                     # > 0: the last copy to the PSP broke off, so many files still have to go
     saves_with_game: bool = False             # PSP-only game: its saves come along when it is added
     subtitle: str = ""                        # second line under the title: "RPG Maker 2003 · 112 MB"
     # "Keep on PC only" (GameRecord.psp_sync False): unticked by default, listed last
     pc_only: bool = False
     remove_bytes: int = 0                     # > 0: on the card and removable ("Remove from PSP to free X")
     runtime_need: str = ""                    # TO_PSP: the shared part it needs ("player:<name>" / "retro", RuntimePart)
+    refused: str = ""                         # TO_PSP: why the PSP's player won't take this build: listed, never copied
 
     @property
     def has_saves(self) -> bool:
         return self.psp_saves is not None or self.pc_saves is not None
+
+    def proposed_save_dir(self) -> Optional[Direction]:
+        """The save direction ticked by default."""
+        return None if self.save_action == Direction.TO_PSP and (self.pc_only or self.save_ask) else self.save_action
 
     def can_push(self) -> bool:
         return self.pc_saves is not None and self.save_action is not None
@@ -146,7 +238,9 @@ class SyncItem:
         r = self.game_repair
         if r and r == n:
             return f"Repair {r} damaged file{'s' if r != 1 else ''} · {human_size(self.game_bytes)}"
-        what = f"Update {n} file{'s' if n != 1 else ''} · {human_size(self.game_bytes)}" if n else "Mark as PSPURP's"
+        ours = self.card_game is not None and self.card_game.managed
+        what = (f"Update {n} file{'s' if n != 1 else ''} · {human_size(self.game_bytes)}" if n else
+                "Update its title, cover or controls" if ours else "Mark as PSPURP's")
         if r:
             what += f", {r} of them damaged on the card"
         if self.game_net_bytes < 0:
@@ -169,6 +263,20 @@ class SyncItem:
                 return "Saves are the same on both sides"
             return ""
         psp, pc = self.psp_saves, self.pc_saves
+        if self.save_missing and d == Direction.TO_PSP:
+            return (f"The last copy to the PSP broke off: {plural(self.save_missing, 'save file')} of the PC's "
+                    f"({_when(pc.newest)}) still {'has' if self.save_missing == 1 else 'have'} to go")
+        if self.save_ask and d == Direction.TO_PSP and self.save_own:
+            return (f"This PSP had saves with a later date: {_when(pc.newest)} · on it now {_when(psp.newest)}. Tick to "
+                    "put those back (the ones on it are backed up first)")
+        if self.save_ask and d == Direction.TO_PSP:
+            whose = "from another PSP" if save_origin.origin_of(self.pc_backup_id) else "maybe from another PSP"
+            if psp is None:
+                return (f"This PSP has played it and has no saves. Tick to put {plural(pc.count, 'save file')}, {whose} "
+                        f"({_when(pc.newest)}), on it")
+            sep = " " if whose.startswith("from") else ", "
+            return (f"Newer saves{sep}{whose}: {_when(pc.newest)} · this PSP {_when(psp.newest)}. Tick to use them here "
+                    "(this PSP's saves are backed up first)")
         if psp is not None and pc is not None and not _newer(psp.newest, pc.newest) \
                 and not _newer(pc.newest, psp.newest):
             what = _set_difference(psp, pc)     # same newest time: say which files differ, not who is newer
@@ -177,6 +285,9 @@ class SyncItem:
         if d == Direction.TO_PC:
             if pc is None:
                 return f"Back up {plural(psp.count, 'save file')} from the PSP ({_when(psp.newest)})"
+            if _newer(pc.newest, psp.newest):      # (its clock fell back)
+                return (f"The PSP has other saves, with an earlier date: PSP {_when(psp.newest)} · PC {_when(pc.newest)} "
+                        "(the PC keeps both)")
             return f"PSP saves are newer: PSP {_when(psp.newest)} · PC {_when(pc.newest)}"
         if psp is None:
             return f"Put {plural(pc.count, 'save file')} from the PC backup ({_when(pc.newest)}) on the PSP"
@@ -249,6 +360,8 @@ class TwoWayPlan:
     engine: Optional[Path] = None
     home_menu: Optional[bool] = None   # Settings › PSPURP menu on HOME (None = leave the plugin lists alone)
     warnings: list = field(default_factory=list)   # games that cannot go to the PSP now, with the reason
+    left_out: dict = field(default_factory=dict)   # the same by game id
+    card_id: str = ""              # the memory stick it was made for (save_origin.card_of): it runs on no other
 
     def get(self, key: str) -> SyncItem:
         for it in self.items:
@@ -278,12 +391,11 @@ class Selection:
     @classmethod
     def proposed(cls, plan: TwoWayPlan) -> "Selection":
         # "Keep on PC only" games start unticked; their PSP saves may still be backed up, never pushed
-        return cls({it.key: it.game_action is not None and not it.pc_only for it in plan.items},
-                   {it.key: (None if it.pc_only and it.save_action == Direction.TO_PSP else it.save_action)
-                    for it in plan.items if not it.saves_with_game})
+        return cls({it.key: it.game_action is not None and not it.pc_only and not it.refused for it in plan.items},
+                   {it.key: it.proposed_save_dir() for it in plan.items if not it.saves_with_game})
 
     def game_on(self, it: SyncItem) -> bool:
-        return bool(self.games.get(it.key)) and it.game_action is not None
+        return bool(self.games.get(it.key)) and it.game_action is not None and not it.refused
 
     def remove_on(self, it: SyncItem) -> bool:
         """Remove this game from the PSP (only a "Keep on PC only" game that isn't being copied there)."""
@@ -316,7 +428,8 @@ def runtime_label_for(plan: TwoWayPlan, sel: Selection) -> str:
 def saves_to_psp_bytes(plan: TwoWayPlan, sel: Selection) -> int:
     """PC saves this selection puts on the memory stick (stats every file: pass it to selected_bytes when
     calling that many times with the same save choices)."""
-    return sum(sum(f.stat().st_size for f in it.pc_saves.files) for it in plan.items
+    cl = fat_space.cluster_size(plan.card_root)
+    return sum(fat_space.files_bytes((f.stat().st_size for f in it.pc_saves.files), cl) for it in plan.items
                if it.pc_saves is not None and sel.save_dir(it) == Direction.TO_PSP)
 
 
@@ -370,7 +483,7 @@ def fits(plan: TwoWayPlan, sel: Selection) -> bool:
 @plancache.in_pass
 def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list[str] = (),
                  engine: Optional[Path] = None, home_menu: Optional[bool] = None,
-                 check_originals: bool = False) -> TwoWayPlan:
+                 check_originals: bool = False, prepare: bool = True) -> TwoWayPlan:
     """Everything that differs between the library and the card, in both directions, with a proposal.
     ``check_originals``: first bring the games' file lists up to date with hand edits (core/originals.py; the
     pending worker does that on its own, a plan made right before a sync asks for it)."""
@@ -391,14 +504,23 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     from .itch import fetch_pending_covers
     fetch_pending_covers(lib)
     # card copies first (AGS libraries packed for the PSP): the status and sizes below then count them
-    sync.prepare_card_copies(lib)
+    # (prepare=False: none are made, sync.card_copies_due tells which games would get them: dry runs, --only)
+    if prepare:
+        sync.prepare_card_copies(lib)
     status = sync.card_status(lib, card_root, layout, engine)
     # a game whose files were removed from this PC can't go to the card: only its saves sync
-    todo = [gid for gid, gs in status.games.items() if gs.state != SyncState.SYNCED and lib.get(gid).files_state != "none"]
-    byte_plan = sync.plan_sync(lib, card_root, layout, todo, engine=engine) if todo else None
+    from . import swap_journal
+    mixed = swap_journal.unfinished(lib.root)    # (left out below with the reason, whatever their list says)
+    todo = [gid for gid, gs in status.games.items()
+            if (gs.state != SyncState.SYNCED or gid in mixed) and lib.get(gid).files_state != "none"]
+    byte_plan = sync.plan_sync(lib, card_root, layout, todo, engine=engine, prepare=prepare,
+                               list_refused=True) if todo else None
     per_game = {a.game_id: a for a in byte_plan.actions} if byte_plan else {}
     if byte_plan:
-        plan.warnings.extend(byte_plan.warnings)
+        # not for a "Keep on PC only" game that isn't on the card: nobody wants it there
+        plan.left_out = {g: w for g, w in byte_plan.left_out.items()
+                         if getattr(lib.get(g), "psp_sync", True) or status.games[g].card_game is not None}
+        plan.warnings.extend(f"“{lib.get(g).title}”: {w}" for g, w in plan.left_out.items())
     acts = byte_plan.actions if byte_plan else []
     shared: list = []
     if status.retro_needed or any(a.kind == ActionKind.RUNTIME for a in acts):
@@ -447,6 +569,8 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
             plan.runtime_label = " · ".join(x for x in (plan.runtime_label, mp.label) if x)
             plan.runtime_parts.append(RuntimePart(mp.label, mp.bytes_to_write, mp.bytes_to_write,
                                                   len(getattr(mp, "files", ()) or ()) or 1))
+    card = save_origin.Card.of(card_root)
+    plan.card_id = card.id
     for rec in lib.games():
         gs = status.games.get(rec.id)
         if gs is None:
@@ -457,11 +581,12 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
         it.pc_only = not getattr(rec, "psp_sync", True)
         cg0 = gs.card_game
         if it.pc_only and rec.files_state != "none" and cg0 is not None and cg0.managed and not getattr(cg0, "removed", False):
-            it.remove_bytes = sum(int(v[0]) for r, v in (cg0.manifest.get("files") or {}).items()
-                                  if not sync.is_save(r)) or rec.size_bytes or 1
+            it.remove_bytes = _on_card_bytes(cg0.path, [r for r in (cg0.manifest.get("files") or {})
+                                                        if not sync.is_save(r)], card_root) or rec.size_bytes or 1
         a = per_game.get(rec.id)
         if gs.state != SyncState.SYNCED and a is not None:
             it.game_action = Direction.TO_PSP
+            it.refused = byte_plan.refused.get(rec.id, "")
             it.runtime_need = "retro" if rec.system in systems.RETRO_IDS else \
                 f"player:{pspurp_mod.player_of(pspurp_mod.need_key(rec.system, rec.player))}"
             it.game_bytes = a.bytes_to_write
@@ -481,14 +606,7 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
                 it.game_label = f"Repair {a.repair} damaged file{'s' if a.repair != 1 else ''}"
             else:
                 it.game_label = "Update on the PSP"
-        it.psp_saves = _side(gs.card_game.saves()) if gs.card_game is not None else None
-        it.pc_saves, it.pc_backup_id = _pc_side(lib, rec.id)
-        _propose_saves(it)
-        if (gs.card_game is None or gs.card_game.removed) and it.save_action == Direction.TO_PSP and \
-                (rec.files_state == "none" or it.game_action != Direction.TO_PSP or it.pc_only):
-            # the game isn't on the card and isn't going there now (a folder of leftover saves at most): its PC
-            # saves wait in the library; they go along when the game is copied
-            it.save_action = None
+        _propose_saves(lib, it, card)
         plan.items.append(it)
     removing = set(remove_ids)
     for cg in status.only_on_psp:
@@ -504,7 +622,37 @@ def plan_two_way(lib: Library, card_root: Path, layout: Layout, remove_ids: list
     # the games' last-run logs: the plan doesn't use them, so they are copied while the owner looks at it
     from . import runlog
     runlog.collect_in_background(lib, status, card_root)
+    _leave_unread(plan, lib)
     return plan
+
+
+def _leave_unread(plan: TwoWayPlan, lib: Library, only: Optional[set] = None) -> None:
+    """A game with a file on the card that couldn't be read (core/unread.py) is left alone whole: not updated, not
+    removed, its saves copied neither way. What can't be read is no older save and no missing one. ``only``: just
+    these item keys."""
+    from . import unread
+    root = plan.card_root
+
+    def why(gid: str, cg: Optional[CardGame]) -> str:
+        folders, saves = [], []
+        if cg is not None:
+            folders.append(cg.path)
+            saves = cg.saves()
+        if gid and gid in lib:
+            rec = lib.get(gid)
+            folders += [pspurp_mod.games_dir(root) / pspurp_mod.card_id(gid), cardmod.game_root(root) / rec.folder]
+        return unread.why_held(root, folders, saves)
+    for it in plan.items:
+        w = why(it.game_id, it.card_game) if only is None or it.key in only else ""
+        if not w:
+            continue
+        it.game_action = it.save_action = None
+        it.save_clash = it.save_ask = it.whole_game = False
+        it.game_bytes = it.game_net_bytes = it.game_headroom = it.game_files = it.game_repair = it.remove_bytes = 0
+        it.runtime_need = it.refused = ""
+        plan.left_out[it.game_id or it.key] = w
+        plan.warnings.append(f"“{it.title}”: {w}")
+    plan.remove = [cg for cg in plan.remove if not why(cg.game_id, cg)]
 
 
 def _psp_only_item(cg: CardGame) -> SyncItem:
@@ -530,21 +678,65 @@ def _psp_only_item(cg: CardGame) -> SyncItem:
     return it
 
 
-def _propose_saves(it: SyncItem) -> None:
-    psp, pc = it.psp_saves, it.pc_saves
-    if psp is None and pc is None:
-        return
-    if psp is None:
-        it.save_action = Direction.TO_PSP
-        return
-    if pc is None:
-        it.save_action = Direction.TO_PC
-        return
-    if psp.fingerprint == pc.fingerprint:
-        return
-    it.save_clash = True
-    # newer side wins; when the dates are too close to tell, the PSP (the device played on) wins
-    it.save_action = Direction.TO_PSP if _newer(pc.newest, psp.newest) else Direction.TO_PC
+def _propose_saves(lib: Library, it: SyncItem, card: "save_origin.Card") -> None:
+    """The save side of a library game's item, from its saves on the card as they are now."""
+    cg = it.card_game
+    it.psp_saves = _side(cg.saves()) if cg is not None else None
+    c = choose_saves(lib, it.game_id, it.psp_saves, card)
+    it.pc_saves, it.pc_backup_id = c.pc, c.backup_id
+    it.save_action, it.save_clash, it.save_ask, it.save_own = c.action, c.clash, c.ask, c.own
+    it.save_missing = c.missing
+    if (cg is None or cg.removed) and it.save_action == Direction.TO_PSP and \
+            (lib.get(it.game_id).files_state == "none" or it.game_action != Direction.TO_PSP or it.pc_only or it.refused):
+        # the game isn't on the card and isn't going there now (a folder of leftover saves at most): its PC
+        # saves wait in the library; they go along when the game is copied
+        it.save_action, it.save_ask, it.save_missing = None, False, 0
+
+
+def recheck_saves(plan: TwoWayPlan, sel: Selection, lib: Library, keys: set) -> list[str]:
+    """Right before a sync: the card turned out to hold more of these items than the plan knew (their saves were
+    asked for by name). Their saves are decided again from what is there, and those that can't be read are left alone.
+    Returns plain words for each whose saves no longer go to the PSP."""
+    card = save_origin.Card.of(plan.card_root)
+    out = []
+    for it in plan.items:
+        if it.key not in keys or not it.game_id:
+            continue
+        was = sel.save_dir(it)
+        it.card_game = sync.locate_game(lib, it.game_id, plan.card_root) or it.card_game
+        _propose_saves(lib, it, card)
+        if was is None:
+            continue
+        sel.saves[it.key] = it.proposed_save_dir()
+        if was == Direction.TO_PSP and sel.saves[it.key] != was:
+            out.append(f"“{it.title}” has its own saves on this PSP: they were kept")
+    _leave_unread(plan, lib, keys)
+    return out
+
+
+def begin_pushes(plan: TwoWayPlan, sel: Selection, lib: Library, placed: set) -> None:
+    """The PSP gets the pushed saves next (a shadow card's folder has them by now): a copy that breaks off is finished by
+    the next sync (save_pushes). Not for a sync that was stopped before: nothing goes, an earlier record stays as it is.
+    ``placed``: TwoWayResult.saves_placed."""
+    cid = save_origin.card_of(plan.card_root)
+    recs, new = save_pushes.load(lib, cid), {}
+    for it in plan.items:
+        if sel.save_dir(it) == Direction.TO_PSP and it.can_push():
+            cg = sync.locate_game(lib, it.game_id, plan.card_root)
+            now = card_side(cg) if cg is not None else None
+            if now is None:
+                continue
+            picked = it.proposed_save_dir() != Direction.TO_PSP
+            before = it.psp_saves.fingerprint if it.psp_saves is not None else frozenset()
+            old = recs.get(it.game_id) if it.save_missing else None
+            if old:                                # (the rest of an earlier one: what it began with still counts)
+                picked, before = picked or bool(old.get("picked")), save_pushes.before(old)
+            want, target = it.pc_saves.fingerprint, now.fingerprint
+            if it.key not in placed:               # they didn't all get into the folder here: what it was to be
+                names = {n for n, _s, _h in want}
+                target = frozenset(x for x in target if x[0] not in names) | want
+            new[it.game_id] = (it.pc_backup_id, before, target, picked)
+    save_pushes.begin(lib, cid, new)
 
 
 @dataclass
@@ -554,6 +746,7 @@ class TwoWayResult:
     cancelled: bool = False
     card_lost: str = ""        # the stick stopped taking writes mid-sync (card.CardLost): nothing more was written
     added_ids: list[str] = field(default_factory=list)
+    saves_placed: set[str] = field(default_factory=set)    # keys of the items whose PC saves are all in the card folder
     eject_hint: str = sync.SyncResult().eject_hint
 
 
@@ -653,6 +846,8 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
             r = phase(w_psp + (len(plan.remove) + len(drops)) * 65536 + (65536 if plan.runtime_label else 0))
             sp = sync.plan_sync(lib, plan.card_root, plan.layout, [it.game_id for it in to_psp],
                                 [cg.game_id for cg in plan.remove] + drop_ids, plan.engine)
+            for g, why in sp.left_out.items():       # ticked, but it can't go after all (found out just now)
+                res.failed[lib.get(g).title] = why
             if not sp.is_empty:
                 sr = sync.run_sync(sp, r, cancel)
                 res.failed.update(sr.failed)
@@ -682,12 +877,20 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
                     raise PSPURPError(f"“{it.title}” isn't on the memory stick, so its saves weren't copied there.")
                 on_psp = _side(cg.saves())
                 if on_psp is not None and (it.pc_saves is None or on_psp.fingerprint != it.pc_saves.fingerprint):
-                    savesmod.backup_saves(lib, it.game_id, plan.card_root)
+                    # (one more copy of a set the library has would become the PSP's newest: if the PC's didn't get
+                    # there after all, nothing would offer them again)
+                    # (the mix a broken-off copy left is no progress to keep, when every file of it is here)
+                    kept = savesmod.list_backups(lib, it.game_id)
+                    have = {f for b in kept if (s := _backup_side(b)) is not None for f in s.fingerprint} \
+                        if it.save_missing else set()
+                    if not on_psp.fingerprint <= have and _kept_of(kept, on_psp)[0] is None:
+                        savesmod.backup_saves(lib, it.game_id, plan.card_root)
                     res.done.append(f"Saves of “{it.title}” on the PSP backed up before replacing them")
                     tally.saves_backed_up.add(it.key)
-                savesmod.restore_backup(lib, it.game_id, it.pc_backup_id, plan.card_root, overwrite=True)
+                savesmod.restore_backup(lib, it.game_id, it.pc_backup_id, plan.card_root, overwrite=True, note=False)
                 res.done.append(f"PC saves of “{it.title}” put on the PSP")
                 tally.saves_pushed.add(it.key)
+                res.saves_placed.add(it.key)
             except (OSError, PSPURPError) as e:
                 res.failed[it.title] = _msg(e)
         # 5. controls: per-game controls.cfg / RetroArch remaps and presets.cfg follow the library
@@ -736,6 +939,14 @@ def run_two_way(plan: TwoWayPlan, sel: Selection, progress: Optional[ProgressFn]
     return res
 
 
+def _on_card_bytes(folder: Path, rels, card_root: Path) -> int:
+    """Space these files of ``folder`` take on the stick (whole clusters; files that aren't there count nothing:
+    a game a full stick left half-written lists files it lacks)."""
+    cl = fat_space.cluster_size(card_root)
+    pre = os.path.join(folder, "")
+    return sum(fat_space.round_up(z, cl) for z in (plancache.file_size(pre + r) for r in rels) if z is not None)
+
+
 def _launcher_parts(a, live_players: set) -> list:
     """The launcher action split up: the launcher itself, an update part per player games already on the stick
     use (every sync brings those; #94: ``sync -n`` names which player updates, not just "the launcher") and, per
@@ -751,23 +962,32 @@ def _launcher_parts(a, live_players: set) -> list:
     out = []
     w_own = sum(sf.size for sf in own)
     w_live = {p: sum(sf.size for sf in files) for p, files in live.items()}
+    # space counts whole FAT clusters per file (the bytes shown stay the plain sizes)
+    cl = fat_space.cluster_size(tp.card_root)
+    c_own = fat_space.files_bytes((sf.size for sf in own), cl)
+    c_live = {p: fat_space.files_bytes((sf.size for sf in files), cl) for p, files in live.items()}
     # the space these parts need together, as before the split: net growth + room for the biggest replaced file;
-    # each player update counts its bytes, the first part (the launcher, if any) carries the rest
-    total = max(0, w_own + sum(w_live.values()) - tp.bytes_freed) + tp.headroom_bytes
-    rest = max(0, total - sum(w_live.values()))
+    # shared out among the players' updates up to their size, the first part (the launcher, if any) carries the rest.
+    # The parts must add up to it: counted whole, an update of every player asked for all their megabytes again
+    total = max(0, c_own + sum(c_live.values()) - tp.bytes_freed) + fat_space.round_up(tp.headroom_bytes, cl)
+    share, left = {}, total
+    for p in live:
+        share[p] = min(c_live[p], left)
+        left -= share[p]
     if own or tp.remove or tp.index_stale or not (per or live):
         title = a.title if own or not live else (
             "Update the PSPURP game list" if tp.index_stale and not tp.remove else "Update the PSPURP launcher")
-        out.append(RuntimePart(title, rest, w_own, len(own)))
-        rest = None
-    for i, (p, files) in enumerate(live.items()):
+        out.append(RuntimePart(title, left, w_own, len(own)))
+        left = 0
+    for p, files in live.items():
         have = (pspurp_mod.card_dir(Path(tp.card_root)) / pspurp_mod.PLAYERS_DIR / p).is_dir()
-        need = w_live[p] if rest is None or i else max(0, total - sum(w for q, w in w_live.items() if q != p))
-        out.append(RuntimePart(f"{'Update' if have else 'Install'} the {pspurp_mod.player_label(p)}", need,
+        out.append(RuntimePart(f"{'Update' if have else 'Install'} the {pspurp_mod.player_label(p)}", share[p] + left,
                                w_live[p], len(files)))
+        left = 0
     for p in sorted(per):
         w = sum(sf.size for sf in per[p])
-        out.append(RuntimePart(pspurp_mod.player_label(p), w, w, len(per[p]), f"player:{p}"))
+        out.append(RuntimePart(pspurp_mod.player_label(p), fat_space.files_bytes((sf.size for sf in per[p]), cl), w,
+                               len(per[p]), f"player:{p}"))
     return out
 
 

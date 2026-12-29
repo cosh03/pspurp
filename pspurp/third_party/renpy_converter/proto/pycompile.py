@@ -780,7 +780,7 @@ def emit_obj(n, out):
             for a in args: e(a)
             out += [E('E_NEW'), ci, len(args), r[0] if r else -1]; return True
         if nm in ('list', 'tuple', 'set', 'dict') and len(n.args) == 1 and not n.keywords:
-            e(n.args[0]); out.append(E('E_COPY') if nm == 'dict' else E('E_LISTOF')); return True
+            e(n.args[0]); cv.G.fmt9 |= nm == 'dict'; out.append(E('E_COPY') if nm == 'dict' else E('E_LISTOF')); return True
         if nm in cv.G.pyfuncs and nm not in cv.G.pyclasses and nm not in ENGINE and nm not in BUILTIN_NAMES:
             if not func_ok(nm): raise ValueError
             si = func_sub(nm); args = order_args(cv.G.pyfuncs[nm], n.args, n.keywords)
@@ -788,7 +788,7 @@ def emit_obj(n, out):
             inter(si)
             out += [E('E_CALL'), si, len(args)]; return True
         if nm in ('list', 'tuple', 'set', 'dict') and len(n.args) == 1 and not n.keywords:
-            e(n.args[0]); out.append(E('E_COPY') if nm == 'dict' else E('E_LISTOF')); return True
+            e(n.args[0]); cv.G.fmt9 |= nm == 'dict'; out.append(E('E_COPY') if nm == 'dict' else E('E_LISTOF')); return True
         if nm == 'isinstance' and len(n.args) == 2:
             ts = n.args[1].elts if isinstance(n.args[1], ast.Tuple) else [n.args[1]]
             for k, t in enumerate(ts):

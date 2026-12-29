@@ -1442,6 +1442,10 @@ class LoveSystem(GameSystem):
         prep.title_auto = det.title_auto
         return prep
 
+    def own_name(self, gdir: Path) -> str:
+        conf = conf_values(Path(gdir) / "game")
+        return (conf.get("title") or conf.get("identity") or "").strip()
+
     def build_state(self, gdir: Path, rec=None) -> str:
         """OUTDATED for a library copy an older PSPURP patched for one game (``psp_fix.txt``): the engine runs games
         unchanged now, a rebuild makes the copy from the original files."""

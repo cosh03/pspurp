@@ -142,7 +142,7 @@ def test_browser_only_engines_stay_refused(tmp_path, lib):
     unity = ["index.html", "Build/web.loader.js", "Build/web.framework.js", "Build/web.data", "Build/web.wasm"]
     assert systems.detect_from_names(unity) is None and detect.engine_from_names(unity) == "Unity"
     assert detect.engine_from_names(["index.html", "c3runtime.js", "data.json"]) == "Construct"
-    assert detect.engine_from_names(["index.html", "html5game/game.js"]) == "GameMaker"
+    assert detect.engine_from_names(["index.html", "html5game/game.js"]) == detect.GAMEMAKER_BROWSER
     assert detect.engine_from_names(["index.html", "dmloader.js", "game.arcd"]) == "Defold"
     assert detect.engine_from_names(["index.html", "index.pck", "index.wasm"]) == "Godot"
     # a Twine story is one page: refused after unpacking, by name, with the browser wording
@@ -152,6 +152,11 @@ def test_browser_only_engines_stay_refused(tmp_path, lib):
     with pytest.raises(UnsupportedGameError) as ei:
         import_game(twine, lib)
     assert ei.value.engine == "Twine" and "web browser" in str(ei.value)
+    page = tmp_path / "gm"
+    page.mkdir()
+    (page / "index.html").write_text('<html><script src="game.js"></script><script>window.onload = GameMaker_Init;</script></html>')
+    with pytest.raises(UnsupportedGameError, match="browser version of a GameMaker game"):
+        import_game(page, lib)
     # a .data file alone (Unity-style) is no love.js export
     odd = tmp_path / "odd"
     odd.mkdir()
@@ -268,6 +273,20 @@ def test_pico8_missing_include_is_reported(tmp_path, lib):
     miss = [i for i in rec.report["issues"] if i["code"] == "pico8_missing_include"]
     assert miss and "gone.lua" in miss[0]["message"] and miss[0]["files"] == ["game.p8"]
     assert any("gone.lua" in n for n in rec.import_notes)
+
+
+def test_pico8_include_words_in_a_comment_are_no_missing_file(tmp_path):
+    """The player looks for "#include <name>" on any line of the code, long comments too, but only for names without
+    spaces: such a line stops the cart, a sentence in a comment doesn't."""
+    from pspurp.core.systems.pico8 import unresolved_includes
+    cart = tmp_path / "a.p8"
+    head = "pico-8 cartridge // http://www.pico-8.com\nversion 42\n__lua__\n"
+    for code, missing in (("--[[\n#include the files below\n]]\nprint(1)\n", []),
+                          ("--[==[\n#include it's all ]] here\n]==]\nprint(1)\n", []),
+                          ("--[[\n#include lib.lua\n]]\nprint(1)\n", ["lib.lua"]),
+                          ("#include my lib.lua\n", ["my lib.lua"])):
+        cart.write_text(head + code + "__gfx__\n00\n")
+        assert unresolved_includes(cart) == missing, code
 
 
 def test_pico8_old_import_without_includes_gets_a_rebuild_hint(tmp_path, lib):

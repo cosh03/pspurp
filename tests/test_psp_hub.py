@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pspurp.ui import theme  # noqa: E402
-from pspurp.ui.psp_hub import PspHubPage, ago, duration  # noqa: E402
+from pspurp.ui.psp_hub import PspHubPage, ago, duration, left_out_text  # noqa: E402
 from pspurp.ui.psp_model import (DONE, FAILED, LINK, NOT_CONNECTED, USB, FakePspModel, HistoryEntry, PspStatus,  # noqa: E402
                                  demo_changes)
 
@@ -301,10 +301,14 @@ def test_on_psp_lists_sorts_and_removes_with_a_confirmation(page_for, monkeypatc
     p.psp_rows["PSP/GAME/PSPURP/games/a"].check.setChecked(True)
     assert "frees 160" in p.space.label.text() and p.psp_remove_btn.text() == "Remove 2 selected"
     asked = []
-    monkeypatch.setattr(p, "_confirm", lambda title, text, ok: asked.append(text) or True)
+    monkeypatch.setattr(p, "_confirm_check", lambda title, text, ok, check: asked.append((text, check)) or (True, False))
     p.psp_remove_btn.click()
-    assert "backed up to this PC" in asked[0] and "stays on the PSP" in asked[0]
+    text, check = asked[0]
+    assert "• Alpha: 2 save files" in text and "• Charlie: 1 save file" in text
+    assert "Saves stay on the PSP unless you tick “Also delete saves”" in text and "backed up to this PC" in text
+    assert "“Charlie” isn't in your library" in text and check == "Also delete saves (3 save files)"
     assert m.calls[-1][0] == "remove" and set(m.calls[-1][1]) == {"PSP/GAME/Hand", "PSP/GAME/PSPURP/games/a"}
+    assert m.calls[-1][2] is False                       # box left off: saves stay on the memory stick
     assert "Removal waiting for Sync" in hand.meta.text() and not p.psp_picked
     assert [a.text() for a in hand.menu.actions()] == ["Keep it on the PSP", "Add to library"]
     hand.menu.actions()[0].trigger()
@@ -351,6 +355,23 @@ def test_memory_stick_check_line_over_the_link_and_usb(page_for):
     assert visible(p.health_fix) and not visible(p.health_usb)
     p.health_fix.click()
     assert ("repair_card",) in m.calls
+
+
+def test_a_refused_row_says_why_it_is_not_copied(page_for):
+    """A build the PSP's player refuses: no box, its tooltip is the reason (not the players row's "Always part of
+    the sync"); once it can be ticked again the tooltip goes."""
+    from dataclasses import replace
+    from pspurp.ui.psp_model import Change
+    why = "Not copied: this game was converted by an older PSPURP and won't start on the PSP. Rebuild it first."
+    c = Change("game:n", "new", "Tiny Novel", 5 << 20, why, selected=False, game_id="n", rebuild="too-old",
+               can_toggle=False)
+    m = FakePspModel(linked(), [c])
+    p = page_for(m)
+    row = p.rows["game:n"]
+    assert not visible(row.check) and visible(row.rebuild_btn)
+    assert row.toolTip() == row.reason.text() == why
+    m.set_changes([replace(c, can_toggle=True, rebuild="", reason="Copy to the PSP")])
+    assert visible(p.rows["game:n"].check) and p.rows["game:n"].toolTip() == ""
 
 
 def test_old_renpy_build_rows_offer_rebuild(page_for):
@@ -420,6 +441,26 @@ def test_no_plan_yet_is_not_in_sync(page_for):
     assert visible(p.in_sync) and not visible(p.planning_note)
 
 
+def test_a_game_left_out_of_the_sync_is_named(page_for):
+    m = FakePspModel(linked(), [])
+    m.left_out = ["“Tiny”: its game file is missing on this PC, so its copy on the PSP was left as it is."]
+    p = page_for(m)
+    m.set_changes([])
+    assert visible(p.left_note) and "“Tiny”" in p.left_note.label.text() and not visible(p.in_sync)
+    m.left_out = []
+    m.set_changes([])
+    assert visible(p.in_sync) and not visible(p.left_note)
+
+
+def test_games_left_out_for_one_reason_share_the_sentence():
+    why, other = "its game file is missing on this PC.", "some of its files couldn't be put back."
+    assert left_out_text([f"“A”: {why}"]) == f"Not synced:\n“A”: {why}"
+    assert left_out_text([f"“A”: {why}", f"“B”: {other}", f"“C: x”: {why}", "no title"]) == (
+        f"Not synced:\n“A”, “C: x” (the same for each): {why}\n“B”: {other}\nno title")
+    assert left_out_text([f"“{i}”: {why}" for i in range(7)]).startswith("Not synced:\n“0”, “1”, “2”, “3”, “4” and 2 more (")
+    assert left_out_text([f"“{i}”: {i}" for i in range(7)]).endswith("“4”: 4\n… and 2 more")
+
+
 def test_hub_confirm_is_the_app_confirm(page_for, monkeypatch):
     """The hub's questions (Remove, Move to PC, Rename, Move PSPURP) go through widgets.confirm."""
     from pspurp.ui import psp_hub
@@ -466,6 +507,48 @@ def test_nav_state_names_the_transport_like_the_page(qapp):
     assert nav_state(m, "WiFi link")[0] == "WiFi link · 72%"
     m.set_status(connection=NOT_CONNECTED, ever_connected=True)
     assert nav_state(m, "USB link")[0] == "Not connected"          # no connection: the transport isn't named
+
+
+def test_remove_from_psp_also_delete_saves_box(page_for, monkeypatch):
+    """Owner 12-13: Remove from PSP asks with an "Also delete saves" box, off by default; only a tick deletes
+    them. A game without saves gets the plain confirm (no box)."""
+    from pspurp.ui import psp_hub
+    m = FakePspModel(linked(), [])
+    p = page_for(m)
+    m.set_on_psp(_psp_rows())
+    seen = []
+
+    def fake_check(parent, title, text, yes, check, checked=False, tip=""):
+        seen.append((title, text, check, checked))
+        return True, True                                 # the owner ticks it
+    monkeypatch.setattr(psp_hub, "confirm_check", fake_check)
+    p._ask_remove(["PSP/GAME/PSPURP/games/a"])
+    title, text, check, checked = seen[-1]
+    assert title == "Remove “Alpha” from the PSP?" and check == "Also delete saves (2 save files)" and not checked
+    assert "Its 2 save files stay on the PSP unless you tick" in text and "backed up to this PC first" in text
+    assert m.calls[-1] == ("remove", ("PSP/GAME/PSPURP/games/a",), True)
+    p._ask_remove(["PSP/GAME/Hand"])
+    assert "can't be backed up" in seen[-1][1] and m.calls[-1] == ("remove", ("PSP/GAME/Hand",), True)
+    plain = []
+    monkeypatch.setattr(p, "_confirm", lambda title, text, ok: plain.append(text) or True)
+    p._ask_remove(["PSP/GAME/PSPURP/games/b"])
+    assert "It has no saves on the PSP." in plain[-1] and len(seen) == 2
+    assert m.calls[-1] == ("remove", ("PSP/GAME/PSPURP/games/b",), False)
+
+
+def test_confirm_check_box_is_off_by_default(qapp, monkeypatch):
+    from pspurp.ui import widgets
+    boxes = []
+
+    def fake_run(box):
+        boxes.append(box)
+        cb = box.checkBox()
+        assert cb is not None and not cb.isChecked() and cb.text() == "Also delete saves"
+        cb.setChecked(True)
+        next(b for b in box.buttons() if b.text() == "Remove").click()
+    monkeypatch.setattr(widgets, "run_modal", fake_run)
+    assert widgets.confirm_check(None, "Remove?", "Gone.", "Remove", "Also delete saves") == (True, True)
+    assert boxes
 
 
 def test_remove_many_from_psp_confirm_is_capped(page_for, monkeypatch):

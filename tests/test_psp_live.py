@@ -53,6 +53,7 @@ class Item:
     subtitle: str = ""
     bytes: int = 1 << 20
     selected: bool = True
+    asked: bool = False
     can_toggle: bool = True
     blocked: str = ""
     icon_png: bytes = b""
@@ -122,6 +123,12 @@ class FakeCore(QObject):
 
     def items(self):
         return list(self._items)
+
+    def item(self, key):
+        return next((i for i in self._items if i.key == key), None)
+
+    def card_key(self):
+        return "card"
 
     def set_selected(self, key, on):
         self.calls.append(("sel", key, on))

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
+from ..detect import GAMEMAKER_BROWSER
 from .base import walk_files
 
 MAX_JS = 64 * 1024 * 1024          # a PICO-8 export's .js is ~1.7 MB per cart as text; love.js' game.js ~11 KB
@@ -364,7 +365,7 @@ WEB_PAGE_MARKERS = (
     ("Unity", re.compile(r"createUnityInstance|UnityLoader\.instantiate|\.framework\.js|unityweb")),
     ("Godot", re.compile(r"\$GODOT_|new Engine\(|godot\.js|GODOT_CONFIG")),
     ("Construct", re.compile(r"c3runtime|c2runtime|cr_createRuntime|Construct 3|Construct 2")),
-    ("GameMaker", re.compile(r"GameMaker_Init|html5game/|YoYo Games")),
+    (GAMEMAKER_BROWSER, re.compile(r"GameMaker_Init|html5game/|YoYo Games")),
     ("GDevelop", re.compile(r"gdjs\.|GDevelop")),
     ("Twine", re.compile(r"<tw-storydata|tw-passagedata|SugarCube|Harlowe")),
     ("Defold", re.compile(r"dmloader\.js|Defold")),

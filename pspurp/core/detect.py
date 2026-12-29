@@ -110,6 +110,7 @@ UNSUPPORTED_MSG = (
     "This game was made with {kind}. PSPURP only works with games made with "
     "RPG Maker 2000 or RPG Maker 2003, so it can't be put on the PSP."
 )
+GAMEMAKER_BROWSER, GAMEMAKER_NATIVE = "GameMaker (browser version)", "GameMaker (native code)"
 MODERN_MSG = "{title} is {article} {kind} game. It's made for modern PCs, so it can't run on the PSP."
 BROWSER_ONLY = "Browser game"   # an HTML5 build that isn't an EasyRPG web player (engine label)
 
@@ -124,8 +125,11 @@ def _dirs(p: str) -> list[str]:
     return p.split("/")[:-1]
 
 
+# A .pak alone says nothing: every NW.js / Electron game (RPG Maker MV/MZ, Construct, …) carries Chromium's own
+# (locales/en-US.pak, resources.pak, nw_100_percent.pak). Unreal keeps its archives in <Project>/Content/Paks.
 ENGINE_MARKERS: tuple = (
-    ("Unreal Engine", lambda p: "engine/binaries" in p or p.endswith((".pak", ".ucas"))
+    ("Unreal Engine", lambda p: "engine/binaries" in p or p.endswith(".ucas")
+     or (p.endswith(".pak") and "content/paks/" in p)
      or (_base(p).startswith("unrealgame") and p.endswith(".exe"))),
     ("Unity", lambda p: _base(p) == "unityplayer.dll" or any(d.endswith("_data") for d in _dirs(p))),
     ("Godot", lambda p: p.endswith(".pck")),
@@ -141,7 +145,7 @@ ENGINE_MARKERS: tuple = (
     ("Unity", lambda p: _base(p) in ("unityloader.js",) or ".unityweb" in p or p.endswith((".framework.js",
      ".framework.js.gz", ".framework.js.br")) or (p.endswith(".loader.js") and "build" in _dirs(p))),
     ("Construct", lambda p: _base(p) in ("c3runtime.js", "c2runtime.js", "c3main.js", "offlineclient.js")),
-    ("GameMaker", lambda p: "html5game" in _dirs(p)),
+    (GAMEMAKER_BROWSER, lambda p: "html5game" in _dirs(p)),
     ("GDevelop", lambda p: "gdjs" in _base(p) or "pixi-renderers" in _dirs(p)),
     ("Defold", lambda p: _base(p) == "dmloader.js" or p.endswith((".arcd", ".dmanifest"))),
 )
@@ -189,6 +193,15 @@ def engine_message(engine: str, title: str = "") -> str:
     if engine.startswith("TIC-80 (") and engine.endswith(")"):
         return (f"{title or 'This game'} is a TIC-80 game written in {engine[8:-1]}. The PSP's TIC-80 player "
                 "runs Lua carts only.")
+    if engine == GAMEMAKER_BROWSER:
+        return (f"{title or 'This'} is the browser version of a GameMaker game. PSPURP needs the Windows or Linux "
+                "version, the one with a data.win file.")
+    if engine == GAMEMAKER_NATIVE:
+        return (f"{title or 'This game'} was built as native Windows code (GameMaker's YYC). There is no game script left in it "
+                "that a PSP player could run.")
+    if engine == "GameMaker":
+        return (f"PSPURP can't read {title or 'this game'}: its GameMaker file (data.win) is damaged or not a GameMaker file. "
+                "Download the game again, or take another version of it.")
     article = "an" if engine[:1].lower() in "aeiou" else "a"
     if engine in BROWSER_ENGINES:
         return (f"{title or 'This'} is {article} {engine} game. It only plays in a web browser, so it can't run "

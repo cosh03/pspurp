@@ -218,14 +218,23 @@ def read_device_report(card_root: Path) -> Optional[DeviceReport]:
 PREFS_FILE = "PSPURP.JSON"
 
 
-def _prefs(card_root: Path) -> tuple[Optional[Path], dict]:
+def _prefs(card_root: Path, to_write: bool = False) -> tuple[Optional[Path], dict]:
+    """(PSP/PSPURP.JSON, what is in it). ``to_write``: it is saved again, so one that is there but can't be read raises
+    (CardError) instead of losing the owner's other choices."""
+    from . import there
+    from .errors import CardError
     psp = cardmod.find_psp_dir(Path(card_root))
     if psp is None:
         return None, {}
     p = psp / PREFS_FILE
     try:
-        data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    except (OSError, ValueError):
+        data = json.loads((there.read_bytes(p) or b"{}").decode("utf-8"))
+    except OSError as e:
+        if to_write:
+            raise CardError(f"{PREFS_FILE} on the memory stick couldn't be read ({e.strerror or e}), so it wasn't "
+                            "changed. Try again.") from e
+        data = {}
+    except ValueError:
         data = {}
     return p, data if isinstance(data, dict) else {}
 
@@ -239,7 +248,7 @@ def read_card_model(card_root: Path) -> tuple[Optional[PspModel], str]:
 
 def write_card_model(card_root: Path, model: Optional[PspModel], firmware: str = "") -> None:
     from .errors import CardError
-    p, data = _prefs(card_root)
+    p, data = _prefs(card_root, to_write=True)
     if p is None:
         raise CardError("This memory stick has no PSP folder.")
     data["psp"] = {"model": model.key if model else "", "firmware": firmware.strip()}
@@ -321,6 +330,40 @@ class MemoryVerdict:
     need_mb: float
     budget_mb: float
     text: str
+
+
+GODOT_MIN_RAM_MB = 64     # the Godot player's heap (~40 MB) needs a 64 MB model (PSP-2000 and later)
+
+
+def godot_memory_verdict(model: Optional[PspModel]) -> Optional[MemoryVerdict]:
+    """Godot games run on 64 MB models only: "too_big" on a PSP-1000, None when the model is unknown."""
+    if model is None or not model.ram_mb:
+        return None
+    if model.ram_mb >= GODOT_MIN_RAM_MB:
+        return MemoryVerdict("ok", 40.0, float(model.ram_mb), "")
+    return MemoryVerdict("too_big", 40.0, float(model.ram_mb),
+                         f"Godot games need a PSP-2000 or later (64 MB of memory); this {model.name} has "
+                         f"{model.ram_mb} MB, so it won't start there.")
+
+
+# Room for a GameMaker game, calculated: the memory a program gets (50 MB on a Slim, 24 MB on a PSP-1000) less 4.5 MB for the
+# player itself and what it leaves to the system, less 1.1 MB more since PSPURP's HOME menu has to fit beside it. Seen on a Slim so far: a game with 35 MB in
+# use and a free block of 6 MB. Nothing was tried on a real PSP-1000.
+GAMEMAKER_ROOM_MB = {32: 18.0, 64: 44.0}
+
+
+def gamemaker_memory_verdict(need: Optional[tuple[float, float]], model: Optional[PspModel]) -> Optional[MemoryVerdict]:
+    """Will a GameMaker game (gamemaker_convert.memory_need_mb) fit this PSP? None when either is unknown."""
+    room = GAMEMAKER_ROOM_MB.get(model.ram_mb) if model is not None else None
+    if need is None or room is None:
+        return None
+    least, most = need
+    has = f"the {model.name} has about {room:.0f} MB for it"
+    if least > room:
+        return MemoryVerdict("too_big", least, room, f"It needs at least {least:.0f} MB of memory; {has}: it will probably not start.")
+    text = f"It can need up to {most:.0f} MB of memory; {has}"
+    return MemoryVerdict("tight", most, room, text + ": it may run out of memory.") if most > room else \
+        MemoryVerdict("ok", most, room, text + ".")
 
 
 def love_memory_verdict(image_bytes: int, model: Optional[PspModel], eboot_memsize: bool = False) -> Optional[MemoryVerdict]:
@@ -525,12 +568,24 @@ _IMG_CACHE: dict[tuple, int] = {}
 
 
 def library_memory_warnings(library, model: Optional[PspModel]) -> list[tuple[str, MemoryVerdict]]:
-    """(title, verdict) for library games that may not fit this model's memory (LÖVE: picture memory)."""
+    """(title, verdict) for library games that may not fit this model's memory (LÖVE: picture memory; Godot: 64 MB
+    models only; GameMaker: the size of its game file and pictures)."""
     if model is None:
         return []
     out = []
     memsize = None
     for rec in library.games():
+        if getattr(rec, "system", "") == "godot":
+            v = godot_memory_verdict(model)
+            if v is not None and v.level != "ok":
+                out.append((rec.title, v))
+            continue
+        if getattr(rec, "system", "") == "gamemaker":
+            from .gamemaker_convert import memory_need_mb
+            v = gamemaker_memory_verdict(memory_need_mb(library.game_dir(rec.id)), model)
+            if v is not None and v.level != "ok":
+                out.append((rec.title, v))
+            continue
         if getattr(rec, "system", "") != "love":
             continue
         if memsize is None:

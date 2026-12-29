@@ -12,8 +12,8 @@ from .itch import ItchAuthError, ItchClient, ItchError, ItchGame
 from .jobs import CancelToken, ProgressFn
 from .library import GameRecord, GameStatus, Library
 from .report import CompatReport, Issue, Severity, build_report, human_size, plural
-from .saves import (SaveBackup, backup_all, backup_saves, delete_backup, export_backup_zip, list_backups,
-                    restore_backup, restore_conflicts, saves_on_card)
+from .saves import (BackupAll, LinkCard, SaveBackup, SavesConflict, backup_all, backup_saves, delete_backup, export_backup_zip,
+                    list_backups, restore_backup, restore_conflicts, saves_on_card)
 from .settings import Layout, Settings
 from .sync import (ActionKind, CardGame, CardStatus, SyncAction, SyncPlan, SyncResult, SyncState, card_status,
                    locate_game, match_library, plan_sync, run_sync, scan_all_games, scan_card)

@@ -60,6 +60,55 @@ def test_only_syncs_just_that_game(lib, card, world, settings, capsys):
     assert items(d)["Beta Game"]["game"] is None
 
 
+@pytest.fixture
+def due(monkeypatch, lib):
+    """Every library game is due for a slow card copy (a Godot game a newer converter converts again) until
+    prepare_card_copies ran for it; returns the ids it ran for, in order."""
+    from pspurp.core.systems.base import GameSystem
+    ran = []
+    monkeypatch.setattr(GameSystem, "card_copies_due",
+                        lambda self, gdir: None if Path(gdir).name in ran else "convert again")
+    monkeypatch.setattr(GameSystem, "prepare_card_copies",
+                        lambda self, gdir, progress=None, cancel=None: ran.append(Path(gdir).name))
+    return ran
+
+
+def test_dry_run_lists_slow_card_copies_without_making_them(lib, card, world, settings, capsys, due):
+    """12-22: 'sync -n --only X' reconverted every out-of-date Godot game first (6 min): a dry run only reports."""
+    a, b, g = world["a"], world["b"], world["g"]
+    code, d, _ = jrun(capsys, "sync", "-n", "--card", str(card))
+    assert code == 0 and due == []
+    assert {c["game_id"] for c in d["convert_first"]} == {a.id, b.id, g.id}
+    assert {c["reason"] for c in d["convert_first"]} == {"convert again"}
+    code, d, _ = jrun(capsys, "sync", "-n", "--card", str(card), "--only", b.id)
+    assert due == [] and [c["game_id"] for c in d["convert_first"]] == [b.id]
+    assert items(d)["Beta Game"]["game"] == "to_psp"
+    code, out, _ = run(capsys, "sync", "-n", "--card", str(card), "--only", "beta")
+    assert due == [] and "first convert again (not done in a dry run" in out and "Beta Game" in out
+    # Alpha is in sync with its old card copy: not a plan item yet, still a valid --only that only gets listed
+    code, d, err = jrun(capsys, "sync", "-n", "--card", str(card), "--only", a.id)
+    assert code == 0, err
+    assert due == [] and [c["game_id"] for c in d["convert_first"]] == [a.id]
+    assert items(d)["Beta Game"]["game"] is None                         # --only still narrows the selection
+
+
+def test_only_makes_just_the_chosen_games_card_copies(lib, card, world, settings, capsys, due):
+    a, b = world["a"], world["b"]
+    code, out, err = run(capsys, "sync", "--card", str(card), "--only", b.id)
+    assert code == 0, (out, err)
+    assert set(due) == {lib.game_dir(b.id).name} and "convert again first" in err
+    due.clear()
+    code, out, err = run(capsys, "sync", "--card", str(card), "--only", "Alpha")     # a title prefix
+    assert code == 0, (out, err)
+    assert set(due) == {lib.game_dir(a.id).name}
+
+
+def test_a_full_sync_makes_every_due_card_copy_first(lib, card, world, settings, capsys, due):
+    code, out, err = run(capsys, "sync", "--card", str(card))
+    assert code == 0, (out, err)
+    assert {lib.game_dir(world[k].id).name for k in "abg"} <= set(due)
+
+
 def test_untick_and_title_prefix(lib, card, world, settings, capsys):
     code, d, _ = jrun(capsys, "sync", "-n", "--card", str(card), "--untick", "beta")
     assert items(d)["Beta Game"]["game"] is None
@@ -122,6 +171,48 @@ def test_over_the_link(lib, card, world, settings, capsys, tmp_path):
 
 def _beta_on(card) -> bool:
     return any("Beta" in p.name for p in (card / "PSP/GAME").rglob("*") if p.is_dir())
+
+
+def test_after_a_sync_over_the_link_the_launcher_reads_its_list_again(lib, card, world, settings, capsys, tmp_path, monkeypatch):
+    """--link-card: the PSP of that card gets "pending apply" once; not on a dry run, with nothing written, or in a game."""
+    from pspurp.core import link_watch, psp_link, psplink_transfer as pt
+    from pspurp.core.psplink_fake import FakePsp
+    fake = FakePsp(card)
+    roots = {"slimcard": tmp_path / "run-slim", "streetcard": tmp_path / "run-street"}
+    cid = (card / "PSP/PSPURP/card-id.txt").read_text().strip() if (card / "PSP/PSPURP/card-id.txt").is_file() else "slimcard"
+    roots[cid] = roots.pop("slimcard")
+    for c, r in roots.items():
+        _hello(r, 1024, cid=c)
+    monkeypatch.setattr(psp_link, "find_relay", lambda c, proc=None: psp_link.Relay(roots[c], 10100) if c in roots else None)
+    monkeypatch.setattr(pt, "tcp_connector", lambda host="127.0.0.1", port=0, **k: fake.connector)
+    f, other = roots[cid] / link_watch.INPUT, roots["streetcard"] / link_watch.INPUT
+    beta = ["sync", "--only", world["b"].id, "--link-card", cid]
+    assert run(capsys, *beta, "-n")[0] == 0 and not f.exists()
+    code, d, err = jrun(capsys, *beta)
+    assert code == 0 and d["launcher_reloaded"] is True, err
+    assert f.read_text().split()[1:] == ["pending", "apply"] and not other.exists()
+    f.unlink()
+    code, d, _ = jrun(capsys, *beta)                                     # nothing to write any more
+    assert code == 0 and "launcher_reloaded" not in d and not f.exists()
+    _hello(roots[cid], 1024, cid=cid, extra="running=game\ngame=other\n")
+    code, d, err = jrun(capsys, "sync", "--remove", world["b"].id, "--only", world["b"].id, "--link-card", cid)
+    left = [p for p in (card / "PSP/GAME").rglob("*") if "Beta" in str(p) and p.name == "EBOOT.PBP"]
+    assert code == 0 and not left and "launcher_reloaded" not in d and not f.exists(), (left, err)
+
+
+@pytest.mark.parametrize("extra,sent", [((), False), (("--no-reload",), None)])
+def test_a_launcher_that_cannot_be_told_is_a_hint_not_a_failed_sync(lib, card, world, settings, capsys, tmp_path, monkeypatch, extra, sent):
+    from pspurp.core import link_watch
+    from pspurp.core.psplink_fake import FakePsp
+    host0 = tmp_path / "host0"
+    _hello(host0, 1024)
+
+    def broken(*a):
+        raise PermissionError("host0 is read-only")
+    monkeypatch.setattr(link_watch, "_write_command", broken)
+    code, out, err = run(capsys, "sync", "--only", world["b"].id, *extra, opener=_link_opener(FakePsp(card), host0))
+    assert code == 0 and "Sync finished." in out and _beta_on(card)
+    assert (cli.RELOAD_HINT in out) is (sent is False)
 
 
 def test_low_battery_warns_but_syncs(lib, card, world, settings, capsys, tmp_path):
@@ -344,3 +435,68 @@ def test_ctrl_c_abort_is_a_message_not_a_traceback(lib, card, world, settings, c
     monkeypatch.setattr(cli, "cmd_card", boom)
     code, out, err = run(capsys, "card", "--card", str(card))
     assert code == cli.EXIT_FAILED and "aborted" in err and "Traceback" not in err
+
+
+# ---- a card that can't be read (tests/test_card_read_errors.py has the same for the app) -----------------------------
+def _eio(monkeypatch, name):
+    """Reading this file on the stick ends in an I/O error. Returns the switch to turn it off."""
+    import errno
+    bad, real = {name}, Path.read_bytes
+
+    def read(self):
+        if self.name in bad:
+            raise OSError(errno.EIO, "I/O error", str(self))
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    return bad.clear
+
+
+def test_a_dry_run_on_a_card_whose_id_cannot_be_read(lib, card, world, settings, capsys, monkeypatch):
+    """It would be compared with nothing (a throwaway card copy) and show every game as new."""
+    (card / "PSP/PSPURP").mkdir(parents=True, exist_ok=True)
+    (card / "PSP/PSPURP/card-id.txt").write_text("0123456789abcdef\n")
+    heal = _eio(monkeypatch, "card-id.txt")
+    code, out, err = run(capsys, "sync", "--card", str(card), "-n")
+    assert code == cli.EXIT_ERR and "Copy whole game" not in out and err.strip()
+    assert not [d.name for d in (lib.root / "psp-shadow").glob("dry-*")]
+    heal()
+    assert jrun(capsys, "sync", "--card", str(card), "-n")[1]["card"]["card_id"] == "0123456789abcdef"
+    (card / "PSP/PSPURP/card-id.txt").unlink()                 # really none: the throwaway one
+    assert jrun(capsys, "sync", "--card", str(card), "-n")[1]["card"]["card_id"].startswith("dry-")
+
+
+def test_no_verify_reads_a_card_copy_of_an_older_build_once(lib, card, world, settings, capsys, monkeypatch):
+    from pspurp.core import shadow
+    assert run(capsys, "sync", "--card", str(card))[0] == 0
+    checks, real = [], shadow.ShadowCard.check
+    monkeypatch.setattr(shadow.ShadowCard, "check", lambda self, *a, **k: checks.append(1) or real(self, *a, **k))
+    assert run(capsys, "sync", "--card", str(card), "-n", "--no-verify")[0] == 0 and checks == []
+    for f in (lib.root / "psp-shadow").glob("*/shadow.json"):  # as 0de5a90 left it
+        d = json.loads(f.read_text())
+        assert d.pop(shadow.CHECKED_FIX)
+        f.write_text(json.dumps(d))
+    assert run(capsys, "sync", "--card", str(card), "-n", "--no-verify")[0] == 0 and checks == [1]
+    assert run(capsys, "sync", "--card", str(card), "-n", "--no-verify")[0] == 0 and checks == [1]
+
+
+def test_no_verify_tries_an_unread_file_again(lib, card, world, settings, capsys):
+    from pspurp.core import sync_core
+    assert run(capsys, "sync", "--card", str(card))[0] == 0
+    cid = (card / "PSP/PSPURP/card-id.txt").read_text().strip()
+    sh = sync_core.shadow_for(lib, cid)
+    rel = next(r for r in sh.entries if r.endswith("AlphaGame/Save01.lsd"))
+    sh._set_unread(add={rel: "I/O error"})
+    sh.save()
+    assert run(capsys, "sync", "--card", str(card), "-n", "--no-verify")[0] == 0
+    assert not sync_core.shadow_for(lib, cid).unread
+
+
+def test_saves_of_another_psp_are_told_not_copied(lib, card, world, settings, capsys):
+    assert run(capsys, "sync", "--card", str(card))[0] == 0
+    other = lib.saves_dir(world["a"].id) / "20990101-120000-card-anotherpsp"
+    other.mkdir(parents=True)
+    (other / "Save01.lsd").write_bytes(b"elsewhere")
+    code, out, _ = run(capsys, "sync", "--card", str(card))
+    assert code == 0 and "Newer saves on this PC, not copied over this PSP's own: “Alpha Game”" in out
+    assert (world["ad"] / "Save01.lsd").read_bytes() == b"alpha-new"
+    assert next(i for i in jrun(capsys, "sync", "--card", str(card), "-n")[1]["items"] if i["key"] == world["a"].id)["saves_ask"]

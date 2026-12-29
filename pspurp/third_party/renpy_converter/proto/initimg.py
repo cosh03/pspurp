@@ -4,6 +4,7 @@ values the converter knows (define / default literals, list comprehensions, stri
 defined in init python). Displayable constructors (DynamicDisplayable, Composite, Transform, At, ...) are not run:
 they become their expression text with the known values filled in, registered as G.images[name] like an `image`
 statement, so screens and say statements find them (disp_file decides what the player can draw)."""
+import particles as PARTS
 import ast, re
 
 cv = None           # convert module (set by the caller)
@@ -527,6 +528,219 @@ def ops_file(f, ops):
     return None
 
 SIZE_KW = {'xsize', 'ysize', 'xysize', 'size'}
+
+# ---- image manipulators (Ren'Py's im.*, the only way to build a picture from others before 7.x)
+def im_num(e):
+    try: v = ast.literal_eval(e)
+    except (ValueError, SyntaxError): return None
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e6 else None
+
+def im_mul(a, b):               # im.matrix.__mul__: a is applied first, then b
+    a, b = (tuple(m) + (0, 0, 0, 0, 1) if len(m) == 20 else m for m in (a, b))
+    return tuple(sum(a[x + i * 5] * b[i + y * 5] for i in range(5)) for y in range(5) for x in range(5))[:20]
+
+def im_matrix(e):
+    """im.matrix.brightness(0.1) * im.matrix.opacity(.5), im.matrix(20 numbers) ... -> its 4 x 5 numbers (rows of
+    r, g, b, a, offset; colours 0..1), None when not decidable"""
+    import math
+    if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mult):
+        a, b = im_matrix(e.left), im_matrix(e.right)
+        return im_mul(a, b) if a and b else None
+    if not isinstance(e, ast.Call): return None
+    fn = ast.unparse(e.func)
+    if not fn.startswith('im.matrix'): return None
+    names = {'saturation': ('level', 'desat'), 'tint': ('r', 'g', 'b'), 'brightness': ('b',), 'opacity': ('o',), 'contrast': ('c',),
+             'hue': ('h',), 'colorize': ('black_color', 'white_color')}
+    k = fn[len('im.matrix'):].lstrip('.')
+    a = dict(zip(names.get(k, ()), e.args)); a.update({x.arg: x.value for x in e.keywords if x.arg})
+    if k == '':
+        try: v = [float(x) for x in (ast.literal_eval(e.args[0]) if len(e.args) == 1 else [ast.literal_eval(x) for x in e.args])]
+        except (ValueError, TypeError, SyntaxError, IndexError): return None
+        return tuple(v[:20]) if len(v) in (20, 25) else None
+    def diag(r, g, b, al=1.0, o=(0, 0, 0)): return (r, 0, 0, 0, o[0], 0, g, 0, 0, o[1], 0, 0, b, 0, o[2], 0, 0, 0, al, 0)
+    if k == 'identity': return diag(1, 1, 1)
+    if k == 'invert': return diag(-1, -1, -1, 1, (1, 1, 1))
+    if k == 'colorize':
+        c = [colour_val(a.get(n)) for n in names[k]]
+        if None in c: return None
+        lo, hi = ([cv.hexcolor(x) >> (8 * i) & 255 for i in range(3)] for x in c)
+        return diag(*((h - l) / 255 for l, h in zip(lo, hi)), 1.0, [l / 255 for l in lo])
+    if k in ('saturation', 'desaturate'):
+        lv = 0.0 if k == 'desaturate' else im_num(a.get('level'))
+        try: d = ast.literal_eval(a['desat']) if 'desat' in a else (0.2126, 0.7152, 0.0722)
+        except (ValueError, SyntaxError): return None
+        if lv is None: return None
+        return tuple(y for i in range(3) for y in [d[j] + ((1.0 if i == j else 0.0) - d[j]) * lv for j in range(3)] + [0, 0]) + (0, 0, 0, 1, 0)
+    if k not in names: return None
+    v = [im_num(a.get(n)) for n in names[k]]
+    if None in v: return None
+    if k == 'tint': return diag(*v)
+    if k == 'brightness': return diag(1, 1, 1, 1, v * 3)
+    if k == 'opacity': return diag(1, 1, 1, v[0])
+    if k == 'contrast': return diag(v[0], v[0], v[0], 1, [0.5 - 0.5 * v[0]] * 3)
+    h = math.radians(v[0]); c, s = math.cos(h), math.sin(h); R, G_, B = 0.213, 0.715, 0.072         # hue
+    return (R + c * (1 - R) - s * R, G_ - c * G_ - s * G_, B - c * B + s * (1 - B), 0, 0,
+            R - c * R + s * 0.143, G_ + c * (1 - G_) + s * 0.140, B - c * B - s * 0.283, 0, 0,
+            R - c * R - s * (1 - R), G_ - c * G_ + s * G_, B + c * (1 - B) + s * B, 0, 0, 0, 0, 0, 1, 0)
+
+def im_ops(f, op):
+    """a picture (or each picture of a group / switch) with one more baked op; None when it can't be"""
+    if f is None: return None
+    kind, src = f
+    if kind == 'file':
+        if isinstance(src, str): src = ('img', src, -1, 1.0)
+        if not (isinstance(src, tuple) and src[0] == 'img'): return None
+        if op[0] == 'crop':
+            zx, zy = src[3] if isinstance(src[3], tuple) else (src[3], src[3])
+            if min(zx, zy) <= 0 or src[2] >= 0 or any(o[0] == 'rot' for o in (src[4] if len(src) > 4 else ())): return None      # (mirrored / turned after the crop)
+            op = ('crop', op[1] / zx, op[2] / zy, op[3] / zx, op[4] / zy)
+        return ('file', src[:4] + ((src[4] if len(src) > 4 else ()) + (op,),))
+    if kind not in ('group', 'cswitch'): return None
+    memo = cv.G.__dict__.setdefault('im_memo', {})
+    def part(fid, op=op):           # (a picture used many times: once)
+        if (fid, op) not in memo:
+            k = _fid_src(fid)
+            if op[0] == 'crop': count_part()        # (each place in the group = another cut)
+            r = k if k == null_file() else im_ops(k, op)
+            if r is None: raise ValueError
+            memo[fid, op] = cv.file_id(*r)
+        return memo[fid, op]
+    try:
+        if kind == 'cswitch': return _cswitch_rows([(e, part(fid)) for e, fid in cv.G.cswitches[src]])
+        w, h, kids = cv.G.groups[src]
+        if op[0] == 'crop':                 # every layer cut to the same box, which becomes the group's
+            _c, cx, cy, cw, ch = op
+            return group(cw, ch, [(0.0, 0.0, part(fid, ('crop', cx - x, cy - y, cw, ch))) for x, y, fid in kids])
+        return group(w, h, [(x, y, part(fid)) for x, y, fid in kids])
+    except ValueError: return None
+
+def alpha_mask(child, mask, chan, invert, depth):
+    """AlphaMask(child, mask): child with its alpha multiplied by the mask's alpha (im.AlphaMask: its red), both at the
+    top left, as big as child. A child that draws nothing here (snow, own displayables) gives nothing: the mask picture
+    itself is never shown"""
+    what = 'AlphaMask(%s, %s)' % (ast.unparse(child), ast.unparse(mask))
+    f = cv.disp_file(ast.unparse(child), depth + 1)
+    if f is None or f == null_file(): return null_file()
+    m = cv.disp_file(ast.unparse(mask), depth + 1)
+    if m and m[0] == 'solid' and chan == 'A' and m[1] >> 24 in (0, 255):
+        return f if (m[1] >> 24 == 255) != invert else null_file()
+    s = ('img', m[1], -1, 1.0) if m and m[0] == 'file' and isinstance(m[1], str) else m[1] if m and m[0] == 'file' else None
+    if s and s[0] == 'img' and len(s) == 4 and s[2] < 0:
+        q = s[3] if isinstance(s[3], tuple) else (s[3], s[3])
+        r = mask_file(f, (s[1], float(q[0]), float(q[1]), 0.0, 0.0, chan, invert)) if min(q) > 0 else None
+        if r and fits(r): return r
+    cv.unsup('AlphaMask: drawn without its mask', what); return f
+
+def mask_file(f, m):
+    """f with mask m = (file, x zoom, y zoom, x, y in f's drawn pixels, channel, inverted); None = not possible"""
+    kind, src = f; name, kx, ky, x, y, chan, inv = m
+    if kind == 'file':
+        if isinstance(src, str): src = ('img', src, -1, 1.0)
+        if src[0] != 'img' or src[2] >= 0: return None
+        ops = src[4] if len(src) > 4 else (); q = src[3] if isinstance(src[3], tuple) else (src[3], src[3])
+        if min(q) <= 0 or any(o[0] == 'rot' for o in ops): return None         # (mirrored / turned after the mask)
+        return ('file', src[:4] + (tuple(ops) + (('mask', name, kx / q[0], ky / q[1], x / q[0], y / q[1], chan, inv),),))
+    if kind == 'solid':                 # a colour in the mask's shape, in a box as big as the screen
+        if chan != 'A' or x or y: return None
+        r, g, b, a = ((src >> s & 255) / 255 for s in (0, 8, 16, 24))
+        pic = ('file', ('img', name, -1, (kx, ky) if kx != ky else kx, (('m', 0, 0, 0, 0, r, 0, 0, 0, 0, g, 0, 0, 0, 0, b, 0, 0, 0, -a if inv else a, a if inv else 0),)))
+        size = pic_size(('file', ('img', name, -1, kx)))
+        if kx == ky and size == (cv.G.screen_w, cv.G.screen_h): return pic
+        return None if inv else group(cv.G.screen_w, cv.G.screen_h, [(0.0, 0.0, cv.file_id(*pic))])
+    if kind == 'flakes': PARTS.cv = cv; return PARTS.masked(src, m)
+    try:
+        if kind == 'cswitch': return _cswitch_rows([(e, _masked(fid, m)) for e, fid in cv.G.cswitches[src]])
+        if kind == 'group':
+            w, h, kids = cv.G.groups[src]
+            return group(w, h, [(kx_, ky_, _masked(fid, m[:3] + (x - kx_, y - ky_) + m[5:])) for kx_, ky_, fid in kids])
+    except ValueError: return None
+    return None
+
+def _masked(fid, m):                # (a picture used many times at the same place: once)
+    memo = cv.G.__dict__.setdefault('im_memo', {})
+    if ('mask', fid, m) not in memo:
+        count_part()
+        f = _fid_src(fid); r = f if f == null_file() else mask_file(f, m)
+        if r is None: raise ValueError
+        memo['mask', fid, m] = cv.file_id(*r)
+    return memo['mask', fid, m]
+
+PARTICLES = re.compile(r'(?:renpy\.(?:display\.particle|exports)\.)?(?:Particles|SnowBlossom)$')
+def is_particles(fname):
+    """fname(...) makes moving particles (snow, rain, petals): SnowBlossom / Particles, or a function of the game that
+    returns one of them"""
+    todo, seen = [fname], {fname}               # (each function once: they may call each other in circles)
+    while todo:
+        n = todo.pop()
+        if PARTICLES.match(n): return True
+        fd = cv.G.pyfuncs.get(n)
+        for x in ast.walk(fd) if fd is not None else ():
+            if isinstance(x, ast.Return) and isinstance(x.value, ast.Call) and isinstance(x.value.func, (ast.Name, ast.Attribute)):
+                f = ast.unparse(x.value.func)
+                if f not in seen: seen.add(f); todo.append(f)
+    return False
+
+def im_flip(f, fx, fy):
+    z = (-1.0 if fx else 1.0, -1.0 if fy else 1.0)
+    if f and f[0] == 'file' and (isinstance(f[1], str) or f[1][0] == 'img'):
+        s = ('img', f[1], -1, 1.0) if isinstance(f[1], str) else f[1]
+        q = s[3] if isinstance(s[3], tuple) else (s[3], s[3])
+        return ('file', s[:3] + ((q[0] * z[0], q[1] * z[1]),) + tuple(s[4:]))
+    if f and f[0] == 'group':
+        w, h, kids = cv.G.groups[f[1]]; out = []; memo = cv.G.__dict__.setdefault('im_memo', {})
+        if not isinstance(w, (int, float)) or not isinstance(h, (int, float)): return None
+        for x, y, fid in kids:
+            k = _fid_src(fid); s = pic_size(k)
+            if not s: return None
+            if (fid, fx, fy) not in memo: memo[fid, fx, fy] = cv.file_id(*im_flip(k, fx, fy))
+            out.append((w - x - s[0] if fx else x, h - y - s[1] if fy else y, memo[fid, fx, fy]))
+        return group(w, h, out)
+    return None
+
+IM_ARGS = {'AlphaMask': ('base', 'mask'), 'FactorScale': ('im', 'width', 'height'), 'Scale': ('im', 'width', 'height'), 'Flip': ('im', 'horizontal', 'vertical'),
+           'MatrixColor': ('im', 'matrix'), 'Grayscale': ('im', 'desat'), 'Sepia': ('im', 'tint', 'desat'), 'Alpha': ('image', 'alpha'),
+           'Crop': ('im', 'x', 'y', 'w', 'h'), 'Blur': ('im', 'xrad', 'yrad')}
+def im_call(call, name, depth):
+    """im.<name>(...) -> file tuple; False = not handled"""
+    if name in ('Composite', 'LiveComposite'):
+        return disp_extra(ast.Call(ast.Name('Composite'), call.args, call.keywords), depth)
+    if name not in IM_ARGS: return False
+    a = dict(zip(IM_ARGS[name], call.args)); a.update({k.arg: k.value for k in call.keywords if k.arg})
+    child = a.get(IM_ARGS[name][0])
+    if child is None: return False
+    sub = lambda: cv.disp_file(ast.unparse(child), depth + 1)
+    if name == 'AlphaMask': return alpha_mask(child, a['mask'], 'R', False, depth) if 'mask' in a else False
+    if name == 'Scale':
+        if 'width' not in a or 'height' not in a: return False
+        return fit_file(child, {'xysize': ast.Tuple([a['width'], a['height']], ast.Load())}, depth)
+    if name == 'FactorScale':
+        w = im_num(a.get('width')); h = im_num(a['height']) if a.get('height') is not None else w
+        if not w or not h or w < 0 or h < 0: return False
+        f = sub()
+        if w == h: return zoom_file(f, w) or False
+        if f and f[0] == 'file' and isinstance(f[1], str): return ('file', ('img', f[1], -1, (w, h)))
+        return False
+    if name == 'Flip':
+        flags = [isinstance(a.get(k), ast.Constant) and bool(a[k].value) for k in ('horizontal', 'vertical')]
+        return im_flip(sub(), *flags) or False
+    if name == 'Crop':
+        try: r = ast.literal_eval(a['x']) if 'y' not in a else [ast.literal_eval(a[k]) for k in 'xywh']
+        except (ValueError, SyntaxError, KeyError): return False
+        if not (isinstance(r, (tuple, list)) and len(r) == 4 and all(isinstance(v, (int, float)) for v in r) and r[2] > 0 and r[3] > 0): return False
+        return im_ops(sub(), ('crop',) + tuple(float(v) for v in r)) or False
+    if name == 'Blur':
+        cv.unsup('displayable im.Blur (drawn sharp)', ast.unparse(call)); return sub() or False
+    if name == 'Alpha':
+        v = im_num(a.get('alpha')); m = None if v is None else (1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, v, 0)
+    elif name == 'MatrixColor': m = im_matrix(a.get('matrix'))
+    else:
+        d = a.get('desat'); m = im_matrix(ast.Call(ast.parse('im.matrix.saturation', mode='eval').body, [ast.Constant(0.0)] + ([d] if d is not None else []), []))
+        if m and name == 'Sepia':
+            try: t = ast.literal_eval(a['tint']) if 'tint' in a else (1.0, .94, .76)
+            except (ValueError, SyntaxError): return False
+            m = im_mul(m, (t[0], 0, 0, 0, 0, 0, t[1], 0, 0, 0, 0, 0, t[2], 0, 0, 0, 0, 0, 1, 0))
+    if m is None: return False
+    return im_ops(sub(), ('m',) + tuple(round(float(x), 5) for x in m)) or False
 _PIC_SIZE = {}
 def pic_size(f):
     """(w, h) a plain picture file tuple is drawn at (game pixels, before the screen scale), else None"""
@@ -811,11 +1025,63 @@ def grad_image(cols):
     return Image.fromarray(np.repeat(row[None].astype(np.uint8), GRAD_H, 0), 'RGBA')
 
 
+class TooMuch(BaseException): pass
+_WORK = [0, 0, 0]               # displayables being looked at (one inside the other); looked at, cut / masked since the outermost one
+MAX_LOOKS, MAX_PARTS = 100000, 4096     # one picture's limits: displayables read, pictures cut or masked for their place in a group
+def counted(look, what):
+    """look() within the work limits: pictures made of pictures made of pictures ... are reported, not built"""
+    _WORK[0] += 1; _WORK[1] += 1
+    try:
+        if _WORK[1] > MAX_LOOKS: raise TooMuch
+        return look()
+    except TooMuch:
+        if _WORK[0] > 1: raise
+        cv.unsup('displayable with too many parts', what); return None
+    finally:
+        _WORK[0] -= 1
+        if not _WORK[0]: _WORK[1] = _WORK[2] = 0
+
+def count_part():
+    _WORK[2] += 1
+    if _WORK[0] and _WORK[2] > MAX_PARTS: raise TooMuch
+
+MAX_NUM, MAX_AREA = 1e6, 48e6   # no size, place or zoom is larger; no picture baked at convert time has more pixels
+MAX_SIDE = 32767                # a picture's drawn side (16 bits in script.bin)
+def fits(f):
+    """sizes, places and zooms a file tuple (and all in it) can be built with; False: 1e999, a 40000 x 40000 crop"""
+    memo = cv.G.__dict__.setdefault('fits_memo', {})
+    if f not in memo:
+        kind, src = f; ok = lambda *v: all(x is None or x == 'kid' or isinstance(x, (int, float)) and abs(x) <= MAX_NUM for x in v)
+        r = True
+        if kind == 'file' and isinstance(src, tuple) and src[0] == 'img':
+            r = ok(*(src[3] if isinstance(src[3], tuple) else (src[3],)))
+            for o in src[4] if r and len(src) > 4 else ():
+                if o[0] == 'crop': r = r and ok(*o[1:]) and o[3] * o[4] <= MAX_AREA
+                elif o[0] == 'm': r = r and ok(*o[1:])
+                elif o[0] == 'mask': r = r and ok(*o[2:6])
+            if r:
+                z = [abs(v) for v in (src[3] if isinstance(src[3], tuple) else (src[3], src[3]))]
+                crops = [o[3:5] for o in (src[4] if len(src) > 4 else ()) if o[0] == 'crop']
+                s = crops[-1] if crops else pic_size(('file', src[1])) if max(z) > 1 else None
+                r = not s or max(s[0] * z[0], s[1] * z[1]) <= MAX_SIDE
+        elif kind == 'group':
+            w, h, kids = cv.G.groups[src]; r = ok(w, h) and all(ok(x, y) and fits(_fid_src(fid)) for x, y, fid in kids)
+        elif kind == 'cswitch': r = all(fits(_fid_src(fid)) for _, fid in cv.G.cswitches[src])
+        memo[f] = r
+    return memo[f]
+
 def disp_extra(call, depth):
-    """displayables the player draws from parts -> file tuple, or False (not handled here)"""
+    """displayables the player draws from parts -> file tuple, or False (not handled here, or impossible sizes)"""
+    r = _disp_extra(call, depth)
+    return r if not r or fits(r) else False
+
+def _disp_extra(call, depth):
     G = cv.G
     fname = ast.unparse(call.func)
     kw = {k.arg: k.value for k in call.keywords if k.arg}
+    if fname.startswith('im.') and not fname.startswith('im.matrix'):
+        try: return im_call(call, fname[3:], depth)
+        except (ValueError, IndexError, TypeError, OverflowError, RecursionError): return False
     try:
         if fname == 'DynamicDisplayable' and call.args and isinstance(call.args[0], ast.Name) and colorizer(call.args[0].id):
             fd = G.pyfuncs[call.args[0].id]
@@ -848,6 +1114,12 @@ def disp_extra(call, depth):
         if fname == 'At' and len(call.args) == 2 and isinstance(call.args[1], ast.Call) and isinstance(call.args[1].func, ast.Name):
             g = gradient(call.args[1])           # At(x, multicolor_image(*colours)): the plugin's gradient shader
             if g: return g
+        if fname == 'AlphaMask':
+            a = dict(zip(('child', 'mask', 'invert'), call.args)); a.update(kw); inv = a.get('invert')
+            if 'child' not in a or 'mask' not in a or not (inv is None or isinstance(inv, ast.Constant)): return False
+            return alpha_mask(a['child'], a['mask'], 'A', bool(inv and inv.value), depth)
+        if is_particles(fname):         # (not drawable: nothing, not one still flake at the bottom of the screen)
+            PARTS.cv = cv; return PARTS.effect(call, depth) or null_file()
         if fname == 'Solid' and call.args and ({'xsize', 'ysize', 'xysize'} & set(kw)):
             r = sized_solid(call, kw)
             if r and r[0] == 'clear': return ('solid', 0)      # alone (not in a box): nothing to draw
@@ -898,6 +1170,11 @@ def disp_extra(call, depth):
         if fname == 'Transform' and len(call.args) == 1 and kw and set(kw) <= SIZE_KW | {'fit', 'zoom'} and set(kw) & SIZE_KW:
             r = fit_file(call.args[0], kw, depth)        # Transform(img, xsize=100, fit="contain"): a zoomed picture
             if r: return r
+        if fname == 'Transform' and len(call.args) == 1 and 'crop' in kw and set(kw) <= {'crop', 'zoom'}:      # cut out first, then zoomed
+            z = im_num(kw['zoom']) if 'zoom' in kw else 1.0; r = ast.literal_eval(kw['crop'])
+            if not z or z < 0 or not isinstance(r, (tuple, list)) or len(r) != 4 or any(type(v) is not int for v in r) or min(r[2:]) <= 0: return False    # (floats: fractions)
+            f = cv.disp_file(ast.unparse(call.args[0]), depth + 1)
+            return zoom_file(im_ops(f, ('crop',) + tuple(float(v) for v in r)), z) or False
         if fname in ('Transform', 'At') and call.args and set(kw) <= {'zoom'} and (fname == 'Transform' or len(call.args) == 1):
             z = kw.get('zoom')
             if z is not None and not (isinstance(z, ast.Constant) and isinstance(z.value, (int, float))): return False
@@ -921,7 +1198,7 @@ def disp_extra(call, depth):
             return False
     except Stop as e:
         cv.unsup('displayable %s (%s)' % (fname, e), ast.unparse(call)[:60]); return None
-    except (ValueError, SyntaxError):
+    except (ValueError, SyntaxError, TypeError, IndexError, OverflowError, RecursionError):
         return False
     return False
 
@@ -937,12 +1214,12 @@ def layered_file(ref, depth):
     for attr, grp, d, dflt, props in lay:
         if not cv.layer_cond_ok(props, shown): continue
         if isinstance(d, tuple) and d and d[0] == '__cond__':
-            f = cond_switch(d[1], depth)
+            f = cv.layer_file(d, props, depth)
         elif attr is None:
-            f = cv.disp_file(d if d.startswith(('"', "'")) else repr(d), depth + 1) if d else None
+            f = cv.layer_file(d, props, depth + 1)
         else:
             if attr not in shown: continue
-            f = cv.disp_file(d if d.startswith(('"', "'")) or '(' in d else repr(d), depth + 1) if d else None
+            f = cv.layer_file(d, props, depth + 1)
         if f and abs(props.get('zoom', 1.0) - 1.0) > 1e-6: f = zoom_layer(f, props['zoom']) or f
         if f and (props.get('xoffset') or props.get('yoffset')): f = shift_file(f, props.get('xoffset', 0.0), props.get('yoffset', 0.0))
         if f: kids.append((0.0, 0.0, cv.file_id(*f)))
@@ -1030,26 +1307,25 @@ def sections(sc):
 
 def group_sizes(sc):
     """a group's box: its given size, else its children's (files' sizes, switches' biggest branch)"""
-    G = cv.G
+    G = cv.G; memo = {}
     def size(fid, d=0):
+        if (fid, d) not in memo: memo[fid, d] = size_(fid, d)
+        return memo[fid, d]
+    def size_(fid, d):
         f = G.files[fid]
         if d > 6: return 0, 0
-        if f['kind'] == 'file': return f.get('ow', 0), f.get('oh', 0)
+        if f['kind'] in ('file', 'flakes'): return f.get('ow', 0), f.get('oh', 0)
         if f['kind'] in ('cswitch', 'each'):
             ss = [size(k, d + 1) for _, k in (G.cswitches[f['src']] if f['kind'] == 'cswitch' else G.eaches[f['src']][1])]
             return max([s[0] for s in ss] + [0]), max([s[1] for s in ss] + [0])
         if f['kind'] == 'group':
             w, h, kids = G.groups[f['src']]
             if w == 'kid': return size(kids[0][2], d + 1) if kids else (0, 0)
-            if w is not None: return round(w * sc), round(h * sc)
-            ss = [(x * sc + size(k, d + 1)[0], y * sc + size(k, d + 1)[1]) for x, y, k in kids]
-            return max([s[0] for s in ss] + [0]), max([s[1] for s in ss] + [0])
+            ss = [(x * sc + size(k, d + 1)[0], y * sc + size(k, d + 1)[1]) for x, y, k in kids] if w is None or h is None else []
+            return round(w * sc) if w is not None else max([s[0] for s in ss] + [0]), round(h * sc) if h is not None else max([s[1] for s in ss] + [0])
         return 0, 0
     for f in G.files:
-        if f['kind'] == 'each': f['ow'], f['oh'] = (int(v) for v in size(f['id']))
-    for f in G.files:
-        if f['kind'] == 'group':
-            f['ow'], f['oh'] = (int(v) for v in size(f['id']))
+        if f['kind'] in ('each', 'group'): f['ow'], f['oh'] = (max(0, min(int(v), 65535)) for v in size(f['id']))
 
 
 def pattern_images(s, depth):

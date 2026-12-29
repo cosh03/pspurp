@@ -4,12 +4,17 @@ import math
 import shutil
 import struct
 import sys
+import time
 import wave
 import zlib
 from pathlib import Path
 
 import pytest
 from PIL import Image
+
+if hasattr(time, "tzset"):      # fixtures write UTC dates as the PSP's; tests of zones set their own (test_card_times)
+    os.environ["TZ"] = "UTC"
+    time.tzset()
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -112,12 +117,29 @@ def _never_touch_real_home(tmp_path_factory, monkeypatch):
         monkeypatch.setenv("PSPURP_HOME", str(tmp_path_factory.mktemp("isolated-home")))
 
 
+@pytest.fixture(autouse=True)
+def _no_other_window(monkeypatch):
+    """A PSPURP window open on the test computer (another run's, the owner's) makes no command line sync refuse;
+    asked about a /proc of the test's own, the check stays real."""
+    from pspurp.core import cli
+    real = cli.other_app_running
+    monkeypatch.setattr(cli, "other_app_running", lambda proc=None, me=None: real(proc, me) if proc else None)
+
+
 @pytest.fixture
 def app_home(tmp_path, monkeypatch):
     home = tmp_path / "apphome"
     monkeypatch.setenv("PSPURP_HOME", str(home))
     make_fake_engine(home / "engine" / "EBOOT.PBP")
     return home
+
+
+@pytest.fixture(autouse=True)
+def _no_fix_index(monkeypatch):
+    """Without a key PSPURP asks for no fix packs: no test reaches the real index (test_game_fixes brings its own)."""
+    from pspurp.core import game_fixes
+    monkeypatch.setattr(game_fixes, "KEYS", {})
+    monkeypatch.delenv(game_fixes.URL_ENV, raising=False)
 
 
 @pytest.fixture

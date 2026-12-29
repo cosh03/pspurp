@@ -9,7 +9,9 @@ from test_twoway import world  # noqa: F401 - fixture
 PG = Layout.PER_GAME
 
 
-def _model(lib, events):
+def _model(lib, card, events):
+    (card / "PSP/PSPURP").mkdir(parents=True, exist_ok=True)
+    (card / pending.CARD_ID_REL).write_text("card1\n")     # (what the hello says)
     s = Settings()
     s.layout = PG
     s.home_menu = None
@@ -19,7 +21,7 @@ def _model(lib, events):
 def test_big_link_sync_runs_in_usb_drive_mode_then_ejects(lib, card, world, monkeypatch):
     b = world["b"]
     events: list = []
-    m = _model(lib, events)
+    m = _model(lib, card, events)
     try:
         m.link_connected(cardfs.LinkCardFS(FakeLink(card)), hello())
         assert m.wait_idle()
@@ -45,7 +47,7 @@ def test_big_link_sync_runs_in_usb_drive_mode_then_ejects(lib, card, world, monk
 
 def test_small_sync_and_cancel_while_waiting(lib, card, world, monkeypatch):
     events: list = []
-    m = _model(lib, events)
+    m = _model(lib, card, events)
     try:
         m.link_connected(cardfs.LinkCardFS(FakeLink(card)), hello())
         assert m.wait_idle()
@@ -62,7 +64,7 @@ def test_small_sync_and_cancel_while_waiting(lib, card, world, monkeypatch):
 
 def test_usb_route_is_off_by_default(lib, card, world):
     events: list = []
-    m = _model(lib, events)
+    m = _model(lib, card, events)
     try:
         m.link_connected(cardfs.LinkCardFS(FakeLink(card)), hello())
         assert m.wait_idle()

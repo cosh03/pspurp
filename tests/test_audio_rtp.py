@@ -129,3 +129,85 @@ def test_rtp_fill_creates_missing_folder(tmp_path):
     (r / "ChipSet" / "Chip1.png").write_bytes((r / "CharSet" / "Hero1.png").read_bytes())
     res = rtp.fill_rtp(g, r)
     assert res.copied == ["ChipSet/Chip1.png"] and (g / "ChipSet" / "Chip1.png").exists()
+
+
+# -- loop tags of Ogg music (the player reads them back from the WAV) --
+
+def _ogg(path: Path, tags: dict, codec="libvorbis", rate=44100, seconds=4) -> Path:
+    args = [a for k, v in tags.items() for a in ("-metadata", f"{k}={v}")]
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"sine=f=440:d={seconds}:r={rate}",
+                    "-ac", "2", "-c:a", codec, *args, str(path)], check=True)
+    return path
+
+
+def _chunks(wav: Path) -> dict:
+    import struct
+    b = wav.read_bytes()
+    assert struct.unpack("<I", b[4:8])[0] == len(b) - 8  # RIFF size
+    out, at = {}, 12
+    while at < len(b):
+        cid, size = b[at:at + 4], struct.unpack("<I", b[at + 4:at + 8])[0]
+        out[cid] = b[at + 8:at + 8 + size]
+        at += 8 + size + (size & 1)
+    return out
+
+
+def _wav_loop(wav: Path):
+    import struct
+    c = _chunks(wav)
+    if b"smpl" not in c:
+        return None
+    assert list(c).index(b"smpl") < list(c).index(b"data")  # the player stops looking at the samples
+    s = c[b"smpl"]
+    assert len(s) == 60 and s[:4] == b"PSPU" and struct.unpack("<I", s[28:32])[0] == 1
+    first, last = struct.unpack("<II", s[44:52])
+    return first, (last + 1) & 0xFFFFFFFF
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("tags, loop", [
+    ({"LOOPSTART": 44100, "LOOPLENGTH": 88200}, (22050, 66150)),
+    ({"loopstart": 44100, "LoopEnd": 88200}, (22050, 44100)),
+    ({"LOOPSTART": 44100}, (22050, 88200)),                             # no end: up to the end of the file
+    ({"LOOPSTART": 44100, "LOOPLENGTH": 44100, "LOOPEND": 9}, (22050, 44100)),   # the length wins
+    ({"LOOPSTART": 44100, "LOOPLENGTH": 10**9}, (22050, 88200)),        # past the end: clamped
+    ({"LOOPSTART": 10**9}, (88200, 88200)),                             # empty loop: silence after the song
+    ({"LOOPSTART": 0, "LOOPLENGTH": 0}, None),                          # would silence the whole song: no loop
+    ({"LOOPSTART": 0, "LOOPEND": 0}, None),
+    ({"LOOPSTART": "yes", "LOOPLENGTH": "all"}, None),                  # text instead of numbers: no loop
+    ({"LOOPSTART": "intro", "LOOPLENGTH": 88200}, None),
+    ({"LOOPSTART": 44100, "LOOPLENGTH": "long"}, None),
+    ({"LOOPSTART": 44100, "LOOPEND": "end"}, None),
+    ({"LOOPSTART": -5}, None),
+    ({"LOOPLENGTH": 88200}, None),
+    ({"TITLE": "LOOPSTART"}, None),
+])
+def test_music_keeps_ogg_loop(tmp_path, tags, loop):
+    g = make_game(tmp_path / "g")
+    out = audio.convert_path_in_place(_ogg(g / "Music" / "Song.ogg", tags), g)
+    assert out.name == "Song.wav" and _wav_loop(out) == loop
+    assert audio.wav_info(out).format_tag == WAVE_IMA_ADPCM and not audio.needs_conversion(out, music=True)
+    assert not list(out.parent.glob("*.loop")) and not list(out.parent.glob("*tmp*"))
+
+
+@needs_ffmpeg
+def test_loop_samples_unchanged_and_opus_and_effects(tmp_path):
+    g = make_game(tmp_path / "g")
+    a = audio.convert_path_in_place(_ogg(g / "Music" / "A.ogg", {}), g)
+    b = audio.convert_path_in_place(_ogg(g / "Music" / "B.ogg", {"LOOPSTART": 100}), g)
+    ca, cb = _chunks(a), _chunks(b)
+    assert _wav_loop(a) is None and _wav_loop(b) == (50, 88200)
+    assert ca[b"data"] == cb[b"data"] and ca[b"fact"] == cb[b"fact"]
+    # Opus counts at 48 kHz, also when the file says it came from 44.1
+    o = audio.convert_path_in_place(_ogg(g / "Music" / "O.opus", {"LOOPSTART": 48000, "LOOPLENGTH": 48000}, "libopus"), g)
+    assert _wav_loop(o) == (22050, 44100)
+    # effects never loop
+    s = audio.convert_path_in_place(_ogg(g / "Sound" / "S.ogg", {"LOOPSTART": 100}), g)
+    assert _wav_loop(s) is None
+
+
+def test_ogg_loop_broken_files(tmp_path):
+    p = tmp_path / "x.ogg"
+    for data in (b"", b"OggS", b"RIFF" + b"\0" * 60, b"OggS" + b"\0" * 22 + b"\x01\x1e\x01vorbis" + b"\0" * 23):
+        p.write_bytes(data)
+        assert audio.ogg_loop(p) is None

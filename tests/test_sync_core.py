@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from pspurp.core import cardfs, saves, shadow as shadowmod, sync, sync_core, twoway
+from pspurp.core import card_times, cardfs, saves, shadow as shadowmod, sync, sync_core, twoway
 from pspurp.core.library import Library
 from pspurp.core.settings import Layout
 from pspurp.core.twoway import Selection
@@ -282,7 +282,9 @@ def test_real_psptransfer_no_space_is_a_clear_stop(lib, card, world, tmp_path):
         p = sync_core.plan(lib, sh, LA, free=1 << 30, total=2 << 30)
         fake.free_bytes = 4096                         # the stick filled up meanwhile
         out = sync_core.run(lib, sh, fs, p, Selection.proposed(p))
-        assert "Not enough free space" in out.failed["PSP"] and "sync again" in out.failed["PSP"]
+        msg = out.failed["PSP"]
+        assert "memory stick is full" in msg and "MB are free" in msg and "sync again" in msg, msg
+        assert out.replay.no_space and "Beta Game" in out.replay.half_written     # named: not on the PSP yet
         assert not out.cancelled
         assert not list(card.rglob("*.part")) and not any((card / "PSP/PSPURP/staging").glob("*"))
         fake.free_bytes = 8 << 30
@@ -297,13 +299,13 @@ def test_real_psptransfer_no_space_is_a_clear_stop(lib, card, world, tmp_path):
 
 
 @pytest.mark.parametrize("dst", [0, 1])
-def test_card_times_are_psp_local_and_reported_as_utc(tmp_path, dst):
+def test_card_times_are_psp_local_and_reported_as_utc(tmp_path, dst, monkeypatch):
     """FAT keeps local times: a PSP at UTC+2 (+1 h summer time) writes 14:00 local for 12:00 UTC (11:00 with dst).
     Both CardFS backends report UTC and write local, so saves compare correctly with the PC's times."""
     import os
     from pspurp.core.link_state import parse_hello
     h = parse_hello(f"pspurp-hello=1\ntz_offset_min=120\ndst={dst}\n")
-    zone = cardfs.psp_zone_s(h.tz_offset_min, h.dst)
+    zone = card_times.psp_zone_s(h.tz_offset_min, h.dst)
     assert zone == (120 + 60 * dst) * 60
     card = tmp_path / "card"
     f = card / "PSP/SAVEDATA/X/DATA.BIN"
@@ -318,9 +320,11 @@ def test_card_times_are_psp_local_and_reported_as_utc(tmp_path, dst):
     assert link.stat("PSP/SAVEDATA/X/DATA.BIN").mtime == utc
     r = link.push_batch([cardfs.PushItem("PSP/SAVEDATA/X/NEW.BIN", b"pc", mtime=utc - 100)])
     assert r.ok and int(os.stat(card / "PSP/SAVEDATA/X/NEW.BIN").st_mtime) == utc - 100 + zone
+    assert cardfs.MountedCardFS(card, psp_zone=zone).times is card_times.AS_IS     # a folder that is no FAT stick
+    monkeypatch.setattr(card_times, "on_fat", lambda root: True)
     mounted = cardfs.MountedCardFS(card, psp_zone=zone)
-    off = cardfs.fat_mount_offset_s(card)            # not a vfat mount here: 0
-    assert off == 0 and mounted.clock_corr_s == zone
+    off = card_times.fat_mount_offset_s(card)            # not a vfat mount here: 0
+    assert off == 0 and mounted.times.zone_s == zone
     assert mounted.manifest("PSP")["PSP/SAVEDATA/X/DATA.BIN"].mtime == utc
     pulled = tmp_path / "pc"
     mounted.pull(["PSP/SAVEDATA/X/DATA.BIN"], pulled)
@@ -331,8 +335,8 @@ def test_fat_mount_offset_reads_vfat_options(tmp_path):
     m = tmp_path / "mounts"
     m.write_text("/dev/sdb1 /run/media/u/PSP vfat rw,uid=1000,tz=UTC 0 0\n"
                  "/dev/sdc1 /mnt/x vfat rw,time_offset=120 0 0\n")
-    assert cardfs.fat_mount_offset_s(Path("/run/media/u/PSP"), str(m)) == 0
-    assert cardfs.fat_mount_offset_s(Path("/mnt/x/PSP"), str(m)) == 7200
+    assert card_times.fat_mount_offset_s(Path("/run/media/u/PSP"), str(m)) == 0
+    assert card_times.fat_mount_offset_s(Path("/mnt/x/PSP"), str(m)) == 7200
 
 
 class _PspRenameQuirk:

@@ -191,3 +191,59 @@ def test_default_fs_factory_reads_back_over_wifi(monkeypatch):
     lw.default_fs_factory(Hello())
     assert seen == [True, False, False]
     assert lw.hello_via_wifi(Hello(raw={"link_via": " WiFi "})) and not lw.hello_via_wifi(None)
+
+
+# ---------------------------------------------------------------- the command after a sync without the window
+def psp(host0, card="slim", running="launcher"):
+    host0.mkdir(exist_ok=True)
+    (host0 / lw.HELLO).write_text(f"pspurp-hello=1\ncard_id={card}\nrunning={running}\n"
+                                  + ("game=abc\n" if running == "game" else ""))
+    return host0
+
+
+def test_reload_is_the_watchers_command_and_only_for_the_launcher_of_that_card(tmp_path):
+    root = psp(tmp_path / "host0")
+    assert lw.reload_launcher(root, "slim") is True
+    seq, text = (root / lw.INPUT).read_text().strip().split(" ", 1)
+    assert seq.isdigit() and text == "pending apply" and not (root / ".pspurp-input.app").exists()
+    (root / lw.INPUT).unlink()
+    assert lw.reload_launcher(root, "street") is False           # the cable is in another PSP by now
+    assert lw.reload_launcher(psp(root, running="game"), "slim") is None
+    assert not (root / lw.INPUT).exists()
+    assert lw.reload_launcher(tmp_path / "gone", "slim") is False
+
+
+def test_reload_waits_until_the_last_command_was_read(tmp_path):
+    root, clock, slept = psp(tmp_path / "host0"), Clock(), []
+    f = root / lw.INPUT
+    line = f"{int(clock.t * 10) % 1_000_000_000 + 4} journal ack 7\n"
+
+    def write(t):
+        f.write_text(line)
+        os.utime(f, (t, t))
+
+    def sleep(s):
+        assert f.read_text() == line
+        slept.append(s)
+        clock.t += s
+    write(clock.t - 0.1)
+    assert lw.reload_launcher(root, "slim", clock, sleep) is True and len(slept) == 1 and 0.3 < slept[0] < 0.5
+    assert f.read_text().split()[1:] == ["pending", "apply"] and f.read_text().split()[0] != line.split()[0]
+    busy = Clock()                                               # someone writes command after command: given up, not lost
+    write(busy.t)
+
+    def again(s):
+        busy.t += s
+        write(busy.t)
+    assert lw.reload_launcher(root, "slim", busy, again) is False and f.read_text() == line
+
+
+def test_the_watcher_sends_it_after_a_sync(tmp_path):
+    w, host0, clock, pend, made, _ = setup(tmp_path)
+    w.root = host0
+    from pspurp.core.link_state import Running
+    pend.on_after_sync(None, 0, Running("launcher"))
+    pend.on_after_sync(None, 3, Running("game"))
+    assert not (host0 / lw.INPUT).exists()
+    pend.on_after_sync(None, 3, Running("launcher"))
+    assert (host0 / lw.INPUT).read_text().endswith(" pending apply\n")

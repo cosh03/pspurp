@@ -7,7 +7,8 @@ from typing import Optional
 from PySide6.QtCore import QObject, Signal
 
 from pspurp.core import Card, ItchClient, Library, Settings
-from pspurp.core import itch
+from pspurp.core import itch, swap_journal
+from pspurp.core.library import missing_library, open_library
 
 
 class AppContext(QObject):
@@ -25,9 +26,14 @@ class AppContext(QObject):
 
     def __init__(self, settings: Optional[Settings] = None, library: Optional[Library] = None) -> None:
         super().__init__()
+        answers = settings is not None or swap_journal.recover_first()
         self.settings = settings or Settings.load()
+        if not answers:
+            raise missing_library(self.settings.library_path, "Its disk doesn't answer. ")
         self.apply_experimental()
-        self.library = library or Library(self.settings.library_path)
+        # (settings handed in, by tests and tools, may name a folder to make)
+        self.library = library or (open_library(self.settings) if settings is None else
+                                   Library(self.settings.library_path))
         self.card: Optional[Card] = None
         self.card_layout = None          # Layout used on the connected stick (None until it has been read)
         self.card_layout_source = None   # LayoutSource: chosen / detected / default
@@ -45,6 +51,8 @@ class AppContext(QObject):
         self.downloads = DownloadQueue(self)             # itch.io downloads in the background, one at a time
         from .rebuild_queue import RebuildQueue
         self.rebuilds = RebuildQueue(self)               # "Rebuild for the PSP", one at a time, with progress
+        from .originals_ui import OriginalsMover
+        self.originals = OriginalsMover(self)            # original downloads kept in another folder
         from pspurp.core.lists import GameLists
         self.lists = GameLists()                         # Liked + the player's game lists (lists.json, app data)
         from pspurp.core import community

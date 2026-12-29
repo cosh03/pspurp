@@ -27,8 +27,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterator, Optional
 
-from . import images, names, pbp, paths
-from .errors import PSPURPError
+from . import images, names, pbp, paths, there
+from .errors import LibraryMissing, PSPURPError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .report import CompatReport
 
@@ -126,14 +126,13 @@ def index_dir(root: Path, cancel: Optional[CancelToken] = None, stats: Optional[
     """{posix rel path: [size, sha256]} for every file under root. ``stats``: filled with {rel: [size, mtime_ns]}
     as each file was before it was hashed (core/originals.py)."""
     out: dict[str, list] = {}
-    for p in sorted(Path(root).rglob("*")):
-        if p.is_file():
-            check(cancel)
-            st = p.stat()
-            rel = p.relative_to(root).as_posix()
-            out[rel] = [st.st_size, file_sha256(p)]
-            if stats is not None:
-                stats[rel] = [st.st_size, st.st_mtime_ns]
+    for p in sorted(there.files(root)):      # (a folder that can't be read raises: its files aren't gone)
+        check(cancel)
+        st = p.stat()
+        rel = p.relative_to(root).as_posix()
+        out[rel] = [st.st_size, file_sha256(p)]
+        if stats is not None:
+            stats[rel] = [st.st_size, st.st_mtime_ns]
     return out
 
 
@@ -151,7 +150,7 @@ def rmtree_force(path: Path) -> None:
         shutil.rmtree(path, onerror=onerror)
 
 
-def _replace_retry(src: Path, dst: Path, tries: int = 10) -> None:
+def replace_retry(src: Path, dst: Path, tries: int = 10) -> None:
     """os.replace that rides out the short locks antivirus / indexers hold on Windows."""
     for i in range(tries):
         try:
@@ -175,6 +174,41 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def check_there(root: Path, timeout: float = 5.0) -> None:
+    """LibraryMissing unless ``root`` holds a PSPURP library: its disk isn't there, or the folder was moved. A dead
+    network disk may never answer, so it is asked from a thread that is left behind then."""
+    found: list[bool] = []
+
+    def ask() -> None:
+        try:
+            found.append((root / LIBRARY_FILE).is_file() or (root / "games").is_dir())
+        except OSError:
+            found.append(False)
+    t = threading.Thread(target=ask, daemon=True)
+    t.start()
+    t.join(timeout)
+    if not found or not found[0]:
+        raise missing_library(root, "" if found else "Its disk doesn't answer. ")
+
+
+def missing_library(root: Path, why: str = "") -> LibraryMissing:
+    return LibraryMissing(f"The library folder can't be found:\n{root}\n\n{why}If it is on another disk, connect it and "
+                          "try again. Nothing was changed.", root)
+
+
+def chosen_dir(settings) -> Optional[Path]:
+    """The library folder the owner picked, None for the usual one."""
+    p = settings.library_path
+    return p if settings.library_dir and p != paths.default_library_dir() else None
+
+
+def open_library(settings) -> "Library":
+    """The library of the settings. A folder the owner picked must be there: no new empty library takes its place."""
+    if (p := chosen_dir(settings)) is not None:
+        check_there(p)
+    return Library(settings.library_path)
+
+
 class Library:
     """Thread-safe-ish (one lock around metadata writes) store of imported games."""
 
@@ -184,6 +218,8 @@ class Library:
         self._games: dict[str, GameRecord] = {}
         self._staged: set[str] = set()        # temporary imports (a rebuild's new copy): not listed, not saved
         self._staging = threading.local()
+        from . import swap_journal
+        swap_journal.recover(self.root)       # a restore that was killed half-way: back to how it was
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             (self.root / "games").mkdir(exist_ok=True)
@@ -196,12 +232,16 @@ class Library:
 
     def _clear_stale_tmp(self, max_age_s: float = 6 * 3600) -> None:
         """Remove import leftovers from runs that crashed or were killed (older than a few hours, so a
-        second running copy's import in progress is left alone)."""
+        second running copy's import in progress is left alone), and of conversions."""
+        from . import swap_journal, workdirs
+        workdirs.clear_stale(self.root / "games", max_age_s)
         d = self.root / "tmp"
         if not d.is_dir():
             return
         now = time.time()
         for p in d.iterdir():
+            if (p / swap_journal.JOURNAL).is_file():
+                continue                     # holds a game's files that couldn't be put back yet
             try:
                 if now - p.stat().st_mtime > max_age_s:
                     rmtree_force(p) if p.is_dir() else p.unlink()
@@ -211,16 +251,22 @@ class Library:
     # ---- persistence -------------------------------------------------
     def _load(self) -> None:
         f = self.root / LIBRARY_FILE
-        if not f.exists():
-            return
         try:
+            if not there.exists(f):          # (a read error is no new library: the next save would empty the list)
+                return
             data = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             raise PSPURPError("The game library file is damaged and can't be read.") from e
+
+        def here(p: Path) -> bool:
+            try:
+                return there.is_dir(p)
+            except OSError:
+                return True                  # can't be read now: the game keeps its place in the list
         for g in data.get("games", []):
             rec = GameRecord.from_dict(g)
             # a game whose files were removed to free space keeps its record (cover, saves, notes…)
-            if self.game_dir(rec.id).is_dir() or (rec.files_state == "none" and self.entry_dir(rec.id).is_dir()):
+            if here(self.game_dir(rec.id)) or (rec.files_state == "none" and here(self.entry_dir(rec.id))):
                 self._games[rec.id] = rec
         self._upgrade_moved_paths()
         self._upgrade_folder_names()
@@ -401,7 +447,7 @@ class Library:
             f = self.root / LIBRARY_FILE
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-            _replace_retry(tmp, f)
+            replace_retry(tmp, f)
 
     # ---- queries -----------------------------------------------------
     def games(self) -> list[GameRecord]:
@@ -541,7 +587,9 @@ class Library:
                 st = p.stat()
                 idx[rel] = [st.st_size, file_sha256(p)]
                 stats[rel] = [st.st_size, st.st_mtime_ns]     # as hashed: a change during hashing shows next time
-            except OSError:
+            except OSError as e:
+                if not there.missing(e):
+                    raise                  # it is there: the list stays as it is (a sync removes what isn't listed)
                 idx.pop(rel, None)
                 stats.pop(rel, None)
         idx = dict(sorted(idx.items()))
@@ -673,7 +721,7 @@ class Library:
         rec = self.get(game_id)
         if rec.system == "rpgmaker":
             return Path(engine or paths.engine_eboot())
-        return rec.sys.engine_eboot()
+        return rec.sys.game_engine(self.game_dir(game_id))
 
     def branding_hash(self, game_id: str, engine: Optional[Path] = None) -> str:
         rec = self.get(game_id)
@@ -718,8 +766,15 @@ class Library:
     def move_to(self, new_root: Path, progress: Optional[ProgressFn] = None,
                 cancel: Optional[CancelToken] = None) -> "Library":
         """Move the whole library to another folder. Returns the library at its new place."""
+        def on_disk(p: Path) -> int:             # the card mirror's placeholders are big in size only
+            st = p.stat()
+            return min(st.st_size, st.st_blocks * 512) if hasattr(st, "st_blocks") else st.st_size
+        from . import swap_journal
         new_root = Path(new_root)
         rep = Reporter(progress)
+        swap_journal.recover(self.root)
+        if any((self.root / "tmp").glob(f"{swap_journal.INSIDE}*/{swap_journal.JOURNAL}")):
+            raise PSPURPError("Files of a game are still being put in place. Start PSPURP again, then move the library.")
         if new_root.resolve() == self.root.resolve():
             return self
         if new_root.exists() and any(new_root.iterdir()):
@@ -729,8 +784,17 @@ class Library:
             raise PSPURPError("The new library folder can't be inside the current one.")
         except ValueError:
             pass
-        files = [p for p in self.root.rglob("*") if p.is_file() and "tmp" not in p.relative_to(self.root).parts[:1]]
-        total = sum(p.stat().st_size for p in files) or 1
+        from . import originals_store
+        with originals_store.library_lock(self.root, cancel, 60):
+            self._move_files(new_root, on_disk, rep, cancel)
+        if not (self.root / LIBRARY_FILE).exists():      # (else these are two libraries now)
+            originals_store.moved_library(self.root, new_root)
+        return Library(new_root)
+
+    def _move_files(self, new_root: Path, on_disk, rep: Reporter, cancel: Optional[CancelToken]) -> None:
+        from .shadow import copy_file
+        files = [p for p in there.files(self.root) if "tmp" not in p.relative_to(self.root).parts[:1]]
+        total = sum(on_disk(p) for p in files) or 1
         done = 0
         new_root.mkdir(parents=True, exist_ok=True)
         try:
@@ -738,9 +802,9 @@ class Library:
                 check(cancel)
                 dst = new_root / p.relative_to(self.root)
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(p, dst)
-                done += p.stat().st_size
-                rep(done / total, "Moving the library…")
+                copy_file(p, dst)
+                done += on_disk(p)
+                rep(min(1.0, done / total), "Moving the library…")
         except BaseException:
             shutil.rmtree(new_root, ignore_errors=True)
             raise
@@ -760,4 +824,3 @@ class Library:
             self.root.rmdir()
         except OSError:
             pass
-        return Library(new_root)

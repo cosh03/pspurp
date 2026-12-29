@@ -24,6 +24,7 @@ Target users have no technical knowledge: every message is plain language, nothi
   check src/platform/psp + src/player.cpp for where config.ini lives (was PSP/GAME/EasyRPG/config.ini).
 - Engine can't play MP3/Ogg/Opus/XM etc (decoders removed for memory). Supported: WAV (PCM, IMA ADPCM), MIDI.
   Convert: Music → IMA ADPCM WAV 22050 Hz, Sound → PCM 16-bit WAV 22050 Hz (the original manual conversion script, `to22k.sh`).
+  Engine 20 on also plays MP3 music at 44.1 kHz on the PSP's second processor. Off until it has run on a real PSP (`core/me_music.py`, `ENABLED`; to try it: `PSPURP_ME_MUSIC=1`).
   Keep file base names (engine looks up by name without extension).
 - RAM ~24 MB free on PSP-1000. Warn (not block) for images > 2048 px wide/high (shown as checkerboard),
   total size > card free space, RPG Maker XP/VX/VX Ace/MV/MZ (unsupported → refuse with clear message).

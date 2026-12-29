@@ -33,6 +33,9 @@ RENPY_UPGRADE = "discover_add_renpy"
 class Settings:
     layout: Layout = DEFAULT_LAYOUT
     library_dir: str = ""          # empty = default (app data/Library)
+    originals_dir: str = ""        # the folder that holds original downloads instead of the library (originals_store.py)
+    originals_id: str = ""         # ... and the id in its marker file
+    originals_on: bool = False     # new games' originals go there too (off while they are brought back)
     rtp_dir: str = ""              # empty = no RTP folder picked yet
     auto_rtp: bool = True          # download the official RTP packs when a game needs them
     check_updates: bool = True

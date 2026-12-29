@@ -215,6 +215,12 @@ def convert(vendor: Path, args: list[str]) -> None:
             print(f"title picture: {e}")
 
 
+def waves(pak: str, out: str) -> None:
+    """Short prints of the numbered sounds in an earlier build (core/renpy_old_paks.py)."""
+    import audio_ids
+    Path(out).write_bytes(audio_ids.waves(pak))
+
+
 def main(argv: list[str]) -> int:
     vendor, cmd, rest = Path(argv[0]), argv[1], argv[2:]
     _paths(vendor)
@@ -234,6 +240,8 @@ def main(argv: list[str]) -> int:
         check(vendor, *rest[:4])
     elif cmd == "convert":
         convert(vendor, rest)
+    elif cmd == "waves":
+        waves(*rest[:2])
     else:
         print(f"unknown command {cmd}", file=sys.stderr)
         return 2

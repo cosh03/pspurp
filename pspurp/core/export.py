@@ -86,6 +86,10 @@ def export_for_psp(lib: Library, game_ids: list[str], dest: Path, layout: Layout
     if away:
         raise PSPURPError("These games' files aren't on this PC, so they can't be exported: " + ", ".join(away)
                           + ". Get their files back first (right-click the game › Get the game files back…).")
+    mixed = [lib.get(g).title for g in game_ids if sync._half_swapped(lib, g)]
+    if mixed:
+        raise PSPURPError("Some files of these games couldn't be put back in place, another program has one open: "
+                          + ", ".join(mixed) + ". Close that program, then export again.")
     engine = Path(engine or paths.engine_eboot())
     rep = Reporter(progress)
     entries = _entries(lib, game_ids, layout, engine)

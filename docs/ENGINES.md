@@ -22,6 +22,8 @@ limited (or won't start) on a PSP-1000.
 | [LÖVE (love2d)](#löve-love2d) | LOVE-WrapLua + native engine | Experimental |
 | [Adventure Game Studio](#adventure-game-studio-ags) | AGS 3.6.3 fork | Experimental |
 | [Ren'Py](#renpy) | own subset player + PC converter | Experimental, on by default |
+| [Godot](#godot) | own Godot 3/4 player + PC converter | Experimental, always on |
+| [GameMaker](#gamemaker) | Butterscotch with a PSP platform layer + PC converter | Experimental, always on |
 
 All players share the PSPURP launch protocol: the launcher starts a player with the game folder and its own
 EBOOT, and the player returns there on quit. **L + R + Start** quits any game; **HOME → Yes** goes to the XMB.
@@ -37,7 +39,8 @@ Player: [cosh03/pspurp-easyrpg, branch psp-pspurp](https://github.com/cosh03/psp
 - PSP fixes: correct import table (the original port silently missed thread/mutex functions), fixed-point audio
   resampling at 22 kHz, a fast transition effect, a MIDI voice cap, Western button layout (Cross = confirm),
   analog stick movement, quick save (Select + R), autosave, out-of-memory handling.
-- The app converts music to WAV (MP3/Ogg aren't decoded on the PSP build) and fills in missing RTP files.
+- The app converts music to WAV (MP3/Ogg aren't decoded on the PSP build), keeps the loop points of Ogg/Opus music
+  (a marked `smpl` chunk the player reads), and fills in missing RTP files.
 - Tested on hardware with Yume Nikki, Reliquary, Space Funeral and others; sleep/resume works.
 - Limits: images larger than 2048 px show a checkerboard; very large games may not fit in memory on a PSP-1000.
   RPG Maker XP/VX/VX Ace/MV/MZ games are not supported.
@@ -149,4 +152,58 @@ the PSP. On by default; **Settings › Ren'Py visual novels** hides Ren'Py games
 - Limits: games built around their own interactive screens, heavy Python, shaders and complex animation (it jumps to the final
   position); the text box is laid out for the PSP screen, so line breaks differ from the PC version. Movies are
   shown as still pictures for now.
+
+## Godot
+
+Player: PSPURP's own Godot player (godot-psp: a Lua runtime of the Godot scene tree, 2D nodes, physics and UI) for
+games converted on the PC; nothing of Godot runs on the PSP or the PC. Always on, marked **Experimental**.
+
+- Add a project folder (`project.godot`), a `.pck`, the exported game (Windows `.exe` or Linux binary with the pack
+  inside, `game.exe` + `game.pck`, the browser version with `index.pck`, a Mac `.app` zip) or a zip of any of these.
+  Exports are first turned back into a project with [GDRE Tools](https://github.com/GDRETools/gdsdecomp) 2.7.4,
+  which PSPURP downloads once (checked against its published SHA-256) the first time an export is added.
+- The converter turns scenes, resources and GDScript (Godot 3 and 4) into one `psp_assets.pak` (scripts as Lua
+  bytecode, textures sized to a texture budget, sounds; long music stays MP3 and is streamed).
+- Godot 3 C# (Mono) games convert too (C# turned into Lua by CSharp.lua, PSPURP's patched copy) when the C# tools
+  (.NET + the CSharp.lua launcher) are set up in `<app data>/tools/cslua/` (`packaging/setup_cslua.py` copies a
+  trimmed set from a full toolchain; `$PSPURP_CSLUA` points elsewhere). Without them such a game is refused with a
+  sentence saying the C# tools are missing.
+- Refused, with one plain sentence: Godot 4 C# (.NET) games, GDExtension/GDNative plug-ins, Godot 2 or older,
+  encrypted exports. 3D works in part: simple scenes, block levels (GridMap), physics and navigation; big or detailed ones are too much for the PSP. Games using Godot features the player doesn't have yet are marked **Might not work** with the list.
+- The library keeps the game as added, so a newer converter or another texture budget converts it again (at the
+  next sync, or the game page's Rebuild). Per-game options: scale mode (pixel / smooth), screen fit (fit, integer,
+  crop), texture filter (written to `gdrt.ini`, no reconvert) and texture budget (12 / 15 / 18 / 24 MB of PSP texture
+  RAM, reconverts; default 15 until the player unloads unused textures, as 18 ran Monster Battlegrounds out of memory on
+  a real Slim; a build at another budget without a pick reconverts at the default; picks saved by older versions in
+  the old 6 / 8 / 12 / 16 units map to the same place).
+- Card: `players/godot/{EBOOT.PBP, rt.pak}` shared by every Godot game; `games/<id>/` holds `psp_assets.pak`,
+  `gdrt.ini`, `controls.cfg`, `save/` (the game's `user://`) and `log/`. 64 MB models (PSP-2000 and later).
+  A game that needs a newer player than the shared one can bring its own as `player/{EBOOT.PBP, rt.pak}` in its folder
+  (named in godot.json `card_files`): the launcher then starts that one, `players/godot` stays as it is for the others.
+
+## GameMaker
+
+Player: PSPURP's build of [Butterscotch](https://github.com/ButterscotchRunner/Butterscotch), an open GameMaker runner, with
+its own PSP drawing, sound and controls. Marked **Experimental**.
+
+- Add the game's folder or zip with `data.win` (Linux: `game.unx`). Bytecode formats 8 to 17 (GameMaker: Studio 1 to
+  GameMaker 2024) work; games built as native code (YYC) hold no game script and are refused with a sentence.
+- One Windows program (`core/gm_program.py`, asked when nothing else knew the files): a `data.win` inside the `.exe` or in
+  an archive in it is taken out. GameMaker 6 to 8.1 programs hold the game's source: `gm_exe` reads it, `gmxtool`
+  (`pspurp/bin`, GPL-3.0, a program of its own) compiles it. Not: GameMaker 5, Inno Setup installers.
+- Memory: `gamemaker_convert.memory_need_mb` estimates a game's need from its files (drawn above what 17 test games used);
+  a PSP-1000 has about 18 MB for it, later models about 44 MB. Both are calculated; no PSP-1000 was tried yet.
+- What a game will lack and whether it fits the memory is looked up in its data.win before the conversion
+  (`GameSystem.before_add`), and `import_game` asks (`ask`, window: `ui/import_ask.py`). For a GameMaker 6 to 8.1 program that
+  is after gmxtool compiled it, before its pictures are prepared: only then there is a data.win to look into.
+- Game files are untrusted. Everything a file can ask for has a limit: one unpack helper with a budget for the whole game
+  (`gm_exe/stream.py`), counted records, page sizes and pages (`gm_pages.py`); every long loop calls `check()`.
+- The converter (`core/gamemaker_convert.py`, `gm_wad.py`, `gm_pages.py`) needs no GameMaker tool. It lays the pictures on
+  pages of at most 512 x 512 with 256 colours (`pages.t8`) and writes `data.win` without the old ones. Pictures of up to 96
+  colours never change; others share 256 colours a page. When every room shows two or more PSP screens, pictures with a
+  side above 256 are kept in half or a quarter of their size.
+- Not there: shaders, physics (Box2D), video, 3D, online functions. A function the player does not know does nothing.
+- Card: `players/gamemaker/EBOOT.PBP` shared; `games/<id>/` holds `data.win`, `pages.t8`, `gamemaker.json`, the game's other
+  files, `save/`, `lastrun.log` and `screen.cfg` (how the picture fills the screen: the player's pick, never copied to the PC). `controls.txt`, `texts.txt` and `settings.txt` beside `data.win` are read when they are there.
+- A folder with `EBOOT.PBP` beside `data.win` was made ready for the PSP: it is taken as it is with that player.
 

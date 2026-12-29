@@ -2,7 +2,7 @@
 and what fills its memory stick, then Changes / On the PSP / Activity as tabs. Details live behind "Details" and
 the "More" menu; the defaults (USB link, Changes tab, Sync button) need no reading.
 
-Design: claude-raw state/duo/0851959d/DESIGN-device.md. The Changes, On the PSP and Recent sections are the
+The Changes, On the PSP and Recent sections are the
 existing PspHubPage's cards, moved in unchanged (the hub keeps rendering them); the rest is new.
 Run the clickable demo: python -m pspurp.ui.device_page [state] [--light]
 """
@@ -25,7 +25,7 @@ from .device_model import (DEMO_STATES, LOW_SPACE, T_NONE, T_READER, T_USB_DRIVE
                            TRANSPORT_LABEL, U_GAMES, U_OTHER, U_SAVES, U_SYSTEM, USAGE_LABEL, DeviceModel,
                            FakeDeviceModel)
 from .psp_hub import PspHubPage, StatusDot, ago, sync_space
-from .psp_model import NOT_CONNECTED
+from .psp_model import NOT_CONNECTED, tick_rows
 from .widgets import (Card, Chip, VScrollArea, WrapLabel, button, cancel_button, chip_colors, dialog_footer,
                       dialog_header, dialog_layout, edge_note, flash_text, muted_label, primary_button, run_modal,
                       section_label)
@@ -1194,7 +1194,7 @@ class DevicePage(QWidget):
         self._was_syncing = on
 
     def _pickable(self) -> list:
-        return [c for c in self.dev.psp.changes if not c.blocked]
+        return tick_rows(self.dev.psp.changes)
 
     def _tick_all(self) -> None:
         pick = self._pickable()

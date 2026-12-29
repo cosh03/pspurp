@@ -213,3 +213,34 @@ def test_moved_library_picture_paths_are_remapped(tmp_path):
     rec = lib.get("abc123")
     assert rec.icon_source == str(root / "games" / "abc123" / "cover.png")
     assert rec.background_source == rec.icon_source
+
+
+def test_a_library_with_a_swap_under_way_isnt_moved(lib, tmp_path):
+    """Its tmp folder holds the only copy of a game's files then; moving doesn't take that along."""
+    from pspurp.core import swap_journal
+    j = swap_journal.SwapJournal(lib.root, "0badc0de", inside=True)
+    with pytest.raises(PSPURPError):
+        lib.move_to(tmp_path / "Moved")
+    assert j.base.is_dir() and not (tmp_path / "Moved").exists()
+    j.commit()
+    j.close()
+    assert lib.move_to(tmp_path / "Moved").root.is_dir()
+
+
+def test_moving_the_library_keeps_the_card_mirror_sparse(lib, tmp_path):
+    """The mirror's placeholders have the size of the card's files but take no room: they did after a move."""
+    from pspurp.core import shadow
+    p = lib.root / "psp-shadow/0123/card/PSP/MUSIC/ü long.mp3"
+    shadow.write_placeholder(p, "PSP/MUSIC/ü long.mp3", 50_000_000, "ab" * 32, 1_770_000_000)
+    save = p.with_name("x.sav")
+    save.write_bytes(b"save" * 1000)
+    before = p.read_bytes()
+    seen = []
+    new = lib.move_to(tmp_path / "Moved", progress=lambda f, *_a: seen.append(f))
+    q = new.root / p.relative_to(lib.root)
+    assert q.read_bytes() == before and q.stat().st_mtime == 1_770_000_000 and not p.exists()
+    assert shadow.placeholder_info(q) == {"rel": "PSP/MUSIC/ü long.mp3", "sha": "ab" * 32}
+    assert (new.root / save.relative_to(lib.root)).read_bytes() == b"save" * 1000
+    assert max(seen) <= 1
+    if hasattr(q.stat(), "st_blocks"):
+        assert q.stat().st_blocks * 512 < 1_000_000

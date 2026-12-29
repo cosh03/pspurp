@@ -5,19 +5,19 @@
   "official_url": "https://buildbot.libretro.com/stable/1.21.0/playstation/psp/RetroArch.7z",
   "official_sha256": "995116d70a331cd75fd9360e497720fddf96d5ef2fd510e9d06cf5d9183e1a9b",
   "official_archive_dir": "retroarch",
-  "cores_build": "pspurp3-gcc11.2",
+  "cores_build": "pspurp4-gcc11.2",
   "files": {
    "cores/gambatte_libretro.PBP": [
-    3925352,
-    "4b7e44ff88dfbedfef227d599b0167300292642cf7adfb9412fd0c35be132f38"
+    3925576,
+    "f877ba476186f4d00f239a3faa06e88623363b83c7c1303e38ca9ef90abf741b"
    ],
    "cores/gpsp_libretro.PBP": [
-    3455276,
-    "74c1f6766ab218e1bcd5856116b3a8b2933872f08d57b837a7c7bf7dc36868df"
+    3455532,
+    "73bf9b3c1d6893b32a8a23e10c9a30ebfc77e2cda545d0389db1356e11b6443c"
    ],
    "cores/quicknes_libretro.PBP": [
-    3255544,
-    "6032eece07b2fa98aa998368224bb3d511f6d2bceba7a8916d16dc48f08d0298"
+    3255752,
+    "3663d9d213cd409c024972eaa290c360592921b7980df28d56f988cff2c022e5"
    ],
    "official/EBOOT.PBP": [
     354031,
@@ -59,20 +59,20 @@
   }
  },
  "pico8": {
-  "version": "7688437ebe84",
+  "version": "dea0c3577404",
   "files": {
    "EBOOT.PBP": [
-    2136652,
-    "3323ff8a3eb232d9489613d873674b31a5d592ea7a3b923f6649f68bf1cc8154"
+    2158220,
+    "e286e40469cc82c9038ab767b0e46eca860cbf4361e7ef14a5d20ebaef29fa1f"
    ]
   }
  },
  "bitsy": {
-  "version": "7c19b0d7da9f",
+  "version": "c6c4ba44dc14",
   "files": {
    "EBOOT.PBP": [
-    300664,
-    "bb51e0f29948e7fe4d67a55c6091a2784b4036cb2c9cd3245fb2128ab9380b80"
+    301816,
+    "fcb4644e0030099b1e78bcd49d7cb5167cc5fc80bcce70f7b25275466e424018"
    ],
    "fonts/arabic.txt": [
     31274,
@@ -97,11 +97,11 @@
   }
  },
  "love": {
-  "version": "56a7d58bbd70",
+  "version": "6eef4b715afb",
   "files": {
    "EBOOT.PBP": [
-    1063362,
-    "3a139786d18ecce3aa3bbfd47d81bb1e15b5c5ca5f7b6c1da81c47e8a2843728"
+    1116274,
+    "84e3000c06cf50bdf517159454922b056f579583e60a612cd433bf23fe8b20a0"
    ],
    "default.ttf": [
     65932,
@@ -188,8 +188,8 @@
     "b4f749bd9b8422bf02195608643bdcef11df392647fd4617da7066ff2cae4997"
    ],
    "wrapper/love_psp.lua": [
-    159352,
-    "5c75433ed235e847e2fec31d9b2be0f2b69e8d173322c2aab7585afd0fc49525"
+    159366,
+    "82178daa890a7b69b33ccf7581639680afdc012578a4d9d118df34c75b7fc74c"
    ],
    "wrapper/psp_ffi.lua": [
     13394,
@@ -204,64 +204,64 @@
  "pspurp-launcher": {
   "files": {
    "EBOOT.PBP": [
-    778331,
-    "f3e94cea29bce08fc28be7a98e1fc54a0dc1898ed4cad594b15fa028ecceb29c"
+    790875,
+    "236afac845eaba9648dae6407e78b17ea86e61fdef403d48e2c2989c651c744a"
    ],
    "kernel_functions.prx": [
     2274,
     "74941468747eb0ff3af4efed885d5dd23d61ea0f5f782f65a47102aa8c5b2e0a"
    ]
   },
-  "version": "b2323da290f4"
+  "version": "1428a07bbc34"
  },
  "tic80": {
   "files": {
    "EBOOT.PBP": [
-    911536,
-    "0c3ddae3fb8313c7824bcec1b9cb66db2a952cffd617e4338fa5e8ec26724b54"
+    912688,
+    "0ae4f8d49141720c16a9bf497c9f800f615ce361095b083df09b00af694f55fb"
    ]
   },
-  "version": "a8c2fefd9b1d"
+  "version": "4d9ff53c2bdb"
  },
  "ags": {
   "files": {
    "EBOOT.PBP": [
-    6778344,
-    "2398621af5620fc12534e1d19ba7d378722622eef0abddc3601cb0d819e61843"
+    6779384,
+    "6ed886d860366b2a7dcf1685cb484cc3cf66caeb15b1ad1a56f63991c25bd6c4"
    ],
    "exception.prx": [
     2466,
     "adb156d3b4ccc3e43a396284e9d60e189787b6746f98cd3eeb4e8ee7f31c4582"
    ]
   },
-  "version": "cd312170193a"
+  "version": "3ac47233e70c"
  },
  "pspurp-menu": {
   "files": {
    "pspurp_menu.prx": [
-    161158,
-    "306f946485b9e9ebcaa93273f0357a8862c0132ca50ee50e1a51076aa318673b"
+    165310,
+    "3ce39aa3d2512a73719368130ff95856ff4270271ba1189d4ee42e119f59f406"
    ]
   },
-  "version": "306f946485b9"
+  "version": "3ce39aa3d251"
  },
  "love-physics": {
   "files": {
    "EBOOT.PBP": [
-    1592330,
-    "5b9958cffb3d55b818ca52d4411b0a106ba2dee13e5691bc95cfe13c94a703f0"
+    1644754,
+    "2a2d38edf24cb14914bf06a58cbabeb5b8f0c9e86959707936c51d913b3440d9"
    ]
   },
-  "version": "9e8cef4ebd14"
+  "version": "4b5d968ec40e"
  },
  "renpy": {
   "files": {
    "EBOOT.PBP": [
-    525668,
-    "db5e5bc72c710b8ce623e1b2f7b8124badeaab59400e00fa7f9dfc6f77af49a5"
+    560372,
+    "a4c49c9c38cbcf73fc23bfb925823f7b7cd5ee4ce7cd2b281d0be9c47514fffe"
    ]
   },
-  "version": "34e014c4a028"
+  "version": "7942c1ef916a"
  },
  "pspurp-link": {
   "files": {
@@ -278,8 +278,8 @@
     "81515f1308d07ac6e797759665922a2a9331eccfb0d04d50a58f04e61ca460f0"
    ],
    "pspurp_wnet.prx": [
-    130402,
-    "4ceafaebb802209cf59672c69ddeb6b62b5726a2570145bc619c51408661e9a5"
+    130506,
+    "f5aa7e737218cbf729946717ad75983007d4475b7d7e28a3e79a38a2103bc84a"
    ]
   },
   "version": "81515f1308d0"
@@ -287,10 +287,34 @@
  "love-precise": {
   "files": {
    "EBOOT.PBP": [
-    1074770,
-    "df19817ca53f62aee66af14ce9f9cef1e185c7385f115a941aa3d8af13e587c7"
+    1129570,
+    "3e55f31e200d51866502ad4219e5ee12109825f1f091c6e0b599242a8b582b09"
    ]
   },
-  "version": "a430677b9b76"
+  "version": "7997bca72ff8"
+ },
+ "godot": {
+  "files": {
+   "EBOOT.PBP": [
+    3380838,
+    "d9d29080389819f8511cd0a24a387429b57df292b03ce75551e24c37bebab141"
+   ],
+   "rt.pak": [
+    3785180,
+    "f106ae6f786b538c9d90e3bf06cd5d5a6415f868925276ee7d042c201dd39815"
+   ]
+  },
+  "version": "e4811145dd9c",
+  "commit": "764762fca374",
+  "abi": 3
+ },
+ "gamemaker": {
+  "files": {
+   "EBOOT.PBP": [
+    3050306,
+    "56b1542de20f17bdc7e0380d0a3c83a85023395cf376a414554c31d897695b07"
+   ]
+  },
+  "version": "cb8a207e768e"
  }
 }

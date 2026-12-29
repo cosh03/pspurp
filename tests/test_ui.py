@@ -85,6 +85,62 @@ def test_add_game_several_failures_say_games(ctx, qtbot, tmp_path):
     assert dlg.res_title.text() == "The 2 games couldn't be added"
 
 
+def test_add_game_asks_before_a_game_that_will_lack_something(ctx, qtbot, tmp_path, monkeypatch):
+    from test_gamemaker import pc_game
+
+    from pspurp.ui import import_ask
+    asked, answers = [], [False, True, False]
+
+    def confirm(parent, title, message, yes="", no="", **_kw):
+        asked.append((parent, title, message))
+        return answers.pop(0)
+    monkeypatch.setattr(import_ask, "confirm", confirm)
+    shaders = [pc_game(tmp_path / f"s{n}", code=b"\1\0\0\0\0shader_set\0" + bytes([n])) for n in range(3)]
+    dlg = AddGameDialog(ctx, None)
+    qtbot.addWidget(dlg)
+    dlg.start(shaders[:2])      # no to the first one, the second still gets its turn
+    qtbot.waitUntil(lambda: dlg.stack.currentIndex() == 2, timeout=30000)
+    assert len(dlg.added) == len(ctx.library.games()) == 1 and not dlg.failures and len(asked) == 2
+    assert asked[0][0] is dlg and "anyway?" in asked[0][1] and "• It uses shaders" in asked[0][2]
+    dlg._reset()
+    dlg.start([shaders[2]])     # no: back to the start, no error
+    qtbot.waitUntil(lambda: dlg.job is None and dlg.stack.currentIndex() == 0, timeout=30000)
+    assert len(ctx.library.games()) == 1 and not dlg.failures and len(asked) == 3
+
+
+def test_a_question_nobody_can_answer_ends_with_the_job(ctx, qtbot):
+    from pspurp.core import CancelToken
+    from pspurp.ui.import_ask import ImportAsker
+    from pspurp.ui.jobs import Job
+    asker = ImportAsker(ctx)
+    asker._asked.disconnect()
+    job = Job(lambda progress, cancel: asker.ask("X", ["y"], cancel))
+    assert isinstance(job.token, CancelToken)
+    with qtbot.waitSignal(job.cancelled, timeout=5000):
+        job.start()
+        job.cancel()
+
+
+def test_gamemaker_page_offers_controls_and_warns_about_memory(ctx, qtbot, tmp_path):
+    from types import SimpleNamespace
+
+    from test_gamemaker import package, pc_game
+
+    from pspurp.core import import_game
+    from pspurp.core.psp_device import MODELS
+    made, ready = (import_game(src, ctx.library) for src in (pc_game(tmp_path / "pc"), package(tmp_path / "ready")))
+    data = ctx.library.game_dir(made.id) / "data.win"
+    data.write_bytes(data.read_bytes() + b"ROOM" + (13 << 20).to_bytes(4, "little") + bytes(13 << 20))
+    ctx.library_changed.emit()
+    ctx.psp_info = SimpleNamespace(model=MODELS[0])
+    pages = {rec.id: GameDetailDialog(ctx, rec.id, None) for rec in (made, ready)}
+    for page in pages.values():
+        qtbot.addWidget(page)
+    assert hasattr(pages[made.id], "controls_btn") and not hasattr(pages[ready.id], "controls_btn")
+    level, text, _ = pages[made.id]._memory_row()
+    assert level == "warn" and "PSP-1000" in text and pages[ready.id]._memory_row() is None
+
+
 def test_detail_and_sync_and_export(ctx, qtbot, tmp_path):
     from pspurp.core import import_game
     rec = import_game(make_game(tmp_path / "src2", "Sync Quest", full_package=True), ctx.library)
@@ -658,6 +714,262 @@ def test_saves_page_over_the_link_points_to_usb_drive_mode(ctx, qtbot, tmp_path)
     assert page.backup_btn.isEnabled()
 
 
+def test_saves_page_backs_up_and_restores_over_the_link(ctx, qtbot, tmp_path, monkeypatch):
+    """B-P1 (a): over the link the page backs up and restores one game's saves itself (the pending core lends the
+    PSP: card_session), asks before replacing like on a stick; no "needs USB drive mode" note, no USB button."""
+    import time
+    from pspurp.core import import_game, sync
+    from pspurp.core.pending import PendingChanges
+    from pspurp.ui import saves_page
+    from pspurp.ui.saves_page import SavesPage
+    from test_pending import connect
+    from test_twoway import game_src
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    sync.run_sync(sync.plan_sync(ctx.library, card_root, Layout.PER_GAME, [a.id]))
+    ad = card_root / "PSP" / "GAME" / "AlphaGame"
+    (ad / "Save01.lsd").write_bytes(b"one")
+    os.utime(ad / "Save01.lsd", (time.time() - 3600,) * 2)
+    s = Settings()
+    s.layout, s.home_menu = Layout.PER_GAME, None
+    core = PendingChanges(ctx.library, s)
+    try:
+        page = SavesPage(ctx)
+        qtbot.addWidget(page)
+        page.resize(1280, 800)                    # a window's room (a squeezed page overlaps its rows)
+        page.show()
+        page.link_state = lambda: "usb"
+        page.link_core = lambda: core
+        page.link_changed()                       # not connected yet: the old note and its USB button
+        assert "USB drive mode" in page.card_note.text() and page.usb_btn.isVisible()
+        connect(core, card_root)
+        page.link_changed()
+        assert page.card_note.text() == "PSP connected over the link." and not page.usb_btn.isVisible()
+        assert page.backup_btn.isEnabled() and page.backup_all_btn.isEnabled()
+        assert page.on_card.text() == "1 save file on the PSP when PSPURP last read it."   # the shadow, not "now"
+        assert "USB drive mode" not in page.no_backups.text()
+        infos, info_texts, asked = [], [], []
+        monkeypatch.setattr(saves_page, "show_info",
+                            lambda parent, title, msg="", *a, **k: (infos.append(title), info_texts.append(msg)))
+        monkeypatch.setattr(saves_page, "confirm", lambda parent, title, *a, **k: asked.append(title) or True)
+        assert not page.backup_note.isVisible()
+        qtbot.wait(30)                            # the relayout after the USB button went
+        list_y, title_y = page.split.y(), page.backups.mapTo(page, page.backups.rect().topLeft()).y()
+        with core._lock:
+            core._working = True                  # the worker is in a long round (a full card read)
+        page.backup_btn.click()
+        qtbot.waitUntil(lambda: page.backup_note.isVisible() and
+                        page.backup_note.message().startswith("Waiting for the PSP"), timeout=5000)
+        # next to the button that started it, in its own reserved room: nothing below moves
+        note, btn = page.backup_note.geometry(), page.backup_btn.geometry()
+        assert abs(note.center().y() - btn.center().y()) <= 2 and note.left() >= btn.right()
+        assert page.split.y() == list_y and page.backups.mapTo(page, page.backups.rect().topLeft()).y() == title_y
+        assert "Waiting for the PSP" in page.backup_note.text() and "Waiting" in page.backup_note.toolTip()
+        assert not page.all_note.isVisible() and not page.restore_note.isVisible()
+        # one save job at a time: a second one would only hear "wait until the sync has finished"
+        assert not page.backup_btn.isEnabled() and not page.backup_all_btn.isEnabled()
+        assert not page.restore_btn.isEnabled()
+        with core._lock:
+            core._working = False
+            core._cv.notify_all()
+        qtbot.waitUntil(lambda: page.backups.count() == 1, timeout=15000)
+        qtbot.waitUntil(lambda: not page.backup_note.isVisible(), timeout=5000)
+        assert page.restore_btn.isEnabled() and page.backup_all_btn.isEnabled() and page.backup_btn.isEnabled()
+        (ad / "Save01.lsd").write_bytes(b"changed on the psp")
+        page.restore_btn.click()
+        qtbot.waitUntil(lambda: "Saves restored" in infos, timeout=15000)
+        qtbot.waitUntil(page.backup_all_btn.isEnabled, timeout=5000)   # back when that job's thread has ended
+        assert asked == ["Replace the saves on the PSP?"]
+        assert (ad / "Save01.lsd").read_bytes() == b"one"
+        # Back up all: a game that couldn't be read is named, the rest are backed up
+        errors = []
+        monkeypatch.setattr(saves_page, "show_error",
+                            lambda parent, msg, details="", **k: errors.append((msg, details, k.get("title"))))
+        real = saves_page.backup_all
+
+        def one_fails(lib, card):
+            out = real(lib, card)
+            out.failed["gone-id"] = "Couldn't read 1 save file(s) from the PSP (x: read error)."
+            return out
+
+        monkeypatch.setattr(saves_page, "backup_all", one_fails)
+        page.backup_all_btn.click()
+        qtbot.waitUntil(lambda: bool(errors), timeout=15000)
+        msg, details, title = errors[0]
+        assert msg.startswith("Couldn't back up the saves of gone-id. Saves of 1 game were copied") and \
+            "read error" in details
+        assert title == "Backed up 1 of 2 games" and "Check the connection" in msg   # a partial success
+        qtbot.waitUntil(lambda: page.backup_all_btn.isEnabled() and not page.all_note.isVisible(), timeout=5000)
+        # no saves for the game: said of the PSP, not of a memory stick
+        (ad / "Save01.lsd").unlink()
+        page.backup_btn.click()
+        qtbot.waitUntil(lambda: "No saves to back up" in infos, timeout=15000)
+        assert info_texts[infos.index("No saves to back up")] == "There are no save files for this game on the PSP."
+        qtbot.waitUntil(lambda: page.backup_btn.isEnabled(), timeout=5000)
+        page.link_state = lambda: "wifi"          # the WiFi link: the same path
+        page.link_changed()
+        assert page.card_note.text() == "PSP connected over the WiFi link." and page.backup_btn.isEnabled()
+    finally:
+        core.close()
+
+
+def test_saves_page_partial_backup_all_on_a_mounted_stick(ctx, qtbot, tmp_path, monkeypatch):
+    """Run51 review #5: a partial Back up all is titled by what it did ("Backed up N of M games"), and a mounted
+    stick (USB drive mode, a reader) gets no "check the connection" advice; all failed: "That didn't work"."""
+    from pspurp.core import import_game
+    from pspurp.core.saves import BackupAll
+    from pspurp.ui import saves_page
+    from pspurp.ui.saves_page import SavesPage
+    recs = [import_game(make_game(tmp_path / f"src{i}", f"Game {i}"), ctx.library) for i in range(3)]
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(card_root))
+    page = SavesPage(ctx)
+    qtbot.addWidget(page)
+    page.show()
+    results = []
+
+    def fake(lib, root):
+        out = BackupAll()
+        for rec, (ok, why) in zip(recs, results.pop(0)):
+            if why:
+                out.failed[rec.id] = why
+            else:
+                out[rec.id] = object() if ok else None
+        return out
+
+    errors, infos = [], []
+    monkeypatch.setattr(saves_page, "backup_all", fake)
+    monkeypatch.setattr(saves_page, "show_error",
+                        lambda parent, msg, details="", **k: errors.append((msg, details, k.get("title"))))
+    monkeypatch.setattr(saves_page, "show_info", lambda parent, title, msg="": infos.append((title, msg)))
+    results.append([(True, ""), (True, ""), (False, "x: read error")])
+    page.backup_all_btn.click()
+    qtbot.waitUntil(lambda: bool(errors), timeout=5000)
+    msg, details, title = errors.pop()
+    assert title == "Backed up 2 of 3 games"
+    assert msg.startswith("Couldn't back up the saves of Game 2. Saves of 2 games were copied into the library.")
+    assert "connection" not in msg and "details" in msg and details == "Game 2: x: read error"
+    assert "sorted out" not in msg and all(why in msg for why in ("taken out", "full", "read-only"))
+    qtbot.waitUntil(page.backup_all_btn.isEnabled, timeout=5000)
+    assert not page.all_note.isVisible()            # a stick job has no "waiting for the PSP" phase
+    results.append([(False, ""), (False, "a: gone"), (False, "b: gone")])   # nothing backed up
+    page.backup_all_btn.click()
+    qtbot.waitUntil(lambda: bool(errors), timeout=5000)
+    msg, _details, title = errors.pop()
+    assert title == "That didn't work" and msg.startswith("Couldn't back up the saves of Game 1, Game 2. ")
+    results.append([(False, ""), (False, ""), (False, "")])
+    qtbot.waitUntil(page.backup_all_btn.isEnabled, timeout=5000)
+    page.backup_all_btn.click()
+    qtbot.waitUntil(lambda: bool(infos), timeout=5000)
+    assert infos[-1] == ("Backup finished", "No saves were found on the memory stick for your games.")
+
+
+def test_saves_page_job_notes_keep_their_room(ctx, qtbot, tmp_path):
+    """The job notes sit next to their buttons with their space reserved: showing one moves nothing; the head's
+    note keeps to the button's width (the short form, the whole text in the tooltip)."""
+    from pspurp.core import import_game
+    from pspurp.core.pending import WAIT_FOR_PSP
+    from pspurp.ui.saves_page import SavesPage
+    import_game(make_game(tmp_path / "src", "Save Quest"), ctx.library)
+    page = SavesPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(1280, 800)
+    page.show()
+    qtbot.waitExposed(page)
+    before = {w: w.geometry() for w in (page.split, page.backup_all_btn, page.backup_btn, page.restore_btn,
+                                         page.card_note, page.backups, page.no_backups)}
+    for note in (page.all_note, page.backup_note, page.restore_note):
+        note.show_message(WAIT_FOR_PSP)
+    qtbot.wait(50)
+    assert {w: w.geometry() for w in before} == before
+    assert page.all_note.text().lstrip("◐◓◑◒ ").startswith("Waiting for the PSP")
+    assert "(" not in page.all_note.text() and page.all_note.toolTip() == WAIT_FOR_PSP
+    assert page.all_note.geometry().right() <= page.backup_all_btn.geometry().right() + 1
+    assert page.all_note.geometry().top() >= page.backup_all_btn.geometry().bottom()
+    assert page.backup_note.text().endswith(WAIT_FOR_PSP) or page.backup_note.text().endswith("…")
+    frame = page.backup_note.text()[0]
+    qtbot.waitUntil(lambda: page.backup_note.text()[0] != frame, timeout=2000)   # the spinner turns
+    page.backup_note.show_message("")
+    assert not page.backup_note.isVisible() and before[page.split] == page.split.geometry()
+
+
+def test_job_notes_shorten_to_their_gist_not_mid_phrase(ctx, qtbot, tmp_path):
+    """A job note that doesn't fit shows what is going on ("Backing up…"), not a cut phrase ("Backing up saves
+    from the…"); the whole text stays in the tooltip. Any message, not one string."""
+    from pspurp.core import import_game
+    from pspurp.ui.saves_page import SavesPage, _JobNote
+    assert _JobNote.gist("Backing up saves from the PSP…") == "Backing up…"
+    assert _JobNote.gist("Waiting for the PSP… (PSPURP is reading its memory stick)") == "Waiting…"
+    assert _JobNote.gist("Restoring saves to the PSP…") == "Restoring…"
+    assert _JobNote.gist("Copying, please wait") == "Copying…"
+    assert _JobNote.gist("Reading…") == "Reading…" and _JobNote.gist("") == ""
+    import_game(make_game(tmp_path / "src", "Save Quest"), ctx.library)
+    page = SavesPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(1280, 800)
+    page.show()
+    qtbot.waitExposed(page)
+    page.games.setCurrentRow(0)
+    for width in (1280, page.minimumSizeHint().width()):
+        page.resize(width, 800)
+        qtbot.wait(30)
+        for note in (page.all_note, page.backup_note, page.restore_note):
+            for msg in ("Backing up saves from the PSP…", "Restoring the saves of a game with a very long name "
+                                                          "onto the memory stick of the PSP…"):
+                note.show_message(msg)
+                text = note.text()[3:]          # after the spinner frame and its two spaces
+                assert note.toolTip() == msg and note.contentsRect().width() > 0, (width, note)
+                assert text == msg or text in (msg.split(" (")[0], _JobNote.gist(msg)), (width, text)
+                assert note.fontMetrics().horizontalAdvance(note.text()) <= note.contentsRect().width()
+                note.show_message("")
+    page.all_note.show_message("Backing up saves from the PSP…")
+    assert page.all_note.text()[3:] == "Backing up…"     # the head's note sits under the narrow Back up all
+    page.all_note.show_message("")
+
+
+def test_restore_note_moves_under_its_row_when_narrow(ctx, qtbot, tmp_path):
+    """The restore note sits between Export and Delete while that room fits "◐  Restoring…"; narrower (the app's
+    narrowest window, the page's minimum) it has its own line under the row, reserved for as long as the width
+    stays narrow: a restore starting or ending moves nothing at any width, and its note is always readable."""
+    from pspurp.core import import_game
+    from pspurp.core.pending import WAIT_FOR_PSP
+    from pspurp.ui.saves_page import SavesPage
+    import_game(make_game(tmp_path / "src", "Save Quest"), ctx.library)
+    page = SavesPage(ctx)
+    qtbot.addWidget(page)
+    page.resize(1280, 800)
+    page.show()
+    qtbot.waitExposed(page)
+    page.games.setCurrentRow(0)
+    note = page.restore_note
+    for width, under in ((1280, False), (714, True), (page.minimumSizeHint().width(), True), (1280, False)):
+        page.resize(width, 800)
+        qtbot.wait(30)
+        assert (note.parentWidget() is page.restore_under) == under, width
+        assert page.restore_under.isVisible() == under and not note.isVisible()
+        if not under:      # wide: in the row as before, the row's height unchanged
+            assert note.geometry().height() <= page.restore_spot.height()
+            assert page.restore_spot.width() >= note.room_for(page.RESTORE_TEXTS)
+        before = {w: w.geometry() for w in (page.backups, page.no_backups, page.restore_btn, page.delete_btn,
+                                             page.restore_under)}
+        for msg in (WAIT_FOR_PSP, "Restoring saves to the PSP…"):
+            note.show_message(msg)
+            qtbot.wait(30)
+            assert note.isVisible() and note.contentsRect().width() >= note.room_for(page.RESTORE_TEXTS), width
+            assert note.text()[3:] in (msg, msg.split(" (")[0], note.gist(msg)), (width, note.text())
+            assert note.fontMetrics().horizontalAdvance(note.text()) <= note.contentsRect().width()
+            assert {w: w.geometry() for w in before} == before, width
+        if under:          # its line starts under the Restore button
+            pos = note.mapTo(page, note.rect().topLeft())
+            btn = page.restore_btn.mapTo(page, page.restore_btn.rect().bottomLeft())
+            assert pos.y() > btn.y() and abs(pos.x() - btn.x()) <= 2
+        note.show_message("")
+        qtbot.wait(30)
+        assert not note.isVisible() and {w: w.geometry() for w in before} == before
+
+
 def test_card_watcher_sync_requests_go_to_the_psp_page(ctx, qtbot, monkeypatch):
     """Repair's "Sync now" and Manage's "Update" opened the old two-way dialog; now the PSP page syncs."""
     from pspurp.ui import psp_model
@@ -738,7 +1050,7 @@ def test_two_way_sync_dialog_sections_and_toggles(ctx, qtbot, tmp_path):
     import time
     from pspurp.core import Direction, import_game, saves
     from pspurp.core.sync import plan_sync, run_sync
-    from test_twoway import game_src, hand_copy
+    from test_twoway import game_src, hand_copy, own_backups
     a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
     b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
     card_root = tmp_path / "card"
@@ -748,6 +1060,7 @@ def test_two_way_sync_dialog_sections_and_toggles(ctx, qtbot, tmp_path):
     (ad / "Save01.lsd").write_bytes(b"old")
     os.utime(ad / "Save01.lsd", (time.time() - 3600,) * 2)
     saves.backup_saves(ctx.library, a.id, card_root)
+    own_backups(ctx.library, card_root, a.id)
     (ad / "Save01.lsd").write_bytes(b"new")
     hand_copy(card_root, "Stranger", "Stranger", eboot_title="Stranger", saves_={"Save01.lsd": b"s"})
     ctx.set_card(card_from_path(card_root))
@@ -786,7 +1099,9 @@ def test_two_way_sync_dialog_sections_and_toggles(ctx, qtbot, tmp_path):
         dlg._start()
     assert dlg.result is not None and not dlg.result.failed, dlg.result and dlg.result.failed
     assert (ad / "Save01.lsd").read_bytes() == b"old"                          # PC backup pushed...
-    assert (saves.list_backups(ctx.library, a.id)[0].path / "Save01.lsd").read_bytes() == b"new"   # ...PSP backed up first
+    first, second = saves.list_backups(ctx.library, a.id)[:2]                  # ...PSP backed up first, and it stays so
+    assert first.restored and (first.path / "Save01.lsd").read_bytes() == b"old"
+    assert (second.path / "Save01.lsd").read_bytes() == b"new"
     assert not (card_root / "PSP" / "GAME" / "BetaGame").exists()
     assert any(g.title == "Stranger" for g in ctx.library.games())
 
@@ -862,8 +1177,28 @@ def test_manage_dialog_lists_deletes_and_moves(ctx, qtbot, tmp_path):
     qtbot.addWidget(confirm_dlg)
     texts = [b.text() for b in confirm_dlg.findChildren(type(dlg.delete_btn))]
     assert "Move to PC, then delete" in texts and "Delete anyway" in texts
-    assert confirm_dlg.backup.isChecked() and not confirm_dlg.keep.isChecked()
-    # the batch the dialog runs: Alpha deleted with its save backed up, Stranger moved to the PC first
+    # owner 12-13: "Also delete saves" off by default, so the saves stay on the memory stick
+    assert confirm_dlg.backup.isChecked() and not confirm_dlg.delete_saves.isChecked() and confirm_dlg.keep
+    assert confirm_dlg.delete_saves.text() == "Also delete saves (2 save files)"
+    # review run51 #5: "Back up saves" is only a choice when the saves go: greyed (still ticked) while they stay
+    assert not confirm_dlg.backup.isEnabled() and confirm_dlg.backup_first and confirm_dlg.backup.toolTip()
+    confirm_dlg.delete_saves.setChecked(True)
+    assert not confirm_dlg.keep and confirm_dlg.backup.isEnabled() and confirm_dlg.backup_first
+    confirm_dlg.backup.setChecked(False)
+    assert not confirm_dlg.backup_first
+    confirm_dlg.delete_saves.setChecked(False)          # kept saves: a copy goes to the PC anyway
+    assert not confirm_dlg.backup.isEnabled() and confirm_dlg.backup.isChecked() and confirm_dlg.backup_first
+    confirm_dlg.delete_saves.setChecked(True)           # his "no backup" pick comes back
+    assert confirm_dlg.backup.isEnabled() and not confirm_dlg.backup_first
+    # the batch with the box off: only the game files go, the save stays in the folder
+    kept, failed, _stopped = _run_batch(dlg.selected()[:1], card_root, ctx.library, "delete", True, True)
+    assert not failed and kept[0].saves_kept
+    assert sorted(p.name for p in (card_root / "PSP" / "GAME" / "AlphaGame").iterdir()) == ["Save01.lsd", "pspurp.json"]
+    import shutil
+    shutil.rmtree(card_root / "PSP" / "GAME" / "AlphaGame")
+    run_sync(plan_sync(ctx.library, card_root, Layout.PER_GAME, [a.id]))
+    (card_root / "PSP" / "GAME" / "AlphaGame" / "Save01.lsd").write_bytes(b"a")
+    # the batch the dialog runs with the box ticked: Alpha deleted with its save backed up, Stranger moved first
     done, failed, stopped = _run_batch(dlg.selected(), card_root, ctx.library, "move", True, False)
     assert not failed and not stopped and len(done) == 2
     assert not (card_root / "PSP" / "GAME" / "AlphaGame").exists() and not sd.exists()
@@ -981,6 +1316,33 @@ def test_sync_dialog_only_keys_and_space_help(ctx, qtbot, tmp_path):
     # a sync that fails partway may have written some files: no "Nothing was changed" promise
     dlg._failed("The PSP stopped answering", "")
     assert "needs update" in dlg.eject_text.text() and "Nothing was changed" not in dlg.eject_text.text()
+
+
+def test_sync_dialog_lists_a_refused_build_without_a_tick(ctx, qtbot, tmp_path):
+    """A build the PSP's player refuses (SyncItem.refused): its reason shows and nothing can tick it, also for a
+    "Keep on PC only" game."""
+    from pspurp.core import import_game
+    from test_twoway import game_src
+    from PySide6.QtWidgets import QCheckBox, QLabel
+    a = import_game(game_src(tmp_path / "s" / "Alpha", "Alpha Game"), ctx.library)
+    b = import_game(game_src(tmp_path / "s" / "Beta", "Beta Game"), ctx.library)
+    c = import_game(game_src(tmp_path / "s" / "Gamma", "Gamma Game"), ctx.library)
+    ctx.library.set_psp_sync(b.id, False)
+    card_root = tmp_path / "card"
+    (card_root / "PSP" / "GAME").mkdir(parents=True)
+    ctx.set_card(card_from_path(card_root))
+    plan = plan_two_way(ctx.library, card_root, Layout.PER_GAME)
+    plan.get(a.id).refused = plan.get(b.id).refused = "it won't start."
+    dlg = SyncDialog(ctx, plan, None)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert set(dlg.game_checks) == {c.id} and dlg.game_checks[c.id].isChecked()
+    assert sum("Not copied: it won't start." in w.text() for w in dlg.findChildren(QLabel)) == 2
+    for w in dlg.findChildren(QLabel):
+        if type(w).__name__ == "ClickLabel":
+            qtbot.mouseClick(w, Qt.MouseButton.LeftButton)
+    assert not any(w.isChecked() for w in dlg.findChildren(QCheckBox) if not w.isEnabled())
+    assert not dlg.sel.game_on(plan.get(a.id)) and not dlg.sel.game_on(plan.get(b.id))
 
 
 @pytest.mark.parametrize("dark", [False, True])

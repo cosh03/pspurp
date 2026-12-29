@@ -73,6 +73,12 @@ _JENTRY = struct.Struct("<QIIHH")   # size, crc, mtime, flags (JF_*), path lengt
 _CLOCK_SET = struct.Struct("<Qii")  # unix (0 = keep), tz minutes (CLOCK_KEEP), dst (-1 = keep)
 _CLOCK = struct.Struct("<iQii")     # status, unix utc, tz minutes, dst
 CLOCK_KEEP = -100000
+LABEL_MAX = 63              # bytes of a BATCH / SBEGIN label the PSP keeps
+
+
+def _label_bytes(label: str) -> bytes:
+    """A progress-window label as UTF-8, at most LABEL_MAX bytes, never cut inside a character."""
+    return (label or "").encode("utf-8", "replace")[:LABEL_MAX].decode("utf-8", "ignore").encode("utf-8")
 
 # status codes: our own, then PSP kernel errors 0x8001xxxx (= newlib errno)
 SCE_EEXIST = 0x80010011     # sceIo "already exists"
@@ -100,6 +106,15 @@ _MESSAGES = {
 }
 
 
+MISSING = (0x80010002, 0x80010014, XE_PATH)     # "that path isn't on the card" (or its parent is a file, or the
+#                                                 PSP can't name it); every other status says nothing about the card
+
+
+def is_missing(code: int) -> bool:
+    """The PSP says the path isn't there. An I/O error, a busy card, low memory…: no, it may well be there."""
+    return (int(code) & 0xFFFFFFFF) in MISSING
+
+
 def status_text(code: int) -> str:
     if code == 0:
         return "ok"
@@ -125,6 +140,10 @@ class LinkLost(LinkError):
 
 class LinkTimeout(LinkLost):
     """Nothing arrived within the wait (the link may still be fine)."""
+
+
+class SendStalled(LinkLost):
+    """The pipe stayed full for SEND_STALL: the PSP takes nothing any more."""
 
 
 class TransferError(LinkError):
@@ -254,10 +273,14 @@ class _Wire:
         with self.lock:
             try:
                 self.wsock.sendall(HDR.pack(MAGIC, typ, flags, seq, len(payload)) + payload + raw)
+            except socket.timeout as e:
+                raise SendStalled(f"The PSP link dropped while sending ({e}).") from e
             except OSError as e:
                 raise LinkLost(f"The PSP link dropped while sending ({e}).") from e
 
-    SEND_STALL = 60.0   # no progress at all for this long while sending = the PSP is gone
+    # no progress at all for this long while sending = the PSP is gone. A full pipe takes new data only after up to
+    # 3.25 MB have drained (Linux wakes a sender at 1/3 free): 69 s on a 48 KB/s link
+    SEND_STALL = 90.0
 
     def send_raw(self, data) -> None:
         """In 64 KB pieces: a slow memory stick legitimately holds the stream back (flow control), so the
@@ -267,6 +290,8 @@ class _Wire:
             try:
                 for i in range(0, len(mv), 65536):
                     self.wsock.sendall(mv[i:i + 65536])
+            except socket.timeout as e:
+                raise SendStalled(f"The PSP link dropped while sending ({e}).") from e
             except OSError as e:
                 raise LinkLost(f"The PSP link dropped while sending ({e}).") from e
 
@@ -617,8 +642,10 @@ class PspTransfer:
 
     @_session
     def stat(self, paths: Sequence[str], hashes: bool = False) -> dict:
-        """{path: Entry or None (missing)} for absolute PSP paths."""
+        """{path: Entry or None (missing)} for absolute PSP paths. A path the PSP can't look at (an I/O error…) is not
+        "missing": TransferError, as in ``manifest``."""
         out: dict = {}
+        bad = None
         for group in self._batched_paths(list(paths)):
             seq = self._next()
             self._w.send(T_STAT, seq, b"\0".join(_wire(p) for p in group), MF_HASH if hashes else 0)
@@ -628,9 +655,17 @@ class PspTransfer:
                     continue
                 if typ == R_ENTRY:
                     e = _entry(pl)
-                    out[e.path] = e if e.status == 0 else None
+                    st = e.status & 0xFFFFFFFF
+                    out[e.path] = e if st == 0 else None
+                    if st and not is_missing(st):
+                        bad = bad or (e.path, st)
                 elif typ == R_DONE:
+                    st = _DONE.unpack_from(pl)[0] & 0xFFFFFFFF
+                    if st:
+                        bad = bad or (group[0], st)
                     break
+            if bad is not None:          # (after the group's last answer: the session stays in step)
+                raise TransferError(f"stat {bad[0]}: {status_text(bad[1])}", bad[1], bad[0])
         return out
 
     def _lookup(self, paths: Sequence[str]) -> dict:
@@ -890,7 +925,10 @@ class PspTransfer:
 
     SPACE_MARGIN = 1 << 20
     STALL_PER_FILE = 0.5      # s of silence allowed per unanswered file in the pipe (FAT work ~0.1-0.3 s per file)
-    STALL_RATE = 256 * 1024   # bytes/s: the slowest card write rate assumed for data in the pipe
+    PIPE_RATE = 48 * 1024     # bytes/s: the slowest link: over Wi-Fi 100-190 KB/s arrive while ~11 MB sit in the buffers
+    # the most that can still be under way: this socket + the relay's (4 MB asked for each, Linux doubles it; 15.8 MB
+    # measured) + the relay's and the PSP's own buffers (~1 MB). More unanswered bytes than this were taken long ago
+    PIPE_MAX = 18 << 20
     GAME_SILENCE = 8.0        # s without any answer while a game runs (plus data in the pipe): GameBusy
 
     def _announce(self, files: int, nbytes: int, label: str) -> None:
@@ -899,7 +937,7 @@ class PspTransfer:
         if not files or (self.hello.version or 0) < 3:
             return
         seq = self._next()
-        lab = (label or "").encode("utf-8", "replace")[:63]
+        lab = _label_bytes(label)
         self._w.send(T_BATCH, seq, struct.pack("<IQ", files, max(0, nbytes)) + lab)
         self._wait_result(seq)
 
@@ -918,7 +956,7 @@ class PspTransfer:
             fl = (JF_DIRECT if i in direct else 0) | (JF_KEEP if keep else 0)
             jl += _JENTRY.pack(size, (crc or 0) & 0xFFFFFFFF, mtime & 0xFFFFFFFF, fl, len(p)) + p
         seq = self._next()
-        lab = (label or "").encode("utf-8", "replace")[:63]
+        lab = _label_bytes(label)
         nfiles = sum(1 for i in plan if not prep[i][0].remove)
         self._w.send(T_SBEGIN, seq, _SBEGIN.pack(nfiles, max(0, nbytes), len(jl)) + lab)
         self._w.send_raw(jl)
@@ -973,7 +1011,14 @@ class PspTransfer:
             return
         free, _tot, cl = self.statfs()
         cl = cl or 32768
-        need = sum(-(-(prep[i][1] - off) // cl) * cl for i, off in plan.items()) + self.SPACE_MARGIN
+        # file by file, as the PSP does it: the new one is written beside the old one, which then goes. Adding up only
+        # the new ones refused an update of all players (25 MB) on a stick with 20 MB free, though it hardly grows
+        need = used = 0
+        for i, off in plan.items():
+            used += -(-(prep[i][1] - off) // cl) * cl
+            need = max(need, used)
+            used -= -(-self._replaced.get(i, 0) // cl) * cl
+        need += self.SPACE_MARGIN
         if need > free:
             mb = 1024 * 1024
             raise TransferError(f"Not enough free space on the memory stick: this needs {need / mb:.1f} MB, "
@@ -985,6 +1030,15 @@ class PspTransfer:
         st = self._lookup(dests + ([] if direct else [d + ".part" for d in dests]))
         gone = {prep[i][0].dest.lower() for i in todo if prep[i][0].remove}   # deleted earlier in this stream
         self._missing = {d for d in dests if st.get(d) is None or d.lower() in gone}
+        self._replaced = {}          # {index: size of the file it replaces} (_check_space)
+        first: set = set()
+        for i in todo:
+            it = prep[i][0]
+            old = st.get(it.dest)
+            if it.remove or it.dest in self._missing or it.dest.lower() in first or old is None or old.is_dir:
+                continue
+            first.add(it.dest.lower())      # (a second item for the same path replaces the first one, not this file)
+            self._replaced[i] = old.size
         need_hash = []
         plan = {}
         seen: set = set()
@@ -1094,12 +1148,12 @@ class PspTransfer:
 
         sent_all = threading.Event()
         th = threading.Thread(target=sender, name="psp-push", daemon=True)
+        sent0 = done_bytes[0]          # before the start: what the sender puts out at once counts as in the pipe too
         th.start()
         pending = set(plan)
         last_cb = waited = 0.0
         seen_bytes = done_bytes[0]
         acked = [0, 0]                 # files, bytes the PSP has answered for
-        sent0 = done_bytes[0]
         try:
             while pending:
                 if cancel is not None and cancel.is_set():
@@ -1110,6 +1164,9 @@ class PspTransfer:
                     waited = 0.0
                 except LinkTimeout:
                     if err:
+                        if not self.hello.in_launcher and isinstance(err[0], SendStalled):
+                            self._abort_socks()       # the game holds the card and the pipe is full: see below
+                            raise GameBusy(GAME_BUSY_TEXT, XE_BUSY) from err[0]
                         raise err[0]
                     waited += 0.5
                     if done_bytes[0] != seen_bytes:   # still streaming: the PSP is busy writing, not gone
@@ -1117,13 +1174,14 @@ class PspTransfer:
                     # silence is only "gone" once the PSP has had time for what is already in the pipe (socket
                     # buffers + relay hold MBs: on a slow card that is many seconds of FAT work per batch of answers)
                     in_files = max(0, len(seqmap) - acked[0])
-                    in_bytes = max(0, done_bytes[0] - sent0 - acked[1])
-                    if not self.hello.in_launcher and waited > self.GAME_SILENCE + in_bytes / self.STALL_RATE:
+                    # (the PSP answers once per file: of a big one most is written already, only PIPE_MAX can be left)
+                    in_bytes = min(max(0, done_bytes[0] - sent0 - acked[1]), self.PIPE_MAX)
+                    if not self.hello.in_launcher and waited > self.GAME_SILENCE + in_bytes / self.PIPE_RATE:
                         # in a game the link may not get the card (the game / its HOME menu hold it, or too little
                         # memory): say so now instead of a minute of silence and a reconnect
                         self._abort_socks()
                         raise GameBusy(GAME_BUSY_TEXT, XE_BUSY)
-                    if waited > self._w.timeout + self.STALL_PER_FILE * in_files + in_bytes / self.STALL_RATE:
+                    if waited > self._w.timeout + self.STALL_PER_FILE * in_files + in_bytes / self.PIPE_RATE:
                         raise
                     if progress and time.monotonic() - last_cb > 0.2:
                         progress(done_bytes[0], total, files_done[0], files_total, current[0])

@@ -308,7 +308,7 @@ class LiveDeviceModel(DeviceModel):
     def set_model(self, model, firmware: str = "") -> None:
         """Write the model picked by hand to the connected stick (PSP/PSPURP.JSON, the hidden page's "Choose
         model…" format) and to the shadow's copy, so the next plan and refresh see it."""
-        from pspurp.core.cardfs import PushItem
+        from pspurp.core.cardfs import CardFSNotFound, NOT_THERE, PushItem
         from pspurp.core.errors import PSPURPError
         fs, _cid, root = self._card()
         if fs is None:
@@ -323,7 +323,7 @@ class LiveDeviceModel(DeviceModel):
         try:
             try:
                 old = fs.read_bytes(rel)
-            except (OSError, PSPURPError):
+            except (*NOT_THERE, CardFSNotFound):      # (one that can't be read isn't replaced: his other choices)
                 old = b""
             new = prefs_with_model(old, model, firmware)
             if not fs.push_batch([PushItem(rel, new, force=True)]).ok:

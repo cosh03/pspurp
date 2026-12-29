@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import card as cardmod
-from . import gamecache, images, known_sha, plancache
+from . import gamecache, images, known_sha, plancache, there
 from .errors import PSPURPError
 from .jobs import CancelToken, check
 from .systems.base import bundled_runtime, file_sha256
@@ -59,12 +59,12 @@ WIDE_ENOUGH = 1.3          # a picture at least this wide (w/h) makes a cover wi
 
 # system id (library) → shared player folder under players/. RetroArch systems have none (their core is the EBOOT).
 PLAYERS = {"rpgmaker": "easyrpg", "pico8": "pico8", "tic80": "tic80", "bitsy": "bitsy", "love": "love", "ags": "ags",
-           "renpy": "renpy"}
+           "renpy": "renpy", "godot": "godot", "gamemaker": "gamemaker"}
 # players a game may need instead of its system's usual one (GameRecord.player) → that system. LÖVE games that use
 # love.physics start with players/love-physics (the engine built with Box2D); the usual players/love has none.
 # players/love-precise: the engine with double-precision Lua numbers (games whose code needs them; slower).
 VARIANT_PLAYERS = {"love-physics": "love", "love-precise": "love"}
-INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "tic80", "bitsy", "love", "ags", "renpy")
+INDEX_SYSTEMS = ("rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "tic80", "bitsy", "love", "ags", "renpy", "godot", "gamemaker")
 _ID_BAD = re.compile(r"[^a-z0-9-]+")
 
 
@@ -130,8 +130,11 @@ def player_sources(player: str, engine: Path) -> dict[str, Path]:
         return {"EBOOT.PBP": Path(engine)}
     if player == "pico8":
         return {"EBOOT.PBP": bundled_runtime("pico8", "EBOOT.PBP")}
-    if player in ("tic80", "renpy"):
+    if player in ("tic80", "renpy", "gamemaker"):
         return {"EBOOT.PBP": bundled_runtime(player, "EBOOT.PBP")}
+    if player == "godot":
+        # rt.pak: every runtime module + the runtime's pictures, opened by the EBOOT for the whole run
+        return {"EBOOT.PBP": bundled_runtime("godot", "EBOOT.PBP"), "rt.pak": bundled_runtime("godot", "rt.pak")}
     if player == "ags":
         # exception.prx: kernel helper the player loads to log crash addresses into lastrun.log
         out = {"EBOOT.PBP": bundled_runtime("ags", "EBOOT.PBP")}
@@ -369,8 +372,9 @@ def home_line(card_root: Path, rel: str) -> str:
         old = Path(card_root).joinpath(*HOME_REL).read_text(encoding="utf-8", errors="replace").strip()
         if re.match(r"^[a-z]{2}0:/", old):
             dev = old[:3]
-    except OSError:
-        pass
+    except OSError as e:
+        if not there.missing(e):
+            raise                      # (ef0 would become ms0)
     return f"{dev}:/PSP/GAME/{rel}\n"
 
 
@@ -379,7 +383,7 @@ def write_install_choice(card_root: Path, rel: str) -> None:
     from . import psp_device
     from .errors import CardError
     root = Path(card_root)
-    p, data = psp_device._prefs(root)
+    p, data = psp_device._prefs(root, to_write=True)
     if p is None:
         p = cardmod.game_root(root, create=True).parent / psp_device.PREFS_FILE
     data[INSTALL_PREF] = rel
@@ -509,6 +513,9 @@ def move_install_storage(src_root: Path, dst_root: Path, dst_dev: str) -> str:
         parts.append((s_state, ("PSPURP",)))
     if s_link is not None and s_link.is_dir():
         parts.append((s_link, ("GAME", "PSPURPLINK")))
+    from . import psp_device
+    sp, sdata = psp_device._prefs(src, to_write=True)         # (can't be read: stops here, before the copy)
+    dp, ddata = psp_device._prefs(dst, to_write=True)
     need = sum(_tree_bytes(p) for p, _ in parts) + _MOVE_MARGIN
     try:
         free = shutil.disk_usage(dst).free
@@ -550,9 +557,6 @@ def move_install_storage(src_root: Path, dst_root: Path, dst_dev: str) -> str:
                         "Nothing was removed from the old drive.") from e
     new_base = dpsp.joinpath("GAME", *old.split("/"))
     _set_device_hint(new_base, dst_dev)
-    from . import psp_device
-    sp, sdata = psp_device._prefs(src)
-    dp, ddata = psp_device._prefs(dst)
     if dp is None:
         dp = cardmod.game_root(dst, create=True).parent / psp_device.PREFS_FILE
     merged = {**sdata, **ddata, INSTALL_PREF: old}
@@ -599,15 +603,27 @@ def read_base_manifest(card_root: Path) -> Optional[dict]:
 
 
 # ---- launch entries -------------------------------------------------------------------------------------
-def launch_entry(system: str, gid: str, rom: str = "", player: str = "") -> dict:
+OWN_PLAYER = "player/EBOOT.PBP"         # in a game's folder (GameSystem.own_player_names): starts instead of players/<…>
+
+
+def has_own_player(system: str, folder: Optional[Path]) -> bool:
+    """A game that brings its own build of the player (Godot: one that needs a newer one than the shared player;
+    GameMaker: one made ready for the PSP). Only looks whether the files are there: in the shadow of a card (core/shadow.py) their
+    content is empty. A game whose library copy has a damaged player never gets this far (its card_copy_problem)."""
+    from . import systems
+    return system in systems.SYSTEMS and bool(systems.get(system).player_files_in(folder))
+
+
+def launch_entry(system: str, gid: str, rom: str = "", player: str = "", own: bool = False) -> dict:
     """``launch`` of an index entry (the launcher appends its own EBOOT as the last argument). ``player``: the
-    game's own player (GameRecord.player, e.g. love-physics) instead of the system's usual one."""
+    game's own player (GameRecord.player, e.g. love-physics) instead of the system's usual one. ``own``: the player
+    lies in the game's folder (has_own_player)."""
     from .systems.retro import CORES
     if system in CORES:
         return {"eboot": f"{MS0_RETROARCH}/cores/{CORES[system]}_libretro.PBP",
                 "argv0": f"{MS0_RETROARCH}/EBOOT.PBP", "args": [ms0_game(gid, rom)]}
     player = player if VARIANT_PLAYERS.get(player) == system else PLAYERS.get(system, system)
-    eb = f"{ms0_base()}/{PLAYERS_DIR}/{player}/EBOOT.PBP"
+    eb = ms0_game(gid, OWN_PLAYER) if own else f"{ms0_base()}/{PLAYERS_DIR}/{player}/EBOOT.PBP"
     arg = ms0_game(gid, rom) if system in ("pico8", "tic80") else ms0_game(gid)
     return {"eboot": eb, "argv0": eb, "args": [arg]}
 
@@ -618,7 +634,7 @@ def saves_hint(system: str, gid: str, rom: str = "", folder: Optional[Path] = No
         return ms0_game(gid, "Save01.lsd")
     if system in ("gba", "gb", "gbc", "nes"):
         return f"{MS0_RA_SAVES}/{Path(rom).stem}.srm" if rom else None
-    if system == "love":
+    if system in ("love", "godot", "gamemaker"):
         return ms0_game(gid, "save")
     if system in ("ags", "renpy"):
         return ms0_game(gid, "saves")
@@ -646,11 +662,14 @@ def _unix(iso: str) -> Optional[int]:
 
 def index_entry(gid: str, system: str, title: str, rom: str = "", rec=None, folder: Optional[Path] = None,
                 added: Optional[int] = None, player: Optional[str] = None) -> dict:
-    from . import systems
+    from . import romanize, systems
     if player is None:
         player = rec.player if rec is not None else ""
-    e: dict = {"id": gid, "title": title, "system": system, "cover": f"covers/{gid}.png",
-               "launch": launch_entry(system, gid, rom, player)}
+    e: dict = {"id": gid, "title": title}
+    if romanize.needs_display_title(title or ""):
+        e["display_title"] = romanize.display_title(title, gid)     # the launcher's font has no CJK etc.
+    launch = launch_entry(system, gid, rom, player, has_own_player(system, folder))
+    e.update({"system": system, "cover": f"covers/{gid}.png", "launch": launch})
     hint = saves_hint(system, gid, rom, folder)
     if hint:
         e["saves_hint"] = hint
@@ -658,12 +677,24 @@ def index_entry(gid: str, system: str, title: str, rom: str = "", rec=None, fold
     sysm = systems.get(system)
     kind = (rec.kind if rec is not None and system == "rpgmaker" and rec.kind else sysm.long_label) or system
     size = rec.size_bytes if rec is not None else 0
-    # the launcher already shows the system's name before the info line: only RPG Maker adds its exact version
-    if system == "rpgmaker" or not size:
-        e["info"] = f"{kind} · {_size_text(size)}" if size else kind
-    else:
-        e["info"] = _size_text(size)
+    # the launcher draws the system's long name before the info line: the info only adds what that lacks
+    # (RPG Maker's exact version: "2003 · 58 MB")
+    rest = without_system(kind, sysm.long_label or system)
+    e["info"] = " · ".join(x for x in (rest, _size_text(size) if size else "") if x)
     return e
+
+
+def without_system(kind: str, system_label: str) -> str:
+    """``kind`` without the leading words it shares with the system's name ("RPG Maker 2003" with "RPG Maker
+    2000/2003" -> "2003", "LÖVE 11" with "LÖVE" -> "11", "PICO-8" with "PICO-8" -> ""); unchanged when it does not
+    start with the system's first word."""
+    kw, lw = (kind or "").split(), (system_label or "").split()
+    n = 0
+    while n < min(len(kw), len(lw)) and kw[n].casefold() == lw[n].casefold():
+        n += 1
+    if not n:
+        return kind or ""
+    return " ".join(kw[n:]).lstrip(" ·-–—:,/")
 
 
 # ---- covers ----------------------------------------------------------------------------------------------
@@ -797,6 +828,23 @@ def build_index(lib, card_root: Path) -> tuple[dict, dict[str, Path]]:
                 covers[gid] = cover_path(lib, rec)
             except OSError:
                 pass
+    # a game whose pspurp.json couldn't be read is still on the card: it keeps the entry the launcher has now
+    from .unread import unread_manifests
+    held = unread_manifests(card_root, seen) - seen
+    if held:
+        there.read_bytes(card_dir(card_root) / INDEX_REL)      # (can't be read: raises, the list stays as it is)
+        old = {str(g.get("id", "")).lower(): g for g in (_read_json(card_dir(card_root) / INDEX_REL) or {}).get("games")
+               or [] if isinstance(g, dict)}
+        recs = {card_id(r.id): r for r in lib.games()} if lib is not None else {}
+        for gid in sorted(held):
+            rec = recs.get(gid)
+            if gid in old:
+                entries.append(old[gid])
+            elif rec is not None:
+                entries.append(index_entry(gid, rec.system, rec.title, rec.rom or "", rec, games_dir(card_root) / gid))
+            if rec is not None:
+                with contextlib.suppress(OSError):
+                    covers[gid] = cover_path(lib, rec)
     return {"version": INDEX_VERSION, "games": entries}, covers
 
 
@@ -920,10 +968,18 @@ def _launcher_version() -> str:
 def plan_base(card_root: Path, systems_needed: Iterable[str], engine: Path, lib=None) -> BasePlan:
     """What PSP/GAME/PSPURP still needs: the launcher, kernel_functions.prx and the players for these systems.
     Players other systems used stay (they go only when the layout is left: :func:`remove_unused`)."""
-    from .sync import StagedFile
+    from .sync import StagedFile, SyncError
     card_root = Path(card_root)
     plan = BasePlan(card_root)
     base = card_dir(card_root)
+    try:              # what can't be read looks like a stick without PSPURP: a second launcher, a list without its files
+        groot = cardmod.game_root(card_root)
+        for d in [groot] + [groot / n for n in there.listdir(groot) if is_category(n)] + [base]:
+            there.listdir(d)
+        for f in (base / MANIFEST, card_root.joinpath(*PENDING_REL) / MANIFEST):
+            there.read_bytes(f)
+    except OSError as e:
+        raise SyncError(f"The memory stick couldn't be read ({e.strerror or e}). Nothing was changed.") from e
     m = read_base_manifest(card_root)
     plan.first_install = m is None and not (base / "EBOOT.PBP").is_file()
     known = dict((m or {}).get("files", {}))
@@ -1032,9 +1088,9 @@ def _seed_engine_config(card_root: Path) -> None:
     from . import engine_config
     dst = engine_config.pspurp_config_path(Path(card_root))
     src = engine_config.config_path(Path(card_root))
-    if dst is None or dst.exists() or not src.is_file():
-        return
     try:
+        if dst is None or there.exists(dst) or not there.is_file(src):    # (can't be looked at: it may be the owner's)
+            return
         shutil.copyfile(src, dst)
     except OSError:
         pass
@@ -1049,7 +1105,7 @@ def remove_unused(card_root: Path) -> None:
         return
     gd = base / GAMES_DIR
     try:
-        if gd.is_dir() and any(p.is_dir() for p in gd.iterdir()):
+        if any(there.is_dir(gd / n) for n in there.listdir(gd)):
             return
     except OSError:
         return

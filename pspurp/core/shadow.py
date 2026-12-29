@@ -11,14 +11,18 @@ whatever connects the PSP (no Qt).
   The same code serves USB storage (:class:`cardfs.MountedCardFS`) and pspurp-link (:class:`cardfs.LinkCardFS`).
 
 The shadow is kept true by: a full :meth:`ShadowCard.verify` (first connect, weekly, after USB-storage sessions, on
-demand), the PSP's change journal (:meth:`ShadowCard.apply_journal`), and our own replays.
+demand), the PSP's change journal (:meth:`ShadowCard.apply_journal`), and our own replays. While a sync prepares and
+replays, the shadow runs ahead of the card: a mark on the disk says so until it's over (:meth:`ShadowCard.changing`).
 """
 from __future__ import annotations
 
 import contextlib
 import json
 import os
+import re
 import shutil
+import stat as stat_mod
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -26,8 +30,8 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from . import cardfs as cfs
-from . import self_files
-from .cardfs import BatchResult, CardFS, FileInfo, PushItem, card_rel
+from . import names, self_files, unread as unread_mod
+from .cardfs import BatchResult, CardFS, CardFSError, FileInfo, PushItem, card_rel
 from .errors import Cancelled, PSPURPError
 
 VERSION = 1
@@ -100,6 +104,22 @@ def write_placeholder(p: Path, rel: str, size: int, sha: str, mtime: Optional[fl
     os.replace(tmp, p)
     if mtime is not None:
         os.utime(p, (mtime, mtime))
+
+
+def copy_file(src: Path, dst: Path) -> None:
+    """``shutil.copy2``, but a placeholder stays sparse (copied plainly it takes the card file's full size)."""
+    with open(src, "rb") as f:
+        head = f.read(len(MAGIC) + 4096)
+        size = os.fstat(f.fileno()).st_size
+    end = head.find(b"\n", len(MAGIC)) + 1 if head.startswith(MAGIC) else 0
+    if not end:
+        shutil.copy2(src, dst)
+        return
+    with open(dst, "wb") as f:
+        _set_sparse(f)
+        f.write(head[:end])
+        f.truncate(size)
+    shutil.copystat(src, dst)
 
 
 def placeholder_info(p: Path) -> Optional[dict]:
@@ -196,6 +216,33 @@ class ReplayResult:
     cancelled: bool = False
     error: str = ""                                   # a stop for the whole replay (no room on the stick, link lost)
     left: dict = field(default_factory=dict)          # folder -> why it is still on the stick after its removal
+    stayed: list = field(default_factory=list)        # game folders the PSP didn't remove: they aren't empty
+    no_space: bool = False                            # the stick filled up: the replay stopped there
+    held: dict = field(default_factory=dict)          # title -> why its in-place update wasn't started (no room)
+    held_rels: list = field(default_factory=list)     # their files: left alone, read back from the card
+    half_written: list = field(default_factory=list)  # titles of the games it filled up in (only partly written)
+
+
+def _entry_size(e) -> int:
+    """Size of a shadow index entry ([size, mtime, sha, real])."""
+    try:
+        return max(0, int(e[0]))
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
+def game_folder(rel: str) -> Optional[str]:
+    """The game folder a card path is in (PSP/GAME/<x> or PSP/GAME/PSPURP/games/<id>), None for other paths."""
+    from . import pspurp
+    parts = rel.split("/")
+    inner = pspurp.split_install(rel)
+    if inner is not None:
+        if len(inner) > 2 and inner[0].lower() == "games":
+            return "/".join(parts[:len(parts) - len(inner) + 2])
+        return None
+    if len(parts) > 3 and parts[0].lower() == "psp" and parts[1].lower() == "game":
+        return "/".join(parts[:3])
+    return None
 
 
 def _left_behind(fs: CardFS, folders) -> dict:
@@ -212,7 +259,7 @@ def _left_behind(fs: CardFS, folders) -> dict:
             listing = fs.manifest(rel)
         except (OSError, PSPURPError):
             continue
-        if any(not i.is_dir for i in listing.values()):
+        if any(not i.is_dir and not cfs.in_trash(r) for r, i in listing.items()):
             continue
         foreign = [f for f in (getattr(fs, "foreign_names", None) or []) if f.startswith(rel + "/")]
         if foreign:
@@ -261,9 +308,27 @@ class WritePlan:
         return [o for _f, items, _r in self.installs for o in items] + self.pushes + self.finals
 
 
+def may_hold_saves(folder: str) -> bool:
+    """Can there be a save in this card folder that no listing showed (the PSP ends one at a read error and doesn't
+    say so)? Then it is never swapped or trashed whole: what is known goes by name, and the folder once it is empty.
+    True for a game's or player's own folder and the ones the systems keep saves in; the rest of a game (CharSet,
+    game/…) holds what a PC put there."""
+    from . import pspurp, systems
+    top = ""
+    game = game_folder(folder + "/x")
+    if game is not None:
+        top = folder[len(game) + 1:].split("/")[0]
+    else:
+        inner = pspurp.split_install(folder)
+        if inner and inner[0].lower() == "players" and len(inner) > 2:
+            top = inner[2]
+    return not top or "save" in top.lower() or any(s.is_user_file(top.lower() + "/x") for s in systems.SYSTEMS.values())
+
+
 def plan_writes(ops: "Ops", entries: dict, blocked, staging: bool) -> WritePlan:
     """Split the replay's writes: whole folders (new ones, or ones rewritten completely: nothing of the old folder
-    stays) go through staging when the backend can; the rest file by file."""
+    stays, and nothing nobody knows of can be in it, :func:`may_hold_saves`) go through staging when the backend can;
+    the rest file by file."""
     # PSPURP's own files (link, launcher, menu plugin) last, in boot order: a sync cut off (battery, cable) leaves
     # the old ones in place, never a PSP without its link (self_files)
     wp = WritePlan(pushes=sorted((o for o in ops.pushes if not blocked(o.rel)), key=lambda o: self_files.rank(o.rel)),
@@ -285,7 +350,7 @@ def plan_writes(ops: "Ops", entries: dict, blocked, staging: bool) -> WritePlan:
             continue
         before = [r for r in entries if under(r, folder)]
         gone = {x.rel for x in wp.deletes if under(x.rel, folder)} | {x.rel for x in writes if under(x.rel, folder)}
-        if before and all(r in gone for r in before):
+        if before and all(r in gone for r in before) and not may_hold_saves(folder):
             folders.append((folder, True))
     elsewhere = [o.rel for o in ops.moves + ops.copies]     # written before the installs: never inside one
     children: dict[str, list] = {}
@@ -374,6 +439,12 @@ def is_mirror(root) -> bool:
     return _key(root) in _MIRRORS or (Path(root).parent / "shadow.json").is_file()
 
 
+# Full checks by builds before 2026-12-29 could take a read error for an empty card and still call the shadow checked:
+# a shadow without this mark is read again once (``trusted``), whatever its own "verified" says.
+CHECKED_FIX = "checked_listing_cut"
+CHANGING = "changing"                  # on disk while the shadow runs ahead of its card (ShadowCard.changing)
+
+
 class ShadowCard:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -382,6 +453,7 @@ class ShadowCard:
         self.meta_path = self.root / "shadow.json"
         self.lock = threading.RLock()
         self.meta = self._load()
+        self._changing = False
         self.generation = 0          # bumps whenever the shadow changes (plans built on an older one are stale)
 
     # ---- meta ---------------------------------------------------------------------------------------------
@@ -395,11 +467,69 @@ class ShadowCard:
         return {"version": VERSION, "verified_ts": 0.0, "verified_via": "", "card_id": "", "label": "",
                 "journal_seq": 0, "needs_verify": True, "entries": {}}
 
-    def save(self) -> None:
+    def save(self, flush: bool = False) -> None:
+        """``flush``: on the disk when it returns, whatever happens to the power."""
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = self.meta_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.meta, ensure_ascii=False), encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(self.meta, ensure_ascii=False))
+            if flush:
+                f.flush()
+                os.fsync(f.fileno())
         os.replace(tmp, self.meta_path)
+        if flush and os.name == "posix":            # (the new name too; Windows can't open a folder for that)
+            fd = os.open(self.root, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            except OSError:                         # (a file system that can't)
+                pass
+            finally:
+                os.close(fd)
+
+    @contextlib.contextmanager
+    def changing(self):
+        """Around everything that changes the shadow before the card has it: from before the first change until the
+        replay is committed and what didn't go through is read back (or noted for later). If the app dies in there,
+        or an error leaves it, the shadow has files the PSP never got. So a mark is on the disk first; with it the
+        shadow isn't ``verified``, and the next full check fetches those files from the card (:meth:`_drop_ahead`)."""
+        self.meta[CHANGING] = True
+        try:
+            self.save(flush=True)
+        except OSError as e:
+            self.meta.pop(CHANGING, None)
+            raise PSPURPError(f"PSPURP couldn't write to its library folder on this PC ({e.strerror or e}). Nothing was "
+                              "changed on the PSP.") from e
+        self._changing = True
+        try:
+            yield
+        finally:
+            self._changing = False
+        self.meta.pop(CHANGING, None)
+        try:
+            self.save()
+        except OSError as e:             # (the mark stays on the disk: one check too many at the next start)
+            print(f"shadow: {e}", file=sys.stderr)
+
+    def _drop_ahead(self) -> None:
+        """After a :meth:`changing` that never ended: the files that aren't what the index says of the card leave the
+        folder here. Their entries stay, so the check fetches them again, or asks for them by name when the card's
+        listing leaves them out."""
+        from .systems.base import file_sha256
+        for rel, (size, mtime, sha, real) in list(self.entries.items()):
+            p = self.path(rel)
+            try:
+                st = p.stat()
+            except OSError:                         # (moved or removed: the check misses it by itself)
+                continue
+            if stat_mod.S_ISDIR(st.st_mode):        # (a folder in a file's place: the check sees that too)
+                continue
+            same = st.st_size == size
+            if same and real:
+                same = file_sha256(p) == sha
+            elif same:                              # (a placeholder: written with the card's time, a copy's is its own)
+                same = abs(st.st_mtime - mtime) <= FAT_TIME_S
+            if not same:
+                p.unlink()
 
     @property
     def entries(self) -> dict:
@@ -407,7 +537,34 @@ class ShadowCard:
 
     @property
     def verified(self) -> bool:
-        return bool(self.meta.get("verified_ts")) and not self.meta.get("needs_verify")
+        return bool(self.meta.get("verified_ts")) and not self.meta.get("needs_verify") and not self.ran_ahead
+
+    @property
+    def ran_ahead(self) -> bool:
+        """A :meth:`changing` never ended: the shadow may have what the PSP never got."""
+        return bool(self.meta.get(CHANGING)) and not self._changing
+
+    @property
+    def trusted(self) -> bool:
+        """Verified, by a build whose check stops at a read error (CHECKED_FIX). Else: :meth:`check` first."""
+        return self.verified and bool(self.meta.get(CHECKED_FIX))
+
+    @property
+    def unread(self) -> dict:
+        """{card path: why} of files that are on the card but couldn't be read (an I/O error, not "not found"). The
+        game they belong to is left alone (core/unread.py) until a later read gets them."""
+        return {r: m for r, m in (self.meta.get("unread") or {}).items() if r in self.entries}
+
+    def _set_unread(self, add: Optional[dict] = None, drop: Iterable[str] = ()) -> None:
+        cur = self.meta.get("unread") or {}
+        if not cur and not add:
+            return
+        drop = set(drop)
+        new = {r: m for r, m in {**cur, **(add or {})}.items() if r not in drop and r in self.entries}
+        if new:
+            self.meta["unread"] = new
+        else:
+            self.meta.pop("unread", None)
 
     @property
     def verified_ts(self) -> float:
@@ -500,6 +657,7 @@ class ShadowCard:
                 i = rel.find("/", i + 1)
             return False
 
+        unread = self.unread
         pulled, placed, dropped, fixed = [], 0, 0, 0
         touched: set = set()            # card paths whose shadow copy changed (manifests to re-apply below)
         # files / folders gone from the card
@@ -525,7 +683,7 @@ class ShadowCard:
                 continue
             have = self.entries.get(rel)
             if have is not None and have[0] == fi.size and abs(have[1] - fi.mtime) <= FAT_TIME_S and \
-                    rel in local_files:
+                    rel in local_files and rel not in unread:
                 if fi.sha and not have[2]:
                     have[2] = fi.sha
                 continue
@@ -546,7 +704,11 @@ class ShadowCard:
         return {"pulled": len(pulled), "placeholders": placed, "dropped": dropped, "changed": changed}
 
     def _pull(self, fs: CardFS, rels: list[str], listing: Optional[dict] = None,
-              cancel: Optional[Callable[[], bool]] = None) -> BatchResult:
+              cancel: Optional[Callable[[], bool]] = None, known: Optional[dict] = None,
+              mark: bool = True) -> BatchResult:
+        """Fetch ``rels`` into the shadow. One the card says it doesn't have (any more) leaves the shadow. One that
+        can't be read stays in it: the copy we had, or a placeholder of the size and time ``listing`` / ``known``
+        ({rel: (size, mtime)}) gives, noted in :attr:`unread` (``mark``)."""
         import hashlib
         res = BatchResult()
         for i in range(0, len(rels), 200):
@@ -555,6 +717,17 @@ class ShadowCard:
             part = fs.pull(rels[i:i + 200], self.card_root)
             res.done += part.done
             res.failed.update(part.failed)
+            res.missing |= part.missing
+        for rel in res.missing:
+            self.path(rel).unlink(missing_ok=True)
+            self.entries.pop(rel, None)
+        for rel in (res.unread if mark else ()):
+            if rel in self.entries and self.path(rel).is_file():
+                continue
+            fi = (listing or {}).get(rel)
+            size, mt = (fi.size, fi.mtime) if fi is not None else (known or {}).get(rel, (0, 0))
+            write_placeholder(self.path(rel), rel, size, "", mt or None)
+            self.entries[rel] = [size, mt, "", False]
         if listing is None and res.done:
             # the card's own (UTC-corrected) time: a pull stamps "now" locally, which the next check would take for
             # a change and fetch again (one pipelined request over the link, whatever the count)
@@ -577,6 +750,7 @@ class ShadowCard:
             except OSError:
                 pass
             self.entries[rel] = [len(data), mt, hashlib.sha256(data).hexdigest(), True]
+        self._set_unread(res.unread if mark else None, res.done)
         return res
 
     def _shas_from_manifests(self, touched: Optional[Iterable[str]] = None) -> None:
@@ -721,7 +895,7 @@ class ShadowCard:
         """Fetch the real content of placeholders (a game only on the PSP that is copied into the library)."""
         want = [card_rel(r) for r in rels if card_rel(r) in self.entries and not self.entries[card_rel(r)][3]]
         with self.lock:
-            res = self._pull(fs, want) if want else BatchResult()
+            res = self._pull(fs, want, mark=False) if want else BatchResult()
             self._bump()
             self.save()
         return res
@@ -760,35 +934,90 @@ class ShadowCard:
             return many(rels)
         return {r: fs.stat(r) for r in rels}
 
+    def check(self, fs: CardFS, progress=None, cancel: Optional[Callable[[], bool]] = None) -> dict:
+        """Read the whole card; the shadow is ``trusted`` after it."""
+        with self.lock:
+            out = self.verify(fs, progress=progress, cancel=cancel)
+            self.meta[CHECKED_FIX] = True
+            self.save()
+            out["changed"] = self.find_unlisted(fs) or out["changed"]
+            return out
+
+    def _list(self, fs: CardFS, scope: list[str], stats: dict) -> dict[str, FileInfo]:
+        listing: dict[str, FileInfo] = {}
+        for s in scope:
+            st = stats.get(s)
+            if st is None:                  # gone: the mirror drops it
+                continue
+            if st.is_dir:
+                listing.update(fs.manifest(s))
+            listing[s] = st                 # a folder itself, or a single file in the scope
+        return listing
+
+    def _cut_short(self, fs: CardFS, scope: list[str], listing: dict) -> str:
+        """The PSP ends a folder's listing early on a read error and still calls it complete (pspurp-link xfer.c
+        manifest_dir). So what the shadow knows and the listing lacks is asked for by name, the topmost paths only:
+        "" when all of it is really gone, else a path that is still there."""
+        low = {r.lower() for r in listing} | {s.lower() for s in scope}      # (FAT: another case is the same file)
+        foreign = [f.lower() for f in (getattr(fs, "foreign_names", None) or [])]
+        inside = {s for s in scope}
+        ask: dict[str, None] = {}
+        for rel in self.entries:
+            if rel.lower() in low or cfs.in_trash(rel) or names.link_unopenable(rel):
+                continue
+            parts = rel.split("/")
+            tops = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+            top = next((i for i, t in enumerate(tops) if t in inside), None)
+            if top is None:
+                continue
+            # (the scope path itself: its own stat has just answered)
+            gone = next((t for t in tops[top + 1:] if t.lower() not in low), None)
+            if gone is not None and tops[top] in listing and gone.lower() not in foreign:
+                ask[gone] = None
+        if not ask:
+            return ""
+        got = self._stats(fs, list(ask))
+        return next((r for r in ask if got.get(r) is not None), "")
+
     def verify(self, fs: CardFS, scope: Iterable[str] = PREFIXES, progress=None,
                cancel: Optional[Callable[[], bool]] = None, full: bool = True, keep_missing: bool = False) -> dict:
         """Read the card's listing (the "verification manifest") and bring the shadow in line. ``full``: the whole
         card (resets the weekly clock); else only the folders in ``scope`` (after an interrupted replay).
         ``keep_missing``: a scope path that isn't on the card is left alone (else the mirror drops it).
-        One stat request for the whole scope, then one listing per folder in it (files need none)."""
+        One stat request for the whole scope, then one listing per folder in it (files need none). A listing that
+        fails (the link drops, the stick can't be read) or leaves out what is still there (:meth:`_cut_short`) raises
+        and the shadow stays as it was: taken for an empty folder it would drop every game, and the next sync would
+        write the launcher's list without them. Broken off later, while files are fetched, the shadow is half
+        updated: it needs a full check from the first change until the last one."""
         with self.lock:
             self.card_root.mkdir(parents=True, exist_ok=True)
+            if self.ran_ahead:
+                self._drop_ahead()
+            self._note_cluster(fs)
             scope = list(dict.fromkeys(card_rel(s) for s in scope))
             stats = self._stats(fs, scope)
-            listing: dict[str, FileInfo] = {}
-            for s in scope:
-                st = stats.get(s)
-                if st is None:                  # gone: the mirror drops it
-                    continue
-                if st.is_dir:
-                    try:
-                        listing.update(fs.manifest(s))
-                    except PSPURPError:
-                        pass
-                listing[s] = st                 # a folder itself, or a single file in the scope
+            listing = self._list(fs, scope, stats)
+            left = self._cut_short(fs, scope, listing)
+            if left:                            # (a running game may have written it just then: read once more)
+                listing = self._list(fs, scope, stats)
+                left = self._cut_short(fs, scope, listing)
+                if left:
+                    raise CardFSError(f"The memory stick's file list came back incomplete (“{left}” is missing "
+                                      "from it).")
+            was = bool(self.meta.get("needs_verify"))
+            self.meta["needs_verify"] = True
+            self.save()
             self._note_trash(listing, scope)
             listing = {r: fi for r, fi in listing.items() if not cfs.in_trash(r)}
             if keep_missing:
                 scope = [s for s in scope if stats.get(s) is not None]
             out = self._mirror(fs, listing, scope, progress, cancel) if scope else \
                 {"pulled": 0, "placeholders": 0, "dropped": 0, "changed": False}
+            self.meta["needs_verify"] = was
             if full:
                 self.meta.update(verified_ts=time.time(), verified_via=fs.kind, needs_verify=False, label=fs.label)
+                if not self._changing:
+                    self.meta.pop(CHANGING, None)
             if self.meta.get("reread"):          # folders this read covered need no deferred re-read
                 done = [card_rel(s).lower() for s in scope]
                 left = [r for r in self.meta["reread"]
@@ -799,6 +1028,117 @@ class ShadowCard:
                     self.meta.pop("reread", None)
             self.save()
             return out
+
+    # ---- what the listing may have left out -------------------------------------------------------------------
+    def find_unlisted(self, fs: CardFS) -> bool:
+        """Game folders an earlier listing left out (the PSP cuts one short at a read error; a game only on the PSP is
+        then nowhere on this PC, and the next sync writes the launcher's list without it). The two folders games lie in
+        are listed once more, names only, and every folder there without a known pspurp.json is asked for one by name.
+        Two listings and one question: cheap enough for each connect and sync. A listing that fails says nothing.
+        True when the shadow changed by it."""
+        from . import pspurp
+        from .psplink_transfer import LinkLost
+        with self.lock:
+            was = self.generation
+            install = card_rel(self.rel_of(pspurp.card_dir(self.card_root)))
+            places = ("PSP/GAME", card_rel(self.rel_of(pspurp.games_dir(self.card_root))))
+            low, dirs = set(), {}
+            for r in self.entries:
+                low.add(r.lower())
+                d = game_folder(r)
+                if d is not None:
+                    dirs[d.lower()] = d
+            known = set(dirs)
+            for place in places:
+                try:
+                    listing = fs.manifest(place, recursive=False)
+                except LinkLost:
+                    raise
+                except (OSError, PSPURPError) as e:
+                    print(f"shadow: looking for games in {place}: {e}", file=sys.stderr)
+                    continue
+                for rel, fi in listing.items():
+                    if fi.is_dir and rel.count("/") == place.count("/") + 1 and not cfs.in_trash(rel) and \
+                            not cfs.is_staging(rel.rsplit("/", 1)[-1]) and not names.link_unopenable(rel):
+                        dirs.setdefault(rel.lower(), rel)
+            if any(r.startswith(install.lower() + "/") for r in low):
+                dirs.pop(install.lower(), None)        # (PSPURP's own folder: its games are the other place)
+            new = [d for k, d in dirs.items() if k not in known and not self.path(d).is_dir()]
+            if new:
+                try:
+                    self.verify(fs, new, full=False)
+                except LinkLost:
+                    raise
+                except (OSError, PSPURPError) as e:
+                    if not self.verified:              # (broken off half way)
+                        raise
+                    print(f"shadow: reading {len(new)} new game folder(s): {e}", file=sys.stderr)
+                low = {r.lower() for r in self.entries}
+            self.ask_by_name(fs, [f"{d}/pspurp.json" for k, d in dirs.items() if f"{k}/pspurp.json" not in low])
+            return self.generation != was
+
+    def ask_by_name(self, fs: CardFS, rels: Iterable[str]) -> set[str]:
+        """Ask the card for these files by name, before anything is written over them: a folder listing the PSP cuts
+        short at a read error doesn't say that they are there, and nobody can miss what the shadow never knew. One
+        that is there and isn't what the shadow has is fetched, and its folder read again; one that can't be read
+        goes to :attr:`unread` (its game is left alone). Returns the paths the shadow has learned something about."""
+        from .psplink_transfer import LinkLost
+        with self.lock:
+            low = {r.lower(): r for r in self.entries}
+            ask = list({r.lower(): low.get(r.lower(), r) for r in map(card_rel, rels)
+                        if r and not names.link_unopenable(r)}.values())
+            if not ask:
+                return set()
+            bad: set[str] = set()
+            try:
+                got = self._stats(fs, ask)
+            except LinkLost:
+                raise
+            except (OSError, PSPURPError):          # one of them: which?
+                got = {}
+                for r in ask:
+                    try:
+                        got[r] = fs.stat(r)
+                    except LinkLost:
+                        raise
+                    except (OSError, PSPURPError):
+                        bad.add(r)
+            odd: dict[str, tuple] = {}
+            unread = self.unread
+            for r in ask:
+                fi, e = got.get(r), self.entries.get(r)
+                if r in bad:
+                    odd[r] = (e[0], e[1]) if e else (0, 0)
+                elif fi is None:
+                    if e:
+                        odd[r] = (e[0], e[1])       # (gone since: the fetch below says so)
+                elif not fi.is_dir and not (e and e[3] and e[0] == fi.size and abs(e[1] - fi.mtime) <= FAT_TIME_S
+                                            and r not in unread):
+                    odd[r] = (fi.size, fi.mtime)
+            if not odd:
+                return set()
+            before = {r: (e[0], e[2]) for r in odd if (e := self.entries.get(r))}
+            res = self._pull(fs, list(odd), known=odd)
+            folders: dict[str, list[str]] = {}
+            for r in res.done:
+                if r not in before:
+                    folders.setdefault(game_folder(r) or r.rpartition("/")[0], []).append(r)
+            for folder, new in folders.items():     # (what else did the listing leave out?)
+                try:
+                    self.verify(fs, [folder], full=False)
+                except LinkLost:
+                    raise
+                except (OSError, PSPURPError) as e:
+                    self._set_unread(add={r: str(e) for r in new})
+            unread = self.unread
+            changed = {r for r in odd if r in unread
+                       or before.get(r) != ((e[0], e[2]) if (e := self.entries.get(r)) else None)}
+            if changed:
+                self._bump()
+                self._realize_saves(fs)
+            self.save()
+            return changed
+
 
     # ---- trashed folders (removed with one rename, freed later) -----------------------------------------------
     def reclaim(self, fs: CardFS, stop=lambda: False, max_files: int = 64) -> bool:
@@ -824,7 +1164,69 @@ class ShadowCard:
             left = {k: v for k, v in (self.meta.get("trash") or {}).items() if k != rel}
             self.meta["trash"] = left
             self.save()
+        self._drop_emptied(fs, rel.rpartition("/")[0], left)
         return not left
+
+    def _drop_emptied(self, fs: CardFS, folder: str, trash: dict) -> None:
+        """The folder of a removed game whose last trashed part has just gone: it goes too, unless something is in it
+        (a save the listing left out: the PSP removes only an empty folder)."""
+        from .sync import MANIFEST
+        note = f"{folder}/{MANIFEST}"            # (only ours that says "removed": it goes with the folder or stays)
+        with self.lock:
+            title = (self.meta.get("emptying") or {}).get(folder)
+            if game_folder(folder + "/x") != folder or any(r.startswith(folder + "/") and r != note
+                                                           for r in [*self.entries, *trash]):
+                return
+            said = None
+            if note in self.entries:
+                try:
+                    said = self.path(note).read_bytes()
+                    if not title or not json.loads(said).get("removed"):
+                        return
+                except (OSError, ValueError, AttributeError):
+                    return
+        try:
+            if said is not None:
+                fs.delete_batch([note])
+            fs.rmdirs([folder])
+            gone = fs.stat(folder) is None
+            if said is not None:
+                if not gone:
+                    fs.push_batch([PushItem(note, said)])
+                self.ask_by_name(fs, [note])
+        except (OSError, PSPURPError):
+            return                    # (the next check reads it)
+        with self.lock:
+            self.meta["emptying"] = {k: v for k, v in (self.meta.get("emptying") or {}).items() if k != folder}
+            if gone and self.path(folder).is_dir():
+                try:
+                    self.path(folder).rmdir()
+                except OSError:
+                    pass
+            elif not gone and title:
+                self.game_stays(folder, title)
+            self.save()
+
+    def game_stays(self, folder: str, title: str) -> None:
+        """A removed game's folder the PSP didn't remove, though it lists nothing in it (stayed_games)."""
+        with self.lock:
+            self.meta["stayed"] = {**(self.meta.get("stayed") or {}), folder: title}
+            self.save()
+
+    def stayed_games(self) -> list[str]:
+        """Removed games whose folder the PSP kept though it lists nothing in it: a file it can't show, maybe a save."""
+        from .sync import MANIFEST
+        out = []
+        for d, t in (self.meta.get("stayed") or {}).items():
+            here = [r for r in self.entries if r.startswith(d + "/")]
+            if self.path(d).is_dir() and here in ([], [f"{d}/{MANIFEST}"]):
+                try:
+                    live = here and not json.loads(self.path(here[0]).read_bytes()).get("removed")
+                except (OSError, ValueError, AttributeError):
+                    live = False
+                if not live:
+                    out.append(t)
+        return sorted(out)
 
     def _reclaimable(self, now: Optional[float] = None) -> list[str]:
         """Trashed folders a reclaim step may work on now (not waiting after a step that freed nothing)."""
@@ -871,10 +1273,11 @@ class ShadowCard:
             pass              # the writes' own space check reports it
 
     def _trash_folders(self, fs: CardFS, ops: "Ops", wp: "WritePlan", res: "ReplayResult", stop, blocked) -> set:
-        """Game folders that go whole (every file deleted, nothing written there): over pspurp-link one rename into a
-        hidden sibling each (~0.2 s whatever the size, HW 2026-12-11) instead of a delete per file (~40 ms each on
-        a full card); PendingChanges frees their files later, idle, while the launcher runs. Only when this replay's
-        own writes fit the free space without them. Returns the folders trashed (their deletes are done)."""
+        """Folders of a removed game that go whole (every file deleted, nothing written there): over pspurp-link one
+        rename into a hidden sibling each (~0.2 s whatever the size, HW 2026-12-11) instead of a delete per file
+        (~40 ms each on a full card); PendingChanges frees their files later, idle, while the launcher runs. Never the
+        ones a save may lie in (:func:`may_hold_saves`: the game's own folder). Only when this replay's own writes fit
+        the free space without them. Returns the folders trashed (their deletes are done)."""
         if getattr(fs, "kind", "") != "link" or not wp.deletes or stop():
             return set()
         dels = {o.rel for o in wp.deletes}
@@ -883,7 +1286,8 @@ class ShadowCard:
         cands: list[str] = []
         for o in sorted(ops.rmdirs, key=lambda o: o.rel.count("/")):
             f = o.rel
-            if not f.lower().startswith("psp/game/") or f.count("/") < 2 or blocked(f) or cfs.in_trash(f):
+            if not f.lower().startswith("psp/game/") or f.count("/") < 2 or blocked(f) or cfs.in_trash(f) or \
+                    may_hold_saves(f):
                 continue
             if any(f.startswith(c + "/") for c in cands):
                 continue
@@ -920,15 +1324,6 @@ class ShadowCard:
             with self.lock:
                 self.meta["trash"] = {**(self.meta.get("trash") or {}), t: nbytes}
             done.add(f)
-            # the XMB lists any PSP/GAME folder with an EBOOT.PBP (the trash is a sibling: the PSP can't rename
-            # across folders): that file goes now (~40 ms), the rest later
-            eboots = [t + r[len(f):] for r in self.entries if r.startswith(f + "/") and r.count("/") == f.count("/") + 1
-                      and r.rsplit("/", 1)[1].lower() == "eboot.pbp"]
-            if eboots:
-                try:
-                    fs.delete_batch(eboots)
-                except (OSError, PSPURPError):
-                    pass              # (reclaim takes it)
         if done:
             gone = [o for o in wp.deletes if any(o.rel.startswith(f + "/") for f in done)]
             res.written += [o.rel for o in gone]
@@ -970,21 +1365,85 @@ class ShadowCard:
             self.save()
 
     def reread_deferred(self, fs: CardFS) -> bool:
-        """Read the folders :meth:`defer_reread` left back from the card. True when there were any."""
+        """Read the folders :meth:`defer_reread` left back from the card, and try the files again that couldn't be
+        read. True when the shadow changed by it."""
         with self.lock:
+            again = self._retry_unread(fs)
             folders = list(self.meta.get("reread") or [])
             if not folders:
-                return False
+                return again
             self.verify(fs, folders, full=False)
             self.meta.pop("reread", None)
             self.save()
             return True
 
+    def _retry_unread(self, fs: CardFS) -> bool:
+        rels = list(self.unread)
+        if not rels:
+            return False
+        res = self._pull(fs, rels)
+        got = set(res.done) | res.missing
+        if got:
+            self._bump()
+            self._shas_from_manifests(got)
+            self._realize_saves(fs)          # (a game's manifest read now names its saves)
+        self.save()
+        return bool(got)
+
+    def unread_games(self) -> dict:
+        """{title: why} of what is left alone because files of it couldn't be read, for the user."""
+        by: dict = {}
+        for rel in sorted(self.unread):
+            by.setdefault(game_folder(rel) or "", []).append(rel)
+        out: dict = {}
+        for folder, rels in by.items():
+            n = len(rels)
+            what = f"“{rels[0].rsplit('/', 1)[-1]}”" + (f" and {n - 1} more file{'s' if n > 2 else ''}" if n > 1 else "")
+            why = self.unread[rels[0]]
+            if folder:
+                title = self._title_of(folder) or self._index_title(folder) or folder.rsplit("/", 1)[-1]
+                out[title] = f"Left as it is on the PSP: {what} couldn't be read from the memory stick ({why})."
+            else:
+                out["Memory stick"] = f"{what} couldn't be read ({why}). It was left as it is."
+        return out
+
+    def unread_places(self) -> list[str]:
+        """Card paths (lower case) nothing is written to: the unread files outside the game folders, and the game
+        folders with one in them. Not the launcher's own list, when every game is known: a sync makes it whole."""
+        from . import pspurp
+        bad = self.unread
+        if not bad:
+            return []
+        games = {game_folder(r) for r in bad} - {None}
+        out = {g.lower() for g in games} | {r.lower() for r in bad if game_folder(r) is None}
+        index = card_rel(str((pspurp.card_dir(self.card_root) / pspurp.INDEX_REL).relative_to(self.card_root))).lower()
+        if not games:
+            out.discard(index)
+        return sorted(out)
+
+    def _index_title(self, folder: str) -> str:
+        """The launcher's own name for a game folder whose manifest can't be read."""
+        from . import pspurp
+        try:
+            d = json.loads((pspurp.card_dir(self.card_root) / pspurp.INDEX_REL).read_text(encoding="utf-8"))
+            gid = folder.rsplit("/", 1)[-1].lower()
+            return next((str(g.get("title") or "") for g in d["games"] if str(g.get("id", "")).lower() == gid), "")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return ""
+
     # ---- the PSP's change journal ----------------------------------------------------------------------------
     def apply_journal(self, fs: CardFS, journal, card_id: str = "") -> bool:
         """Apply what the PSP changed since the last connect (``journal``: link_state.Journal, or a list of
         entries). False: history was lost (new journal id, ``lost=``, a seq gap) or the card is another one; the
-        caller verifies the whole card instead."""
+        caller verifies the whole card instead. Broken off (the link drops) it raises, and the half-updated shadow
+        needs that check too."""
+        try:
+            return self._apply_journal(fs, journal, card_id)
+        except BaseException:
+            self.mark_needs_verify()
+            raise
+
+    def _apply_journal(self, fs: CardFS, journal, card_id: str = "") -> bool:
         from .link_state import Journal, parse_journal
         if not isinstance(journal, Journal):
             journal = parse_journal(list(journal)) if journal and isinstance(journal[0], dict) else \
@@ -1009,6 +1468,7 @@ class ShadowCard:
             replay_dirs: list[str] = []
             pull: list[str] = []
             placed: list[str] = []
+            known: dict[str, tuple] = {}
             touched: set = set()
             for e in entries:
                 if e.src == "link":
@@ -1023,6 +1483,7 @@ class ShadowCard:
                 if e.op == "write":
                     if e.size <= REAL_MAX or wants_real(rel, e.size):
                         pull.append(rel)
+                        known[rel] = (e.size, e.t)
                     else:
                         write_placeholder(self.path(rel), rel, e.size, "", e.t or None)
                         self.entries[rel] = [e.size, e.t, "", False]
@@ -1047,13 +1508,13 @@ class ShadowCard:
                         self.entries[e.to + r[len(rel):]] = self.entries.pop(r)
                     ren = lambda r: e.to + r[len(rel):] if (r == rel or r.startswith(rel + "/")) else r  # noqa: E731
                     pull, placed = [ren(r) for r in pull], [ren(r) for r in placed]
+                    known = {ren(r): v for r, v in known.items()}
+                    if self.meta.get("unread"):
+                        self.meta["unread"] = {ren(r): m for r, m in self.meta["unread"].items()}
                     touched.add(e.to)
             pull = list(dict.fromkeys(pull))
-            if pull:
-                res = self._pull(fs, pull)
-                for rel in res.failed:          # gone again before we could read it
-                    self.path(rel).unlink(missing_ok=True)
-                    self.entries.pop(rel, None)
+            if pull:            # (gone again before we could read it: it leaves the shadow. Can't be read: it stays)
+                self._pull(fs, pull, known=known)
             placed = [r for r in dict.fromkeys(placed) if r in self.entries]
             if placed:
                 # the card's own size + time (the journal's is the PSP clock when it noticed): else the next read
@@ -1112,11 +1573,21 @@ class ShadowCard:
                     out[rel] = Snap(st.st_ino, st.st_size, st.st_mtime_ns, False)
         return out
 
+    def _note_cluster(self, fs: CardFS) -> None:
+        """The stick's cluster size, for space plans made against the shadow (FAT rounds every file up to it)."""
+        f = getattr(fs, "cluster_size", None)
+        try:
+            cl = f() if f is not None else None
+        except (OSError, PSPURPError):
+            cl = None
+        if isinstance(cl, int) and cl > 0 and self.meta.get("cluster") != cl:
+            self.meta["cluster"] = cl
+
     @contextlib.contextmanager
     def capture(self, free: Optional[int] = None, total: Optional[int] = None, launcher_running: bool = False):
         """Run sync code against the shadow: big copies are recorded, free space is the PSP's. Yields the recorder;
         the caller diffs :meth:`walk` before/after."""
-        from . import card as cardmod, sync
+        from . import card as cardmod, fat_space, sync
         rec = _Recorder(self)
         key = str(self.card_root)
         marker = self.path(SESSION_MARKER)
@@ -1126,14 +1597,19 @@ class ShadowCard:
             marker.write_text("pspurp-link\n")      # the launcher runs: its own folder's files go to pending/
             made_marker = True
         prev = getattr(sync._COPY_REDIRECT, "fn", None)
+        unread_mod.CARDS[key] = self           # (the plan leaves games alone whose files couldn't be read)
         sync._COPY_REDIRECT.fn = rec.copy
         if free is not None:
             cardmod.SPACE_OVERRIDES[key] = (int(free), int(total or free))
+        # the shadow stands in for a PSP stick: its clusters (unknown yet: what the PSP formats with)
+        fat_space.CLUSTER_OVERRIDES[key] = int(self.meta.get("cluster") or fat_space.DEFAULT_CLUSTER)
         try:
             yield rec
         finally:
             sync._COPY_REDIRECT.fn = prev
+            unread_mod.CARDS.pop(key, None)
             cardmod.SPACE_OVERRIDES.pop(key, None)
+            fat_space.CLUSTER_OVERRIDES.pop(key, None)
             if made_marker:
                 marker.unlink(missing_ok=True)
 
@@ -1215,11 +1691,12 @@ class ShadowCard:
 
     def replay(self, fs: CardFS, ops: Ops, protected: Iterable[str] = (), on_bytes=None,
                cancelled: Optional[Callable[[], bool]] = None) -> ReplayResult:
-        """Write ``ops`` onto the card. Folders in ``protected`` (the running game's) are left alone; their rels
-        come back in ``skipped`` and the shadow re-reads them from the card."""
+        """Write ``ops`` onto the card. Folders in ``protected`` (the running game's) are left alone, and what
+        couldn't be read (:attr:`unread`: the file, or the whole game folder it is in); their rels come back in
+        ``skipped`` and the shadow re-reads them from the card."""
         from . import sync, systems
         res = ReplayResult()
-        prot = [card_rel(p).lower() for p in protected if p]
+        prot = [card_rel(p).lower() for p in protected if p] + self.unread_places()
 
         def blocked(*rels: str) -> bool:
             return any(r and any(r.lower() == p or r.lower().startswith(p + "/") for p in prot) for r in rels)
@@ -1237,6 +1714,12 @@ class ShadowCard:
 
         def fail(rel: str, msg: str) -> None:
             res.failed[rel] = msg
+
+        def full(*msgs) -> bool:
+            """The stick filled up (an error or a file's failure says so): remembered for the report."""
+            if any(cfs.no_space(m) for m in msgs):
+                res.no_space = True
+            return res.no_space
 
         for op in [o for o in ops.copies if keep(o)]:
             try:
@@ -1283,21 +1766,39 @@ class ShadowCard:
                 if r and r in m["files"] and not sync.is_save(r) and not sysm.is_user_file(r) and o.rel in self.entries \
                         and not self_files.is_self(o.rel):
                     free_first.append(o.rel)
+        # game folders updated in place (a provisional manifest; not the link / launcher): each one either fits
+        # whole - it goes on before any new game - or is left exactly as it is (nothing of it deleted)
+        upd = [p.rel.rsplit("/", 1)[0] for p in prov
+               if game_folder(p.rel) == p.rel.rsplit("/", 1)[0] and not self_files.is_self(p.rel)]
+        held = self._hold_unfit(fs, upd, prov, free_first, deletes, pushes, res) if upd and not stop() else set()
+        if held:
+            def inside(rel: str) -> bool:
+                return any(rel.startswith(f + "/") for f in held)
+            res.held_rels += [o.rel for o in pushes + finals + deletes + wp.mkdirs if inside(o.rel)]
+            prov = [p for p in prov if not inside(p.rel)]
+            free_first = [r for r in free_first if not inside(r)]
+            deletes = [o for o in deletes if not inside(o.rel)]
+            pushes = [o for o in pushes if not inside(o.rel)]
+            finals = [o for o in finals if not inside(o.rel)]
+            wp.mkdirs = [o for o in wp.mkdirs if not inside(o.rel)]
+            upd = [f for f in upd if f not in held]
         if (not wp.installs and not wp.mkdirs and (prov or pushes or finals or deletes or free_first) and not stop()
                 and getattr(fs, "can_stream", None) is not None and fs.can_stream()):
             # pspurp-link v5: the whole update in ONE stream (same order and rules as the steps below)
             self._replay_stream(fs, prov, deletes, free_first, pushes, finals, res, on_bytes, cancelled, self.entries)
             prov, deletes, free_first, pushes, finals = [], [], [], [], []
+            full(res.error, *res.failed.values())
         if prov and not stop():
             try:
                 r = fs.push_batch(prov, cancelled=cancelled)
                 res.failed.update(r.failed)
-                if r.cancelled:
-                    res.cancelled = True
+                if r.cancelled or full(*r.failed.values()):
+                    res.cancelled = True      # not even the manifests fit: nothing else will
             except (OSError, PSPURPError) as e:
                 res.error = str(e) or "Writing to the PSP failed."
                 res.failed.update({it.rel: res.error for it in prov})
                 res.cancelled = True
+                full(res.error, "not enough free space" if isinstance(e, cfs.NoSpace) else "")
         if not res.cancelled and not stop():
             if deletes or free_first:
                 r = fs.delete_batch([o.rel for o in deletes] + free_first)
@@ -1309,45 +1810,62 @@ class ShadowCard:
                 except (OSError, PSPURPError) as e:
                     fail("folders", str(e))
         many = getattr(fs, "install_folders", None)
-        for chunk in _install_chunks(wp.installs, many is not None):
-            if res.cancelled or stop():
-                res.cancelled = True
-                break
-            groups = [(folder, [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in items], replace)
-                      for folder, items, replace in chunk]
-            cb = _BatchBytes(on_bytes, sum(o.size or 0 for _f, items, _r in chunk for o in items))
-            try:
-                if many is not None and len(groups) > 1:   # every game in one stream (pspurp-link)
-                    rs = many(groups, on_bytes=cb.call, cancelled=cancelled)
-                else:
-                    rs = [fs.install_folder(g[0], g[1], replace=g[2], on_bytes=cb.call, cancelled=cancelled)
-                          for g in groups]
-            except (OSError, PSPURPError) as e:
-                res.error = str(e) or "Writing to the PSP failed."
-                res.failed.update({o.rel: res.error for _f, items, _r in chunk for o in items})
-                res.cancelled = True          # stop here; what wasn't written is read back from the card
-                break
-            for (folder, items, replace), r in zip(chunk, rs):
-                res.written += r.done
-                res.failed.update(r.failed)
-                if r.cancelled:
+
+        def write_installs() -> None:
+            for chunk in _install_chunks(wp.installs, many is not None):
+                if res.cancelled or stop():
                     res.cancelled = True
-            if not res.cancelled:
-                cb.finish()
-                if r.ok:
-                    if replace:
-                        res.written += [o.rel for o in ops.deletes if o.rel.startswith(folder + "/")]
-                    try:      # FAT stamps the PSP's own clock on files written without a time: remember those
-                        for rel, fi in fs.manifest(folder).items():
-                            if not fi.is_dir:
-                                res.mtimes[rel] = fi.mtime
-                    except (OSError, PSPURPError):
-                        pass
-        for stage in ("data", "final"):
-            if res.cancelled or stop():
-                res.cancelled = True
-                break
-            batch = pushes if stage == "data" else finals
+                    break
+                groups = [(folder, [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime) for o in items], replace)
+                          for folder, items, replace in chunk]
+                cb = _BatchBytes(on_bytes, sum(o.size or 0 for _f, items, _r in chunk for o in items))
+                try:
+                    if many is not None and len(groups) > 1:   # every game in one stream (pspurp-link)
+                        rs = many(groups, on_bytes=cb.call, cancelled=cancelled)
+                    else:
+                        rs = [fs.install_folder(g[0], g[1], replace=g[2], on_bytes=cb.call, cancelled=cancelled)
+                              for g in groups]
+                except (OSError, PSPURPError) as e:
+                    res.error = str(e) or "Writing to the PSP failed."
+                    res.failed.update({o.rel: res.error for _f, items, _r in chunk for o in items})
+                    res.cancelled = True          # stop here; what wasn't written is read back from the card
+                    full(res.error, "not enough free space" if isinstance(e, cfs.NoSpace) else "")
+                    break
+                for (folder, items, replace), r in zip(chunk, rs):
+                    res.written += r.done
+                    res.failed.update(r.failed)
+                    if r.cancelled:
+                        res.cancelled = True
+                if full(*(m for r in rs for m in r.failed.values())):
+                    res.cancelled = True          # the stick is full: the next games and files can't go on either
+                if not res.cancelled:
+                    cb.finish()
+                    # each folder of the stream on its own (only the last one's were read back: the other games kept
+                    # their local times, so the next check found them changed and fetched their saves again)
+                    for (folder, _items, replace), r in zip(chunk, rs):
+                        if not r.ok:
+                            continue
+                        if replace:
+                            res.written += [o.rel for o in ops.deletes if o.rel.startswith(folder + "/")]
+                        try:      # FAT stamps the PSP's own clock on files written without a time: remember those
+                            for rel, fi in fs.manifest(folder).items():
+                                if not fi.is_dir:
+                                    res.mtimes[rel] = fi.mtime
+                        except (OSError, PSPURPError):
+                            pass
+
+        def write_stages(pushes: list, finals: list) -> None:
+            """Files one by one, then the manifests of the folders whose files all arrived."""
+            for stage in ("data", "final"):
+                if res.cancelled or stop():
+                    res.cancelled = True
+                    break
+                batch = pushes if stage == "data" else finals
+                if not batch:
+                    continue
+                finals = write_batch(stage, batch, finals)
+
+        def write_batch(stage: str, batch: list, finals: list) -> list:
             # a file the shadow has (other content: that's why it is pushed) is always sent; size + mtime may match
             # by chance (archives with fixed dates, two edits within FAT's 2 s): only new files may be skipped (resume)
             items = [PushItem(o.rel, Path(o.src), o.size, o.sha, o.mtime, force=o.rel in self.entries) for o in batch]
@@ -1358,9 +1876,11 @@ class ShadowCard:
                 res.error = str(e) or "Writing to the PSP failed."
                 res.failed.update({o.rel: res.error for o in batch})
                 res.cancelled = True
-                break
+                full(res.error, "not enough free space" if isinstance(e, cfs.NoSpace) else "")
+                return finals
             res.written += r.done
             res.failed.update(r.failed)
+            full(*r.failed.values())          # data that didn't fit: the games it completed still get their manifest
             if r.cancelled:
                 res.cancelled = True
             else:
@@ -1368,6 +1888,21 @@ class ShadowCard:
             if stage == "data" and r.failed:
                 # a game whose data didn't arrive keeps its provisional manifest (Outdated), never the final one
                 finals = [o for o in finals if not any(f.startswith(o.rel.rsplit("/", 1)[0] + "/") for f in r.failed)]
+            return finals
+
+        # in-place updates go on right after their old files were deleted, before any new game takes that room:
+        # an update never waits half-done behind an install that filled the stick
+        if upd:
+            def in_upd(rel: str) -> bool:
+                return not self_files.is_self(rel) and any(rel.startswith(f + "/") for f in upd)
+            u_pushes, u_finals = [o for o in pushes if in_upd(o.rel)], [o for o in finals if in_upd(o.rel)]
+            pushes = [o for o in pushes if not in_upd(o.rel)]
+            finals = [o for o in finals if not in_upd(o.rel)]
+            write_stages(u_pushes, u_finals)
+            if res.no_space:
+                res.cancelled = True          # no room even for the updates: no new game goes on
+        write_installs()
+        write_stages(pushes, finals)
         # self-check: folders put in place in one step must really be there (never trust a rename's "ok" alone)
         for folder in [f for f, _i, _r in wp.installs] + [o.rel for o in ops.moves]:
             if folder not in res.written and not any(w.startswith(folder + "/") for w in res.written):
@@ -1389,11 +1924,112 @@ class ShadowCard:
             except (OSError, PSPURPError):
                 pass
             res.left = _left_behind(fs, gone)
+            for f in gone:                # a game folder that didn't go: not empty, whatever the shadow knew of it
+                if game_folder(f + "/x") == f:
+                    try:
+                        there = fs.stat(f) is not None
+                    except (OSError, PSPURPError):
+                        there = True
+                    if there:
+                        res.stayed.append(f)
+        if res.no_space:
+            self._report_full(res, wp)
         try:
             fs.flush()
         except (OSError, PSPURPError):
             pass
         return res
+
+    def _hold_unfit(self, fs: CardFS, upd: list, prov: list, free_first: list, deletes: list, pushes: list,
+                    res: ReplayResult) -> set:
+        """In-place updates that don't fit the stick's free space now (after the removals of this replay) are held
+        back whole: their old files are never deleted for an update that can't be completed. Each update counts
+        its writes in whole clusters minus the files it frees (replaced game files, dropped ones); files written
+        beside their old version (saves, the user's own) count whole. Returns the folders held back."""
+        from . import fat_space, sync
+        try:
+            free = fs.free_bytes()
+        except (OSError, PSPURPError):
+            free = None
+        if free is None:
+            return set()                      # the stick can't tell: the plan's check stands
+        cl = None
+        f = getattr(fs, "cluster_size", None)
+        try:
+            cl = f() if f is not None else None
+        except (OSError, PSPURPError):
+            cl = None
+        cl = cl or (int(self.meta.get("cluster") or fat_space.DEFAULT_CLUSTER) if getattr(fs, "kind", "") == "link"
+                    else 1)
+
+        def on_card(rel: str) -> int:
+            e = self.entries.get(rel)
+            return fat_space.round_up(_entry_size(e), cl) if e is not None else 0
+
+        def under(rel: str, folder: str) -> bool:
+            return rel.startswith(folder + "/")
+        avail = free + sum(on_card(o.rel) for o in deletes if not any(under(o.rel, u) for u in upd))
+        margin = sync.SPACE_MARGIN
+        held: set = set()
+        manifests = {p.rel.rsplit("/", 1)[0]: p for p in prov}
+        for u in upd:
+            need = sum(fat_space.round_up(o.size or 0, cl) + (fat_space.ENTRY * 2 if o.rel not in self.entries else 0)
+                       for o in pushes if under(o.rel, u))
+            m = manifests.get(u)
+            if m is not None:
+                need += fat_space.round_up(len(m.data()), cl) - on_card(m.rel)
+            need -= sum(on_card(r) for r in free_first if under(r, u))
+            need -= sum(on_card(o.rel) for o in deletes if under(o.rel, u))
+            if need > 0 and need + margin > avail:
+                held.add(u)
+                title = self._title_of(u) or u.rsplit("/", 1)[-1]
+                res.held[title] = (f"Not updated: the memory stick has no room for this update now "
+                                   f"({fat_space.round_up(need, 1 << 20) >> 20} MB more), so the version on the PSP "
+                                   "stays as it was. Remove a game from the PSP (or untick one) and sync again.")
+                continue
+            avail -= need
+        return held
+
+    def _report_full(self, res: ReplayResult, wp: "WritePlan") -> None:
+        """The stick filled up mid-sync: name the games it left incomplete (what they were to get isn't all
+        there; they keep their provisional manifest, so they show as Outdated) and the one it filled up in."""
+        planned: dict[str, list[str]] = {}
+        for _folder, items, _r in wp.installs:
+            for o in items:
+                planned.setdefault(game_folder(o.rel) or "", []).append(o.rel)
+        for o in list(wp.pushes) + list(wp.finals):
+            planned.setdefault(game_folder(o.rel) or "", []).append(o.rel)
+        planned.pop("", None)
+        held = set(res.held_rels)
+        planned = {f: rels for f, rels in planned.items() if not all(r in held for r in rels)}   # kept as they were
+        done = set(res.written)
+        # the game a write of which failed on the full stick ("memory stick is full" / ENOSPC); a batch the link
+        # refused up front ("not enough free space": nothing of it was sent) names none
+        order = list(dict.fromkeys(f for f in (game_folder(r) for r, m in res.failed.items()
+                                               if cfs.no_space(m) and "not enough free space" not in m.lower()) if f))
+        incomplete = [f for f in planned if any(r not in done for r in planned[f])]
+        incomplete.sort(key=lambda f: order.index(f) if f in order else len(order))
+        titled = [(f, t) for f, t in ((f, self._title_of(f)) for f in incomplete) if t]
+        res.half_written = [t for _f, t in titled]
+        m = re.search(r"needs ([\d.]+ [KMG]?B), ([\d.]+ [KMG]?B) are free", res.error or "")
+        numbers = f" (the rest needs {m.group(1)}, {m.group(2)} are free)" if m else ""
+        start = (f"The memory stick filled up while writing “{titled[0][1]}”, so this sync stopped there"
+                 if titled and titled[0][0] in order else "The memory stick is full, so this sync stopped part-way")
+        n = len(titled)
+        names = ", ".join(f"“{t}”" for t in res.half_written[:5]) + (f" and {n - 5} more" if n > 5 else "")
+        res.error = (f"{start}{numbers}. " + (f"Not complete on the PSP: {names} (saves are kept). " if n else "") +
+                     "Remove a game from the PSP (or untick one) and sync again to finish.")
+
+    def _title_of(self, folder: str) -> str:
+        """The title of the game of ours in ``folder`` ("" for a folder that isn't one: the link, a player)."""
+        from . import sync
+        try:
+            m = json.loads(self.path(folder + "/" + sync.MANIFEST).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(m, dict) or not m.get("game_id"):
+            return ""
+        return str(m.get("title") or folder.rsplit("/", 1)[-1])
 
     @staticmethod
     def _replay_stream(fs, prov, deletes, free_first, pushes, finals, res: "ReplayResult", on_bytes, cancelled,
@@ -1446,13 +2082,14 @@ class ShadowCard:
                     except OSError:
                         pass
                 self.entries[op.rel] = [op.size, mt, op.sha, real]
+                self._set_unread(drop=[op.rel])
                 if op.rel in res.mtimes:
                     try:
                         os.utime(self.path(op.rel), (mt, mt))
                     except OSError:
                         pass
             # files the run wrote but the replay didn't confirm: read them back from the card
-            redo = set(res.skipped) | set(res.failed)
+            redo = set(res.skipped) | set(res.failed) | set(res.held_rels)
             if res.cancelled:
                 redo |= {o.rel for o in ops.all() if o.rel not in done}
             for rel in redo:
@@ -1464,7 +2101,7 @@ class ShadowCard:
             self._shas_from_manifests()
             self._bump()
             self.save()
-            folders = sorted({r.rsplit("/", 1)[0] if "/" in r else r for r in redo if r})
+            folders = sorted({r.rsplit("/", 1)[0] if "/" in r else r for r in redo if r} | set(res.stayed))
             return folders
 
 

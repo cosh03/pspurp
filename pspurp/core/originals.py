@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 from typing import Iterable, Optional
 
+from . import there
 from .jobs import check as check_cancel
 
 STATS = "files.stat.json"
@@ -34,14 +35,16 @@ _CURSOR: dict[str, int] = {}                             # library root -> next 
 
 def scan(gdir) -> dict[str, list]:
     """{posix rel: [size, mtime_ns]} of every file under ``gdir``, like ``library.index_dir`` lists them (a linked
-    file counts, a linked folder isn't entered)."""
+    file counts, a linked folder isn't entered). What can't be read raises: left out, it would count as deleted."""
     out: dict[str, list] = {}
     stack = [(os.fspath(gdir), "")]
     while stack:
         d, pre = stack.pop()
         try:
             it = os.scandir(d)
-        except OSError:
+        except OSError as e:
+            if not there.missing(e):
+                raise
             continue
         with it:
             for e in it:
@@ -50,7 +53,9 @@ def scan(gdir) -> dict[str, list]:
                         stack.append((e.path, pre + e.name + "/"))
                         continue
                     st = e.stat()
-                except OSError:
+                except OSError as err:
+                    if not there.missing(err):
+                        raise
                     continue
                 if statmod.S_ISREG(st.st_mode):
                     out[pre + e.name] = [st.st_size, st.st_mtime_ns]
@@ -159,8 +164,12 @@ def check(lib, game_ids: Optional[Iterable[str]] = None, cancel=None) -> list[st
     changed (their build changes: the next plan sends them)."""
     ids = list(game_ids) if game_ids is not None else [g.id for g in lib.games()]
     out = []
+    from . import swap_journal
+    mixed = swap_journal.settle(lib.root)       # files of two versions in one folder: not to be listed as the game
     for gid in ids:
         check_cancel(cancel)
+        if gid in mixed:
+            continue
         try:
             s = stale(lib, gid)
             if s is not None and lib.update_index(gid, *s):

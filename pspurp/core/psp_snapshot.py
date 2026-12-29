@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from . import paths, pbp
+from . import card_times, paths, pbp
 from .errors import PSPURPError
 from .library import Library, now_iso
 from .settings import Layout
@@ -86,10 +86,11 @@ def record(lib: Library, card_root: Path, layout: Layout, status, label: str = "
            home_menu: Optional[bool] = None, synced: bool = False) -> dict:
     """Write what the card holds now (``status`` = the ``sync.card_status`` just read). ``synced``: this is the
     end of a sync (the "last synced" date moves)."""
-    from . import pspurp as base, runtimes, sync, twoway
+    from . import pspurp as base, runtimes, save_origin, sync, twoway
     card_root = Path(card_root)
     old = load(lib) or {}
     games: dict = {}
+    times = card_times.of_card(lib, card_root)
     for gid, gs in status.games.items():
         cg = gs.card_game
         if cg is None or getattr(cg, "removed", False):
@@ -103,7 +104,7 @@ def record(lib: Library, card_root: Path, layout: Layout, status, label: str = "
             entry.update(hash=str(m.get("build_hash", "")), engine=str(m.get("engine_version", "")),
                          layout=cg.layout.value, ok=gs.state == sync.SyncState.SYNCED)
         try:
-            side = twoway._side(cg.saves())
+            side = twoway._side(cg.saves(), times=times)
         except OSError:
             side = None
         if side is not None:
@@ -113,7 +114,9 @@ def record(lib: Library, card_root: Path, layout: Layout, status, label: str = "
     ra = runtimes.read_runtime_manifest(card_root)
     bm = base.read_base_manifest(card_root)
     now = now_iso()
+    who = save_origin.Card.of(card_root)
     data = {
+        "card_id": who.id, "played": None if who.played is None else sorted(who.played),
         "version": VERSION, "seen": now, "synced": now if synced else old.get("synced", ""),
         "card": label or card_root.name, "root": str(card_root), "layout": layout.value,
         "games": games,
@@ -213,7 +216,7 @@ def _join(parts: list[str]) -> str:
 def pending(lib: Library, home_menu: Optional[bool] = None, engine: Optional[Path] = None,
             snapshot: Optional[dict] = None) -> Pending:
     """What the next sync would do, from the last snapshot and the library as it is now (no card needed)."""
-    from . import pspurp as base, runtimes, sync, systems, twoway
+    from . import pspurp as base, runtimes, save_origin, sync, systems, twoway
     snap = snapshot if snapshot is not None else load(lib)
     if snap is None or not snap.get("seen"):
         return Pending(known=False)
@@ -245,19 +248,24 @@ def pending(lib: Library, home_menu: Optional[bool] = None, engine: Optional[Pat
         try:
             gl = sync.game_layout(rec, layout)
             want = sync.staged_build_hash(lib, rec, layout, engine)
-            gever = ever if rec.system == "rpgmaker" else rec.sys.engine_version()
+            gever = ever if rec.system == "rpgmaker" else pbp.engine_version(lib.engine_for(rec.id))
         except (OSError, ValueError, KeyError):
             continue
         if want != on.get("hash") or gl.value != on.get("layout") or gever != on.get("engine"):
             p.updates.append(rec.title)
-    # saves: the PC's newest backup is newer than (and differs from) what the PSP had
+    # saves: only a PSP that has none of a game and never had any gets the library's unasked (core/save_origin.py)
+    cid, played = str(snap.get("card_id") or ""), snap.get("played", [])
+    who = save_origin.Card(cid, None if played is None else set(played))
     for rec in going:
         on = games.get(rec.id) or {}
+        if not on or on.get("saves"):
+            continue
         try:
-            pc, _bid = twoway._pc_side(lib, rec.id)
+            c = twoway.choose_saves(lib, rec.id, None, who)
+            pc = None if c.ask else c.pc
         except OSError:
             pc = None
-        if pc is None or not on:
+        if pc is None:
             continue
         if _digest(pc.fingerprint) != on.get("saves") and pc.newest is not None and \
                 pc.newest.timestamp() > float(on.get("saves_at") or 0) + twoway.SAVE_TIME_TOLERANCE_S:

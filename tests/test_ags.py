@@ -1,6 +1,7 @@
 """Adventure Game Studio: data found in / taken out of the .exe, header (title, resolution, depth), files kept and
 dropped, compat notes, PSPURP launcher layout, itch picks."""
 import json
+import shutil
 import struct
 
 import pytest
@@ -479,3 +480,21 @@ def test_v6_main_library_header(tmp_path):
     old.write_bytes(clib_v6({"ac2game.dta": game_dta("Ancient", ver=12)}))
     h = ags.read_header(old)
     assert h is not None and h.data_version == 12 and "can't run" in ags.unsupported_reason(h)
+
+
+def test_midi_of_the_main_library_is_synced_as_a_file(tmp_path, lib, card, monkeypatch):
+    """The sound made from a MIDI clip in the main library exists only for the card: the plan copies it there."""
+    from pspurp.core.systems import ags_audio
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg missing")
+    monkeypatch.setattr(ags_audio.ags_midi, "available", lambda: True)
+    monkeypatch.setattr(ags_audio.ags_midi, "render", lambda d, loop, *limits: b"\x10\x20\x10\x20" * 44100)
+    src = tmp_path / "dl"
+    src.mkdir()
+    (src / "Game.ags").write_bytes(clib_v30({"game28.dta": game_dta(), "music1.mid": b"MThd" + bytes(20)}))
+    rec = import_game(src, lib)
+    assert set(ags_audio.card_files(lib.game_dir(rec.id))) == {"music1.mid"}
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [rec.id])
+    act = next(a for a in plan.actions if a.game_id == rec.id)
+    src, size, _sha = ags_audio.card_files(lib.game_dir(rec.id))["music1.mid"]
+    assert act.copy["music1.mid"].src == src and act.copy["music1.mid"].size == size

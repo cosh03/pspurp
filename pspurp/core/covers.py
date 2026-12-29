@@ -195,7 +195,7 @@ def best_in_game_image(game_root: Path, images: list[Path]) -> Optional[Path]:
 
 # ---------------------------------------------------------------- itch.io match for games added from a file
 SYSTEM_OF_LABEL = {"EasyRPG": "rpgmaker", "RPG Maker 2000": "rpgmaker", "RPG Maker 2003": "rpgmaker",
-                   "PICO-8": "pico8", "TIC-80": "tic80", "Bitsy": "bitsy", "LÖVE": "love", "AGS": "ags", "Ren'Py": "renpy",
+                   "PICO-8": "pico8", "TIC-80": "tic80", "Bitsy": "bitsy", "LÖVE": "love", "AGS": "ags", "Ren'Py": "renpy", "Godot": "godot", "GameMaker": "gamemaker",
                    "Game Boy": "gb", "Game Boy Advance": "gba", "NES": "nes"}
 _SAME_FAMILY = {"gbc": "gb"}
 _VERSION_TAIL = re.compile(r"\s*(?:[\(\[].*?[\)\]]|\bv?\d+(?:\.\d+)+\w*.*|\b(?:demo|beta|alpha|win(?:32|64)?|windows|"
@@ -289,7 +289,7 @@ def _made_with(url: str, http) -> str:
 
 
 _ANY_RPGMAKER = {"rpgmaker", "madewithrpgmaker"}
-_UPLOAD_ENGINES = {"renpy": {"renpy"}, "love": {"love"}, "pico8": {"pico8"}}   # itch's upload "engines" per system
+_UPLOAD_ENGINES = {"renpy": {"renpy"}, "love": {"love"}, "pico8": {"pico8"}, "godot": {"godot"}, "gamemaker": {"gamemaker"}}   # itch's upload "engines" per system
 
 
 def _engine_agrees(rec: GameRecord, g, data: dict, client, http) -> bool:

@@ -214,6 +214,7 @@ class ItchGame:
     author_name: str = ""           # the display name, when known (PSPURP's game index)
     from_index: bool = False        # found in PSPURP's game index: check the page still exists before downloading
     index_tags: list = field(default_factory=list)   # itch tag slugs from PSPURP's game index
+    sparse: bool = False            # known only from a game list: price, platforms and engine are not known
     odd: str = ""                   # index flags when itch's engine label looks wrong ("tags:unity", "web-only")
 
     @property
@@ -256,6 +257,8 @@ class ItchGame:
 
     @property
     def price_label(self) -> str:
+        if self.sparse and not self.price_text:
+            return ""
         if self.is_free:
             return "Free"
         return self.price_text.strip()
@@ -439,6 +442,12 @@ SOURCES = (
     # checked 2026-11-30: tag-ags lists AGS games (Jammer, Black Sect 2…), tag-adventuregamestudio is small
     FeedSource("ags", "Adventure Game Studio", "made-with-adventure-game-studio", "ags", "Other systems", "AGS",
                extra=("tag-adventure-game-studio", "tag-ags", "tag-adventuregamestudio")),
+    # experimental but always on (owner pick, SPEC godot-engine §5.3): the import refuses Godot 4 C# games
+    FeedSource("godot", "Godot (experimental)", "made-with-godot", "godot", "Other systems", "Godot",
+               extra=("tag-godot",)),
+    # 2026-12-05 sample of 467 free Windows downloads: 67 % hold bytecode (data.win), 6 % native code, the rest no data.win
+    FeedSource("gamemaker", "GameMaker (experimental)", "made-with-gamemaker", "gamemaker", "Other systems", "GameMaker",
+               extra=("tag-gamemaker",)),
 )
 
 
@@ -1040,6 +1049,8 @@ TIC80_TAGS = {"tic80", "madewithtic80"}
 LOVE_TAGS = {"love2d", "löve", "madewithlove2d"}     # not "love": on itch that is as often a romance tag
 AGS_TAGS = {"adventuregamestudio", "ags", "madewithadventuregamestudio"}
 RENPY_TAGS = {"renpy", "ren'py", "madewithrenpy", "madewithren'py"}
+GODOT_TAGS = {"godot", "madewithgodot", "godotengine", "godot3", "godot4"}
+GAMEMAKER_TAGS = {"gamemaker", "madewithgamemaker", "gamemakerstudio", "gamemakerstudio2", "gms2"}
 _NATIVE_NAME = re.compile(r"(?:^|[_\-. ])(?:win|win32|win64|windows|osx|mac|macos|linux|linux64|raspi|rpi|pi)(?:[_\-. ]|$)",
                           re.I)
 CART_EXTS = (".p8", ".p8.png")
@@ -1052,7 +1063,7 @@ def _tag_key(t: str) -> str:
 def guess_system(uploads: list[Upload], tags=(), hint: str = "") -> str:
     """"pico8" / "love" when the game is one (the list it came from, its itch tags, or what itch found inside
     its uploads), else "" (RPG Maker or a ROM: the usual Windows-first choice)."""
-    if hint in ("pico8", "love", "tic80", "ags", "renpy"):
+    if hint in ("pico8", "love", "tic80", "ags", "renpy", "godot", "gamemaker"):
         return hint
     keys = {_tag_key(t) for t in tags or ()}
     if keys & PICO8_TAGS or any("pico8" in u.engines or "pico8-cart" in u.flavors or u.ext in CART_EXTS
@@ -1066,6 +1077,10 @@ def guess_system(uploads: list[Upload], tags=(), hint: str = "") -> str:
         return "ags"
     if keys & RENPY_TAGS or any("renpy" in u.engines for u in uploads):
         return "renpy"
+    if keys & GODOT_TAGS or any("godot" in u.engines or u.ext == ".pck" for u in uploads):
+        return "godot"
+    if keys & GAMEMAKER_TAGS or any("gamemaker" in u.engines for u in uploads):
+        return "gamemaker"
     return ""
 
 
@@ -1139,6 +1154,10 @@ def pick_uploads(uploads: list[Upload], system: str = "") -> list[Upload]:
         return pick_ags_uploads(uploads)
     if system == "renpy":
         return pick_renpy_uploads(uploads)
+    if system == "godot":
+        return pick_godot_uploads(uploads)
+    if system == "gamemaker":
+        return [u for u in pick_godot_uploads(uploads) if not u.is_html]     # the same kinds of builds; a browser version has no bytecode
     if system == "love":
         picked = [u for u in uploads if u.suitable]
         picked += [u for u in uploads if u.is_html and u.ext == ".zip" and _hosted(u) and u not in picked]
@@ -1217,6 +1236,33 @@ def pick_renpy_uploads(uploads: list[Upload]) -> list[Upload]:
         if u.ext == ".apk" or u.ext in ARCHIVE_PREFERENCE and u.ext != ".exe":
             out.append(u)
     return sorted(out, key=_renpy_rank)
+
+
+def _godot_rank(u: Upload) -> tuple:
+    """A .pck or the Windows build, then Linux, then the browser zip, then Mac (SPEC godot-engine §3)."""
+    if u.ext == ".pck":
+        plat, sub = 0, 0
+    elif u.is_html:
+        plat, sub = 2, 0
+    elif "windows" in u.platforms:
+        plat, sub = 0, 1
+    elif "osx" in u.platforms and "linux" not in u.platforms:
+        plat, sub = 3, 0
+    else:
+        plat, sub = 1, 0
+    return (u.demo, plat, sub, u.size)
+
+
+def pick_godot_uploads(uploads: list[Upload]) -> list[Upload]:
+    """Godot games: every build carries the game's pack (.pck, or embedded in the .exe / binary); Android builds and
+    installers-only listings are left out."""
+    out = []
+    for u in uploads:
+        if not _hosted(u) or (u.type and u.type != "default" and u.type in UPLOAD_TYPE_SKIP) or u.ext == ".apk":
+            continue
+        if u.ext == ".pck" or u.ext in ARCHIVE_PREFERENCE or (u.is_html and u.ext == ".zip"):
+            out.append(u)
+    return sorted(out, key=_godot_rank)
 
 
 PLATFORM_LABELS = (("windows", "Windows"), ("linux", "Linux"), ("osx", "Mac"), ("android", "Android"))
@@ -1312,6 +1358,14 @@ def recommend_reason(u: Upload, system: str = "") -> str:
     if system == "renpy":
         return ("The game's Ren'Py scripts, pictures and sounds are inside; PSPURP checks them and converts the "
                 "story for its own PSP player.")
+    if system == "gamemaker":
+        return "The game's data (data.win) is inside; PSPURP prepares its pictures and runs it with its own PSP player."
+    if system == "godot":
+        if u.ext == ".pck":
+            return "The game's Godot pack itself: PSPURP converts it for its own PSP player."
+        if u.is_html:
+            return "The browser version carries the game's Godot pack; PSPURP converts it for the PSP."
+        return "The game's Godot pack is inside this build; PSPURP converts it for its own PSP player."
     if u.is_html:
         return "Only the browser version is offered: it works when it is an EasyRPG web build of the game."
     if u.ext in GAME_FILE_EXTS:
@@ -1336,6 +1390,12 @@ def pick_hint(system: str = "") -> str:
     if system == "renpy":
         return ("This is a Ren'Py visual novel (experimental). Any PC, Mac or Android version works: PSPURP checks "
                 "it first, then converts the story for its own PSP player.")
+    if system == "godot":
+        return ("This is a Godot game (experimental). A .pck or the Windows version is best; Linux, browser and Mac "
+                "versions also work. 2D games work best, simple 3D ones in part; games written in C# mostly can't run.")
+    if system == "gamemaker":
+        return ("This is a GameMaker game (experimental). Take the Windows version as a zip; Linux and Mac versions often "
+                "work too. Games built as native code (YYC) can't run on the PSP: PSPURP says so when you add one.")
     return "Pick the full Windows version of the game. The recommended one is listed first."
 
 
@@ -1530,7 +1590,10 @@ def verdicts_file() -> Path:
     return paths.app_cache_dir() / "itch-engines.json"
 
 
-VERDICTS_VERSION = 2   # 2: love.js and PICO-8 web exports are importable (older "Browser game" verdicts dropped)
+# 2: love.js and PICO-8 web exports are importable (older "Browser game" verdicts dropped)
+# 3: Chromium's .pak files no longer count as Unreal (older "Unreal Engine" verdicts may be RPG Maker MV/MZ: dropped)
+# 4: GameMaker games with a data.win can be added (older "GameMaker" verdicts dropped)
+VERDICTS_VERSION = 4
 
 
 def load_verdicts() -> dict:
@@ -1541,9 +1604,10 @@ def load_verdicts() -> dict:
         return {}
     if not isinstance(d, dict):
         return {}
-    if d.get("_v", 1) < VERDICTS_VERSION:
-        # verdicts from before web exports were taken apart: a "Browser game" may be a love.js / PICO-8 export
-        d = {k: v for k, v in d.items() if v != detect.BROWSER_ONLY and not k.startswith("_")}
+    v0 = d.get("_v", 1)
+    if v0 < VERDICTS_VERSION:
+        stale = ({"Unreal Engine"} if v0 < 3 else set()) | ({detect.BROWSER_ONLY} if v0 < 2 else set()) | {"GameMaker"}
+        d = {k: v for k, v in d.items() if v not in stale and not k.startswith("_")}
     return d
 
 
@@ -1588,12 +1652,14 @@ RUNNABLE_TAGS = {
     "love2d": "LÖVE", "löve": "LÖVE", "madewithlove2d": "LÖVE",
     "adventuregamestudio": "AGS", "madewithadventuregamestudio": "AGS", "ags": "AGS",
     "renpy": "Ren'Py", "ren'py": "Ren'Py", "madewithrenpy": "Ren'Py",
+    "godot": "Godot", "madewithgodot": "Godot", "godotengine": "Godot",
+    "gamemaker": "GameMaker", "madewithgamemaker": "GameMaker", "gamemakerstudio": "GameMaker", "gamemakerstudio2": "GameMaker",
     "gbstudio": "Game Boy", "madewithgbstudio": "Game Boy", "gameboy": "Game Boy", "gbc": "Game Boy",
     "gameboycolor": "Game Boy",
     "gba": "Game Boy Advance", "gameboyadvance": "Game Boy Advance",
     "nes": "NES", "nesmaker": "NES", "famicom": "NES",
 }
-_EXT_SYSTEMS = {".p8": "PICO-8", ".p8.png": "PICO-8", ".tic": "TIC-80", ".love": "LÖVE", ".bitsy": "Bitsy", ".gba": "Game Boy Advance",
+_EXT_SYSTEMS = {".pck": "Godot", ".p8": "PICO-8", ".p8.png": "PICO-8", ".tic": "TIC-80", ".love": "LÖVE", ".bitsy": "Bitsy", ".gba": "Game Boy Advance",
                 ".gb": "Game Boy", ".gbc": "Game Boy", ".nes": "NES"}
 SEARCH_LOOKUPS = 20          # data.json / uploads lookups per search, at most
 SEARCH_LOOKUP_DELAY = 0.3    # seconds between them (one at a time)
@@ -1908,8 +1974,9 @@ def _share_check(game: ItchGame, upload: Upload, chk) -> None:
 
 def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, library: Library,
                         rtp_dir: Optional[Path] = None, progress: Optional[ProgressFn] = None, auto_rtp: bool = False,
-                        cancel: Optional[CancelToken] = None, _tried: bool = False, _url: str = "") -> GameRecord:
-    """Download → unpack → convert → ready, as one job; progress runs 0..1 across all steps.
+                        cancel: Optional[CancelToken] = None, _tried: bool = False, _url: str = "",
+                        ask: Optional[Callable] = None, ram_mb: Optional[int] = None) -> GameRecord:
+    """Download → unpack → convert → ready, as one job; progress runs 0..1 across all steps. ``ask``, ``ram_mb``: import_game's.
 
     A PICO-8 game's PC version (seen in the zip's listing: data.pod) is swapped for its carts or browser
     version when the game has one (``rec.source`` names the file really used)."""
@@ -1928,17 +1995,17 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
             better = _better_pico8_upload(client, game, upload, cancel)
             if better is not None:
                 return download_and_import(client, game, better[0], library, rtp_dir, progress, auto_rtp, cancel,
-                                           _tried=True, _url=better[1])
+                                           _tried=True, _url=better[1], ask=ask, ram_mb=ram_mb)
         precheck_upload(client, game, upload, url, names)
         check(cancel)
         file = download_upload(client, game, upload, work, rep.sub(0.0, 0.45), cancel, url=url)
         check(cancel)
         try:
             rec = import_game(file, library, rtp_dir=rtp_dir, progress=rep.sub(0.45, 1.0), cancel=cancel,
-                              auto_rtp=auto_rtp)
+                              auto_rtp=auto_rtp, ask=ask, ram_mb=ram_mb)
         except UnsupportedGameError as e:
             _share_check(game, upload, getattr(e, "check", None))
-            if e.engine:
+            if e.engine and e.engine != "GameMaker":        # that one is about this download, and its own sentence says what
                 remember_verdict(game, e.engine)
                 raise UnsupportedGameError(detect.engine_message(e.engine, game.title), e.engine) from e
             raise
@@ -1956,7 +2023,7 @@ def download_and_import(client: ItchClient, game: ItchGame, upload: Upload, libr
             if better is not None:
                 library.remove(rec.id)
                 return download_and_import(client, game, better[0], library, rtp_dir, progress, auto_rtp, cancel,
-                                           _tried=True, _url=better[1])
+                                           _tried=True, _url=better[1], ask=ask, ram_mb=ram_mb)
         rec.itch_url = game.url
         if game.game_id:
             rec.itch_game_id = int(game.game_id)

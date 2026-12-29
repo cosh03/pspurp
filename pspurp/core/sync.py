@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import card as cardmod
-from . import detect, gamecache, images, known_sha, names, pbp, paths, plancache, runtimes, systems, pspurp
+from . import (card_times, detect, fat_space, gamecache, images, known_sha, me_music, names, originals, pbp, paths, plancache, runtimes, swap_journal,
+               swap_journal, systems, pspurp)
 from .errors import Cancelled, PSPURPError, SyncError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, hash_index, now_iso
@@ -86,6 +87,21 @@ def game_layout(rec: GameRecord, layout: Layout) -> Layout:
     return rec.sys.effective_layout(layout)
 
 
+HALF_SWAPPED = ("some of its files on this PC couldn't be put back in place, another program has one open. Its copy on the "
+                "PSP was left as it is. Close that program, then sync again.")
+
+
+def _half_swapped(lib: Library, gid: str) -> bool:
+    """The game's folder is a mix of two versions (a swap of its files that couldn't be undone), also after another try
+    to put them back; when that worked, its file list follows."""
+    if gid not in swap_journal.unfinished(lib.root):
+        return False
+    if gid in swap_journal.settle(lib.root):
+        return True
+    originals.check(lib, [gid])
+    return False
+
+
 def prepare_card_copies(lib: Library, game_ids: Optional[Iterable[str]] = None, progress=None, cancel=None) -> None:
     """Make the card copies games need and do not have yet (an AGS library packed for the PSP after a repack
     format change, a game imported before card copies existed). Run before planning a sync, and at start-up
@@ -101,11 +117,31 @@ def prepare_card_copies(lib: Library, game_ids: Optional[Iterable[str]] = None, 
         if progress is not None:
             sub = (lambda f, msg, i=i: progress((i + f) / max(1, len(recs)), msg))
         try:
+            due = rec.sys.card_copies_due(gdir)
             rec.sys.prepare_card_copies(gdir, sub, cancel)
+            if due:     # a Godot game converted again has other files now: its list (files.json) and hash follow, or
+                originals.check(lib, [rec.id])      # the plan sends what was there before and the copy stops half-way
         except OSError:
             continue
         finally:
             gamecache.touched(lib, rec.id)    # it may have written card copies: planning walks the entry again
+
+
+def card_copies_due(lib: Library, game_ids: Optional[Iterable[str]] = None) -> dict[str, str]:
+    """{game id: what ``prepare_card_copies`` would do} for the games it would do slow work for (a Godot game
+    converted again, AGS libraries packed): cheap, nothing is written. Same games as prepare_card_copies."""
+    recs = [lib.get(g) for g in game_ids] if game_ids is not None else list(lib.games())
+    out = {}
+    for rec in recs:
+        if rec.files_state != "full":
+            continue
+        try:
+            why = rec.sys.card_copies_due(lib.game_dir(rec.id))
+        except OSError:
+            continue
+        if why:
+            out[rec.id] = why
+    return out
 
 
 def drop_unstorable(files: dict, sjis: bool = True) -> tuple[dict, list]:
@@ -138,6 +174,13 @@ def _staged_files(lib: Library, rec: GameRecord, layout: Layout, engine: Optiona
     if gl == Layout.PER_GAME:
         eb = lib.eboot_path(game_id, engine)
         out["EBOOT.PBP"] = StagedFile(eb, eb.stat().st_size, _cached_sha(eb))
+        for rel, p in rec.sys.own_player_files(gdir).items():   # Godot: rt.pak next to the game's own EBOOT
+            out[rel] = StagedFile(p, p.stat().st_size, _cached_sha(p))
+        if rec.system == "rpgmaker" and me_music.used_by(gdir):
+            # copied first: an older player on the card cannot play the new music if the sync is cut off after it
+            out = {"EBOOT.PBP": out.pop("EBOOT.PBP"), **out}
+        if pspurp.has_own_player(rec.system, gdir):      # the game's own player is that EBOOT + rt.pak here
+            out = {rel: f for rel, f in out.items() if not rel.lower().startswith("player/")}
     elif gl == Layout.PSPURP:
         out = pspurp.game_files(rec.system, out)     # the shared player has the rest (LÖVE wrapper)
     out, bad = drop_unstorable(out, rec.system in names.SJIS_NAME_SYSTEMS)
@@ -457,6 +500,19 @@ def _unmanaged_game(d: Path, card_root: Optional[Path] = None) -> Optional[CardG
                     card_root=Path(card_root) if card_root else None)
 
 
+def game_left_in(d: Path, card_root: Optional[Path] = None) -> bool:
+    """After a removal that kept the saves: is a game still in ``d``? A live manifest, a startable EBOOT or a
+    folder a hand copy is recognised by; a folder with only saves (and a "removed" manifest) is not one."""
+    if not d.is_dir():
+        return False
+    m = read_manifest(d)
+    if m is not None:
+        return not m.get("removed")
+    if detect._ci_child(d, "EBOOT.PBP") is not None:
+        return True
+    return _unmanaged_game(d, card_root) is not None
+
+
 def scan_all_games(card_root: Path) -> list[CardGame]:
     """Every RPG Maker 2000/2003 game on the card: ours (manifest) and hand-copied ones.
 
@@ -508,7 +564,8 @@ def match_library(lib: Library, cg: CardGame) -> Optional[str]:
 
 def locate_game(lib: Library, game_id: str, card_root: Path) -> Optional[CardGame]:
     """Where a library game lives on the card: our live copy, else a hand-copied match, else a folder we
-    emptied that still holds saves. None when it isn't on the card at all."""
+    emptied that still holds saves (one of ours without its manifest too: a file the PSP hadn't listed when the
+    game was removed). None when it isn't on the card at all."""
     managed = [cg for cg in scan_card(card_root) if cg.game_id == game_id]
     live = [cg for cg in managed if not cg.removed]
     if live:
@@ -517,6 +574,13 @@ def locate_game(lib: Library, game_id: str, card_root: Path) -> Optional[CardGam
         if not cg.managed and match_library(lib, cg) == game_id:
             cg.game_id = game_id
             return cg
+    if game_id in lib:
+        for d in pspurp_orphans(lib, card_root).get(game_id, []):
+            cg = _orphan_game(lib.get(game_id), d, card_root)
+            cg.manifest = {"removed": True}        # (its saves count; whether it is a whole game nobody can say)
+            if cg.saves():
+                managed.insert(0, cg)
+                break
     return managed[0] if managed else None
 
 
@@ -650,7 +714,7 @@ def _replaced_after(lib: Library, rec: GameRecord, cg: CardGame, name: str) -> b
         built = lib_pak.stat().st_mtime if lib_pak is not None else 0
     except OSError:
         built = 0
-    return bool(wrote) and on.st_mtime > max(wrote, built) + 120
+    return bool(wrote) and on.st_mtime > max(wrote, built) + 120 + card_times.may_be_late_s(on.st_mtime)
 
 
 def card_status(lib: Library, card_root: Path, layout: Layout, engine: Optional[Path] = None) -> CardStatus:
@@ -705,7 +769,7 @@ def _card_status(lib: Library, card_root: Path, layout: Layout, engine: Path) ->
             continue
         gl = game_layout(rec, layout)
         want = staged_build_hash(lib, rec, layout, engine)
-        gever = ever if rec.system == "rpgmaker" else rec.sys.engine_version()
+        gever = ever if rec.system == "rpgmaker" else pbp.engine_version(lib.engine_for(rec.id))
         ok = (cg.manifest.get("build_hash") == want and cg.layout == gl
               and cg.manifest.get("engine_version") == gever
               and live_count.get(rec.id, 0) == 1)  # two folders (interrupted layout switch): needs a sync
@@ -800,6 +864,8 @@ class SyncAction:
     adopt_from: Optional[Path] = None       # hand-copied folder renamed to ``dest`` first (other layout)
     bytes_to_write: int = 0
     bytes_freed: int = 0
+    alloc_extra: int = 0                    # card space beyond the plain sizes: FAT cluster rounding of what is
+                                            # written minus that of what is freed, plus new folders / entries
     headroom_bytes: int = 0                 # extra room while writing: files are copied next to the old one
     files_total: int = 0                    # how many files the game has on the card when this is done
     repair: int = 0                         # of ``copy``: unchanged in the library, damaged/missing on the card
@@ -811,8 +877,8 @@ class SyncAction:
 
     @property
     def net_bytes(self) -> int:
-        """How much more (or less, negative) the card holds once this action is done."""
-        return self.bytes_to_write - self.bytes_freed
+        """How much more (or less, negative) the card holds once this action is done (whole FAT clusters)."""
+        return self.bytes_to_write - self.bytes_freed + self.alloc_extra
 
     @property
     def space_needed(self) -> int:
@@ -832,6 +898,12 @@ class SyncPlan:
     free_bytes: int = 0
     lib: Optional[Library] = None     # for the PSPURP game list (index.json + covers), written after the games
     warnings: list = field(default_factory=list)   # games left out, with the reason (card copy failed)
+    left_out: dict = field(default_factory=dict)   # the same by game id
+    refused: dict = field(default_factory=dict)    # {game id: why} planned for show only (plan_sync list_refused)
+
+    def leave_out(self, rec, why: str) -> None:
+        self.left_out[rec.id] = why
+        self.warnings.append(f"“{rec.title}”: {why}")
 
     @property
     def bytes_to_write(self) -> int:
@@ -879,8 +951,34 @@ def target_parent(card_root: Path, layout: Layout) -> Path:
     return groot
 
 
+def _saves_left_of(d: Path, card_root: Path, rec: GameRecord, lib: Optional[Library]) -> bool:
+    """``d`` has no manifest and holds nothing but saves of ``rec`` (an older "keep the saves" removal deleted the
+    manifest too), and one of them is byte-identical to a save backed up for it on this PC: its old folder."""
+    if lib is None:
+        return False
+    try:
+        saves = rec.sys.save_files(d, card_root, rec.rom)
+        inside = {Path(sf.path) for sf in saves if _is_under(sf.path, d)}
+        if not inside or any(p.is_file() and p not in inside for p in d.rglob("*")):
+            return False
+        backups = [b for b in lib.saves_dir(rec.id).iterdir() if b.is_dir()] if lib.saves_dir(rec.id).is_dir() else []
+        from . import card_names
+        stick = card_names.is_stick(d)
+        for sf in saves:
+            if Path(sf.path) not in inside:
+                continue
+            data = Path(sf.path).read_bytes()
+            for b in backups:
+                bf = b / (card_names.psp_rel_of(sf.label) if stick else sf.label)      # (a backup has the PSP's names)
+                if bf.is_file() and bf.stat().st_size == len(data) and bf.read_bytes() == data:
+                    return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set[str],
-                 adopt: Optional[CardGame] = None) -> Path:
+                 adopt: Optional[CardGame] = None, lib: Optional[Library] = None) -> Path:
     parent = target_parent(card_root, layout)
     if adopt is not None and adopt.layout == layout:
         return adopt.path        # a hand-copied folder of this game: take it over instead of a second copy
@@ -904,6 +1002,8 @@ def _pick_target(card_root: Path, layout: Layout, rec: GameRecord, reserved: set
                 # games/<id> is named after this very game and only PSPURP writes there: its manifest was lost
                 # (emptied by a file-system repair). Reuse it; skipping it made the "<id>-2" duplicates.
                 return existing
+            if m is None and _saves_left_of(existing, card_root, rec, lib):
+                return existing      # its saves stayed when it was removed: back into the same folder
         taken.add(name.lower())
         if layout == Layout.PSPURP:
             name = f"{base[:32 - len(str(n)) - 1]}-{n}"
@@ -920,19 +1020,29 @@ def _manifest(lib: Library, rec: GameRecord, files: dict[str, StagedFile], layou
     m.update(rec.sys.launcher_entry(rec.title, rec.rom))
     m.setdefault("kind", rec.sys.manifest_kind)
     m.setdefault("title", rec.title)
+    if not str(m["title"] or "").isascii():
+        from .romanize import ascii_title
+        m["title_ascii"] = ascii_title(str(m["title"]), rec.id)     # the HOME menu's 8x8 font is ASCII only
     m.update({
         "game_id": rec.id, "system": rec.system, **({"player": rec.player} if rec.player else {}),
         "content_hash": rec.content_hash, "build_hash": game_build_hash(lib, rec, files, gl),
         "engine_version": pbp.engine_version(lib.engine_for(rec.id, engine)), "app_version": APP_VERSION,
-        "layout": gl.value, "updated": now_iso(), "files": {r: [f.size, f.sha] for r, f in sorted(files.items())},
+        "layout": gl.value, "updated": now_iso(),
+        **({"own_player": True} if pspurp.has_own_player(rec.system, lib.game_dir(rec.id)) else {}), "files": {r: [f.size, f.sha] for r, f in sorted(files.items())},
     })
     return m
 
 
 @plancache.in_pass
 def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str] = (),
-              remove_ids: list[str] = (), engine: Optional[Path] = None) -> SyncPlan:
-    """Plan copying/updating ``game_ids`` onto the card and removing ``remove_ids`` (library or Only-on-PSP ids)."""
+              remove_ids: list[str] = (), engine: Optional[Path] = None, prepare: bool = True,
+              list_refused: bool = False) -> SyncPlan:
+    """Plan copying/updating ``game_ids`` onto the card and removing ``remove_ids`` (library or Only-on-PSP ids).
+    ``prepare=False``: card copies are not made first (dry runs; card_copies_due lists what would be): a game they
+    are due for is planned with what it has now, not left out for the card copy it lacks.
+    A build the PSP's player refuses (GameSystem.refused) is left out: it would replace one that may run.
+    ``list_refused``: it is planned all the same and named in ``plan.refused``, for a list that shows it with its
+    Rebuild button (twoway.plan_two_way); such a plan is never run."""
     engine = Path(engine or paths.engine_eboot())
     card_root = Path(card_root)
     if cardmod.find_psp_dir(card_root) is None:
@@ -942,6 +1052,22 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
     except PSPURPError:
         free = 0
     plan = SyncPlan(card_root, layout, free_bytes=free, lib=lib)
+    cl = fat_space.cluster_size(card_root)
+
+    def slack(size) -> int:          # what FAT allocates beyond the size itself
+        return fat_space.round_up(size, cl) - max(0, int(size or 0))
+
+    def free_of(a: SyncAction, folder: Path, files: dict) -> None:
+        """``a`` deletes the game files of ``files`` in ``folder``: it frees what of them is really on the card
+        (a game a full stick left half-written lists files it lacks), in whole clusters."""
+        pre = os.path.join(folder, "")
+        for r in files:
+            if is_save(r):
+                continue
+            z = plancache.file_size(pre + r)
+            if z is not None:
+                a.bytes_freed += z
+                a.alloc_extra -= slack(z)
     on_card: dict[str, CardGame] = {}
     all_live: dict[str, list[CardGame]] = {}
     for cg in scan_card(card_root):
@@ -960,22 +1086,42 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
     for gid in game_ids:
         rec = lib.get(gid)
         if rec.files_state == "none":
-            plan.warnings.append(f"{rec.title}: its files aren't on this PC, so it can't be copied to the PSP.")
+            plan.leave_out(rec, "its files aren't on this PC, so it can't be copied to the PSP.")
+            continue
+        if _half_swapped(lib, gid):
+            plan.leave_out(rec, HALF_SWAPPED)
             continue
         retro_wanted = retro_wanted or rec.system in systems.RETRO_IDS
         gs = status.games.get(gid)
         if gs and gs.state == SyncState.SYNCED:
             continue
         # a card copy the game needs (AGS: its library packed for the PSP) must exist: never the original
-        prepare_card_copies(lib, [gid])
+        if prepare:
+            prepare_card_copies(lib, [gid])
+            if _half_swapped(lib, gid):        # it may just have failed to put the new files in place
+                plan.leave_out(rec, HALF_SWAPPED)
+                continue
         problem = rec.sys.card_copy_problem(lib.game_dir(gid)) if rec.files_state == "full" else None
+        if problem and not prepare and card_copies_due(lib, [gid]):
+            problem = None          # the real sync makes the card copy first: plan with what is here (an estimate)
+        if not problem and rec.system == "rpgmaker" and me_music.used_by(lib.game_dir(gid)) \
+                and not me_music.engine_plays(engine):
+            problem = "its music needs a newer RPG Maker player than this PSPURP has. Update PSPURP, then sync again."
         if problem:
-            plan.warnings.append(f"{rec.title}: {problem}")
+            plan.leave_out(rec, problem)
             continue
+        refused = rec.sys.refused(lib.game_dir(gid), rec)
+        if refused and not prepare and card_copies_due(lib, [gid]):
+            refused = ""            # converted again first, as above
+        if refused:
+            if not list_refused:
+                plan.leave_out(rec, refused)
+                continue
+            plan.refused[gid] = refused
         glayout = game_layout(rec, layout)
         files = staged_files(lib, gid, layout, engine)
         hc = gs.card_game if (gs and gs.card_game is not None and not gs.card_game.managed) else None
-        dest = _pick_target(card_root, glayout, rec, reserved, adopt=hc)
+        dest = _pick_target(card_root, glayout, rec, reserved, adopt=hc, lib=lib)
         reserved.add(dest.name.lower())
         live = all_live.get(gid, [])
         here = [c for c in live if _same_dir(c.path, dest)]
@@ -995,7 +1141,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             a.old_dir = cg.path
             a.old_files = dict(cg.manifest.get("files", {}))
             a.move_saves_from = cg.path
-            a.bytes_freed += sum(v[0] for r, v in a.old_files.items() if not is_save(r))
+            free_of(a, cg.path, a.old_files)
         a.old_files = a.old_files or old
         orphan_dest = glayout == Layout.PSPURP and dest.is_dir() and read_manifest(dest) is None
         if glayout == Layout.PSPURP:
@@ -1007,7 +1153,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
                     a.leave_dirs.append(od)       # not clearly this game: leave its files alone
                     continue
                 a.extra_old.append((od, same))
-                a.bytes_freed += sum(v[0] for r, v in same.items() if not is_save(r))
+                free_of(a, od, same)
             copies = [dest] + ([cg.path] if cg is not None and not cg.removed else []) + \
                 [c.path for c in live] + [d for d, _ in a.extra_old]
             fav = next((d for d in copies if d.name.lower() in played), None)
@@ -1017,10 +1163,11 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
             if other is not cg and not _same_dir(other.path, dest):
                 ofiles = dict(other.manifest.get("files", {}))
                 a.extra_old.append((other.path, ofiles))
-                a.bytes_freed += sum(v[0] for r, v in ofiles.items() if not is_save(r))
+                free_of(a, other.path, ofiles)
         # a folder that isn't there yet holds none of the files: no stat per file (a new game: thousands)
         ex_there = plancache.is_dir(existing)
         ex_s = os.path.join(existing, "")
+        new_rels: list[str] = []
         for rel, sf in files.items():
             prev = old.get(rel)
             on_size = plancache.file_size(ex_s + rel) if ex_there else None
@@ -1036,14 +1183,36 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
                     pass
             a.copy[rel] = sf
             a.bytes_to_write += sf.size
+            a.alloc_extra += slack(sf.size)
             if on_size is not None:
                 a.bytes_freed += on_size
+                a.alloc_extra -= slack(on_size)
                 if not _freed_first(a, rel):    # saves/user files are replaced by copy-then-rename
-                    a.headroom_bytes = max(a.headroom_bytes, sf.size)
+                    a.headroom_bytes = max(a.headroom_bytes, fat_space.round_up(sf.size, cl))
+            else:
+                new_rels.append(rel)
+        if new_rels:      # new folders take whole clusters, new names directory entries
+            a.alloc_extra += fat_space.new_entries_bytes(
+                new_rels, lambda f: ex_there and plancache.is_dir(ex_s + f if f else existing), cl)
+            if not ex_there and cl > 1:
+                a.alloc_extra += fat_space.entry_bytes(existing.name)      # its entry in the parent folder
+        if cl > 1:
+            # written with the game besides its files: its manifest (big for thousands of files) and, into a new
+            # folder, the controls files the PSP menus read (at most one cluster each)
+            from .controls import MENU_FILES
+            m_size = len(json.dumps(a.manifest, indent=1, ensure_ascii=False).encode("utf-8"))
+            m_old = plancache.file_size(ex_s + MANIFEST) if ex_there else None
+            a.alloc_extra += fat_space.round_up(m_size, cl) - fat_space.round_up(m_old or 0, cl)
+            if not ex_there:
+                a.alloc_extra += len(MENU_FILES) * cl
         for rel in old:
             if rel not in files and not is_save(rel):
                 a.delete.append(rel)
-                a.bytes_freed += old[rel][0]
+                # only what is really there is freed (a game a full stick left half-written lists files it lacks)
+                there = plancache.file_size(ex_s + rel) if ex_there else None
+                if there is not None:
+                    a.bytes_freed += there
+                    a.alloc_extra -= slack(there)
         if adopting and glayout == Layout.PSPURP:
             # the hand copy's own EBOOT is the engine, not game data; the game picker starts the game now
             eb = _child_ci(existing, "EBOOT.PBP")
@@ -1057,8 +1226,8 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
                 if p.is_file() and shared(r) and r not in files:
                     a.delete.append(r)
                     a.bytes_freed += p.stat().st_size
-        if a.old_dir is not None:
-            a.headroom_bytes = a.bytes_to_write     # the old folder goes only after the new one is complete
+        if a.old_dir is not None:     # the old folder goes only after the new one is complete
+            a.headroom_bytes = fat_space.files_bytes((sf.size for sf in a.copy.values()), cl)
         a.files_total = len(files)
         plan.actions.append(a)
     for gid in remove_ids:
@@ -1068,7 +1237,7 @@ def plan_sync(lib: Library, card_root: Path, layout: Layout, game_ids: list[str]
         a = SyncAction(ActionKind.REMOVE, gid, cg.title, cg.path)
         a.old_files = dict(cg.manifest.get("files", {}))
         a.delete = [r for r in a.old_files if not is_save(r)]
-        a.bytes_freed = sum(a.old_files[r][0] for r in a.delete)
+        free_of(a, cg.path, a.delete)
         plan.actions.append(a)
     # games that free space go first, so the peak is never above the net growth (+ one step's headroom)
     plan.actions.sort(key=lambda a: a.net_bytes >= 0)
@@ -1105,8 +1274,22 @@ def _pspurp_action(lib: Library, card_root: Path, adding: set[str], engine: Path
         return None
     a = SyncAction(ActionKind.PSPURP, "", pspurp_label(tp), pspurp.card_dir(card_root), pspurp_plan=tp)
     a.bytes_to_write, a.bytes_freed, a.headroom_bytes = tp.bytes_to_write, tp.bytes_freed, tp.headroom_bytes
+    a.alloc_extra, a.headroom_bytes = _shared_alloc(card_root, a.dest, tp.files, a.headroom_bytes)
     a.files_total = len(tp.all_files)
     return a
+
+
+def _shared_alloc(card_root: Path, base: Path, files: dict, headroom: int) -> tuple[int, int]:
+    """(alloc_extra, headroom) of the launcher's / RetroArch's files to write into ``base``: whole clusters per
+    file and new folder entries. What their replaced files free is counted plainly (a little low: on the safe side)."""
+    cl = fat_space.cluster_size(card_root)
+    sizes = [int(f.size) for f in files.values()]
+    extra = fat_space.files_bytes(sizes, cl) - sum(sizes)
+    pre = os.path.join(base, "")
+    new = [r for r in files if plancache.file_size(pre + r) is None]
+    if new:
+        extra += fat_space.new_entries_bytes(new, lambda f: plancache.is_dir(pre + f if f else base), cl)
+    return extra, (fat_space.round_up(headroom, cl) if headroom else 0)
 
 
 def _runtime_action(card_root: Path) -> Optional[SyncAction]:
@@ -1115,6 +1298,7 @@ def _runtime_action(card_root: Path) -> Optional[SyncAction]:
         return None
     a = SyncAction(ActionKind.RUNTIME, "", runtime_label(rp), runtimes.card_dir(card_root), runtime_plan=rp)
     a.bytes_to_write, a.bytes_freed, a.headroom_bytes = rp.bytes_to_write, rp.bytes_freed, rp.headroom_bytes
+    a.alloc_extra, a.headroom_bytes = _shared_alloc(card_root, a.dest, rp.files, a.headroom_bytes)
     a.files_total = len(rp.all_files)
     return a
 
@@ -1205,7 +1389,7 @@ def _remove_game_folder(folder: Path, files: dict, removed_manifest: dict) -> No
         except OSError:
             pass
     for p in list(folder.iterdir()):
-        if p.name.lower() in ("controls-used.txt", "controls-game.txt") and p.is_file():
+        if p.name.lower() in ("controls-used.txt", "controls-game.txt", "controls-base.cfg") and p.is_file():
             p.unlink()        # written from the library at every sync: never a reason to keep the folder
     left = [p for p in folder.iterdir() if p.name != MANIFEST and not p.name.endswith(PART_SUFFIX)]
     if left and all(p.name.lower() in ("controls.cfg", "controls-seen.txt", "controls-auto.cfg", "controls-rmp.txt",
@@ -1258,6 +1442,9 @@ def run_sync(plan: SyncPlan, progress: Optional[ProgressFn] = None,
                 rep(done_bytes[0] / total, current[0])
                 removed = {"app": "PSPURP", "kind": "game", "game_id": a.game_id, "title": a.title,
                            "removed": True, "files": {}, "updated": now_iso()}
+                system = (read_manifest(a.dest) or {}).get("system")
+                if system:                       # tells where the saves that stay are
+                    removed["system"] = system
                 _remove_game_folder(a.dest, a.old_files, removed)
             elif a.kind == ActionKind.RUNTIME:
                 current[0] = "Installing RetroArch for Game Boy / GBA / NES games…"
@@ -1558,11 +1745,8 @@ def write_card_layout_choice(card_root: Path, layout: Layout) -> None:
     p = _prefs_path(card_root)
     if p is None:
         raise SyncError("This memory stick has no PSP folder.")
-    data: dict = {}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    except (OSError, ValueError):
-        data = {}
+    from . import psp_device
+    data = psp_device._prefs(card_root, to_write=True)[1]        # (unreadable: raises, the other choices stay)
     data["layout"] = layout.value
     data["app"] = f"{APP_TAG} {APP_VERSION}"
     tmp = p.with_name(p.name + ".tmp")

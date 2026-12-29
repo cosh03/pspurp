@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from pspurp.core import storage
+from pspurp.core import originals_store, storage
 
 from .jobs import Job
 
@@ -27,7 +27,8 @@ PHASE_LABEL = {DOWNLOADING: "Downloading from itch.io", UNPACKING: "Unpacking", 
 class RebuildItem:
     game_id: str
     title: str
-    source: str = ""          # "file" / "itch" (rebuild_source)
+    source: str = ""          # "kept" / "file" / "itch" (rebuild_source)
+    path: str = ""            # the download the user picked for it ("" = from ``source``)
     state: str = QUEUED
     fraction: float = 0.0
     message: str = ""         # the pipeline's own step text ("Converting the visual novel for the PSP…")
@@ -121,14 +122,23 @@ class RebuildQueue(QObject):
         return next((it for it in self.items if it.running), None)
 
     # --- actions ----------------------------------------------------------------------
-    def enqueue(self, game_ids) -> list[RebuildItem]:
-        """Queue games for a rebuild (a game already waiting or running stays as it is). A game that can't be
-        rebuilt here (no download on this PC and not from itch.io, or not signed in) fails at once, in place."""
+    def needs_file(self, game_id: str) -> bool:
+        """Only the user knows where this game's original download is: ask for it first (storage_ui.pick_original)."""
+        from pspurp.core.systems import base as R
+        have = self.item_for(game_id)
+        if game_id not in self.ctx.library or (have is not None and have.active):
+            return False
+        return not R.rebuild_source(self.ctx.library.get(game_id), self.ctx.library.game_dir(game_id))
+
+    def enqueue(self, game_ids, path: str = "") -> list[RebuildItem]:
+        """Queue games for a rebuild (a game already waiting or running stays as it is), one game from the download
+        at ``path``. A game that can't be rebuilt here (no download on this PC and not from itch.io, or not signed in)
+        fails at once, in place."""
         from pspurp.core.systems import base as R
         out = []
         self._hold = True
         try:
-            self._add(game_ids, out, R)
+            self._add(game_ids, out, R, path)
         finally:
             self._hold = False
         self.changed.emit()
@@ -136,7 +146,7 @@ class RebuildQueue(QObject):
         self._check_drained()
         return out
 
-    def _add(self, game_ids, out: list, R) -> None:
+    def _add(self, game_ids, out: list, R, path: str = "") -> None:
         for gid in game_ids:
             have = self.item_for(gid)
             if have is not None and have.active:
@@ -147,7 +157,8 @@ class RebuildQueue(QObject):
             if have is not None:
                 self.items.remove(have)
             rec = self.ctx.library.get(gid)
-            it = RebuildItem(gid, rec.title, R.rebuild_source(rec))
+            it = RebuildItem(gid, rec.title, "file" if path else R.rebuild_source(
+                rec, self.ctx.library.game_dir(gid) if getattr(rec, "system", "") == "godot" else None), path)
             self.items.append(it)
             out.append(it)
             if not it.source:
@@ -175,6 +186,20 @@ class RebuildQueue(QObject):
         self.changed.emit()
         self._check_drained()
 
+    def cancel_all(self, game_ids) -> None:
+        """Stop these games: the waiting ones first, so none of them starts when the running one ends."""
+        items = [it for it in map(self.item_for, game_ids) if it is not None and it.active]
+        for it in sorted(items, key=lambda it: it.running):
+            self.cancel(it.game_id)
+
+    def _drop_waiting_for_disk(self) -> None:
+        """The disk with the originals went: the games that wait for theirs would each fail the same way."""
+        from pspurp.core import godot_convert
+        for it in [x for x in self.items if x.state == QUEUED and x.source == "kept"]:
+            if godot_convert.source_away(self.ctx.library.game_dir(it.game_id)):
+                self.items.remove(it)
+                self.ctx.set_busy(it.game_id, False)
+
     def dismiss(self, game_id: str) -> None:
         it = self.item_for(game_id)
         if it is not None and not it.active:
@@ -192,10 +217,11 @@ class RebuildQueue(QObject):
         it = next((x for x in self.items if x.state == QUEUED), None)
         if it is None:
             return
-        it.state = DOWNLOADING if it.source == "itch" else UNPACKING
+        it.state = DOWNLOADING if it.source == "itch" else CONVERTING if it.source == "kept" else UNPACKING
         it.fraction, it.message = 0.0, ""
         job = Job(self.runner, self.ctx.itch_client(), self.ctx.library, it.game_id,
-                  rtp_dir=self.ctx.settings.rtp_path, work="a rebuild for the PSP")
+                  rtp_dir=self.ctx.settings.rtp_path, work="a rebuild for the PSP",
+                  **({"path": it.path} if it.path else {}))
         job.item = it
         job.progress.connect(self._progress)
         job.finished_ok.connect(self._done)
@@ -242,6 +268,8 @@ class RebuildQueue(QObject):
         if it is None:
             return
         it.state, it.error, it.details = FAILED, message or "The rebuild didn't work.", details
+        if getattr(self.job.error, "kind", "") in (originals_store.AWAY, originals_store.OTHER):
+            self._drop_waiting_for_disk()
         self._end(it)
         self._ended(it)
 

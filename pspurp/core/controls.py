@@ -23,12 +23,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional
 
-from . import paths
+from . import gamemaker_controls, paths, there, unread
 from .errors import PSPURPError
 
 FORMAT = 1
 INPUTS = ("UP", "DOWN", "LEFT", "RIGHT", "CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L", "R", "START", "SELECT")
-ENGINES = ("love", "pico8", "tic80", "ags", "easyrpg", "bitsy", "retro")
+ENGINES = ("love", "pico8", "tic80", "ags", "easyrpg", "bitsy", "retro", "godot", "gamemaker")
 STICK_MODES = ("dpad", "mouse", "analog", "off")
 MOUSE_MODES = ("auto", "on", "off")
 USER_PREFIX = "user-"
@@ -38,7 +38,8 @@ CARD_PRESETS_REL = ("PSP", "PSPURP", "controls", PRESETS_FILE)
 CARD_PRESETS_MAX_BYTES = 1 << 20   # far above any real presets.cfg (the HOME menu edits at most 20 KB)
 # the preset a player uses without a controls.cfg (pspurp_controls_default_preset in the launcher)
 DEFAULT_PRESET = {"love": "love-gamepad", "pico8": "pico8-symbols", "tic80": "tic80-default", "ags": "ags-default",
-                  "easyrpg": "easyrpg-default", "bitsy": "bitsy-default", "retro": "retro-default"}
+                  "easyrpg": "easyrpg-default", "bitsy": "bitsy-default", "retro": "retro-default",
+                  "godot": "godot-default", "gamemaker": "gamemaker-default"}
 TIME_TOLERANCE_S = 2.0       # FAT modification times have 2-second steps
 _SYSTEM_ENGINE = {"rpgmaker": "easyrpg", "gba": "retro", "gb": "retro", "gbc": "retro", "nes": "retro"}
 _INPUT_SET = set(INPUTS)
@@ -204,6 +205,16 @@ def _write_text(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
+def _own_presets(lib) -> list[Mapping]:
+    """:func:`user_presets` to be saved again: with a file that can't be read there is no saying what they are."""
+    try:
+        there.read_bytes(user_presets_file(lib))
+    except OSError as e:
+        raise PSPURPError(f"Your controls presets on this PC couldn't be read ({e.strerror or e}), so they weren't "
+                          "changed. Try again.") from e
+    return user_presets(lib)
+
+
 def save_user_presets(lib, presets: list[Mapping]) -> None:
     _write_text(user_presets_file(lib), serialize_presets(presets, "# PSPURP user controls presets, format 1"))
 
@@ -225,13 +236,13 @@ def add_user_preset(lib, m: Mapping) -> Mapping:
     if not m.id.startswith(USER_PREFIX):
         m.id = user_preset_id(lib, m.name or m.engine)
     m.preset = ""
-    rest = [p for p in user_presets(lib) if p.id != m.id]
+    rest = [p for p in _own_presets(lib) if p.id != m.id]
     save_user_presets(lib, rest + [m])
     return m
 
 
 def remove_user_preset(lib, preset_id: str) -> None:
-    save_user_presets(lib, [p for p in user_presets(lib) if p.id != preset_id])
+    save_user_presets(lib, [p for p in _own_presets(lib) if p.id != preset_id])
 
 
 def all_presets(lib=None, engine: str = "") -> list[Mapping]:
@@ -407,8 +418,8 @@ def _card_newer(p: Path, rec, card: dict) -> bool:
     try:
         data = p.read_bytes()
         mtime = p.stat().st_mtime
-    except OSError:
-        return False
+    except OSError as e:
+        return not there.missing(e)      # it can't be read now: it may hold his changes, so it stays
     if _sha(data) == card.get("sha"):
         return False
     upd = _ts((getattr(rec, "controls", None) or {}).get("updated", ""))
@@ -450,10 +461,10 @@ def _rel(card_root: Path, p: Path) -> str:
 def _write_if_changed(p: Path, text: str) -> bool:
     data = text.encode("utf-8")
     try:
-        if p.is_file() and p.read_bytes() == data:
+        if there.read_bytes(p) == data:
             return False
     except OSError:
-        pass
+        return False                     # it is there and can't be read: it may hold his changes, so it stays
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".pspurp-part")
     tmp.write_bytes(data)
@@ -547,7 +558,8 @@ def write_to_card(lib, card_root: Path, game_ids: Optional[Iterable[str]] = None
 AUTO_FILE = "controls-auto.cfg"      # the game's detected mapping ("Reset to Auto")
 RMP_LIST_FILE = "controls-rmp.txt"   # RetroArch games: card paths of the .rmp files the menu rewrites
 USED_FILE = "controls-used.txt"      # actions detection says the game reads: listed first in the PSP pickers
-MENU_FILES = (AUTO_FILE, RMP_LIST_FILE, USED_FILE, "controls-game.txt")
+BASE_FILE = "controls-base.cfg"      # Godot, GameMaker: what a button controls.cfg leaves empty does (own_map)
+MENU_FILES = (AUTO_FILE, RMP_LIST_FILE, USED_FILE, "controls-game.txt", BASE_FILE)
 USED_MAX = 24                        # the PSP editor keeps 24 entries of at most 24 characters
 _ASCII = str.maketrans({"↑": " Up", "↓": " Down", "←": " Left", "→": " Right", "—": "-", "·": "/", "…": "..."})
 
@@ -577,6 +589,9 @@ def _write_menu_files(card_root: Path, lib, rec, cg, res: CardResult) -> None:
     rows = game_controls(lib, rec, resolve(lib, rec))
     if rows:
         want[GAME_FILE] = game_file_text(rows)
+    base = base_file_text(lib, rec)
+    if base:
+        want[BASE_FILE] = base
     rmps = rmp_paths(card_root, rec, cg)
     if rmps:
         want[RMP_LIST_FILE] = "".join(_rel(card_root, rp) + "\n" for rp in rmps)
@@ -589,6 +604,12 @@ def _write_menu_files(card_root: Path, lib, rec, cg, res: CardResult) -> None:
         elif name in have:
             p.unlink()
             res.removed.append(_rel(card_root, p))
+
+
+def _not_read(card_root: Path, f: Path) -> bool:
+    """A shadow card has no bytes of the file, or older ones than the card (core/unread.py): nothing to take in."""
+    from .shadow import placeholder_info
+    return placeholder_info(f) is not None or bool(unread.why_held(card_root, saves=[f]))
 
 
 def import_from_card(lib, card_root: Path) -> CardResult:
@@ -606,14 +627,14 @@ def import_from_card(lib, card_root: Path) -> CardResult:
         engine = engine_for_system(rec.system)
         if not engine or not cg.path.is_dir():
             continue
-        f = next((c for c in cg.path.iterdir() if c.name.lower() == CONTROLS_FILE), None)
-        card = dict(getattr(rec, "controls_card", None) or {})
-        if f is None or not _card_newer(f, rec, card):
-            continue
         try:
+            f = next((c for c in cg.path.iterdir() if c.name.lower() == CONTROLS_FILE), None)
+            card = dict(getattr(rec, "controls_card", None) or {})
+            if f is None or _not_read(card_root, f) or not _card_newer(f, rec, card):
+                continue
             data = f.read_bytes()
             m = parse_controls(data.decode("utf-8", errors="replace"))
-        except OSError:
+        except OSError:                  # this game's stay as they are; the others still come in
             continue
         if m.engine and m.engine != engine:
             continue
@@ -684,7 +705,116 @@ def actions_for(engine: str) -> list[str]:
         return [f"bitsy:{b}" for b in ("up", "down", "left", "right", "a", "start")]
     if engine == "retro":
         return [f"retro:{b}" for b in RETRO_IDS]
+    if engine == "godot":     # gdrt ctlmap.h: LÖVE key names, SDL pad names, mouse 1-3; act:<action> is per game
+        return [f"key:{k}" for k in LOVE_KEYS] + [f"pad:{b}" for b in LOVE_PAD] + ["mouse:1", "mouse:2", "mouse:3"]
+    if engine == "gamemaker":   # gm_controls_cfg.c in gamemaker-psp
+        return ([f"key:{k}" for k in gamemaker_controls.KEY_CODES] + ["mouse:1", "mouse:2", "mouse:3", "wheel:up", "wheel:down"]
+                + [f"pad:{b}" for b in LOVE_PAD]
+                + [f"axis:{a}" for a in ("triggerleft", "triggerright", "leftx-", "leftx+", "lefty-", "lefty+")] + ["sys:mouse"])
     return []
+
+
+# ---- Godot: the game's InputMap actions (act:<action>) --------------------------------------------------------------
+ACT_ARG_MAX = 39          # pspurp_action.arg[40]: the PSP cuts a longer (encoded) argument
+VALUE_MAX = 95            # PCTL_ACT_LEN 96: one button's whole value on the PSP
+_ACT_QUOTE = set(" \t,%#;\"'=~")
+
+
+def act_action(name: str) -> str:
+    """"act:<name>" with the characters controls.cfg can't hold raw percent-encoded ("move left" → "act:move%20left");
+    "" when the name is empty or too long for the PSP (> ACT_ARG_MAX bytes encoded)."""
+    enc = "".join(f"%{b:02X}" if (chr(b) in _ACT_QUOTE or b < 0x21 or b > 0x7E) else chr(b)
+                  for b in str(name).encode("utf-8"))
+    return f"act:{enc}" if enc and len(enc) <= ACT_ARG_MAX else ""
+
+
+def act_name(action: str) -> str:
+    """The action name of an "act:<encoded>" entry ("" for other kinds)."""
+    from urllib.parse import unquote
+    kind, _, arg = action.lstrip("~").partition(":")
+    return unquote(arg, errors="replace") if kind.lower() == "act" else ""
+
+
+def value_fits(value: str) -> bool:
+    """A button's value the PSP reads whole (≤ VALUE_MAX bytes)."""
+    return len((value or "").encode("utf-8")) <= VALUE_MAX
+
+
+def _godot_info(lib, rec) -> dict:
+    if lib is None or rec is None or engine_for_system(getattr(rec, "system", "")) != "godot":
+        return {}
+    from . import godot_convert
+    c = godot_convert.read_info(lib.game_dir(rec.id)).get("controls")
+    return c if isinstance(c, dict) else {}
+
+
+def godot_actions(lib, rec) -> list[str]:
+    """The game's InputMap actions as act: entries (InputMap order; names too long for the PSP left out)."""
+    out = []
+    for n in _godot_info(lib, rec).get("actions") or []:
+        a = act_action(n) if isinstance(n, str) else ""
+        if a and a not in out:
+            out.append(a)
+    return out
+
+
+def godot_default(lib, rec) -> dict:
+    """{input: value}: what each button does when controls.cfg leaves it empty (the importer's psp_map)."""
+    out = {}
+    pm = _godot_info(lib, rec).get("psp_map") or {}
+    for btn, names in (pm.items() if isinstance(pm, dict) else []):
+        inp = str(btn).upper()
+        if inp not in _INPUT_SET or not isinstance(names, list):
+            continue
+        acts: list[str] = []
+        for n in names:
+            a = act_action(n) if isinstance(n, str) else ""
+            if a and a not in acts and len(acts) < 6 and value_fits(" ".join(acts + [a])):
+                acts.append(a)
+        if acts:
+            out[inp] = " ".join(acts)
+    return out
+
+
+def own_map(lib, rec) -> tuple[dict, str]:
+    """({input: value}, stick mode or ""): what the game does where controls.cfg leaves it empty. Godot: the importer's
+    psp_map; GameMaker: the player's own keys, changed by the game's controls.txt; other engines: nothing."""
+    engine = engine_for_system(getattr(rec, "system", "")) if lib is not None and rec is not None else ""
+    if engine == "gamemaker":
+        return gamemaker_controls.own_map(lib.game_dir(rec.id))
+    return (godot_default(lib, rec), "") if engine == "godot" else ({}, "")
+
+
+def base_file_text(lib, rec) -> str:
+    """games/<id>/controls-base.cfg for the PSP editors: the game's own map (own_map) in controls.cfg format, so
+    they show and count what a button controls.cfg leaves empty does ("" when the game has none)."""
+    d, _stick = own_map(lib, rec)
+    if not d:
+        return ""
+    m = Mapping(engine=engine_for_system(rec.system), name="Game's own map")
+    for k, v in d.items():
+        m.set(k, v)
+    return serialize_controls(m).replace("format 1 (written by the PSPURP app)",
+                                         "format 1: the game's own map (written by the PSPURP app, read-only)", 1)
+
+
+def shown_mapping(lib, rec, m: Optional[Mapping]) -> Optional[Mapping]:
+    """What the PSP does with ``m`` for this game: Godot and GameMaker buttons the mapping leaves empty show the game's
+    own map (own_map); other engines: ``m`` itself."""
+    if m is None or rec is None:
+        return m
+    d, stick = own_map(lib, rec)
+    if not d:
+        return m
+    out = _copy(m)
+    out.stick = out.stick or stick
+    for inp, v in d.items():
+        if not out.inputs.get(inp):
+            out.inputs[inp] = v
+    if engine_for_system(rec.system) == "gamemaker" and not any(
+            k.startswith("mouse.") or "mouse:1" in value_actions(v) for k, v in out.inputs.items()):
+        out.inputs.update(gamemaker_controls.PLAYER_MOUSE_LAYER)
+    return out
 
 
 def action_label(action: str, short: bool = False) -> str:
@@ -735,6 +865,10 @@ def action_label(action: str, short: bool = False) -> str:
     elif kind == "retro":
         text = arg.upper() if len(arg) <= 2 else arg.capitalize()
         text = text if short else f"RetroArch {text}"
+    elif kind == "gm":           # words of a GameMaker game's controls.txt
+        text = {"lock": "Lock on", "lock_next": "Lock on: next", "look": "Look around"}.get(arg, arg)
+    elif kind == "act":          # the game's own word for it (an InputMap action name)
+        text = act_name(a) or "?"
     else:
         text = a
     return text + (" (held)" if held and not short else "")
@@ -775,11 +909,13 @@ def reserved_shortcuts(engine: str) -> list[tuple[str, str]]:
         out += [("Select+L", "Screen mode"), ("Select+Square", "F5 (save)"), ("Select+Triangle", "F7 (load)")]
     elif engine == "easyrpg":
         out += [("Select+R", "Quick save menu")]
+    elif engine == "gamemaker":
+        out += [("Select+Up", "Screen mode"), ("Select+L", "Picture and notes for a bug report"), ("Select+R", "Virtual mouse on/off")]
     return out
 
 
 def has_mouse_layer(engine: str) -> bool:
-    return engine in ("love", "ags")
+    return engine in ("love", "ags", "gamemaker")
 
 
 def is_builtin(preset_id: str) -> bool:
@@ -787,7 +923,7 @@ def is_builtin(preset_id: str) -> bool:
 
 
 def rename_user_preset(lib, preset_id: str, name: str) -> None:
-    ps = user_presets(lib)
+    ps = _own_presets(lib)
     for p in ps:
         if p.id == preset_id:
             p.name = name.strip() or p.name
@@ -798,7 +934,7 @@ def update_user_preset(lib, m: Mapping) -> None:
     """Save an edited user preset in place (same id)."""
     if not m.id.startswith(USER_PREFIX):
         raise PSPURPError("Built-in presets can't be changed. Duplicate it first.")
-    ps = user_presets(lib)
+    ps = _own_presets(lib)
     for i, p in enumerate(ps):
         if p.id == m.id:
             ps[i] = _copy(m)
@@ -970,10 +1106,10 @@ def read_seen(lib, card_root: Path) -> list[str]:
     for rec, cg in _live_games(lib, Path(card_root)):
         if not cg.path.is_dir():
             continue
-        f = next((c for c in cg.path.iterdir() if c.name.lower() == SEEN_FILE), None)
-        if f is None:
-            continue
         try:
+            f = next((c for c in cg.path.iterdir() if c.name.lower() == SEEN_FILE), None)
+            if f is None or _not_read(Path(card_root), f):
+                continue
             keys = parse_seen(f.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             continue
@@ -1020,6 +1156,8 @@ def import_card_presets(lib, card_root: Path) -> list[str]:
         card_mtime = pp.stat().st_mtime
     except OSError:
         return []
+    if _not_read(Path(card_root), pp):
+        return []
     if b"\0" in data or len(data) > CARD_PRESETS_MAX_BYTES:
         return []   # damaged on the card (not text): never let it win; the sync rewrites it from the library
     st = _card_state(lib)
@@ -1031,7 +1169,7 @@ def import_card_presets(lib, card_root: Path) -> list[str]:
     card_wins = changed_on_psp and card_mtime - lib_mtime > -TIME_TOLERANCE_S
     card = [p for p in parse_presets(data.decode("utf-8", errors="replace"))
             if p.id.startswith(USER_PREFIX) and p.engine in ENGINES]
-    mine = user_presets(lib)
+    mine = _own_presets(lib)
     ids = {p.id: i for i, p in enumerate(mine)}
     taken = []
     for p in card:
@@ -1227,6 +1365,7 @@ def game_controls(lib, rec, m: Optional[Mapping] = None) -> list[GameControl]:
         m = resolve(lib, rec)
         if m is None:
             m = find_preset(DEFAULT_PRESET[eng], lib, eng)
+        m = shown_mapping(lib, rec, m)
     info = auto_info(rec)
     page = dict(info.get("page_labels") or {})
     labels = {**{k: v for k, v in (info.get("labels") or {}).items()}, **page}
@@ -1340,9 +1479,22 @@ def buttons_text(buttons: list[str], stick: str = "") -> str:
     return " · ".join(w)
 
 
-def bind_game_control(m: Mapping, row: GameControl, target: str, keep: bool = False) -> None:
+def bind_game_control(m: Mapping, row: GameControl, target: str, keep: bool = False,
+                      base: Optional[Mapping] = None) -> None:
     """Make ``target`` send the row: a button ("CROSS"), "DPAD" (the 4 directions of a directional row) or "" (no
-    button sends it any more). ``keep``: add to what the button does instead of replacing it."""
+    button sends it any more). ``keep``: add to what the button does instead of replacing it. ``base``: what the PSP
+    plays with ``m`` (shown_mapping: Godot buttons ``m`` leaves empty keep the game's own map); the change is made
+    there and only the buttons it changes are written into ``m``."""
+    if base is not None and base is not m:
+        work = _copy(base)
+        bind_game_control(work, row, target, keep)
+        for k in set(base.inputs) | set(work.inputs):
+            if work.inputs.get(k, "") != base.inputs.get(k, ""):
+                if work.inputs.get(k):
+                    m.inputs[k] = work.inputs[k]
+                else:
+                    m.inputs.pop(k, None)
+        return
     acts = set(row.actions)
     if target == "":
         for k, v in list(m.inputs.items()):

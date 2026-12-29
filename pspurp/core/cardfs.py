@@ -16,11 +16,13 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat as stat_mod
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Protocol, Union, runtime_checkable
 
-from . import names
+from . import card_times, names
 from .errors import Cancelled, PSPURPError
 
 PART_SUFFIX = ".pspurp-part"
@@ -70,10 +72,7 @@ def reclaim_step(fs, rel: str, max_files: int = 64) -> bool:
     """One step of freeing a trashed folder: up to ``max_files`` of its files deleted (one pipelined batch, a few
     seconds on the PSP), its folders once empty. True once the folder is gone, False: more to do. Raises
     :class:`ReclaimStuck` when the step freed nothing (every file it tried failed, or the empty folder stays)."""
-    try:
-        listing = fs.manifest(rel)
-    except PSPURPError:
-        listing = {}
+    listing = fs.manifest(rel)          # (gone: empty; a folder that can't be read raises: nothing is deleted then)
     files = sorted(r for r, fi in listing.items() if not fi.is_dir)
     if files:
         batch = files[:max_files]
@@ -100,6 +99,14 @@ class CardFSError(PSPURPError):
     pass
 
 
+class CardFSNotFound(CardFSError):
+    """The file isn't on the card. Every other failure to read it is a plain :class:`CardFSError`: the file may well
+    be there, so nothing may be written in its place."""
+
+
+NOT_THERE = (FileNotFoundError, NotADirectoryError)      # the only OSErrors that mean "not on the card"
+
+
 class ReclaimStuck(CardFSError):
     """A trashed folder's reclaim step freed nothing (files the PSP won't delete): retried later, then given up."""
 
@@ -114,64 +121,6 @@ def card_rel(path: str) -> str:
 
 def ms0(rel: str) -> str:
     return "ms0:/" + card_rel(rel)
-
-
-# ---- card times --------------------------------------------------------------------------------------------
-# FAT keeps LOCAL times without a zone; the PSP writes them in its XMB zone (tz_offset_min, +60 with summer time).
-# Every CardFS reports UTC (like the PC's own files): ``clock_corr_s`` = how far the times it reads are ahead of
-# UTC; reads subtract it, writes add it.
-def psp_zone_s(tz_offset_min, dst) -> int:
-    """Seconds the PSP's local time is ahead of UTC (None tz: unknown → 0)."""
-    if tz_offset_min is None:
-        return 0
-    return (int(tz_offset_min) + (60 if dst else 0)) * 60
-
-
-def _sys_tz_s() -> int:
-    """The kernel's timezone (what vfat uses without tz= / time_offset=), seconds east of UTC."""
-    try:
-        import ctypes
-
-        class TZ(ctypes.Structure):
-            _fields_ = [("minuteswest", ctypes.c_int), ("dsttime", ctypes.c_int)]
-
-        class TV(ctypes.Structure):
-            _fields_ = [("sec", ctypes.c_long), ("usec", ctypes.c_long)]
-        tv, tz = TV(), TZ()
-        if ctypes.CDLL(None).gettimeofday(ctypes.byref(tv), ctypes.byref(tz)) == 0:
-            return -tz.minuteswest * 60
-    except Exception:  # noqa: BLE001 - not Linux / no libc: assume UTC
-        pass
-    return 0
-
-
-def fat_mount_offset_s(root: Path, mounts: str = "/proc/mounts") -> int:
-    """Seconds the mounted FAT's local times are taken to be ahead of UTC by this computer (Linux vfat: tz=UTC → 0,
-    time_offset=<min>, else the kernel's timezone). Windows / macOS: this PC's own zone."""
-    root = Path(root)
-    if os.name == "nt" or not Path(mounts).is_file():
-        import time as _t
-        return -(_t.altzone if _t.localtime().tm_isdst > 0 else _t.timezone)
-    best, opts = "", ""
-    try:
-        for line in Path(mounts).read_text().splitlines():
-            parts = line.split()
-            if len(parts) < 4:
-                continue
-            mp = parts[1].replace("\\040", " ")
-            if (str(root) == mp or str(root).startswith(mp.rstrip("/") + "/")) and len(mp) > len(best):
-                best, opts = mp, parts[3]
-    except OSError:
-        return 0
-    for o in opts.split(","):
-        if o == "tz=UTC":
-            return 0
-        if o.startswith("time_offset="):
-            try:
-                return int(o.split("=", 1)[1]) * 60
-            except ValueError:
-                pass
-    return _sys_tz_s() if best else 0
 
 
 @dataclass(frozen=True)
@@ -215,10 +164,16 @@ class BatchResult:
     done: list[str] = field(default_factory=list)            # rels written / deleted
     failed: dict[str, str] = field(default_factory=dict)     # rel -> plain message
     cancelled: bool = False
+    missing: set = field(default_factory=set)                # the failed rels the card says it doesn't have (pull)
 
     @property
     def ok(self) -> bool:
         return not self.failed and not self.cancelled
+
+    @property
+    def unread(self) -> dict[str, str]:
+        """The failed files that are (or may be) on the card: a read error is never "not there"."""
+        return {r: m for r, m in self.failed.items() if r not in self.missing}
 
 
 ProgressBytes = Callable[[int], None]           # called with bytes just written
@@ -262,16 +217,35 @@ class MountedCardFS:
     ``manifest`` and listed in ``foreign_names`` (repair: ``card_names``)."""
     kind = "usb-storage"
 
-    def __init__(self, root: Path, label: str = "", psp_zone: int = 0) -> None:
+    def __init__(self, root: Path, label: str = "", psp_zone: Optional[int] = None) -> None:
         self.root = Path(root)
         self.label = label or self.root.name
-        self.clock_corr_s = 0
+        self.times = card_times.AS_IS         # every time in and out of a CardFS is UTC (card_times)
         self.foreign_names: list[str] = []    # last manifest: on-stick paths no PSP program can open by their name
+        self._dev = self._root_dev()
         self.set_psp_zone(psp_zone)
 
-    def set_psp_zone(self, psp_zone_s: int) -> None:
-        """The PSP's zone (seconds ahead of UTC); the mount's own reading of FAT times is taken off."""
-        self.clock_corr_s = int(psp_zone_s) - fat_mount_offset_s(self.root)
+    def _root_dev(self) -> Optional[int]:
+        try:
+            return os.stat(self.root).st_dev
+        except OSError:
+            return None
+
+    def _check_there(self) -> None:
+        """Before "it isn't on the card" is believed: is the stick itself still mounted? Pulled out, its folder is
+        gone or empty (the computer's own empty folder is on another device)."""
+        dev = self._root_dev()
+        if dev is None or (self._dev is not None and dev != self._dev):
+            raise CardFSError("The memory stick isn't connected any more.")
+
+    @staticmethod
+    def _unreadable(rel: str, e: OSError) -> CardFSError:
+        return CardFSError(f"“{rel or 'The memory stick'}” couldn't be read from the memory stick "
+                           f"({e.strerror or e}).")
+
+    def set_psp_zone(self, psp_zone_s: Optional[int]) -> None:
+        """The PSP's zone (seconds ahead of UTC; None: not known, taken to be this PC's)."""
+        self.times = card_times.of_mount(self.root, psp_zone_s)
 
     # FAT is case-insensitive; the mount may show other case than our rel: resolve each part. Each part is first
     # turned into its on-stick name (names.fat_name); ``as_written``: a part not found that way may also be the
@@ -294,29 +268,47 @@ class MountedCardFS:
     @staticmethod
     def _child(cur: Path, name: str) -> Path:
         nxt = cur / name
-        if not nxt.exists() and cur.is_dir():
-            try:
-                hit = next((c for c in cur.iterdir() if c.name.lower() == name.lower()), None)
-            except OSError:
-                hit = None
-            if hit is not None:
-                nxt = hit
-        return nxt
+        try:
+            os.stat(nxt)
+            return nxt
+        except NOT_THERE:       # (Path.exists() is False for a read error too; that one goes to the caller)
+            pass
+        try:
+            hit = next((c for c in cur.iterdir() if c.name.lower() == name.lower()), None)
+        except NOT_THERE:
+            hit = None
+        return nxt if hit is None else hit
 
     def manifest(self, prefix: str = "PSP", recursive: bool = True) -> dict[str, FileInfo]:
+        """What is under ``prefix`` ({} when it isn't on the card). A folder or file that can't be read raises: left
+        out, its games would count as gone from the card."""
         out: dict[str, FileInfo] = {}
-        top = self._path(prefix)
-        if not top.is_dir():
-            return out
         base = card_rel(prefix)
+        try:
+            top = self._path(prefix)
+            top_is_dir = stat_mod.S_ISDIR(os.stat(top).st_mode)
+        except NOT_THERE:
+            top_is_dir = False
+        except OSError as e:
+            raise self._unreadable(base, e) from e
+        if not top_is_dir:
+            self._check_there()
+            self.foreign_names = []
+            return out
         stack = [(top, base)]
         foreign: list[str] = []
         while stack:
             d, rel = stack.pop()
             try:
                 entries = list(os.scandir(d))
-            except OSError:
+            except NOT_THERE:                 # deleted while we read
                 continue
+            except PermissionError as e:
+                if base or not rel:
+                    raise self._unreadable(rel, e) from e
+                continue                      # Windows' own folders in the stick's root (System Volume Information)
+            except OSError as e:
+                raise self._unreadable(rel, e) from e
             for e in entries:
                 name = names.psp_name(e.name)
                 if name is None:      # written by a computer as itself: no PSP program opens it under that name
@@ -325,30 +317,40 @@ class MountedCardFS:
                 r = f"{rel}/{name}" if rel else name
                 try:
                     st = e.stat(follow_symlinks=False)
-                except OSError:
+                except NOT_THERE:
                     continue
+                except OSError as err:
+                    raise self._unreadable(r, err) from err
                 if e.is_dir(follow_symlinks=False):
-                    out[r] = FileInfo(0, st.st_mtime - self.clock_corr_s, True)
+                    out[r] = FileInfo(0, self.times.utc(st.st_mtime), True)
                     if recursive:
                         stack.append((Path(e.path), r))
                 elif e.is_file(follow_symlinks=False) and not e.name.endswith(PART_SUFFIX):
-                    out[r] = FileInfo(st.st_size, st.st_mtime - self.clock_corr_s)
+                    out[r] = FileInfo(st.st_size, self.times.utc(st.st_mtime))
+        self._check_there()                   # pulled out half-way: the folders not read yet looked deleted
         self.foreign_names = sorted(foreign)
         return out
 
     def stat(self, rel: str) -> Optional[FileInfo]:
-        p = self._path(rel)
+        """None: it isn't on the card. A read error raises."""
         try:
-            st = p.stat()
-        except OSError:
+            st = self._path(rel).stat()
+        except NOT_THERE:
+            self._check_there()
             return None
-        return FileInfo(0 if p.is_dir() else st.st_size, st.st_mtime - self.clock_corr_s, p.is_dir())
+        except OSError as e:
+            raise self._unreadable(rel, e) from e
+        is_dir = stat_mod.S_ISDIR(st.st_mode)
+        return FileInfo(0 if is_dir else st.st_size, self.times.utc(st.st_mtime), is_dir)
 
     def read_bytes(self, rel: str) -> bytes:
         try:
             return self._path(rel).read_bytes()
+        except NOT_THERE as e:
+            self._check_there()
+            raise CardFSNotFound(f"“{rel}” isn't on the memory stick.") from e
         except OSError as e:
-            raise CardFSError(f"“{rel}” couldn't be read from the memory stick.") from e
+            raise self._unreadable(rel, e) from e
 
     def pull(self, rels: Iterable[str], dest_root: Path) -> BatchResult:
         res = BatchResult()
@@ -357,10 +359,18 @@ class MountedCardFS:
             try:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 tmp = dst.with_name(dst.name + PART_SUFFIX)
-                shutil.copy2(self._path(rel), tmp)
-                if self.clock_corr_s:
-                    st = tmp.stat()
-                    os.utime(tmp, (st.st_atime, st.st_mtime - self.clock_corr_s))
+                src = self._path(rel)
+                try:
+                    os.stat(src)
+                except NOT_THERE as e:
+                    self._check_there()
+                    res.failed[rel] = str(e)
+                    res.missing.add(rel)
+                    continue
+                shutil.copy2(src, tmp)
+                st = tmp.stat()
+                if (t := self.times.utc(st.st_mtime)) != st.st_mtime:
+                    os.utime(tmp, (st.st_atime, t))
                 os.replace(tmp, dst)
                 res.done.append(rel)
             except OSError as e:
@@ -414,9 +424,10 @@ class MountedCardFS:
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
-        if it.mtime is not None:
-            try:
-                os.utime(dst, (it.mtime + self.clock_corr_s, it.mtime + self.clock_corr_s))
+        if it.mtime is not None or self.times is not card_times.AS_IS:
+            try:                              # (no date given: now, as the PSP would write it)
+                t = self.times.shown(time.time() if it.mtime is None else it.mtime)
+                os.utime(dst, (t, t))
             except OSError:
                 pass
         if dst.stat().st_size != it.size:
@@ -500,6 +511,11 @@ class MountedCardFS:
         except OSError:
             return None
 
+    def cluster_size(self) -> Optional[int]:
+        """The stick's allocation unit (None: not a FAT file system / unknown)."""
+        from . import fat_space
+        return fat_space.mounted_cluster(self.root)
+
     def flush(self) -> None:
         from . import card as cardmod
         cardmod._sync_card(self.root, "end of sync")
@@ -547,12 +563,12 @@ class LinkCardFS:
         self.t = transport
         self.label = label
         self._free = free
-        self.clock_corr_s = 0          # the PSP's zone: its FAT times are local (set from the hello)
+        self.times = card_times.AS_IS  # the PSP's zone: its FAT times are local (set from the hello)
         self._io = threading.RLock()       # one link session: one caller at a time (worker vs. sync thread)
         self.foreign_names: list[str] = []  # last manifest: names no PSP program opens (names.link_unopenable)
 
-    def set_psp_zone(self, psp_zone_s: int) -> None:
-        self.clock_corr_s = int(psp_zone_s)
+    def set_psp_zone(self, psp_zone_s: Optional[int]) -> None:
+        self.times = card_times.CardTimes(psp_zone_s)
 
     def __getattribute__(self, name):
         attr = object.__getattribute__(self, name)
@@ -578,6 +594,7 @@ class LinkCardFS:
                    "cancelled": getattr(raw, "cancelled", False)}
         res.done = [card_rel(p) for p in raw.get("done", [])]
         res.failed = {card_rel(p): str(m) for p, m in (raw.get("failed") or {}).items()}
+        res.missing = {card_rel(p) for p in raw.get("missing") or ()}
         res.cancelled = bool(raw.get("cancelled"))
         return res
 
@@ -596,7 +613,7 @@ class LinkCardFS:
             if names.link_unopenable(rel):    # a computer's name: it can't be read, written or deleted over the link
                 foreign.append(rel)
                 continue
-            out[rel] = FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)) - self.clock_corr_s, bool(v.get("dir")),
+            out[rel] = FileInfo(int(v.get("size", 0)), self.times.utc(float(v.get("mtime", 0))), bool(v.get("dir")),
                                 str(v.get("sha", "")))
         self.foreign_names = sorted(foreign)
         return out
@@ -608,7 +625,7 @@ class LinkCardFS:
             v = stat(ms0(rel))
             if v is None:
                 return None
-            return FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)) - self.clock_corr_s, bool(v.get("dir")),
+            return FileInfo(int(v.get("size", 0)), self.times.utc(float(v.get("mtime", 0))), bool(v.get("dir")),
                             str(v.get("sha", "")))
         return self.manifest(parent).get(card_rel(rel))
 
@@ -622,7 +639,7 @@ class LinkCardFS:
         out = {}
         for r in rels:
             v = got.get(ms0(r))
-            out[r] = None if v is None else FileInfo(int(v.get("size", 0)), float(v.get("mtime", 0)) - self.clock_corr_s,
+            out[r] = None if v is None else FileInfo(int(v.get("size", 0)), self.times.utc(float(v.get("mtime", 0))),
                                                      bool(v.get("dir")), str(v.get("sha", "")))
         return out
 
@@ -631,6 +648,8 @@ class LinkCardFS:
         with tempfile.TemporaryDirectory(prefix="pspurp-pull-") as d:
             res = self.pull([rel], Path(d))
             p = Path(d) / card_rel(rel)
+            if card_rel(rel) in res.missing:
+                raise CardFSNotFound(f"“{rel}” isn't on the PSP.")
             if not res.ok or not p.is_file():
                 raise CardFSError(f"“{rel}” couldn't be read from the PSP.")
             return p.read_bytes()
@@ -648,7 +667,7 @@ class LinkCardFS:
             return BatchResult()
         force = {ms0(it.rel) for it in items if it.force}
         raw = self.t.push_batch([(it.src, ms0(it.rel), it.size, it.sha,
-                                  None if it.mtime is None else it.mtime + self.clock_corr_s) for it in items],
+                                  None if it.mtime is None else self.times.shown(it.mtime)) for it in items],
                                 on_bytes=on_bytes, cancelled=cancelled, **_force_kw(self.t.push_batch, force))
         return self._result(raw, [it.rel for it in items])
 
@@ -666,7 +685,7 @@ class LinkCardFS:
                  [it.resolved() for it in finals]]
 
         def tup(it):
-            return (it.src, ms0(it.rel), it.size, it.sha, None if it.mtime is None else it.mtime + self.clock_corr_s)
+            return (it.src, ms0(it.rel), it.size, it.sha, None if it.mtime is None else self.times.shown(it.mtime))
         force = {ms0(it.rel) for p in (parts[0], parts[2], parts[3]) for it in p if it.force}
         raws = self.t.push_stream([("prov", [tup(i) for i in parts[0]]), ("remove", [ms0(r) for r in parts[1]]),
                                    ("data", [tup(i) for i in parts[2]]), ("final", [tup(i) for i in parts[3]])],
@@ -753,6 +772,17 @@ class LinkCardFS:
         fr, tot, cl = f()
         return int(fr), int(tot), int(cl)
 
+    def cluster_size(self) -> Optional[int]:
+        """The stick's allocation unit (from the transport); None when it can't tell."""
+        f = getattr(self.t, "cluster_size", None)
+        if f is not None:
+            try:
+                cl = f()
+            except (OSError, PSPURPError):
+                cl = None
+            return int(cl) if isinstance(cl, int) and cl > 0 else None
+        return _link_cluster(self)
+
     def free_bytes(self) -> Optional[int]:
         f = getattr(self.t, "free_bytes", None)
         if f is not None:
@@ -766,6 +796,23 @@ class LinkCardFS:
         f = getattr(self.t, "flush", None)
         if f is not None:
             f()
+
+
+def _link_cluster(fs) -> Optional[int]:
+    cl = getattr(getattr(fs.t, "hello", None), "cluster", None)
+    if not cl:
+        try:
+            cl = fs.statfs()[2]
+        except (OSError, PSPURPError, IndexError, TypeError, ValueError):
+            cl = None
+    return int(cl) if isinstance(cl, int) and cl > 0 else None
+
+
+def no_space(msg) -> bool:
+    """A write failed because the stick is full (pspurp-link's words, the PSP's error, or the OS's ENOSPC)."""
+    low = str(msg or "").lower()
+    return any(w in low for w in ("memory stick is full", "not enough free space", "no space left",
+                                  "errno 28", "8001001c"))
 
 
 class NoSpace(CardFSError):
@@ -797,7 +844,8 @@ def batch_label(dests) -> str:
             t = TITLE_OF(gid) if TITLE_OF is not None else ""
         except Exception:  # noqa: BLE001 - a label is a nicety
             t = ""
-        return t or "Game files"
+        from .romanize import launcher_safe
+        return launcher_safe(t, gid) if t else "Game files"     # the PSP's font has no CJK: romanised
     if games and not players and not other:
         return f"{len(games)} games"
     if players and not games and not other:
@@ -822,12 +870,15 @@ class PspTransferLink:
 
     @staticmethod
     def _files(results, missing_ok: bool = False) -> dict:
-        out = {"done": [], "failed": {}}
+        from .psplink_transfer import is_missing
+        out = {"done": [], "failed": {}, "missing": []}
         for f in results:
             if f.status != "error" or (missing_ok and (f.code & 0xFFFFFFFF) == PspTransferLink.ENOENT):
                 out["done"].append(f.dest)
             else:
                 out["failed"][f.dest] = f.message or "failed"
+                if is_missing(f.code):
+                    out["missing"].append(f.dest)
         return out
 
     def push_batch(self, items, on_bytes=None, cancelled=None, force=()) -> dict:
@@ -1137,6 +1188,10 @@ class PspTransferLink:
         fr, tot, cl = f()
         return int(fr), int(tot), int(cl)
 
+    def cluster_size(self) -> Optional[int]:
+        """The stick's allocation unit, from the PSP's hello (no round trip) or its statfs; None when unknown."""
+        return _link_cluster(self)
+
     def free_bytes(self) -> Optional[int]:
         try:
             return int(self.t.statfs()[0])
@@ -1184,9 +1239,9 @@ class PspTransferLink:
 
     def rmdirs(self, paths) -> None:
         for p in paths:                       # only empty folders go (the PSP may have written there since)
-            try:
+            try:                              # (not recursive: a listing the PSP cut short looks empty)
                 if not self.t.manifest(p.rstrip("/"), recursive=False):
-                    self.t.delete_batch([p], recursive=True)
+                    self.t.delete_batch([p])
             except PSPURPError:
                 pass
 

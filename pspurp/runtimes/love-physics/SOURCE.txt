@@ -7,3 +7,8 @@ Update 2026-12-08 (2): rebuilt from pspurp-love commit c78c673 (see runtimes/lov
 Update 2026-12-11: rebuilt from pspurp-love branch love-sweep db33e6a (type() userdata in C, in-memory images, loadfile skips a UTF-8 BOM).
 Update 2026-12-11: rebuilt from pspurp-love commit 644745c (see runtimes/love/SOURCE.txt).
 Unchanged through commit 7fa2b47 (later commits: 95b6643 tests only, 7fa2b47 AGENTS.md).
+Update 2026-12-17: rebuilt from pspurp-love main e67a085 (see runtimes/love/SOURCE.txt).
+Update 2026-12-25: EBOOT.PBP rebuilt from pspurp-love main 4d0b52b (`make VERSION=4d0b52b OPT='-O3 -flto'` in native/, love-physics PHYSICS=1, love-precise LUAFLOAT=, clean `git archive`, our own pspdev): card lock takeover from a killed thread, 32 mixer voices and 64-bit interpolation, row-streamed PNG decode (less memory), paletted PNGs straight to T4/T8. Wrapper unchanged.
+Update 2026-12-28: EBOOT.PBP rebuilt from pspurp-love branch sound-lastblock bd40d2f (`make VERSION=bd40d2f OPT='-O3 -flto'` in native/, love-physics PHYSICS=1, love-precise LUAFLOAT=, clean `git archive`, our own pspdev): MP3s trimmed by their tag, volume ramps, fades at stop / pause / seek, streamed music read ahead by its own thread, limiter, sound gaps logged. Wrapper unchanged.
+Update 2026-12-29: EBOOT.PBP rebuilt from pspurp-love main 3e4ceaf (`make VERSION=3e4ceaf OPT='-O3 -flto'` in native/, PHYSICS=1, see ../love/SOURCE.txt).
+Source of this build: https://github.com/cosh03/pspurp-love/tree/pspurp-0.7.0

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+from functools import partial
 from pathlib import Path
 from typing import Optional
 
@@ -12,16 +13,16 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
-from pspurp.core import (GameRecord, GameStatus, Layout, PSPURPError, SyncState, dates, fill_rtp_for, game_updates, human_size, plural,
+from pspurp.core import (GameRecord, Layout, PSPURPError, SyncState, dates, fill_rtp_for, game_fixes, game_updates, human_size, plural,
                          rtp_install, storage, runlog, translate)
 
 from .context import AppContext
 from .image_tools import CropWidget, PspPreview, image_filter, pil_to_pixmap
-from .jobs import Job
-from .lists_ui import LikeButton, fill_add_menu
+from .jobs import Job, guarded
+from .lists_ui import AddListButton, LikeButton, ListLinks, fill_add_menu
 from .translate_dialog import TranslateDialog
 from .widgets import (Card, Chip, ProgressPanel, button, chip_colors, confirm, edge_note, fit_to_screen, hline, muted_label, primary_button, section_label, show_error,
-                      status_chip_kind, subtitle_label, sync_chip, title_label, warn_label)
+                      subtitle_label, sync_chip, title_label, warn_label)
 from .widgets import dialog_footer, run_modal
 
 
@@ -44,6 +45,7 @@ def systems_experimental_note(rec: GameRecord) -> str:
 
 class GameDetailDialog(QDialog):
     sync_requested = Signal()
+    list_requested = Signal(str)       # open this game list
     settings_requested = Signal(str)   # a Settings section key (SettingsPage.scroll_to), "" = the top
 
     def _ref(self):
@@ -51,7 +53,11 @@ class GameDetailDialog(QDialog):
         return GameRef.from_record(self.lib.get(self.gid) if self.gid in self.lib else self.rec)
 
     def _refresh_like(self) -> None:
-        self.like_btn.set_liked(self.ctx.lists.is_liked(self._ref()))
+        ref = self._ref()
+        self.like_btn.set_liked(self.ctx.lists.is_liked(ref))
+        lists = self.ctx.lists.own_with(ref)
+        self.add_list_btn.set_lists(lists)
+        self.list_links.set_lists(lists)
 
     def _toggle_like(self) -> None:
         self.ctx.toggle_like(self._ref())
@@ -73,6 +79,8 @@ class GameDetailDialog(QDialog):
         self.lib = ctx.library
         self.rec: GameRecord = self.lib.get(game_id)
         self.removed = False
+        self._fix_job: Optional[Job] = None                 # looks once for a fix made for this game
+        self._fix_found = game_fixes.Found()
         self.setWindowTitle(self.rec.title)
         self.setMinimumSize(900, 620)
         fit_to_screen(self, 1080, 740)
@@ -109,17 +117,19 @@ class GameDetailDialog(QDialog):
         self.like_btn = LikeButton()
         self.like_btn.clicked.connect(self._toggle_like)
         head.addWidget(self.like_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.add_list_btn = button("Add to list", "lists")
-        self.add_list_btn.setToolTip("Put this game in one of your game lists")
+        self.add_list_btn = AddListButton()
         self.add_list_btn.clicked.connect(self._add_to_list_menu)
         head.addWidget(self.add_list_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        ctx.lists_changed.connect(self._refresh_like)
-        self._refresh_like()
         root.addLayout(head)
         self.meta = subtitle_label("")
         self.meta.setOpenExternalLinks(False)
         self.meta.linkActivated.connect(self._meta_link)
         root.addWidget(self.meta)
+        self.list_links = ListLinks()
+        self.list_links.open_list.connect(self._relay_list)
+        root.addWidget(self.list_links)
+        ctx.lists_changed.connect(self._refresh_like)
+        self._refresh_like()
 
         split = QSplitter()
         split.setChildrenCollapsible(False)
@@ -216,14 +226,16 @@ class GameDetailDialog(QDialog):
             conns.append((rq.changed, rq.changed.connect(self._rebuilds_changed)))
             conns.append((rq.progress, rq.progress.connect(self._rebuild_progress)))
         self.finished.connect(lambda *_: [sig.disconnect(c) for sig, c in conns])
-        hints = [h for h in (self.rec.sys.controls_hint, self.rec.sys.saves_hint, self.rec.sys.settings_hint) if h]
-        ctl = self._controls_line()
+        takes_controls = self.rec.sys.takes_controls(self.lib.game_dir(self.rec.id))
+        hints = [h for h in (self.rec.sys.controls_hint if takes_controls else "The game's own player sets the buttons.",
+                             self.rec.sys.saves_hint, self.rec.sys.settings_hint) if h]
+        ctl = self._controls_line() if takes_controls else ""
         if ctl:
             hints = hints[:2] + [ctl] + hints[2:]
         self.psp_card: Optional[Card] = None
         self.controls_label: Optional[QLabel] = None
         from ..core import controls as _ctl
-        has_controls = bool(_ctl.engine_for_system(self.rec.system))
+        has_controls = bool(_ctl.engine_for_system(self.rec.system)) and takes_controls
         if hints or has_controls:
             rl.addWidget(section_label("On the PSP"))
             self.psp_card = Card(margin=14, spacing=6)
@@ -242,6 +254,11 @@ class GameDetailDialog(QDialog):
                 self.controls_btn.setToolTip("Which PSP button does what in this game (presets, Auto, your changes).")
                 self.controls_btn.clicked.connect(self._edit_controls)
                 self.psp_card.body.addWidget(self.controls_btn, 0, Qt.AlignmentFlag.AlignLeft)
+            if self.rec.system == "godot":
+                self.godot_btn = button("Godot options…", "gear")
+                self.godot_btn.setToolTip("Scaling, screen fit, texture filter and texture budget for this game.")
+                self.godot_btn.clicked.connect(self._godot_options)
+                self.psp_card.body.addWidget(self.godot_btn, 0, Qt.AlignmentFlag.AlignLeft)
             rl.addWidget(self.psp_card)
         # what happened the last time it ran on the PSP (lastrun.log, copied when the card was read)
         self.run_section = section_label("Last run on the PSP")
@@ -326,9 +343,8 @@ class GameDetailDialog(QDialog):
     # --- data -------------------------------------------------------------
     def _refresh(self) -> None:
         self.rec = self.lib.get(self.gid)
-        label = {GameStatus.READY: "Ready", GameStatus.NEEDS_RTP: "Needs RTP files",
-                 GameStatus.WARNINGS: "Ready, with notes"}[self.rec.status]
-        self.status_chip.set(label, status_chip_kind(self.rec.status))
+        from .library_page import status_text
+        self.status_chip.set(*status_text(self.rec, False))
         from .library_page import added_text
         added = added_text(self.rec)       # "added 11 Jun 2025", as the Library's list rows say it
         esc = html.escape   # a rich-text line: "<", "&" in a file name are text, not markup
@@ -382,6 +398,13 @@ class GameDetailDialog(QDialog):
             return f"Controls — {p.name} (the player's own)." if p else ""
         except (OSError, ValueError):
             return ""
+
+    def _godot_options(self) -> None:
+        from .godot_options import GodotOptionsDialog
+        dlg = GodotOptionsDialog(self.ctx, self.gid, parent=self)
+        run_modal(dlg)
+        if dlg.saved is not None:
+            self._refresh()
 
     def _edit_controls(self) -> None:
         from .controls_editor import ControlsEditorDialog
@@ -507,6 +530,10 @@ class GameDetailDialog(QDialog):
         run_modal(dlg)
         self._refresh()
 
+    def _relay_list(self, list_id: str) -> None:
+        self.list_requested.emit(list_id)
+        self.accept()
+
     def _relay_sync(self) -> None:
         self.sync_requested.emit()
         self.accept()
@@ -530,8 +557,18 @@ class GameDetailDialog(QDialog):
         self.ctx.library_changed.emit()
 
     def _memory_row(self) -> Optional[tuple[str, str, str]]:
-        """LÖVE: will the pictures fit the memory of the PSP of the connected stick (its report or picked model)?"""
+        """LÖVE, Godot, GameMaker: will the game fit the memory of the PSP of the connected stick (its report or picked
+        model)?"""
         info = getattr(self.ctx, "psp_info", None)
+        if self.rec.system == "godot" and info is not None:
+            from pspurp.core.psp_device import godot_memory_verdict
+            gv = godot_memory_verdict(info.model)
+            return None if gv is None or gv.level == "ok" else ("warn", gv.text, "")
+        if self.rec.system == "gamemaker" and info is not None:
+            from pspurp.core.gamemaker_convert import memory_need_mb
+            from pspurp.core.psp_device import gamemaker_memory_verdict
+            mv = gamemaker_memory_verdict(memory_need_mb(self.ctx.library.game_dir(self.rec.id)), info.model)
+            return None if mv is None or mv.level == "ok" else ("warn", mv.text, "")
         if self.rec.system != "love" or info is None or info.model is None:
             return None
         try:
@@ -555,7 +592,9 @@ class GameDetailDialog(QDialog):
         if gid == self.gid:
             self._fill_update()
             self._fill_remove()
+            self._stop_fix_job()           # it reads the originals, which may be about to go
             if not busy and gid in self.lib:
+                self._fix_job, self._fix_found = None, game_fixes.Found()      # for the new files
                 self._fill_compat()        # a rebuild finished: its note goes
                 self._count_space()        # an update / rebuild / freeing changed the files
             if gid in self.lib:
@@ -646,6 +685,8 @@ class GameDetailDialog(QDialog):
             rows.append((kind, issue.message, "\n".join(issue.files[:40]) + ("\n…" if len(issue.files) > 40 else "")))
         for note in (rec.import_notes or []):
             rows.append(("info", note, ""))
+        fix = self._fix_state()
+        rows += [(kind, text, "") for kind, text in fix.lines]
         from pspurp.core.systems import base as _sysbase
         try:
             hint = _sysbase.rebuild_hint(rec, self.ctx.library.game_dir(rec.id))
@@ -712,16 +753,16 @@ class GameDetailDialog(QDialog):
         elif self._rebuild_hint:
             from pspurp.core.systems.base import rebuild_source
             self.rebuild_btn = primary_button("Try again" if rb is not None and rb.state == "failed" else "Rebuild")
-            source, busy = bool(rebuild_source(rec)), self.gid in self.ctx.busy
-            self.rebuild_btn.setEnabled(source and not busy)
+            source, busy = bool(rebuild_source(rec, self.ctx.library.game_dir(self.gid))), self.gid in self.ctx.busy
+            self.rebuild_btn.setEnabled(not busy)
             # a greyed button says why
             self.rebuild_btn.setToolTip(
-                "Being worked on: rebuild it when that's finished" if source and busy else
+                "Being worked on: rebuild it when that's finished" if busy else
                 "Convert it again with this PSPURP (downloads it again when needed)" if source else
-                "The original file isn't on this PC any more and the game isn't linked to itch.io: use "
-                "“Link to itch.io page…” above, or add it again")
+                "Asks for the game's original download and converts it again. Saves, cover and settings stay.")
             self.rebuild_btn.clicked.connect(self._rebuild)
             lay.addWidget(self.rebuild_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        self._add_fix_switch(lay, fix, rb is not None and rb.active)
         if rec.needs_rtp and is_rpgmaker:
             have = rtp_install.rtp_dir_for(rec.kind, self.ctx.settings.rtp_path) is not None
             self.rtp_btn = primary_button("Add RTP files" if have else "Download and add RTP files")
@@ -733,6 +774,58 @@ class GameDetailDialog(QDialog):
                 self.rtp_btn.setEnabled(False)
                 self.rtp_btn.setToolTip(storage.needs_files_tip(rec))
             lay.addWidget(self.rtp_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+    # ---- a fix for this game (core/game_fixes.py)
+    def _fix_state(self) -> game_fixes.State:
+        entry = self.ctx.library.entry_dir(self.gid)
+        if storage.state_of(self.rec) == storage.NONE:
+            return game_fixes.State()
+        src = self.rec.sys.fix_source(self.ctx.library.game_dir(self.gid))
+        if src is not None and self._fix_job is None and self.gid not in self.ctx.busy and game_fixes.keys():
+            # which one fits is worked out in the background (the original files are read), once per opened page
+            job = self._fix_job = Job(game_fixes.look, src, self.rec.sys.id, refresh=self.ctx.settings.check_updates,
+                                      work="looking for a fix for a game")
+            job.finished_ok.connect(guarded(self, partial(self._fix_looked, job)))
+            job.failed.connect(lambda *_: None)
+            self.finished.connect(job.cancel)
+            job.start()
+        return game_fixes.state(entry, self._fix_found if src is not None else game_fixes.Found(), src is not None)
+
+    def _stop_fix_job(self) -> None:
+        if self._fix_job is not None:
+            self._fix_job.cancel()
+
+    def _fix_looked(self, job, found) -> None:
+        if job is self._fix_job and found != self._fix_found and self.gid in self.lib:
+            self._fix_found = found
+            self._fill_compat()
+
+    def _add_fix_switch(self, lay, fix: game_fixes.State, busy: bool) -> None:
+        self.fix_check = self.fix_btn = None
+        if not fix.switch:
+            return
+        self.fix_check = QCheckBox("Use the fix for this game")
+        self.fix_check.setChecked(not fix.off)
+        self.fix_check.setToolTip("Small changes that make this one game run on the PSP. Counts from the next conversion on; "
+                                  "saves stay as they are.")
+        self.fix_check.toggled.connect(self._fix_toggled)
+        lay.addWidget(self.fix_check)
+        if fix.pending and not busy and not self._rebuild_hint and self.gid not in self.ctx.busy:
+            self.fix_btn = button("Convert again now")
+            self.fix_btn.setToolTip("Converts the game again on this PC, in the background. The next sync copies it to the PSP.")
+            self.fix_btn.clicked.connect(self._rebuild)
+            lay.addWidget(self.fix_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _fix_toggled(self, on: bool) -> None:
+        try:
+            game_fixes.set_off(self.ctx.library.entry_dir(self.gid), not on)
+        except OSError as e:
+            show_error(self, "The choice couldn't be saved.", str(e))
+        QTimer.singleShot(0, self._fix_redraw)       # not from inside the box's own signal: the card is built anew
+
+    def _fix_redraw(self) -> None:
+        if self.gid in self.lib:
+            self._fill_compat()
 
     def _cancel_rebuild(self) -> None:
         rq = getattr(self.ctx, "rebuilds", None)
@@ -757,8 +850,11 @@ class GameDetailDialog(QDialog):
             self.ctx.game_updates.check_one(self.gid, self)
 
     def _rebuild(self) -> None:
-        from .storage_ui import rebuild_games
-        rebuild_games(self.ctx, [self.gid], self)     # the queue's change redraws this card with its progress
+        from .storage_ui import pick_original, rebuild_games
+        if not self.ctx.rebuilds.needs_file(self.gid):
+            rebuild_games(self.ctx, [self.gid], self)     # the queue's change redraws this card with its progress
+        elif path := pick_original(self, self.rec.title):
+            self.ctx.rebuilds.enqueue([self.gid], path)
 
     def _show_rebuild(self, it) -> None:
         if self.rb_panel is None or not shiboken6.isValid(self.rb_panel):

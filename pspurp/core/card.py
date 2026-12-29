@@ -327,6 +327,7 @@ def _sync_card(root: Path, why: str = "") -> None:
 # cache until the next flush: when the PSP left USB storage mid-sync (Street 2026-12-10 23:54, a PC bus reset)
 # ~7 MB of those were lost ("lost async page write"). Writers call flush_paced() after each file / delete, so
 # at most FLUSH_EVERY_S of metadata is ever unwritten. Only FAT filesystems (the stick); never the PC's disks.
+# Linux: syncfs. Windows: FlushFileBuffers on the drive's top folder. Elsewhere (macOS) only the per-file fsync.
 FLUSH_EVERY_S = 1.0
 _flush_last: dict[int, float] = {}
 _fat_dev: dict[int, bool] = {}
@@ -343,6 +344,8 @@ class CardLost(CardError):
 
 
 def _dev_offline(dev: int) -> bool:
+    if sys.platform != "linux":          # sysfs; Windows has no os.major either (every sync there died on it: 0.6.0, 0.6.1)
+        return False
     base = Path(f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}")
     for p in (base / "device" / "state", base / ".." / "device" / "state"):
         try:
@@ -358,15 +361,22 @@ def card_broken(path: Path) -> str:
     "offline" (the disk was taken offline after a reset), "read-only" (vfat remounted it after an error)."""
     try:
         st = os.stat(path)
-        vfs = os.statvfs(path)
+        read_only = _read_only(path)
     except OSError:
         return "gone"
     if _dev_offline(st.st_dev):
         return "offline"
-    if vfs.f_flag & os.ST_RDONLY:
+    if read_only:
         return "read-only" if st.st_dev in _rw_seen else ""
     _rw_seen.add(st.st_dev)
     return ""
+
+
+def _read_only(path: Path) -> bool:
+    if sys.platform == "win32":
+        vol = _win_volume(path)
+        return vol is not None and vol[2]
+    return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
 
 
 def last_good_flush(path: Path) -> Optional[float]:
@@ -381,7 +391,79 @@ def flush_now(path: Path) -> None:
     flush_paced(path, every=0.0)
 
 
+def _on_fat(path: Path, dev: int) -> bool:
+    """``path`` (on the device ``dev``) is on a FAT / exFAT drive. Not known (macOS): False."""
+    if sys.platform == "linux":
+        return _is_fat_dev(dev)
+    if sys.platform != "win32":
+        return False
+    if dev not in _fat_dev:
+        vol = _win_volume(path)
+        if vol is None:                  # not readable right now: ask again next time
+            return False
+        _fat_dev[dev] = vol[1] in WIN_FAT
+    return _fat_dev[dev]
+
+
+WIN_FAT = {"fat", "fat12", "fat16", "fat32", "exfat"}
+
+
+def _win_volume(path: Path) -> Optional[tuple[str, str, bool]]:
+    """Windows: (top folder of the drive ``path`` is on, e.g. "E:\\\\"; its file system in lower case; write-protected).
+    None when the drive doesn't answer."""
+    import ctypes
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    top, fs, flags = ctypes.create_unicode_buffer(1024), ctypes.create_unicode_buffer(64), ctypes.c_ulong(0)
+    if not k32.GetVolumePathNameW(os.path.abspath(str(path)), top, 1024):
+        return None
+    if not k32.GetVolumeInformationW(top.value, None, 0, None, None, ctypes.byref(flags), fs, 64):
+        return None
+    return top.value, fs.value.lower(), bool(flags.value & 0x00080000)     # FILE_READ_ONLY_VOLUME
+
+
+# FlushFileBuffers errors that say the stick is gone or its reader failed: not ready, I/O device error, no such
+# device, device not connected, the volume changed under us (medium changed / reset)
+WIN_LOST = {21, 1117, 433, 1167, 1006}
+
+
+def _win_flush(path: Path) -> int:
+    """Windows' syncfs: write out everything pending on the drive ``path`` is on (the FAT, directory entries). 0, or
+    5 (EIO) when the drive is gone. FlushFileBuffers on the top folder of a FAT drive flushes the whole volume and
+    needs no administrator (fastfat FatCommonFlushBuffers); a file system that refuses gets it on the volume itself,
+    which Windows allows some users only. No right to either: nothing, each file was flushed when it was written."""
+    import ctypes
+    from ctypes import wintypes
+    vol = _win_volume(path)
+    if vol is None:
+        return 0                         # card_broken tells whether it's still there
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                wintypes.DWORD, wintypes.HANDLE]
+    k32.FlushFileBuffers.argtypes = k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    top, err = vol[0], 0
+    tries = [(top, 0x02000000)]          # FILE_FLAG_BACKUP_SEMANTICS: open a folder
+    if len(top) == 3 and top[1] == ":":
+        tries.append((f"\\\\.\\{top[:2]}", 0))
+    for name, flags in tries:
+        # GENERIC_WRITE, everyone else may go on reading / writing / deleting, OPEN_EXISTING
+        h = k32.CreateFileW(name, 0x40000000, 7, None, 3, flags, None)
+        if h is None or h == wintypes.HANDLE(-1).value:
+            err = ctypes.get_last_error()  # type: ignore[attr-defined]
+        else:
+            try:
+                if k32.FlushFileBuffers(h):
+                    return 0
+                err = ctypes.get_last_error()  # type: ignore[attr-defined]
+            finally:
+                k32.CloseHandle(h)
+        if err in WIN_LOST:
+            return 5
+    return 0
+
+
 def _is_fat_dev(dev: int, mountinfo: str = "/proc/self/mountinfo") -> bool:
+    """Linux: the file system mounted from the device ``dev`` is one a memory stick has."""
     if dev in _fat_dev:
         return _fat_dev[dev]
     fat = False
@@ -400,9 +482,9 @@ def _is_fat_dev(dev: int, mountinfo: str = "/proc/self/mountinfo") -> bool:
 
 
 def flush_paced(path: Path, every: float = FLUSH_EVERY_S, now: Optional[float] = None) -> bool:
-    """syncfs the FAT filesystem ``path`` is on when the last flush there is ``every`` s old (or never ran).
-    Returns whether it flushed. Not FAT / not Linux: nothing. Raises CardLost when the flush fails (EIO: Linux
-    dropped the writes) or the stick went read-only / offline: the caller stops writing at once."""
+    """Flush the FAT filesystem ``path`` is on (_syncfs) when the last flush there is ``every`` s old (or never ran).
+    Returns whether it flushed. Not FAT / macOS: nothing. Raises CardLost when the flush fails (EIO: Linux dropped
+    the writes) or the stick went read-only / offline: the caller stops writing at once."""
     import time
     try:
         dev = os.stat(path).st_dev
@@ -410,7 +492,7 @@ def flush_paced(path: Path, every: float = FLUSH_EVERY_S, now: Optional[float] =
         if e.errno in (5, 19):   # EIO / ENODEV: the stick is gone under us
             raise CardLost(CARD_LOST_MSG) from e
         return False
-    if not _is_fat_dev(dev):
+    if not _on_fat(Path(path), dev):
         return False
     t = time.monotonic() if now is None else now
     last = _flush_last.get(dev)
@@ -428,6 +510,8 @@ def flush_paced(path: Path, every: float = FLUSH_EVERY_S, now: Optional[float] =
 def _syncfs(root: Path) -> int:
     """0, or the errno of syncfs (EIO = 5: written data was lost since the last check, Linux >= 5.8)."""
     try:
+        if sys.platform == "win32":
+            return _win_flush(root)
         import ctypes
         fd = os.open(str(root), os.O_RDONLY)
         try:

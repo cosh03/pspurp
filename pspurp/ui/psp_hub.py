@@ -21,11 +21,11 @@ from pspurp.core.battery import low_warning as low_battery_warning
 
 from . import theme
 from .psp_model import (DONE, FAILED, GROUPS, IDLE, LINK, NOT_CONNECTED, RUNNING, USB, WAITING, Change, OnPspRow, PspModel,
-                        REBUILD_ACTIVE)
+                        REBUILD_ACTIVE, tick_rows)
 from .sync_progress import SyncProgressPanel, SyncSummaryBox
 from .widgets import (Card, Chip, ResponsiveRow, SpaceBar, VScrollArea, WrapLabel, button, chip_colors, edge_note,
                       muted_label, primary_button, section_label, title_label)
-from .widgets import ask_text, confirm, name_list
+from .widgets import ask_text, confirm, confirm_check, name_list
 
 COVER = QSize(54, 30)   # the PSP's ICON0 is 144x80
 ITEM_RENDER_MS = 100     # row progress renders at most this often (ms)
@@ -61,6 +61,24 @@ def items(n: int) -> str:
 
 def _count(n: int, noun: str) -> str:
     return f"{n} {noun}{'s' if n != 1 else ''}"
+
+
+def left_out_text(left: list[str]) -> str:
+    """The note over the changes: ``left`` holds “title”: reason for each game the sync leaves alone. Games with the same
+    reason share one sentence."""
+    same: dict[str, list[str]] = {}
+    for line in left:
+        title, sep, why = line.partition("”: ")
+        same.setdefault(why if sep else line, []).append(title + "”" if sep else "")
+    out = []
+    for why, titles in list(same.items())[:5]:
+        if len(titles) > 1 and titles[0]:
+            more = f" and {len(titles) - 5} more" if len(titles) > 5 else ""
+            out.append(f"{', '.join(titles[:5])}{more} (the same for each): {why}")
+        else:
+            out.append(f"{titles[0]}: {why}" if titles[0] else why)
+    rest = sum(len(t) for t in list(same.values())[5:])
+    return "Not synced:\n" + "\n".join(out) + (f"\n… and {rest} more" if rest else "")
 
 
 def sync_label(sel: list, nbytes: int, eta: str = "") -> str:
@@ -277,7 +295,7 @@ class ChangeRow(QWidget):
         # box reads as unticked
         self.check.setVisible(not syncing and c.can_toggle)
         if not c.can_toggle:
-            self.setToolTip("Always part of the sync")
+            self.setToolTip("Always part of the sync" if c.selected else c.reason)   # else: listed, never copied
         self.check.setAccessibleName(f"Sync {c.title}")
         self.size.setText(human_size(c.size_bytes) if c.size_bytes else "")
         reason, reason_kind = c.reason, ""
@@ -492,6 +510,7 @@ class PspHubPage(QWidget):
         self.group_toggles = True    # per-group Tick all / Untick all (a host with one list-level toggle: False)
         self.psp_rows: dict[str, OnPspRowWidget] = {}
         self.psp_picked: set[str] = set()
+        self.picked_card = ""             # ... on this memory stick
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -718,6 +737,8 @@ class PspHubPage(QWidget):
         self.changes_card.body.addWidget(self.blocked_note)
         self.in_sync = edge_note("ok", "Everything is in sync. Your games, saves and players match the PSP.")
         self.changes_card.body.addWidget(self.in_sync)
+        self.left_note = edge_note("warn", "")           # games this sync leaves alone, and why
+        self.changes_card.body.addWidget(self.left_note)
         self.planning_note = edge_note("info", "")       # no plan yet (or it failed): never "in sync" meanwhile
         self.changes_card.body.addWidget(self.planning_note)
         self.groups_host = QWidget()
@@ -899,12 +920,15 @@ class PspHubPage(QWidget):
         short = lambda p: p.rsplit("/", 1)[-1]  # noqa: E731
         lines = name_list([f"• {short(f.old)} → {short(f.new)}{'/' if f.is_dir else ''}" for f in fixable],
                           self.NAME_LINES, "\n")
-        stuck = len(fixes) - len(fixable)
+        spare = sum(1 for f in fixes if f.stand_in)
+        stuck = len(fixes) - len(fixable) - spare
         text = ("A computer copied these files into the game folders under names PSP games can't open. Renaming "
                 "gives them the names the PSP looks for; on a computer they look garbled (the PSP stores "
                 "“café” as “cafﾃｩ”).\n\n" + lines
                 + (f"\n\n{plural(stuck, 'name')} the PSP can't store at all (e.g. accented letters next to kanji) "
-                   "stay as they are." if stuck else ""))
+                   "stay as they are." if stuck else "")
+                + (f"\n\n{plural(spare, 'more file')} won't be renamed: the PSP uses the copies PSPURP wrote."
+                   if spare else ""))
         if not self._confirm(f"Rename {plural(len(fixable), 'file name')}?", text, "Rename"):
             return
         try:
@@ -1086,7 +1110,7 @@ class PspHubPage(QWidget):
                     row = ChangeRow(c, g)          # parented at once: never a stray top-level window
                     row.toggled.connect(m.set_selected)
                     row.retry_requested.connect(m.retry)
-                    row.rebuild_requested.connect(m.rebuild)
+                    row.rebuild_requested.connect(self._rebuild)
                     row.cancel_rebuild_requested.connect(m.cancel_rebuild)
                     self.rows[c.key] = row
                 if g.rows_lay.indexOf(row) != i:
@@ -1095,7 +1119,7 @@ class PspHubPage(QWidget):
             g.setVisible(bool(mine))
             n_sel = sum(1 for c in mine if c.selected and not c.blocked)
             g.count.setText(f"{n_sel} of {len(mine)}")      # one count format everywhere: "n of m"
-            pickable = [c for c in mine if not c.blocked]
+            pickable = tick_rows(mine)
             g.toggle_all.setText("Untick all" if pickable and all(c.selected for c in pickable) else "Tick all")
             g.toggle_all.setVisible(self.group_toggles and len(pickable) > 1 and not m.syncing)
         self.groups_host.setVisible(bool(changes))
@@ -1105,7 +1129,10 @@ class PspHubPage(QWidget):
                 self.scroll.widget().layout().activate()
                 bar.setValue(pos)
         planning = getattr(m, "planning", "")
-        self.in_sync.setVisible(not changes and connected and not m.error and not planning)
+        left = list(getattr(m, "left_out", None) or []) if connected and not m.error else []
+        self.left_note.label.setText(left_out_text(left))
+        self.left_note.setVisible(bool(left))
+        self.in_sync.setVisible(not changes and connected and not m.error and not planning and not left)
         self.planning_note.label.setText(planning)
         self.planning_note.setVisible(bool(planning) and connected and not changes and not m.error)
         # the running game holds its own folder
@@ -1193,6 +1220,9 @@ class PspHubPage(QWidget):
         else:
             rows.sort(key=lambda r: r.title.lower())
         keys = {r.key for r in rows}
+        if self.model.card_key() != self.picked_card:          # another PSP: his picks were for the first one
+            self.psp_picked.clear()
+            self.picked_card = self.model.card_key()
         self.psp_picked &= keys
         for k in [k for k in self.psp_rows if k not in keys]:
             self.psp_rows.pop(k).deleteLater()
@@ -1251,35 +1281,76 @@ class PspHubPage(QWidget):
         elif what == "add":
             self.model.add_to_library(key)
         elif what == "rebuild":
-            self.model.rebuild(row.game_id)
+            self._rebuild(row.game_id)
         elif what == "cancel_rebuild":
             self.model.cancel_rebuild(row.game_id)
         elif what == "move":
             text = (f"“{row.title}” is copied into your library on this PC now. At the next Sync it is removed "
                     "from the PSP; its saves come along as the game's first backup.")
+            card = self.model.card_key()
             if self._confirm("Move to PC", text, "Move to PC"):
-                self.model.add_to_library(key, then_remove=True)
+                self.model.add_to_library(key, then_remove=True, card=card)
+
+    def _rebuild(self, game_id: str) -> None:
+        """A game whose original download PSPURP doesn't have: the user picks it, the rest is the same."""
+        title = self.model.rebuild_needs_file(game_id)
+        if not title:
+            self.model.rebuild(game_id)
+            return
+        from .storage_ui import pick_original
+        if path := pick_original(self, title):
+            self.model.rebuild(game_id, path)
 
     def _ask_remove(self, keys: list) -> None:
         rows = [r for r in self.model.on_psp if r.key in keys and not r.removal]
         if not rows:
             return
+        card = self.model.card_key()
+        with_saves = [r for r in rows if r.saves]
+        strangers = [r for r in with_saves if not r.in_library]
         if len(rows) == 1:
             r = rows[0]
             title = f"Remove “{r.title}” from the PSP?"
-            text = (f"It is removed at the next Sync ({human_size(r.size_bytes)} freed). {r.removal_note}"
+            text = (f"It is removed at the next Sync ({human_size(r.size_bytes)} freed)."
                     + (" It stays in your library and isn't copied back unless you tick it." if r.in_library else ""))
+            if not r.saves:
+                text += " It has no saves on the PSP."
+            else:
+                text += (f"\n\nIts {plural(r.saves, 'save file')} stay on the PSP unless you tick "
+                         "“Also delete saves”" + (": then they are backed up to this PC first (Saves page)."
+                                                  if r.in_library else
+                                                  ". It isn't in your library, so deleted saves can't be backed up."))
         else:
             title = f"Remove {len(rows)} games from the PSP?"
             text = (f"They are removed at the next Sync ({human_size(sum(r.size_bytes for r in rows))} freed).\n\n"
-                    + name_list([f"• {r.title}: {r.removal_note}" for r in rows], self.NAME_LINES, "\n"))
-        if self._confirm(title, text, "Remove at next Sync"):
-            self.model.remove_from_psp([r.key for r in rows])
+                    + name_list([f"• {r.title}: " + (plural(r.saves, "save file") if r.saves else "no saves")
+                                 for r in rows], self.NAME_LINES, "\n"))
+            if with_saves:
+                text += ("\n\nSaves stay on the PSP unless you tick “Also delete saves”: then the saves of library "
+                         "games are backed up to this PC first (Saves page).")
+                if strangers:
+                    text += (" " + name_list([f"“{r.title}”" for r in strangers], 4)
+                             + (" isn't" if len(strangers) == 1 else " aren't")
+                             + " in your library, so deleted saves can't be backed up.")
+        if not with_saves:
+            ok, delete_saves = self._confirm(title, text, "Remove at next Sync"), False
+        else:
+            n = sum(r.saves for r in with_saves)
+            ok, delete_saves = self._confirm_check(
+                title, text, "Remove at next Sync", f"Also delete saves ({plural(n, 'save file')})")
+        if ok:
+            self.model.remove_from_psp([r.key for r in rows], delete_saves=delete_saves, card=card)
             self.psp_picked -= {r.key for r in rows}
             self._render_on_psp()
 
     def _confirm(self, title: str, text: str, ok: str) -> bool:
         return confirm(self, title, text, ok)
+
+    def _confirm_check(self, title: str, text: str, ok: str, check: str) -> tuple[bool, bool]:
+        """A confirm with one tick box, off by default (Remove: "Also delete saves"). Returns (ok, ticked)."""
+        return confirm_check(self, title, text, ok, check,
+                             tip="Off: the saves stay on the memory stick, so the game finds them again when it "
+                                 "comes back")
 
     def _render_item(self, key: str) -> None:
         """One row's state / progress moved. The first change renders at once; more within ITEM_RENDER_MS wait
@@ -1323,7 +1394,7 @@ class PspHubPage(QWidget):
         self._render_changes()
 
     def _toggle_group(self, gid: str) -> None:
-        mine = [c for c in self.model.changes if c.group == gid and not c.blocked]
+        mine = tick_rows(c for c in self.model.changes if c.group == gid)
         on = not all(c.selected for c in mine)
         for c in mine:
             self.model.set_selected(c.key, on)

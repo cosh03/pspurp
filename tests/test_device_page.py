@@ -306,6 +306,29 @@ def test_never_connected_steps_watch_and_mod(page, monkeypatch):
     assert dev.link.transport == T_READER and not h.timer.isActive() and not visible(h)
 
 
+def test_untick_all_works_beside_a_refused_game(page):
+    """A game the PSP's player refuses is listed but can't be ticked: "Tick all" / "Untick all" (the page's and a
+    group's) go by the other rows, and never ask for that one."""
+    from dataclasses import replace
+    dev, p = page("usb-link")
+    m, hub = dev.psp, p.hub
+    base = next(c for c in m.changes if c.can_toggle and not c.blocked)
+    rows = [replace(base, key=f"game:{k}", title=k, game_id=k, selected=False) for k in "abc"]
+    rows[0] = replace(rows[0], can_toggle=False, rebuild="too-old", reason="Not copied: it won't start on the PSP.")
+    m.set_changes(rows)
+    assert p.tick_all.text() == "Tick all"
+    p.tick_all.click()
+    assert [c.selected for c in m.changes] == [False, True, True] and p.tick_all.text() == "Untick all"
+    p.tick_all.click()
+    assert not m.selected() and p.tick_all.text() == "Tick all"
+    g = hub.groups[base.group]
+    hub._toggle_group(base.group)
+    assert [c.selected for c in m.changes] == [False, True, True] and g.toggle_all.text() == "Untick all"
+    hub._toggle_group(base.group)
+    assert not m.selected() and g.toggle_all.text() == "Tick all"
+    assert not any(c[:2] == ("select", "game:a") for c in m.calls)
+
+
 def test_tabs_badges_and_list_level_tick_all(page):
     dev, p = page("usb-link")
     n_all = len(dev.psp.changes)

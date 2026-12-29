@@ -130,7 +130,7 @@ def test_index_json_schema_and_content(lib, card, mixed, launcher):
     by_sys = {e["system"]: e for e in idx["games"]}
     assert set(by_sys) == {"rpgmaker", "gba", "gb", "gbc", "nes", "pico8", "bitsy", "love"}
     for e in idx["games"]:
-        assert set(e) <= {"id", "title", "system", "cover", "launch", "saves_hint", "added", "info"}
+        assert set(e) <= {"id", "title", "system", "cover", "launch", "saves_hint", "added", "info"}  # ASCII titles
         assert ID_RE.match(e["id"]) and e["id"] == mixed[e["system"]].id
         assert e["cover"] == f"covers/{e['id']}.png"
         cover = _base(card) / "library" / e["cover"]
@@ -158,7 +158,10 @@ def test_index_json_schema_and_content(lib, card, mixed, launcher):
     assert by_sys["pico8"]["saves_hint"] == "ms0:/PSP/GAME/PSPURP/players/pico8/cdata/starhop_1.p8d.txt"
     assert by_sys["love"]["saves_hint"] == g("love") + "/save"
     assert "saves_hint" not in by_sys["bitsy"]
-    assert by_sys["rpgmaker"]["info"].startswith("RPG Maker") and " · " in by_sys["rpgmaker"]["info"]
+    # the launcher draws the system's name before the info: RPG Maker adds only its version, the rest the size
+    assert by_sys["rpgmaker"]["info"].split(" · ")[0] in ("2000", "2003") and " · " in by_sys["rpgmaker"]["info"]
+    assert all("RPG Maker" not in e["info"] and "PICO-8" not in e["info"] for e in idx["games"])
+    assert by_sys["love"]["info"] == pspurp._size_text(mixed["love"].size_bytes)
 
 
 def test_cover_prefers_wide_art_over_the_square_icon(lib, mixed):
@@ -190,6 +193,47 @@ def test_resync_is_idempotent_and_title_change_updates_index(lib, card, mixed, l
     _sync(lib, card, TU, ids)
     assert "Tiny Adventure DX" in [e["title"] for e in _index(card)["games"]]
     assert sync.plan_sync(lib, card, TU, ids).is_empty
+
+
+def test_titles_the_psp_fonts_lack_get_drawable_forms(lib, card, mixed, launcher):
+    """index.json: display_title only when the launcher's font lacks a character (CJK romanised, Latin-1 kept);
+    pspurp.json: title_ascii for the HOME menu's ASCII font whenever the title is not plain ASCII."""
+    jp, fr, gb = mixed["gb"].id, mixed["nes"].id, mixed["gbc"].id
+    lib.set_title(jp, "ゆめにっき 東方")
+    lib.set_title(fr, "Pokémon – Café")
+    _sync(lib, card, TU, [r.id for r in mixed.values()])
+    by_id = {e["id"]: e for e in _index(card)["games"]}
+    assert by_id[jp]["title"] == "ゆめにっき 東方" and by_id[jp]["display_title"] == "yumenitki DongFang"
+    assert list(by_id[jp])[:3] == ["id", "title", "display_title"]
+    assert "display_title" not in by_id[fr] and "display_title" not in by_id[gb]
+    mans = {cg.game_id: cg.manifest for cg in sync.scan_card(card) if cg.game_id}
+    assert mans[jp]["title"] == "ゆめにっき 東方" and mans[jp]["title_ascii"] == "yumenitki DongFang"
+    assert mans[fr]["title_ascii"] == "Pokemon - Cafe"
+    assert "title_ascii" not in mans[gb]
+    keys = list(mans[jp])
+    assert keys.index("title") < keys.index("title_ascii") < keys.index("game_id")   # in the picker's first 4 KB
+    assert sync.plan_sync(lib, card, TU, [r.id for r in mixed.values()]).is_empty
+
+
+def test_index_entry_info_does_not_repeat_the_system():
+    from types import SimpleNamespace as NS
+    rm = NS(kind="RPG Maker 2003", size_bytes=58 << 20, player="", added=None)
+    assert pspurp.index_entry("a", "rpgmaker", "T", rec=rm)["info"] == "2003 · 58 MB"
+    assert pspurp.index_entry("a", "rpgmaker", "T", rec=NS(kind="RPG Maker 2003", size_bytes=0, player="",
+                                                            added=None))["info"] == "2003"
+    assert pspurp.index_entry("a", "pico8", "T", rec=NS(kind="PICO-8", size_bytes=0, player="",
+                                                         added=None))["info"] == ""
+    assert pspurp.without_system("RPG Maker 2003", "RPG Maker 2000/2003") == "2003"
+    assert pspurp.without_system("LÖVE 11", "LÖVE") == "11"
+    assert pspurp.without_system("löve · 11", "LÖVE") == "11"
+    assert pspurp.without_system("PICO-8", "PICO-8") == ""
+    assert pspurp.without_system("Godot", "Godot Engine") == ""
+    assert pspurp.without_system("Shareware", "Adventure Game Studio") == "Shareware"
+    assert pspurp.without_system("", "PICO-8") == ""
+    e = pspurp.index_entry("z", "pico8", "", rec=NS(kind="PICO-8", size_bytes=0, player="", added=None))
+    assert "display_title" not in e
+    assert pspurp.index_entry("z9", "pico8", "💀", rec=None)["display_title"] == ":skull:"
+    assert pspurp.index_entry("z9", "pico8", "\u0007", rec=None)["display_title"] == "z9"   # never empty
 
 
 def test_player_files_it_no_longer_ships_are_removed(lib, card, mixed, launcher):

@@ -90,7 +90,7 @@ def test_failed_plan_is_retried_when_the_library_changed_meanwhile(tmp_path, mon
 
     class Sh:
         verified_ts, generation, meta, entries = 1.0, 1, {}, {}
-    pc._shadow, pc._plan, pc._plan_key, pc._remove_ids = Sh(), None, None, set()
+    pc._shadow, pc._plan, pc._plan_key = Sh(), None, None
     pc._stale_games = set()
     pc._conn = type("C", (), {"hello": None, "state": None})()
     pc._fs = None
@@ -333,7 +333,43 @@ def test_game_page_rebuild_button_says_why_it_is_off(ctx, tmp_path, qtbot, monke
     rec = ctx.library.get(a)
     rec.source, rec.itch_url = str(tmp_path / "gone.zip"), ""      # nothing to rebuild from
     d._fill_compat()
-    assert not d.rebuild_btn.isEnabled() and "isn't linked to itch.io" in d.rebuild_btn.toolTip()
+    # ... but from the download the user picks: the button asks for it
+    assert d.rebuild_btn.isEnabled() and "Asks for the game's original download" in d.rebuild_btn.toolTip()
+    from pspurp.ui import storage_ui
+    asked, picked = [], [""]
+    monkeypatch.setattr(storage_ui, "pick_original", lambda parent, title: asked.append(title) or picked[0])
+    d.rebuild_btn.click()
+    assert asked == ["Alpha"] and not ctx.rebuilds.items            # not now: nothing happens
+    got = []
+    ctx.rebuilds.runner = lambda client, lib, gid, progress=None, cancel=None, rtp_dir=None, path=None: \
+        got.append((gid, path)) or ""
+    picked[0] = str(tmp_path / "src" / "Alpha")
+    d.rebuild_btn.click()
+    qtbot.waitUntil(lambda: got == [(a, picked[0])] and ctx.rebuilds.job is None, timeout=3000)
+    d.close()
+
+
+def test_psp_page_rebuild_asks_for_the_download_nobody_knows(ctx, tmp_path, qtbot, monkeypatch):
+    """A game added from a file (its record holds only the file's name): Rebuild on the PSP page asks for it."""
+    from test_psp_live import FakeCore
+    from pspurp.ui import storage_ui
+    from pspurp.ui.psp_hub import PspHubPage
+    from pspurp.ui.psp_live import LivePspModel
+    here, gone = _games(ctx, tmp_path, "Here", "Gone")
+    ctx.library.get(gone).source = "Gone.zip"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Gone.zip").write_bytes(b"some other file of that name")
+    model = LivePspModel(FakeCore(), ctx.settings, rebuilds=ctx.rebuilds)
+    page = PspHubPage(model)
+    qtbot.addWidget(page)
+    asked, got = [], []
+    monkeypatch.setattr(storage_ui, "pick_original", lambda parent, title: asked.append(title) or "/dl/Gone-2.zip")
+    ctx.rebuilds.runner = lambda client, lib, gid, progress=None, cancel=None, rtp_dir=None, path=None: \
+        got.append((gid, path)) or ""
+    page._rebuild(here)
+    page._rebuild(gone)
+    qtbot.waitUntil(lambda: len(got) == 2, timeout=3000)
+    assert asked == ["Gone"] and got == [(here, None), (gone, "/dl/Gone-2.zip")]
 
 
 def test_game_page_is_not_kept_alive_by_its_own_rows(ctx, tmp_path, qtbot):

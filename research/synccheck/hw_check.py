@@ -36,7 +36,7 @@ def main() -> None:
     rows = []
     with pt.PspTransfer.connect(pt.tcp_connector(port=a.port)) as t:
         fs = cardfs.link_cardfs(t)
-        fs.set_psp_zone(int(meta.get("psp_zone_s") or 0))
+        fs.set_psp_zone(meta.get("psp_zone_s"))
         pulls = [0]
         real_pull = fs.pull
 

@@ -9,10 +9,10 @@ import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
-from . import extensions, archives, audio, detect, names, pbp, rtp, rtp_install, systems
-from .errors import ArchiveError, Cancelled, NoGameFoundError, PlaceholderError, PSPURPError, UnsupportedGameError
+from . import extensions, archives, audio, detect, gm_program, names, pbp, rtp, rtp_install, systems
+from .errors import ArchiveError, Cancelled, Declined, NoGameFoundError, PlaceholderError, PSPURPError, UnsupportedGameError
 from .jobs import CancelToken, ProgressFn, Reporter, check
 from .library import GameRecord, Library, file_sha256, now_iso, rmtree_force
 from .shadow import find_placeholders
@@ -46,11 +46,18 @@ def _copy_game(src: Path, dst: Path, rep: Reporter, cancel: Optional[CancelToken
                 saves.append(p)
             else:
                 files.append(p)
-    for i, p in enumerate(files):
+    rels = [_safe_rel(p.relative_to(src)).as_posix() for p in files]
+    taken = {r.lower() for r in rels}
+    for i, (p, rel) in enumerate(zip(files, rels)):
         check(cancel)
         if i % 20 == 0:
             rep(i / max(len(files), 1), "Copying game files…")
-        t = dst / _safe_rel(p.relative_to(src))
+        real = names.real_name(rel)      # stand-ins off a memory stick, unless the game has the real name as well
+        if real != rel:
+            if real.lower() in taken:
+                real = rel
+            taken.add(real.lower())
+        t = dst / real
         t.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, t)
     return saves
@@ -96,11 +103,15 @@ def _single_file(src: Path, work: Path) -> Optional[Path]:
     low = src.name.lower()
     if not src.is_file():
         return None
-    from .systems import ags
+    if low == "project.godot":
+        return src.parent           # a Godot project picked by its project file: the project folder is the game
+    from .systems import ags, godot
     ags_exe = low.endswith(".exe") and ags.has_appended_data(src)    # a Windows AGS game: the .exe is the game
-    if archives.sniff(src) is not None and not ags_exe:
+    # a Godot export with its pack inside the program (Windows .exe, Linux .x86_64…): the file is the game
+    gd_exe = not ags_exe and low.endswith(godot.EXE_EXTS) and godot.has_embedded_pck(src)
+    if archives.sniff(src) is not None and not (ags_exe or gd_exe):
         return None
-    if ags_exe or low.endswith(systems.single_file_extensions()) or low.endswith((".html", ".htm")):
+    if ags_exe or gd_exe or low.endswith(systems.single_file_extensions()) or low.endswith((".html", ".htm")):
         d = work / "x"
         d.mkdir(parents=True, exist_ok=True)
         t = d / names.safe_file_part(src.name)
@@ -113,6 +124,30 @@ def _single_file(src: Path, work: Path) -> Optional[Path]:
 
 
 def _locate(src: Path, work: Path, rep: Reporter, cancel: Optional[CancelToken]) -> systems.Detected:
+    try:
+        return _from_program(_locate_files(src, work, rep, cancel), src)
+    except (NoGameFoundError, ArchiveError):
+        # a GameMaker game that is one Windows program, or lies in one: asked last, it reads whole programs
+        alone = src if src.is_file() and src.suffix.lower() == ".exe" else None
+        found = gm_program.data_folder([alone] if alone else [src if src.is_dir() else work], work / "gm", rep, cancel, alone)
+        if found is None and alone and work.is_dir():
+            found = gm_program.data_folder([work], work / "gm", rep, cancel)      # the program was an installer
+        if found is None:
+            raise
+        det = systems.detect(found[0])
+        det.notes += found[1]
+        det.extra["program"] = found[2]     # what a fix for this game names (game_fixes): it is not in the new folder
+        return det
+
+
+def _from_program(det: systems.Detected, exe: Path) -> systems.Detected:
+    """7-Zip took the game out of `exe` (or a zip's own file): a fix may name that program too, not only its data.win."""
+    if det.system == "gamemaker" and exe.is_file():
+        det.extra.setdefault("program", exe)
+    return det
+
+
+def _locate_files(src: Path, work: Path, rep: Reporter, cancel: Optional[CancelToken]) -> systems.Detected:
     root = _single_file(src, work) or archives.extract(src, work / "x", rep.sub(0, 0.8), cancel)
     try:
         return systems.detect(root)
@@ -126,7 +161,7 @@ def _locate(src: Path, work: Path, rep: Reporter, cancel: Optional[CancelToken])
             continue
         try:
             sub = archives.extract(inner, work / f"n{i}", rep.sub(0.8, 1.0), cancel)
-            return systems.detect(sub)
+            return _from_program(systems.detect(sub), inner)
         except UnsupportedGameError as e:
             first_error = e
         except (NoGameFoundError, ArchiveError):
@@ -150,10 +185,16 @@ def _rtp_source(kind: str, manual: Optional[Path], auto_download: bool, rep: Rep
     return src
 
 
+Ask = Callable[[str, list[str], Optional[CancelToken]], bool]
+
+
 def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
                 progress: Optional[ProgressFn] = None, cancel: Optional[CancelToken] = None,
-                auto_rtp: bool = False) -> GameRecord:
+                auto_rtp: bool = False, ask: Optional[Ask] = None, ram_mb: Optional[int] = None) -> GameRecord:
     """Import a game folder or archive into the library. Raises PSPURPError with a plain message.
+
+    ``ask(title, sentences, cancel)`` is called before the conversion of a game that will lack something or hardly fit the
+    memory (``ram_mb``: of the user's PSP); False = Declined, nothing is added. Without it the game's page says so later.
 
     RTP files come from the installed pack for the game's engine (``rtp_install``), else from ``rtp_dir``
     (the folder the user picked); with ``auto_rtp`` the pack is downloaded during the import when the game
@@ -172,6 +213,12 @@ def import_game(source: Path, library: Library, rtp_dir: Optional[Path] = None,
         rep(0.0, "Opening…")
         det = _locate(source, work, rep.sub(0.0, 0.3), cancel)
         check(cancel)
+
+        if ask is not None and (told := systems.get(det.system).before_add(det, ram_mb)):
+            rep(0.3, "Waiting for your answer…")
+            if not ask(det.title or source.stem, told, cancel):
+                raise Declined()
+            check(cancel)
 
         entry.mkdir(parents=True)
         gdir = library.game_dir(gid)
@@ -303,7 +350,7 @@ def _import_other(det: systems.Detected, gid: str, gdir: Path, library: Library,
         id=gid, title=prep.title, folder=folder, launcher_folder=lfolder, kind=sysm.long_label,
         source=source.name, added=now_iso(), disc_id=_unique_disc_id(library, gid), full_package=True,
         needs_rtp=False, audio_failed=dict(prep.audio_failed), system=sysm.id, rom=prep.rom,
-        import_notes=list(prep.notes), ext_checked=True, title_auto=prep.title_auto,
+        import_notes=[*det.notes, *prep.notes], ext_checked=True, title_auto=prep.title_auto,
     )
     library.register(rec)
     library.make_default_images(gid)
@@ -312,6 +359,26 @@ def _import_other(det: systems.Detected, gid: str, gdir: Path, library: Library,
     library.refresh(gid)
     library.save()
     return rec
+
+
+def _name_first_backup(library: Library, game_id: str, cg) -> None:
+    """The saves that came along are this PSP's, not a PC copy's: their backup gets its card's name (save_origin) and
+    the files their own dates (they tell which PSP played last)."""
+    from . import card_names, card_times, save_origin
+    whose, d = save_origin.tag_for(cg.card_root), library.saves_dir(game_id)
+    try:
+        stick = card_names.is_stick(cg.path)
+        times = card_times.of_card(library, cg.card_root)
+        when = {card_names.save_key(Path(sf.label).name, stick): times.utc(Path(sf.path).stat().st_mtime) for sf in cg.save_files()}
+        for b in [x for x in d.iterdir() if x.name.endswith(save_origin.IMPORTED)] if d.is_dir() else []:
+            for f in b.iterdir():
+                if f.name.lower() in when:
+                    os.utime(f, (when[f.name.lower()],) * 2)
+            if whose:
+                b.rename(d / save_origin.free_name(b.name.removesuffix(save_origin.IMPORTED), whose,
+                                                   lambda n: (d / n).exists()))
+    except OSError:
+        pass                       # (it stays one whose PSP isn't known)
 
 
 def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None,
@@ -338,6 +405,7 @@ def import_from_card(cg, library: Library, progress: Optional[ProgressFn] = None
     else:
         rec = import_game(src, library, None, rep.sub(0.0, 0.95), cancel)
     rec.source = "PSP memory stick"
+    _name_first_backup(library, rec.id, cg)
     if (rec.controls or {}).get("auto") and cg.path.is_dir() and any(
             c.name.lower() == "controls.cfg" for c in cg.path.iterdir()):
         rec.controls = {}      # the card's own controls.cfg wins (two-way sync takes it in)

@@ -46,6 +46,8 @@ SYSTEM_HOW = {
     "love": "experimental — may need fixes.",
     "ags": "with our Adventure Game Studio player (AGS 2.5 – 3.6 games).",
     "renpy": "experimental — converted for PSPURP's own Ren'Py player (classic visual novels; games that can't work are refused).",
+    "godot": "experimental — Godot 3/4 games converted for PSPURP's own Godot player (2D best, simple 3D in part).",
+    "gamemaker": "experimental — games with bytecode (most of them); native builds are refused.",
 }
 
 
@@ -197,6 +199,9 @@ class SettingsPage(QWidget):
         self.move_progress.cancel_requested.connect(self._cancel_move)    # once: a connection per move piled up
         self.move_progress.setVisible(False)
         card.body.addWidget(self.move_progress)
+        from .originals_ui import OriginalsRow
+        self.originals_row = OriginalsRow(ctx)
+        card.body.addWidget(self.originals_row)
         lay.addWidget(card)
 
         # --- Storage (free up space on PC) and Backups ---

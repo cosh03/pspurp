@@ -38,15 +38,24 @@ def test_action_note():
 def test_write_report_atomic_utf8(tmp_path):
     card = tmp_path / "card"
     card.mkdir()
-    r = sr.build_report(sr.Tally(added=["Ōkami Ü"]), {}, 5, 4)
+    r = sr.build_report(sr.Tally(added=["Ökami Ü – “1”"]), {}, 5, 4)
     p = sr.write_report(card, r)
     assert p == card / "PSP" / "PSPURP" / "last_sync.json"
     assert json.loads(p.read_text("utf-8")) == r
-    assert "Ōkami Ü" in p.read_text("utf-8")
+    assert "Ökami Ü – “1”" in p.read_text("utf-8")          # the launcher's font has these: written as they are
     assert [x.name for x in p.parent.iterdir()] == ["last_sync.json"]       # no temp file left behind
     r2 = dict(r, stamp="next")
     sr.write_report(card, r2)
     assert json.loads(p.read_text("utf-8"))["stamp"] == "next"
+
+
+def test_report_titles_are_ones_the_launcher_can_draw():
+    t = sr.Tally(added=["ゆめにっき", "Café"], updated=["東方 Project"], removed=["Привет"], imported=["한국"],
+                 notes=["“夢” updated"])
+    r = sr.build_report(t, {"ゆめにっき 2": "it broke"}, None, None)
+    assert r["added"] == ["yumenitki", "Café"] and r["updated"] == ["DongFang Project"]
+    assert r["removed"] == ["Privet"] and r["imported"] == ["HanGug"]
+    assert r["problems"] == ["yumenitki 2: it broke"] and r["notes"] == ["“Meng” updated"]
 
 
 def test_write_safely_never_raises(tmp_path):

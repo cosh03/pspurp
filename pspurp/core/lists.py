@@ -101,6 +101,13 @@ class GameRef:
         """Can be named on another PC (has an itch.io id or page)."""
         return bool(self.itch_url or self.itch_game_id)
 
+    @property
+    def keys(self) -> list[str]:
+        """Everything the game can be found by; two refs of one game share at least one (see ``same_game``)."""
+        return [k for k in ("url:" + self.itch_url if self.itch_url else "",
+                            f"itch:{self.itch_game_id}" if self.itch_game_id else "",
+                            "lib:" + self.library_id if self.library_id else "") if k]
+
     def same_game(self, other: "GameRef") -> bool:
         if self.itch_url and other.itch_url:
             return self.itch_url == other.itch_url
@@ -239,10 +246,12 @@ class GameLists:
         self.loaded_version = VERSION
         self.notice = ""                  # plain note about what happened while loading ("" = all fine)
         self._newer_backed_up = False
+        self._by_game: Optional[dict] = None   # key → [(list, its ref)], see _index
         self.load()
 
     # --- file ---------------------------------------------------------------
     def load(self) -> None:
+        self._by_game = None
         self.lists, self.extra, self.notice = [], {}, ""
         self.loaded_version = VERSION
         if self.file.is_file():
@@ -304,6 +313,7 @@ class GameLists:
         self.lists.insert(0, gl)
 
     def save(self) -> None:
+        self._by_game = None              # every change ends here (also one the disk refuses)
         self.file.parent.mkdir(parents=True, exist_ok=True)
         if self.loaded_version > VERSION and not self._newer_backed_up and self.file.is_file():
             bak = self.file.with_name(f"{self.file.name}.v{self.loaded_version}.bak")
@@ -428,12 +438,35 @@ class GameLists:
             gl.games = new
             self._touch(gl)
 
+    # which lists a game is in, looked up by its keys: the pages ask for every card they paint
+    def _index(self) -> dict:
+        if self._by_game is None:
+            by: dict[str, list] = {}
+            for gl in self.lists:
+                for g in gl.games:
+                    for k in g.keys:
+                        by.setdefault(k, []).append((gl, g))
+            self._by_game = by
+        return self._by_game
+
     def lists_with(self, ref: GameRef) -> list[GameList]:
-        return [gl for gl in self.lists if gl.find(ref) >= 0]
+        """The lists ``ref``'s game is in (Liked too), in the player's order."""
+        by = self._index()
+        hit = {gl.id for k in ref.keys for gl, g in by.get(k, ()) if g.same_game(ref)}
+        return [gl for gl in self.lists if gl.id in hit] if hit else []
+
+    @property
+    def own(self) -> list[GameList]:
+        """The lists the player made (without Liked)."""
+        return [gl for gl in self.lists if not gl.is_liked]
+
+    def own_with(self, ref: GameRef) -> list[GameList]:
+        """The player's own lists the game is in: what the cards' list badge and "In my lists" go by."""
+        return [gl for gl in self.lists_with(ref) if not gl.is_liked]
 
     # --- likes --------------------------------------------------------------
     def is_liked(self, ref: GameRef) -> bool:
-        return self.liked.find(ref) >= 0
+        return any(gl.is_liked for gl in self.lists_with(ref))
 
     def set_liked(self, ref: GameRef, on: bool) -> bool:
         if on:

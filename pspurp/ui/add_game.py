@@ -9,9 +9,11 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QLabel, QStackedWidget, QVB
                                QWidget)
 
 from pspurp.core import GameRecord, GameStatus, import_game, plural
+from pspurp.core.errors import Declined
 from pspurp.core.systems import EXPERIMENTAL_NOTE, SUPPORTED_GAMES
 
 from .context import AppContext
+from .import_ask import ImportAsker, ram_mb
 from .jobs import Job, guarded
 from .widgets import (Card, DropZone, ProgressPanel, ResultBanner, VScrollArea, button, cancel_button, dialog_footer,
                       dialog_header, muted_label, primary_button, dialog_layout, subtitle_label, title_label)
@@ -128,6 +130,7 @@ class AddGameDialog(QDialog):
         rl.addLayout(dialog_footer(self.done_btn, left=[self.again]))
         self.stack.addWidget(res)
 
+        self.asker = ImportAsker(self)
         if paths:
             self.start(paths)
 
@@ -168,7 +171,7 @@ class AddGameDialog(QDialog):
         self.prog_sub.setText("This can take a few minutes for games with lots of music." +
                               (f" {n} more waiting." if n else ""))
         self.job = Job(import_game, src, self.ctx.library, rtp_dir=self.ctx.settings.rtp_path,
-                       auto_rtp=self.ctx.settings.auto_rtp)
+                       auto_rtp=self.ctx.settings.auto_rtp, ask=self.asker.ask, ram_mb=ram_mb(self.ctx))
         self.job.progress.connect(self.progress.update_progress)
         # a closed dialog drops the rest of the queue, but a game that got in still reaches the library page
         ctx = self.ctx
@@ -193,8 +196,13 @@ class AddGameDialog(QDialog):
         self._next()
 
     def _cancelled(self) -> None:
+        declined = self.job is not None and isinstance(self.job.error, Declined)
         self.job = None
-        self.queue.clear()
+        if not declined:
+            self.queue.clear()
+        elif self.queue:        # "Don't add it" is about this game only
+            self._next()
+            return
         if self.added or self.failures:
             self._show_results()
         else:

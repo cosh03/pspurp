@@ -2,25 +2,29 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from pspurp.core import APP_NAME, PSPURPError
 from pspurp.core import paths
+from pspurp.core.child_env import give_back_qt
+from pspurp.core.errors import LibraryMissing
 
 from . import theme
 from .brand import app_icon
 from .context import AppContext
 from .main_window import MainWindow
 from .onboarding import OnboardingDialog, onboarding_needed
-from .widgets import show_error
+from .widgets import confirm, show_error
 from .widgets import run_modal
 
 
 def create_app(argv: list[str] | None = None) -> QApplication:
     app = QApplication.instance() or QApplication(argv or sys.argv)
+    give_back_qt()
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("PSPURP")
     app.setApplicationDisplayName(APP_NAME)
@@ -31,7 +35,8 @@ def create_app(argv: list[str] | None = None) -> QApplication:
         f.setPointSizeF(10)
     app.setFont(f)
     try:   # the Theme setting (Settings page): dark by default
-        from pspurp.core import Settings
+        from pspurp.core import Settings, swap_journal
+        swap_journal.recover_first()
         theme.set_mode(Settings.load().extra.get("theme", "dark"))
     except Exception:  # noqa: BLE001 - a broken settings file must not stop the app; AppContext reports it
         pass
@@ -89,12 +94,66 @@ def _log_python_errors(f) -> None:
     sys.excepthook, threading.excepthook = hook, thread_hook
 
 
+def _open_context() -> AppContext | None:
+    """The app's context; None = quit. A library folder the owner picked that isn't there is asked about, never
+    replaced by a new empty library."""
+    while True:
+        try:
+            return AppContext()
+        except LibraryMissing as e:
+            what = _ask_missing(str(e))
+            if what == "quit":
+                return None
+            if what == "choose":
+                _choose_library()
+
+
+def _ask_missing(message: str) -> str:
+    """"retry" / "choose" / "quit"."""
+    box = QMessageBox()
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle("Library folder not found")
+    box.setText("Library folder not found")
+    box.setInformativeText(message)
+    retry = box.addButton("Try again", QMessageBox.ButtonRole.AcceptRole)
+    choose = box.addButton("Choose another folder…", QMessageBox.ButtonRole.ActionRole)
+    box.setEscapeButton(box.addButton("Quit", QMessageBox.ButtonRole.RejectRole))
+    box.setDefaultButton(retry)
+    run_modal(box)
+    return {retry: "retry", choose: "choose"}.get(box.clickedButton(), "quit")
+
+
+def _choose_library() -> None:
+    """Point the settings at the folder the library is in now, or start a new one in an empty folder."""
+    from pspurp.core import Library, Settings
+    from pspurp.core.library import check_there
+    d = QFileDialog.getExistingDirectory(None, "Choose the folder of your PSPURP library")
+    if not d:
+        return
+    try:
+        check_there(Path(d))
+    except LibraryMissing:
+        if any(Path(d).iterdir()):
+            show_error(None, f"There is no PSPURP library in\n{d}\n\nPick the folder that has library.json in it.",
+                       title="No library there")
+            return
+        if not confirm(None, "Start a new library?", f"This folder is empty:\n{d}\n\nPSPURP can start a new, empty "
+                       "library there. Your other library isn't touched.", "Start a new library"):
+            return
+        Library(Path(d))
+    s = Settings.load()
+    s.library_dir = d
+    s.save()
+
+
 def main(argv: list[str] | None = None) -> int:
     _enable_crash_log()
     app = create_app(argv)
     _quit_on_signals(app)   # from the start: also covers the first-run guide and the start-up jobs
     try:
-        ctx = AppContext()
+        ctx = _open_context()
+        if ctx is None:
+            return 1
     except (PSPURPError, OSError) as e:      # a data folder that can't be read or written: a box, not a traceback
         show_error(None, str(e) if isinstance(e, PSPURPError) else
                    f"PSPURP couldn't open its data folder ({e.strerror or e}). Check that the disk is there and "

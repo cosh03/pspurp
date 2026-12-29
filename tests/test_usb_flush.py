@@ -2,14 +2,22 @@
 at most FLUSH_EVERY_S of FAT / directory writes (Street 2026-12-10: ~7 MB lost when the PSP left mid-write)."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
+import sys
 from pathlib import Path
+
+import pytest
 
 from pspurp.core import card as cardmod
 from pspurp.core import cardfs, sync
 
 
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="Linux' own calls (Windows: test_windows_os.py)")
+
+
+@linux_only
 def test_is_fat_dev_reads_mountinfo(tmp_path: Path, monkeypatch) -> None:
     mi = tmp_path / "mountinfo"
     mi.write_text("22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n"
@@ -25,9 +33,9 @@ def test_flush_paced_only_fat_and_at_most_every_interval(tmp_path: Path, monkeyp
     flushed = []
     monkeypatch.setattr(cardmod, "_syncfs", lambda p: flushed.append(p))
     monkeypatch.setattr(cardmod, "_flush_last", {})
-    monkeypatch.setattr(cardmod, "_is_fat_dev", lambda dev: False)
+    monkeypatch.setattr(cardmod, "_on_fat", lambda path, dev: False)
     assert not cardmod.flush_paced(tmp_path, now=0.0) and not flushed      # the PC's own disk: never
-    monkeypatch.setattr(cardmod, "_is_fat_dev", lambda dev: True)
+    monkeypatch.setattr(cardmod, "_on_fat", lambda path, dev: True)
     assert cardmod.flush_paced(tmp_path, now=10.0)                          # first write: at once
     assert not cardmod.flush_paced(tmp_path, now=10.5)
     assert cardmod.flush_paced(tmp_path, every=1.0, now=11.0)
@@ -71,10 +79,6 @@ def test_classic_usb_sync_copy_flushes(tmp_path: Path, monkeypatch) -> None:
 
 
 # ---- the stick stops taking writes mid-sync (USB reset -> "medium may have changed" -> offline / read-only) ----
-import errno
-
-import pytest
-
 from conftest import make_game
 from pspurp.core.importer import import_game
 from pspurp.core.settings import Layout
@@ -168,6 +172,7 @@ def test_plain_write_error_on_a_healthy_stick_still_continues(lib, card, two_gam
     assert not res.card_lost and "Alpha Game" in res.failed and [x.game_id for x in res.done] == [b.id]
 
 
+@linux_only
 def test_card_broken_read_only_after_writable_offline_gone(tmp_path, monkeypatch):
     import types
     flags = {"f": 0}
@@ -187,7 +192,7 @@ def test_card_broken_read_only_after_writable_offline_gone(tmp_path, monkeypatch
 
 def test_flush_paced_raises_on_eio_or_broken(tmp_path, monkeypatch):
     monkeypatch.setattr(cardmod, "_flush_last", {})
-    monkeypatch.setattr(cardmod, "_is_fat_dev", lambda dev: True)
+    monkeypatch.setattr(cardmod, "_on_fat", lambda path, dev: True)
     monkeypatch.setattr(cardmod, "card_broken", lambda p: "")
     monkeypatch.setattr(cardmod, "_syncfs", lambda p: errno.EIO)    # writeback lost data since the last flush
     with pytest.raises(cardmod.CardLost):

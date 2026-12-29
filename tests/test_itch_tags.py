@@ -67,3 +67,11 @@ def test_merged_source_feeds_discover_merge_and_full_page_rule():
     assert not feed.engines["love2d"].exhausted
     batch = feed.take_batch()
     assert [g.title for g in batch[:2]] == ["A", "T0"] and len({g.url for g in batch}) == len(batch)
+
+
+def test_godot_source_reads_made_with_and_tag_lists():
+    gd = itch.SOURCES_BY_KEY["godot"]
+    assert gd.paths == ("made-with-godot", "tag-godot") and gd.system == "godot"
+    assert gd.url(1, True) == "https://itch.io/games/made-with-godot.xml"
+    assert gd.key in itch.DEFAULT_SOURCES            # always on (experimental label), not opt-in
+    assert itch.guess_system([], ["godot-engine"]) == "godot" and itch.guess_system([], ["Godot 4"]) == "godot"

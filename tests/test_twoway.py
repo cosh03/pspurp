@@ -158,8 +158,17 @@ def world(lib, card, tmp_path):
     return dict(a=a, b=b, g=g, ad=ad, sd=sd)
 
 
+def own_backups(lib, card, game_id):
+    """The card gets an id, and this game's backups are the ones taken off it."""
+    (card / "PSP" / "PSPURP").mkdir(parents=True, exist_ok=True)
+    (card / "PSP" / "PSPURP" / "card-id.txt").write_text("cafe0123cafe0123\n")
+    for b in saves.list_backups(lib, game_id):
+        b.path.rename(b.path.with_name(b.id + twoway.save_origin.tag_for(card)))
+
+
 def test_plan_two_way_proposes_both_directions(lib, card, world):
     a, b, g = world["a"], world["b"], world["g"]
+    own_backups(lib, card, a.id)
     plan = twoway.plan_two_way(lib, card, PG)
     by = {it.key: it for it in plan.items}
     # Alpha: game up to date, saves differ, PSP newer -> pull proposed, user may flip
@@ -224,6 +233,7 @@ def test_run_two_way_proposed_selection(lib, card, world):
 
 def test_run_two_way_flipped_save_direction_backs_up_psp_first(lib, card, world):
     a, ad = world["a"], world["ad"]
+    own_backups(lib, card, a.id)
     plan = twoway.plan_two_way(lib, card, PG)
     sel = Selection({k: False for k in (it.key for it in plan.items)}, {a.id: Direction.TO_PSP})
     n_before = len(saves.list_backups(lib, a.id))
@@ -310,20 +320,20 @@ def test_sync_item_subtitle_shows_system_and_size(lib, card, world):
     assert "AlphaGame" not in ia.subtitle
 
 
-def test_save_note_equal_times_describes_file_set(tmp_path):
+def test_save_note_equal_times_describes_file_set(lib, tmp_path):
     t = time.time() - 100
-    psp_dir, pc_dir = tmp_path / "psp", tmp_path / "pc"
+    psp_dir, pc_dir = tmp_path / "psp", lib.saves_dir("k") / "20260101-120000-card-c1"
     psp_dir.mkdir()
-    pc_dir.mkdir()
+    pc_dir.mkdir(parents=True)
     for d, names in ((psp_dir, ["Save01.lsd"]), (pc_dir, ["Save01.lsd", "Save14.lsd", "Save15.lsd"])):
         for n in names:
             (d / n).write_bytes(b"same" if n == "Save01.lsd" else b"old-" + n.encode())
             set_mtime(d / n, t if n == "Save01.lsd" else t - 5000)
     it = twoway.SyncItem("k", "T", "k")
     it.psp_saves = twoway._side(list(psp_dir.iterdir()))
-    it.pc_saves = twoway._side(list(pc_dir.iterdir()))
-    twoway._propose_saves(it)
-    assert it.save_clash
+    c = twoway.choose_saves(lib, "k", it.psp_saves, twoway.save_origin.Card("c1"))
+    it.pc_saves, it.save_action, it.save_clash = c.pc, c.action, c.clash
+    assert it.save_clash and it.save_action == Direction.TO_PC
     note = it.save_note(Direction.TO_PC)
     assert "newer" not in note and "2 old save files removed on the PSP" in note
 

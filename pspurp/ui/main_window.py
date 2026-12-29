@@ -258,8 +258,11 @@ class MainWindow(QMainWindow):
         self.device_page = DevicePage(self.device)
         self.psp_hub = self.device_page.hub       # renders the Changes / On the PSP / Recent cards the page shows
         self.saves = SavesPage(ctx)
-        # over the link there's no memory stick folder: the Saves page says so and offers USB drive mode
+        # over the link there's no memory stick folder: the Saves page backs up / restores through the pending
+        # core (its shadow card + the link's CardFS); without one it offers USB drive mode
         self.saves.link_state = self._saves_link_state
+        self.saves.link_core = lambda: ctx.pending.core
+        ctx.pending.syncFinished.connect(self.saves.link_changed)     # "N save files on the PSP" after a sync
         self.saves.usb_drive_requested.connect(lambda: self.device.act("usb_drive"))
         self.device.link_changed.connect(self.saves.link_changed)
         self.settings = SettingsPage(ctx)
@@ -309,6 +312,9 @@ class MainWindow(QMainWindow):
         from .itch_automatch_ui import AutoMatcher, AutoMatchNotice
         self.automatch_notice = AutoMatchNotice(ctx)
         main.addWidget(self.automatch_notice)
+        from .originals_ui import ReconvertLine
+        self.reconvert_line = ReconvertLine(ctx)     # "12 games need converting again": originals kept elsewhere
+        main.addWidget(self.reconvert_line)
         self.rebuild_notice = NoticeBar()     # "Rebuilt …": a note under the pages, no box that takes the focus
         main.addWidget(self.rebuild_notice)
         self.automatch = AutoMatcher(ctx, self.automatch_notice, self)
@@ -326,6 +332,7 @@ class MainWindow(QMainWindow):
         self.community.get_requested.connect(self.get_from_list)
         self.community.discover_requested.connect(lambda: self.show_page(1))
         self.community.list_copied.connect(self.open_game_list)
+        self.discover.details.list_requested.connect(self.open_game_list)
         self.psp.states_changed.connect(self.library.set_sync_states)
         from .psp_link_ui import PspLinkController
         self.psp_link = PspLinkController(ctx, self.psp, self)
@@ -540,6 +547,7 @@ class MainWindow(QMainWindow):
                                psp_bytes=psp)
         dlg.sync_requested.connect(self._sync_from_detail)
         dlg.settings_requested.connect(self.open_settings)
+        dlg.list_requested.connect(self.open_game_list)
         run_modal(dlg)
 
     def open_settings(self, section: str = "") -> None:

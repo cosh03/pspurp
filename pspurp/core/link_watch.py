@@ -33,6 +33,45 @@ RETRY_S = (1.0, 2.0, 5.0)      # connect retries while the PSP's transfer isn't 
 POLL_S = 1.0
 FIND_EVERY_S = 5.0
 COMMAND_GAP_S = 0.5            # the launcher reads pspurp-input every 250 ms: never overwrite an unread command
+COMMAND_WAIT_S = 3.0           # a command from outside the watcher waits this long for its turn, then gives up
+
+
+def _write_command(root: Path, seq: int, text: str) -> None:
+    tmp = root / ".pspurp-input.app"
+    tmp.write_text(f"{seq} {text}\n")
+    os.replace(tmp, root / INPUT)
+
+
+def reload_launcher(root: Path, card_id: str = "", clock: Callable[[], float] = time.time,
+                    sleep: Callable[[float], None] = time.sleep) -> Optional[bool]:
+    """The command LinkWatcher sends after a sync, for a sync without the window (core/cli.py): the launcher behind
+    ``root`` (the host0: of that PSP's relay) takes its pending files and reads its game list again. None = not its
+    turn (a game runs: the launcher reads the list when it comes back); False = it could not be sent."""
+    try:
+        hello = parse_hello((root / HELLO).read_bytes(), now=clock())
+        if card_id and hello.card_id and hello.card_id != card_id:
+            return False                                 # another PSP is on this cable by now
+        if not hello.launcher_running:
+            return None
+        end = clock() + COMMAND_WAIT_S
+        while True:
+            try:
+                age, last = clock() - (root / INPUT).stat().st_mtime, (root / INPUT).read_text(errors="replace")
+            except FileNotFoundError:
+                age, last = COMMAND_GAP_S, ""
+            if not 0 <= age < COMMAND_GAP_S:
+                break
+            if clock() >= end:
+                return False
+            sleep(COMMAND_GAP_S - age)
+        seq = int(clock() * 10) % 1_000_000_000
+        if last.split()[:1] == [str(seq)]:               # the launcher skips a number it has seen
+            seq += 1
+        _write_command(root, seq, "pending apply")
+        return True
+    except (OSError, ValueError) as e:
+        print(f"link: command not sent: {e}", file=sys.stderr)
+        return False
 
 
 def hello_via_wifi(hello: Optional[Hello]) -> bool:
@@ -260,11 +299,8 @@ class LinkWatcher:
             return
         text = self._queue.pop(0)
         self._seq += 1
-        line = f"{self._seq} {text}\n"
         try:
-            tmp = self.root / ".pspurp-input.app"
-            tmp.write_text(line)
-            os.replace(tmp, self.root / INPUT)
+            _write_command(self.root, self._seq, text)
             self._last_cmd = now
         except OSError as e:
             print(f"link watch: command not sent: {e}", file=sys.stderr)

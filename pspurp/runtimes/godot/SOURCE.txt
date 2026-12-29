@@ -1,0 +1,8 @@
+EBOOT.PBP, rt.pak: PSPURP's player for games made with Godot 3 and 4 = our own PSP program (nothing of Godot itself runs in it), its engine in
+Lua as bytecode (rt.pak), and the PSP core of pspurp-love.
+Source: cosh03/pspurp-godot, tag pspurp-0.7.0 (our development commit 764762fca374; the core is in it, pspurp-love 3e4ceaf).
+Built Dec 29 2026 07:35:20 UTC with GCC 15.2.0 of pspdev: `SOURCE_DATE_EPOCH=1798529720 PSPDEV=<pspdev> ./build.sh`.
+TOOLCHAIN.md there names the commits of the toolchain, the checksums of both files, and what decides if a build of yours has the same bytes.
+bin/gdlua (the PC's Lua that makes the bytecode) is built with every PSPURP package: packaging/build-gdlua.py, source in packaging/gdlua (from the same commit).
+Licences of the parts are listed in LICENSE.md.
+Source of this build: https://github.com/cosh03/pspurp-godot/tree/pspurp-0.7.0

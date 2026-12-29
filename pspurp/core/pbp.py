@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -137,6 +138,20 @@ class Pbp:
             out += self.sections.get(n, b"")
         out[8:40] = struct.pack("<8I", *offs)
         return bytes(out)
+
+
+def intact(eboot: Path) -> bool:
+    """The file is a PBP with a program in it and holds all its sections (not a cut or wrong download)."""
+    try:
+        with open(eboot, "rb") as f:
+            head = f.read(40)
+            size = os.fstat(f.fileno()).st_size
+    except OSError:
+        return False
+    if len(head) < 40 or head[:4] != PBP_MAGIC:
+        return False
+    offs = struct.unpack("<8I", head[8:40])
+    return offs[0] >= 40 and all(a <= b for a, b in zip(offs, offs[1:])) and offs[6] < offs[7] <= size
 
 
 _ENGINE_VER_CACHE: dict[tuple, str] = {}

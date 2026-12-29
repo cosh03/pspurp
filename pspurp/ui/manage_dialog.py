@@ -13,7 +13,7 @@ from pspurp.core import (Cancelled, CardEntry, DeleteResult, PSPURPError, SyncSt
 from pspurp.core.jobs import Reporter
 
 from .context import AppContext
-from pspurp.core import systems
+from pspurp.core import save_origin, systems
 from .jobs import Job, guarded
 from .widgets import (Card, Chip, EmptyState, ProgressPanel, ResultBanner, SpaceBar, VScrollArea, WrapLabel, button, dialog_layout,
                       name_list, primary_button, show_error, subtitle_label, title_label)
@@ -72,22 +72,30 @@ class DeleteConfirm(QDialog):
         sub.setObjectName("Subtitle")
         lay.addLayout(dialog_header(title, sub))
         lay.addWidget(_wrapped(name_list(lines, 8, "\n")))     # 40 games must not make it taller than the screen
+        # Owner 12-13: saves stay on the memory stick unless "Also delete saves" is ticked (off by default);
+        # library games' saves are backed up to this PC first: kept saves always (the box shows it ticked and
+        # greyed), deleted ones unless the owner unticks it.
+        self.delete_saves = QCheckBox(f"Also delete saves ({plural(sum(e.saves for e in with_saves), 'save file')})")
+        self.delete_saves.setToolTip("Off: only the game files go; the folder stays with just the save files in it")
         self.backup = QCheckBox("Back up saves to this PC first")
         self.backup.setChecked(True)
-        self.keep = QCheckBox("Keep the saves on the memory stick")
-        self.keep.setToolTip("Only the game files go; the folder stays with just the save files in it")
+        self._backup_pick = True
+        self.delete_saves.toggled.connect(self._sync_backup)
         if with_saves:
+            lay.addWidget(self.delete_saves)
             if lib_saves:
                 lay.addWidget(self.backup)
-            lay.addWidget(self.keep)
             if strangers and any(e.saves for e in strangers):
                 lay.addWidget(_wrapped("Saves of a game that isn't in your library can only be backed up by moving "
                                        "the game to this PC first.", muted=True))
         else:
             self.backup.setChecked(False)
+            self._backup_pick = False
+        self._sync_backup(self.delete_saves.isChecked())
         if strangers:
             anyway = button("Delete anyway", "trash", kind="Danger")
-            anyway.setToolTip("Delete without copying anything to this PC — the game and its saves are gone")
+            anyway.setToolTip("Delete without copying the game to this PC; its saves go too only when "
+                              "“Also delete saves” is ticked")
             anyway.clicked.connect(lambda: self._pick("delete"))
             move = primary_button("Move to PC, then delete", "library")
             move.clicked.connect(lambda: self._pick("move"))
@@ -100,6 +108,30 @@ class DeleteConfirm(QDialog):
         lay.addLayout(row)
         self.adjustSize()
         self.setMinimumHeight(max(self.sizeHint().height(), lay.heightForWidth(self.width())))   # never squashed
+
+    @property
+    def keep(self) -> bool:
+        """Leave the saves on the memory stick (the default: "Also delete saves" unticked)."""
+        return not self.delete_saves.isChecked()
+
+    @property
+    def backup_first(self) -> bool:
+        """Copy the saves to this PC before deleting (always when they stay: the extra copy costs nothing)."""
+        return self.backup.isChecked()
+
+    def _sync_backup(self, deleting: bool) -> None:
+        """"Back up saves" is a choice only when the saves go: with them kept it is greyed out (still ticked)."""
+        if deleting:
+            self.backup.setEnabled(True)
+            self.backup.setChecked(self._backup_pick)
+            self.backup.setToolTip("")
+            return
+        if self.backup.isEnabled():
+            self._backup_pick = self.backup.isChecked()      # the owner's pick comes back when he ticks delete
+        self.backup.setChecked(self._backup_pick or any(e.saves and e.in_library for e in self.entries))
+        self.backup.setEnabled(False)
+        self.backup.setToolTip("The saves stay on the memory stick; a copy goes to this PC too (Saves page)")
+
 
     def _pick(self, choice: str) -> None:
         self.choice = choice
@@ -118,11 +150,14 @@ def _run_batch(entries: list[CardEntry], card_root, lib, choice: str, backup: bo
             return done, failed, True
         r = rep.sub(i / len(entries), (i + 1) / len(entries))
         try:
+            if e.card_id:
+                save_origin.same_card(card_root, e.card_id)
             if choice == "move" and not e.in_library:
                 done.append(move_to_pc(e.card_game, card_root, lib, r, cancel))
             else:
                 r(0.0, f"Deleting “{e.title}”…")
-                done.append(delete_card_game(e.card_game, card_root, lib, backup_saves=backup, keep_saves=keep))
+                done.append(delete_card_game(e.card_game, card_root, lib, backup_saves=backup, keep_saves=keep,
+                                             told=e.saves))
         except Cancelled:
             return done, failed, True
         except (OSError, PSPURPError) as ex:
@@ -340,7 +375,7 @@ class ManageDialog(QDialog):
         if not dlg.choice:
             return
         self._start(_run_batch, entries, self.ctx.card.root, self.ctx.library, dlg.choice,
-                    dlg.backup.isChecked(), dlg.keep.isChecked(),
+                    dlg.backup_first, dlg.keep,
                     title="Moving to this PC…" if dlg.choice == "move" else "Deleting…")
 
     def _add(self, e: CardEntry) -> None:

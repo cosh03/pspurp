@@ -25,10 +25,14 @@ RUNTIME=$(fetch https://github.com/AppImage/type2-runtime/releases/download/2025
 
 VERSION=$("$PYTHON" -c "from pspurp.core.version import APP_VERSION; print(APP_VERSION)")
 [ -x pspurp/bin/ffmpeg ] || "$PYTHON" packaging/fetch-tools.py
+"$PYTHON" packaging/build-midi.py   # pspurp/bin/midisynth + its sound font: MIDI music of AGS games
+"$PYTHON" packaging/build-gdlua.py  # pspurp/bin/gdlua: compiles the scripts of Godot games
 packaging/build-relay.sh   # pspurp/bin/usbhostfs_pc: the PC side of the USB link (static libusb)
+packaging/build-dbus.sh    # libdbus for Qt, without libsystemd
 
-PSPURP_ONEDIR=1 "$PYTHON" -m PyInstaller --noconfirm --workpath "$WORK/pyi" --distpath "$WORK/pyi-dist" \
-    packaging/pspurp.spec
+PSPURP_ONEDIR=1 PSPURP_LIBDBUS="$(cd "$WORK/dbus" && pwd)/libdbus-1.so.3" \
+    "$PYTHON" -m PyInstaller --noconfirm --workpath "$WORK/pyi" --distpath "$WORK/pyi-dist" packaging/pspurp.spec
+"$PYTHON" packaging/check_bundle.py "$WORK/pyi-dist/pspurp"   # nothing may be missing on the user's system
 
 APPDIR="$WORK/PSPURP.AppDir"
 rm -rf "$APPDIR"

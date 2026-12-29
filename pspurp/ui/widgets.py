@@ -1026,6 +1026,27 @@ def confirm(parent: QWidget | None, title: str, message: str, yes: str = "Contin
     return box.clickedButton() is ok
 
 
+def confirm_check(parent: QWidget | None, title: str, message: str, yes: str, check: str,
+                  checked: bool = False, tip: str = "") -> tuple[bool, bool]:
+    """``confirm`` with one tick box under the text (e.g. "Also delete saves"). Returns (accepted, ticked)."""
+    from PySide6.QtWidgets import QCheckBox
+    box = QMessageBox(_live_parent(parent))
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle(title)
+    box.setText(title)
+    box.setInformativeText(message)
+    cb = QCheckBox(check)
+    cb.setChecked(checked)
+    if tip:
+        cb.setToolTip(tip)
+    box.setCheckBox(cb)
+    ok = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
+    box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(ok)
+    run_modal(box)
+    return box.clickedButton() is ok, cb.isChecked()
+
+
 class ToolIconButton(QToolButton):
     def __init__(self, icon_name: str, tooltip: str, checkable: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)

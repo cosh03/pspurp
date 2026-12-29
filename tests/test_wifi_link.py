@@ -119,7 +119,7 @@ def test_sync_over_the_shadow_writes_key(lib, card, world, tmp_path):  # noqa: F
     (card / wifi_link.CARD_ID_REL).write_text(CID + "\n")
     wifi_link.set_wanted(CID, True)
     fs = cardfs.MountedCardFS(card)
-    sh = sync_core.shadow_for(lib, "t")
+    sh = sync_core.shadow_for(lib, CID)
     sh.verify(fs)
     p = sync_core.plan(lib, sh, Layout.PSPURP, free=fs.free_bytes(), total=fs.free_bytes())
     out = sync_core.run(lib, sh, fs, p, Selection.proposed(p), layout=Layout.PSPURP)

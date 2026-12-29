@@ -105,6 +105,11 @@ in `love_layout()`), `games/<library id>/` (each with its pspurp.json, `CardGame
 after `manage.delete_card_game`). Sync adds an `ActionKind.PSPURP` action (`plan_base` → `BasePlan`); title / cover are
 part of a PSPURP game's build hash. PICO-8 saves there: shared `players/pico8/cdata/`, matched by `cartdata()` keys +
 `pspurp-cdata.txt`; layout switches move them (`sync._migrate_saves`). Leaving the layout removes our shared files.
+PSP fonts (`romanize.py`, vendored AnyAscii in `third_party/anyascii`): an index entry gets `display_title` only when
+the launcher's font (U+0020-007E, U+00A0-00FF + 10 extras) lacks a character of the title (romanised, never empty:
+the id); a pspurp.json gets `title_ascii` (HOME menu, 8x8 ASCII font) whenever the title is not ASCII;
+last_sync.json lines and the link's transfer label go through `launcher_safe`. An entry's `info` leaves out what the
+launcher draws before it (the system's long name: `without_system`), "2003 · 58 MB" for RPG Maker, else the size.
 
 ## Library — `library.py`
 - `Library(settings.library_path)`; `.games() -> list[GameRecord]` (sorted by title), `.get(id)`, `id in lib`.
@@ -215,11 +220,14 @@ part of a PSPURP game's build hash. PICO-8 saves there: shared `players/pico8/cd
   `full_text()`); `runs_for(lib, id)` (newest first), `latest_run(lib, id)`, `collect_from_status(lib, status)`.
 
 ## Saves — `saves.py`
-- `backup_saves(lib, id, card_root) -> SaveBackup | None`, `backup_all(lib, card_root)`,
+- `backup_saves(lib, id, card_root) -> SaveBackup | None`, `backup_all(lib, card_root) -> BackupAll` (a dict id ->
+  backup, game by game; `.failed`: id -> why that game's saves couldn't be backed up),
   `list_backups(lib, id)` (newest first; `.id, .label, .files, .created`; `files` are labels that may hold a
   sub-folder: `Save01.lsd`, `SAVEFILES/x.srm`, `cdata/x.p8d`, `save/slot1/run.sav`), `saves_on_card(lib, id, card_root)`.
   All of them also find a hand-copied folder of the game (`locate_game`); copies keep the files' own dates.
-- `restore_conflicts(lib, id, backup_id, card_root) -> [names]` → confirm → `restore_backup(..., overwrite=True)`.
+- `restore_conflicts(lib, id, backup_id, card_root) -> [names]` → confirm → `restore_backup(..., overwrite=names)`
+  (only the agreed names are replaced: another save found at copy time raises `SavesConflict` again, nothing
+  written; `overwrite=True` replaces any).
 - `export_backup_zip(lib, id, backup_id, dest_zip)`, `delete_backup(lib, id, backup_id)`.
 
 ## Export — `export.py`

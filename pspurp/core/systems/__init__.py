@@ -2,7 +2,9 @@
 
 Ids: ``rpgmaker`` (RPG Maker 2000/2003 through EasyRPG), ``gba`` / ``gb`` / ``gbc`` / ``nes`` (RetroArch),
 ``pico8`` (FAKE-08), ``bitsy`` (our Bitsy player), ``love`` (LOVE-WrapLua, experimental), ``tic80`` (our TIC-80
-player, Lua carts), ``ags`` (our Adventure Game Studio player), ``renpy`` (our Ren'Py subset player, experimental).
+player, Lua carts), ``ags`` (our Adventure Game Studio player), ``renpy`` (our Ren'Py subset player, experimental),
+``godot`` (2D Godot 3/4 games converted for our Godot player, experimental), ``gamemaker`` (GameMaker games made
+ready for the PSP, with their own build of our GameMaker player, experimental).
 """
 from __future__ import annotations
 
@@ -20,6 +22,8 @@ from .retro import GB, GBA, GBC, NES, RetroSystem
 from .rpgmaker import RpgMakerSystem
 from .tic80 import Tic80System
 from .renpy import RENPY, RenpySystem
+from .godot import GODOT, GodotSystem
+from .gamemaker import GAMEMAKER, GameMakerSystem
 
 RPGMAKER = RpgMakerSystem()
 PICO8 = Pico8System()
@@ -27,18 +31,19 @@ BITSY = BitsySystem()
 TIC80 = Tic80System()
 
 SYSTEMS: dict[str, GameSystem] = {s.id: s for s in (RPGMAKER, GBA, GB, GBC, NES, PICO8, TIC80, BITSY, LOVE, AGS,
-                                                   RENPY)}
+                                                   RENPY, GODOT, GAMEMAKER)}
 RETRO_IDS = ("gba", "gb", "gbc", "nes")
 MANIFEST_KINDS = {s.manifest_kind: s.id for s in SYSTEMS.values()}   # "game" → rpgmaker, "gba" → gba …
 
 # what PSPURP takes, in one sentence (Library's empty state, Add game): experimental systems come last, marked so
 SUPPORTED_GAMES = ("RPG Maker 2000/2003 games, Game Boy / Game Boy Color / Game Boy Advance and NES ROMs, PICO-8 and "
-                   "TIC-80 carts, Bitsy and Adventure Game Studio (AGS) games, and (experimentally) LÖVE games and "
-                   "Ren'Py visual novels")
+                   "TIC-80 carts, Bitsy and Adventure Game Studio (AGS) games, and (experimentally) LÖVE games, "
+                   "Ren'Py visual novels, Godot games and GameMaker games")
 NO_GAME_MSG = ("No game PSPURP knows was found here. It takes RPG Maker 2000/2003 games (RPG_RT.ldb + "
                "RPG_RT.lmt), Game Boy / Game Boy Color / Game Boy Advance / NES ROMs, PICO-8 carts (.p8 / .p8.png), "
                "TIC-80 carts (.tic, Lua), Bitsy games (the exported .html page), LÖVE games (.love, a folder with main.lua, or the game's .exe), "
-               "Adventure Game Studio games (the game's .exe or .ags with its files) and, unless Settings › Ren'Py "
+               "Adventure Game Studio games (the game's .exe or .ags with its files), Godot games (a project folder "
+               "with project.godot, a .pck, or the exported game), GameMaker games (the folder with data.win) and, unless Settings › Ren'Py "
                "visual novels is turned off, Ren'Py visual novels (the downloaded game).")
 
 
@@ -113,8 +118,8 @@ def single_file_extensions() -> tuple:
     return tuple(dict.fromkeys(out))
 
 
-__all__ = ["SYSTEMS", "RETRO_IDS", "RPGMAKER", "GBA", "GB", "GBC", "NES", "PICO8", "TIC80", "BITSY", "LOVE", "AGS", "RENPY", "GameSystem",
+__all__ = ["SYSTEMS", "RETRO_IDS", "RPGMAKER", "GBA", "GB", "GBC", "NES", "PICO8", "TIC80", "BITSY", "LOVE", "AGS", "RENPY", "GODOT", "GAMEMAKER", "GameSystem",
            "Detected", "Prepared", "SaveFile", "CardFolderInfo", "LAUNCH_FILE", "CARD_EXTRAS", "EXPERIMENTAL_NOTE", "SUPPORTED_GAMES",
            "get", "by_manifest_kind", "labels", "detect", "detect_from_names", "detect_card_folder",
            "single_file_extensions", "bundled_runtime", "humanise_name", "read_launch_file", "walk_files",
-           "RetroSystem", "LoveSystem", "AgsSystem", "RenpySystem", "Pico8System", "Tic80System", "BitsySystem", "RpgMakerSystem"]
+           "RetroSystem", "LoveSystem", "AgsSystem", "RenpySystem", "GodotSystem", "Pico8System", "Tic80System", "BitsySystem", "RpgMakerSystem"]

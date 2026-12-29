@@ -3,3 +3,5 @@ Source: https://github.com/cosh03/pspurp-retro (the RetroArch core patches and b
 Built from commit c1888b8 (2026-11-30: EBOOT.PBP from main.c / pspurp_launch.c as of b90318e; ../retroarch/cores
 "pspurp3" from retroarch/*.patch + build-cores.sh at c1888b8).
 Unchanged through commit 97aece5 (later commits: docs, licence holder, build work dir from local.env; checked 2026-12-09).
+Update 2026-12-17: ../retroarch/cores rebuilt as "pspurp4" from retroarch/*.patch + build-cores.sh at branch rtc-retro d04e2f7 (new pspurp-rtc.patch: libc's time() from the RTC; on a real PSP it gave only the seconds of the UTC day, so Gambatte's cartridge clock jumped back at every UTC midnight; not merged yet). EBOOT.PBP unchanged (the launcher itself reads no clock).
+Source of this build: https://github.com/cosh03/pspurp-retro/tree/pspurp-0.7.0

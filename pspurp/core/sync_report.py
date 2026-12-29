@@ -61,9 +61,11 @@ def new_stamp() -> str:
 
 
 def _strs(items, cap: int = MAX_LIST) -> list[str]:
+    """Unique non-empty lines, in the form the launcher's font can draw (CJK titles romanised, not "?????")."""
+    from .romanize import launcher_safe
     out: list[str] = []
     for x in items:
-        s = str(x)
+        s = launcher_safe(str(x))
         if s and s not in out:
             out.append(s)
     return out[:cap]

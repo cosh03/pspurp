@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import threading
 import time
 import zlib
@@ -143,6 +144,26 @@ def test_space_check_refuses_before_sending(tmp_path: Path) -> None:
         assert not any(typ == pt.T_PUT for typ, _ in fake.log)
         fake.free_bytes = 64 << 20
         assert t.push_batch(items).ok
+
+
+def test_space_check_counts_what_the_replaced_files_give_back(tmp_path: Path) -> None:
+    """An update of all players: 4 x 1 MB over 4 x 1 MB grows nothing and needs room for one file at a time."""
+    fake = FakePsp(tmp_path / "card")
+    mb = 1 << 20
+    items = mk(tmp_path, 4, mb - 100)
+    with pt.PspTransfer.connect(fake.connector) as t:
+        assert t.push_batch(items).ok
+        for it in items:
+            it.src.write_bytes(os.urandom(mb))
+        fake.free_bytes = 2 * mb + 65536            # one new file + the margin
+        assert t.push_batch(items, compare="none").ok
+        assert all(fake.local(it.dest).read_bytes() == it.src.read_bytes() for it in items)
+        for it in items:
+            it.src.write_bytes(os.urandom(mb))
+        fake.free_bytes = 2 * mb - 65536
+        with pytest.raises(pt.TransferError) as e:
+            t.push_batch(items, compare="none")
+        assert e.value.code == pt.XE_SPACE
 
 
 def test_reconnect_wait_continues_after_drop(tmp_path: Path) -> None:
@@ -547,6 +568,18 @@ def test_batch_label_names_the_game(monkeypatch) -> None:
     assert cardfs.batch_label([f"{g}/e67/a", f"{g}/zz/b"]) == "2 games"
     assert cardfs.batch_label(["ms0:/PSP/GAME/PSPURP/players/love/EBOOT.PBP"]) == "PSPURP players"
     assert cardfs.batch_label(["ms0:/PSP/PSPURP/x.txt", f"{g}/e67/a"]) == "PSPURP files"
+    monkeypatch.setattr(cardfs, "TITLE_OF", lambda gid: {"jp": "ゆめにっき", "fr": "Café", "x": "💀💀"}[gid])
+    assert cardfs.batch_label([f"{g}/jp/a"]) == "yumenitki"      # the PSP's font has no kana
+    assert cardfs.batch_label([f"{g}/fr/a"]) == "Café"
+    assert cardfs.batch_label([f"{g}/x/a"]) == ":skull::skull:"
+
+
+def test_label_bytes_are_capped_on_a_character_boundary() -> None:
+    assert pt._label_bytes("") == b"" and pt._label_bytes(None) == b""
+    assert pt._label_bytes("ARR World") == b"ARR World"
+    lab = pt._label_bytes("é" * 40)                          # 2 bytes each: 63 would cut the 32nd in half
+    assert len(lab) == 62 and lab.decode("utf-8") == "é" * 31
+    assert len(pt._label_bytes("x" * 100)) == pt.LABEL_MAX
 
 
 def test_lost_space_over_the_link_lists_the_whole_card(tmp_path: Path) -> None:
@@ -795,6 +828,87 @@ def test_a_slow_card_with_batched_answers_is_not_a_lost_link(tmp_path: Path) -> 
         for stream in (False, True):
             r = t.push_batch(items, compare="none", stream=stream)
             assert r.ok and all(f.status == "ok" for f in r.files)
+
+
+def _roomy(fake: FakePsp) -> socket.socket:
+    """The fake's socket with room for 128 KB, so the PC has sent it all and only waits."""
+    s = fake.connector()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
+    return s
+
+
+def test_a_big_file_over_slow_wifi_is_not_a_lost_link(tmp_path: Path) -> None:
+    """HW Slim 2026-12-28: over Wi-Fi the last MBs of a big file were still in the buffers when the limit (reckoned at
+    256 KB/s) ran out: the link was dropped and the file sent from the start, again and again."""
+    fake = FakePsp(tmp_path / "card")
+    # 128 KB answered after 3.25 s; silence allowed: 0.6 + 0.5 (file) + 128 KB / rate = 3.8 s at 48 KB/s, 1.6 s at 256
+    fake.slow_file = 3.25
+    connects = []
+
+    def connector():
+        connects.append(1)
+        return _roomy(fake)
+    with pt.PspTransfer.connect(connector, timeout=0.6) as t:
+        r = t.push_batch(mk(tmp_path, n=1, size=128 * 1024), compare="none")
+    assert r.ok and len(connects) == 1
+
+
+def test_a_link_that_dies_near_the_end_of_a_big_file_is_noticed_soon(tmp_path: Path, monkeypatch) -> None:
+    """Only what the buffers can still hold is waited for, not the whole unanswered file: 150 MB took 54 min."""
+    monkeypatch.setattr(pt.PspTransfer, "PIPE_MAX", 64 * 1024, raising=False)
+    fake = FakePsp(tmp_path / "card")
+    it = mk(tmp_path, n=1, size=1 << 20)[0]                  # the whole file reckoned: 22 s
+    save = pt.PushItem(b"new save", "ms0:/PSP/SAVEDATA/X/save.bin")
+    fake.hang_after = (1 << 20) - 32 * 1024                  # the PC has sent everything by then and only waits
+    connects = []
+
+    def connector():
+        connects.append(time.monotonic())
+        return fake.connector()
+    with pt.PspTransfer.connect(connector, timeout=0.6) as t:
+        with pytest.raises(pt.LinkLost):                     # no answer: never counted as written
+            t.push_batch([it, save], compare="none")
+        assert time.monotonic() - connects[0] < 10
+        assert not fake.local(save.dest).exists()
+    fake.hang_after = (1 << 20) - 32 * 1024
+    with pt.PspTransfer.connect(connector, timeout=0.6) as t:
+        r = t.push_batch([it, save], compare="none", reconnect_wait=10)
+    assert r.ok and len(connects) == 3                       # one reconnect, then the file and what follows it
+    assert fake.local(it.dest).read_bytes() == it.src.read_bytes()
+    assert fake.local(save.dest).read_bytes() == b"new save"
+
+
+def test_the_buffers_hold_no_more_than_the_wait_reckons_with() -> None:
+    """PIPE_MAX against real sockets with the app's and the relay's (usbhostfs_pc tun_thread) sizes, drained slowly;
+    a sender on a full pipe must move again within SEND_STALL at PIPE_RATE."""
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        s = pt.tcp_connector("127.0.0.1", srv.getsockname()[1])()
+        c, _ = srv.accept()
+    with s, c:
+        for opt in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+            c.setsockopt(socket.SOL_SOCKET, opt, 4 << 20)
+        sent = [0]
+
+        def tx() -> None:
+            try:
+                while True:
+                    s.sendall(bytes(65536))
+                    sent[0] += 65536
+            except OSError:
+                pass
+        threading.Thread(target=tx, daemon=True).start()
+        time.sleep(0.5)
+        got = moved_at = held = gap = 0
+        last = sent[0]
+        while got < 40 << 20:
+            got += len(c.recv(65536))
+            time.sleep(0.002)
+            held = max(held, sent[0] - got)
+            if sent[0] != last:
+                gap, last, moved_at = max(gap, got - moved_at), sent[0], got
+        s.shutdown(socket.SHUT_RDWR)
+    assert held + (1 << 20) <= pt.PspTransfer.PIPE_MAX, held
+    assert gap / pt.PspTransfer.PIPE_RATE < pt._Wire.SEND_STALL, gap
 
 
 def test_thousands_of_simple_requests_never_deadlock(tmp_path: Path) -> None:
@@ -1184,6 +1298,32 @@ def test_a_push_that_doesnt_move_in_a_game_says_quit_the_game_at_once(tmp_path: 
     with pytest.raises(pt.GameBusy, match="Quit the game"):
         fs.push_batch([cardfs.PushItem("PSP/PSPURP/pending/a.txt", b"hello")])
     assert time.monotonic() - t0 < 4.0 and t.closed
+
+
+def test_slow_wifi_in_a_game_is_not_a_game_that_holds_the_card(tmp_path: Path, monkeypatch) -> None:
+    """The last MBs of a file are still on their way over slow Wi-Fi: no 'Quit the game' while it is writing."""
+    monkeypatch.setattr(pt.PspTransfer, "GAME_SILENCE", 0.6)
+    fake = FakePsp(tmp_path / "card", in_launcher=False)
+    fake.slow_file = 2.75                                    # allowed: 0.6 s + 128 KB / rate = 3.3 s at 48 KB/s, 1.1 at 256
+    with pt.PspTransfer.connect(lambda: _roomy(fake)) as t:
+        assert t.push_batch([pt.PushItem(b"s" * (128 << 10), "ms0:/PSP/SAVEDATA/X/save.bin")]).ok
+
+
+@pytest.mark.parametrize("in_launcher", [False, True])
+def test_a_big_file_that_never_moves_in_a_game_says_quit_the_game(tmp_path: Path, monkeypatch, in_launcher) -> None:
+    """Bigger than the buffers: the sender itself is stuck. In a game that is the game holding the card; in the
+    launcher the link is gone."""
+    monkeypatch.setattr(pt._Wire, "SEND_STALL", 1.0)
+    fake = FakePsp(tmp_path / "card", in_launcher=in_launcher)
+    fake.hang_after = 0
+    f = tmp_path / "big.bin"
+    f.write_bytes(bytes(8 << 20))
+    t = pt.PspTransfer.connect(fake.connector)
+    t0 = time.monotonic()
+    with pytest.raises(pt.LinkLost if in_launcher else pt.GameBusy):
+        t.push_batch([pt.PushItem(f, "ms0:/PSP/SAVEDATA/X/big.bin")])
+    assert time.monotonic() - t0 < 6 and t.closed is not in_launcher
+    t.close(sync=False)
 
 
 def test_in_the_launcher_a_slow_card_is_not_a_game(tmp_path: Path, monkeypatch) -> None:

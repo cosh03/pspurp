@@ -7,6 +7,7 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from pspurp.core import CancelToken, Cancelled, PSPURPError
+from pspurp.core.errors import Declined
 
 
 class Job(QThread):
@@ -90,7 +91,8 @@ class Job(QThread):
                 kw.setdefault("progress", self._emit_progress)
                 kw.setdefault("cancel", self.token)
             self.result = self._fn(*self._args, **kw)
-        except Cancelled:
+        except Cancelled as e:
+            self.error = e if isinstance(e, Declined) else None
             self.cancelled.emit()
             return
         except PSPURPError as e:

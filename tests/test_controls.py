@@ -56,6 +56,9 @@ def test_builtins_map_all_inputs_and_engines():
     ps = controls.builtin_presets()
     assert {p.engine for p in ps} == set(controls.ENGINES)
     for p in ps:
+        if p.id in ("godot-default", "gamemaker-default"):     # empty on purpose: the game's own map (own_map)
+            assert p.inputs == {} and p.name
+            continue
         assert all(p.inputs.get(i) for i in INPUTS), p.id
         assert p.name and p.stick in controls.STICK_MODES
     for eng, pid in controls.DEFAULT_PRESET.items():

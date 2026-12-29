@@ -106,7 +106,7 @@ love._backend = {
     emulator  = "PPSSPP",
     rendersensitive = { blendmode = false, framebufferread = true, texturefilter = true, savepersistence = true },
     system    = { cores = 1, battery = false, vibrate = false, openurl = false, clipboard = "memory" },
-    audio     = { voices = 24, seek = true, pitch = true, formats = "mp3" },   -- C mixer thread, see native/src/audio.c
+    audio     = { voices = 24, seek = true, pitch = true, formats = "mp3" },   -- C mixer thread, see native/core/pcore_audio.c
     blend     = { native = true, modes = { alpha = true, add = true, multiply = true, subtract = true, screen = true } },
 }
 
@@ -1971,7 +1971,7 @@ love._begin = function() N.begin_frame() end
 
 if PSP_STEP then PSP_STEP("love_psp: audio / sound") end
 -- ------------------------------------------------------------------------ audio / sound
--- Sources are C voices mixed by the engine's audio thread (native/src/audio.c): .mp3 only, decoded on the Media Engine,
+-- Sources are C voices mixed by the engine's audio thread (native/core/pcore_audio.c): .mp3 only, decoded on the Media Engine,
 -- with pitch, volume, looping and seek. `lovepsp package` converts a game's .ogg and .wav files to .mp3, and a name
 -- ending in .ogg or .wav plays its .mp3 sibling. A file that cannot be played (other formats, missing, unreadable, an
 -- .ogg or .wav that was not converted) gives a silent source and a

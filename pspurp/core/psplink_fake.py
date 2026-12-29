@@ -49,6 +49,7 @@ class FakePsp:
         self.fail_paths: dict = {}            # ms0 path -> status a PUT of it fails with (e.g. 0x80010005 I/O error)
         self.stall_puts = 0.0                 # s a PUT waits before anything happens (a game holding the card)
         self.crash_after: Optional[int] = None
+        self.hang_after: Optional[int] = None   # PUT bytes until the PSP goes silent once, the connection open
         self.ops: Counter = Counter()         # memory stick work: open / close / rename / remove / chstat (PUTs only)
         self.jnl_clean = True                 # False = the engine just "loaded" after a crash: check the journal
         self.jnl_active = False
@@ -478,6 +479,14 @@ class FakePsp:
                     if f:
                         f.close()
                     raise _Crashed()
+            if self.hang_after is not None:
+                k = min(k, self.hang_after)
+                if k == 0:          # reads and answers nothing until the client gives up; the next session works
+                    self.hang_after = None
+                    while self._tl.client.fileno() != -1:
+                        time.sleep(0.02)
+                    self._abort(f, tmp, flags)
+                    return "stop"
             if self.slow:
                 time.sleep(self.slow)
             d = self._read(k)
@@ -488,6 +497,8 @@ class FakePsp:
                 self.drop_after -= len(d)
             if self.crash_after is not None:
                 self.crash_after -= len(d)
+            if self.hang_after is not None:
+                self.hang_after -= len(d)
             left -= len(d)
             if f and not err:
                 f.write(d)
