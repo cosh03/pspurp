@@ -15,7 +15,7 @@ import time
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter
 from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QMenu, QPushButton, QSizePolicy, QStackedWidget, QTreeWidget,
+                               QLabel, QMenu, QPushButton, QSizePolicy, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from pspurp.core import human_size
@@ -1122,6 +1122,42 @@ class TabStrip(QWidget):
         return tb.label.text() + (f"  {tb.badge.text()}" if not tb.badge.isHidden() else "")
 
 
+class TabPages(QWidget):
+    """The tabs' pages, one shown at a time, as tall as the one that shows. (A QStackedWidget is as tall as its tallest
+    page: a long "On the PSP" list stretched Changes over several screens.) Each page sits in a host of its own:
+    the hub shows and hides its cards itself, and that must not bring a card up under another tab."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(0)
+        self._hosts: list[QWidget] = []
+        self._cur = 0
+
+    def addWidget(self, w: QWidget) -> int:  # noqa: N802
+        host = QWidget()
+        hl = QVBoxLayout(host)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(w)
+        i = len(self._hosts)
+        host.setVisible(False)
+        self._hosts.append(host)
+        self._lay.addWidget(host)
+        host.setVisible(i == self._cur)
+        return i
+
+    def currentIndex(self) -> int:  # noqa: N802
+        return self._cur
+
+    def setCurrentIndex(self, i: int) -> None:  # noqa: N802
+        if i == self._cur or not 0 <= i < len(self._hosts):
+            return
+        self._hosts[self._cur].setVisible(False)   # the old page first: never both at once
+        self._cur = i
+        self._hosts[i].setVisible(True)
+
+
 class DevicePage(QWidget):
     """The PSP page: hero, connection + memory stick, then Changes (with the sync's progress) / On the PSP /
     Activity."""
@@ -1156,7 +1192,7 @@ class DevicePage(QWidget):
         self.tabs.add_right(self.tick_all)
         lay.addSpacing(theme.sp(2))
         lay.addWidget(self.tabs)
-        self.stack = QStackedWidget()
+        self.stack = TabPages()
         self.stack.addWidget(self.hub.changes_card)
         self.stack.addWidget(self.hub.psp_card)
         self.activity = ActivityView(dev, self.hub)

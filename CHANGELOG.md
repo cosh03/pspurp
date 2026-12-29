@@ -70,6 +70,7 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ### Fixed
 - Windows: syncing over USB (USB drive mode or a card reader) works again. Since 0.6.0 every sync there stopped with an error (module 'os' has no attribute 'major') and copied nothing to the PSP (issue #1). PSPURP on Windows now also writes out the whole memory stick while it copies, as on Linux, so pulling the cable too early loses less.
+- PSP page: Changes is only as tall as its own list again. With many games on the PSP it was stretched over several empty screens (also in 0.6.1).
 - Windows: a game whose copy finished in the very moment the memory stick stopped taking writes is copied again, instead of being taken as complete.
 - The Linux AppImage now also starts on distributions without systemd (OpenRC, runit) (issue #3).
 - Windows: Ren'Py games keep the script statements their makers added themselves (custom menus, effects, notes); before, they were left out of every game added on Windows. Rebuild such a game to get them.

@@ -346,6 +346,35 @@ def test_tabs_badges_and_list_level_tick_all(page):
     assert p.tabs.currentIndex() == 1 and p.stack.currentIndex() == 1 and not visible(p.tick_all)
 
 
+def test_each_tab_is_as_tall_as_its_own_list(page, qtbot):
+    """127 games on the PSP: Changes was stretched to the height of that list, its rows screens apart."""
+    from dataclasses import replace
+    dev, p = page("usb-link")
+    card = p.hub.changes_card
+    qtbot.wait(50)
+    short = card.height()
+    one = dev.psp.on_psp[0]
+    dev.psp.on_psp = [replace(one, key=f"k{i}", title=f"Game {i}") for i in range(127)]
+    dev.psp.on_psp_changed.emit()
+    qtbot.wait(50)
+    assert card.height() == short
+    content = p.scroll.widget()
+    changes_h = content.height()
+    p.tabs.setCurrentIndex(1)
+    qtbot.wait(50)
+    rows = p.hub.psp_rows
+    assert visible(p.hub.psp_card) and not visible(card)
+    assert content.height() > changes_h and p.hub.psp_card.height() >= sum(w.sizeHint().height() for w in rows.values())
+    dev.psp.changes_changed.emit()                           # the hub shows its Changes card: it stays under its tab
+    assert not visible(card)
+    p.tabs.setCurrentIndex(2)
+    qtbot.wait(50)
+    assert visible(p.activity) and not visible(p.hub.psp_card) and p.activity.height() < 127 * 20
+    p.tabs.setCurrentIndex(0)
+    qtbot.wait(50)
+    assert card.height() == short and content.height() == changes_h
+
+
 def test_sync_button_two_lines_and_covers(page):
     from pspurp.ui.device_page import two_line
     assert two_line("Sync 5 items  ·  155 MB  ·  about 2 min") == "Sync 5 items\n155 MB · about 2 min"
