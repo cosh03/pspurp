@@ -23,6 +23,11 @@ jobs:
             libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 \
             libxcb-image0 libdbus-1-3 ffmpeg p7zip-full
           pip install -r requirements.txt
+      # Ubuntu 22.04 has 4.4, which counts an MP3's padding as sound: the tests take the ffmpeg the app ships
+      - name: The app's ffmpeg
+        run: |
+          python packaging/fetch-tools.py --ffmpeg-to "$RUNNER_TEMP/ffmpeg"
+          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen

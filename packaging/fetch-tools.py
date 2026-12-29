@@ -111,7 +111,12 @@ def windows() -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--os", choices=("linux", "windows"), default="windows" if sys.platform == "win32" else "linux")
+    ap.add_argument("--ffmpeg-to", metavar="DIR", help="only the Linux ffmpeg, into DIR (the tests of the release build)")
     args = ap.parse_args()
+    if args.ffmpeg_to:
+        Path(args.ffmpeg_to).mkdir(parents=True, exist_ok=True)
+        tar_member(fetch("ffmpeg-linux"), "/ffmpeg", Path(args.ffmpeg_to) / "ffmpeg")
+        return
     BIN.mkdir(parents=True, exist_ok=True)
     (linux if args.os == "linux" else windows)()
     for p in sorted(BIN.iterdir()):

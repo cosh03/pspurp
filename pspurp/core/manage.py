@@ -103,6 +103,13 @@ class DeleteResult:
 
 def _check_deletable(cg: CardGame, card_root: Path) -> Path:
     """The folder, once it is proven to be a game folder inside PSP/GAME of this card."""
+    try:
+        return _checked_folder(cg, card_root)
+    except OSError as e:        # up to Python 3.13 Path.is_symlink, exists … raise when the stick can't be read
+        raise PSPURPError(f"“{cg.title}” was left alone: its folder couldn't be read ({e.strerror or e}).") from e
+
+
+def _checked_folder(cg: CardGame, card_root: Path) -> Path:
     folder = Path(cg.path)
     groot = cardmod.game_root(Path(card_root))
     if folder.is_symlink():
