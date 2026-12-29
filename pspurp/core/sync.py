@@ -1559,9 +1559,10 @@ NOT_SYNCED_MSG = "Not synced: the memory stick stopped taking writes."
 def _card_lost(plan: SyncPlan, res: SyncResult, done_at: list, current: Optional[SyncAction],
                rest: list, msg: str) -> None:
     """The stick went read-only / offline mid-sync (Linux dropped what it had not written yet): games finished
-    after the last flush that worked and the one running are reported and marked to be copied again in full."""
+    after the last flush that worked and the one running are reported and marked to be copied again in full.
+    The same instant counts as after: Windows' monotonic clock (Python 3.12) only ticks every 15.6 ms."""
     good = cardmod.last_good_flush(plan.card_root)
-    suspects = [a for a, t in done_at if good is None or t > good] + ([current] if current is not None else [])
+    suspects = [a for a, t in done_at if good is None or t >= good] + ([current] if current is not None else [])
     for a in suspects:
         if a in res.done:
             res.done.remove(a)

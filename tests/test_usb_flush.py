@@ -131,6 +131,19 @@ def test_card_lost_mid_sync_stops_reports_and_recopies(lib, card, two_games, mon
     assert set(st.state for st in sync.card_status(lib, card, Layout.PER_GAME).games.values()) == {SyncState.SYNCED}
 
 
+def test_a_game_done_in_the_same_clock_tick_as_the_last_flush_goes_again(lib, card, two_games, monkeypatch):
+    """Windows' clock stands still for 15.6 ms: nobody knows which came first, so the game isn't taken as safe."""
+    a, b = two_games
+    stick = FakeStick("BetaGame")
+    monkeypatch.setattr(cardmod, "flush_paced", stick.flush)
+    monkeypatch.setattr(cardmod, "last_good_flush", lambda p: stick.good)
+    plan = sync.plan_sync(lib, card, Layout.PER_GAME, [a.id, b.id])
+    with monkeypatch.context() as m:
+        m.setattr("time.monotonic", lambda: 100.0)
+        res = sync.run_sync(plan)
+    assert res.failed["Alpha Game"] == res.failed["Beta Game"] == sync.LOST_GAME_MSG and not res.done
+
+
 def test_flushed_games_are_kept_and_the_rest_not_started(lib, card, two_games, monkeypatch):
     a, b = two_games
     stick = FakeStick("BetaGame")
