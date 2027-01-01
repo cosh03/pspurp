@@ -6,6 +6,11 @@ bundled; their own histories live in their repositories. Engine-only updates are
 
 ## [Unreleased]
 
+## [0.7.1] — 2027-01-02
+
+### Fixed
+- Linux AppImage: nothing on the internet worked on Fedora, Arch and other systems that don't keep their certificates where Ubuntu does: signing in to itch.io, Discover, downloads and the check for updates. PSPURP now finds the system's certificates itself (issue #4).
+
 ## [0.7.0] — 2026-12-29
 
 ### Not tried on a real PSP yet
@@ -630,7 +635,8 @@ rebuild; the converter's output did not change.
   for the PSP, RTP filling, per-game EBOOTs with icons, memory stick sync, save backups, export for PSP, update
   check, Windows exe and Linux AppImage built by CI.
 
-[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/cosh03/pspurp/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/cosh03/pspurp/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/cosh03/pspurp/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/cosh03/pspurp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/cosh03/pspurp/compare/v0.5.9...v0.6.0

@@ -70,6 +70,12 @@ def main(args: list[str]) -> int:
             clean = r.returncode == 0 and str(getattr(sys, "_MEIPASS", "?")) not in r.stdout
             print("system programs keep their libraries:", clean, r.stderr.strip()[:200])
             ok = ok and clean
+            # https finds the certificates of this system (core/certificates.py)
+            import ssl
+            where = ssl.get_default_verify_paths()
+            found = bool(where.cafile or where.capath)
+            print("certificates:", where.cafile or where.capath or "NOT FOUND")
+            ok = ok and found
         from PySide6.QtNetwork import QSslSocket
         from PySide6.QtWebSockets import QWebSocket  # noqa: F401  (community chat)
         print("tls:", QSslSocket.supportsSsl(), QSslSocket.activeBackend())

@@ -4,6 +4,10 @@ from pspurp.core.child_env import give_back
 
 give_back()     # before anything starts another program
 
+from pspurp.core import certificates  # noqa: E402
+
+certificates.find()     # before the first https address
+
 if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
     # Packaging check (no window): bundled helpers present, optionally import a game into a temp library.
     from pspurp.selftest import main as selftest
