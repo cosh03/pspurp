@@ -8,6 +8,6 @@
 - [Game fixes](GAME-FIXES.md): changes single games need, how they are written, signed and applied.
 - [Pixel theme](THEME.md): the shared palette, fonts and generator.
 - Developers: [CONTRIBUTING.md](../CONTRIBUTING.md), [CHANGELOG.md](../CHANGELOG.md),
-  [core API notes](../pspurp/core/API.md), [original spec](../SPEC.md).
+  [core API notes](../pspurp/core/API.md).
 
 Website: https://pspurp.quire-studio.com

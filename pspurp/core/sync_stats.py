@@ -17,7 +17,7 @@ from typing import Callable, Iterable, Optional
 
 # what one file costs on top of its bytes (open / rename / close / directory work on the PSP's FAT), in bytes of
 # copying: the link moves ~1.5 MB/s and spends ~0.06-0.1 s per file, so many small files take far longer than
-# their bytes say (SYNC-FIX.md: ~10 files/s)
+# their bytes say (measured: ~10 files/s)
 FILE_COST = 128 * 1024
 WINDOW_S = 4.0          # the rate and the time left follow the last few seconds (a slow file doesn't stall them)
 ETA_AFTER_S = 0.6       # no time-left guess before this much copying (the first file says little)

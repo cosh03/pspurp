@@ -52,7 +52,7 @@ per engine, known limits and compatibility numbers: **[docs/ENGINES.md](docs/ENG
 - **Your PSP / modding wizard:** detects the model and firmware and walks you through making custom firmware
   permanent with the projects' own tools ([docs/MODDING.md](docs/MODDING.md)).
 - **RTP helper** for RPG Maker games that need the free Run Time Package.
-- **Translator (0.3.0-dev):** automatic EasyRPG language packs for RPG Maker games (Anthropic API key, an
+- **Translator:** automatic EasyRPG language packs for RPG Maker games (Anthropic API key, an
   installed Claude Code, or a custom endpoint); control codes are kept and lines are checked to fit.
 - **Community:** shared game lists, chat and forum on [pspurp.quire-studio.com](https://pspurp.quire-studio.com).
 
@@ -111,8 +111,12 @@ too), 2 doesn't fit on the memory stick, 3 some items failed or the sync stopped
 | Bitsy | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) |
 | Adventure Game Studio (AGS fork) | [cosh03/pspurp-ags, branch psp](https://github.com/cosh03/pspurp-ags/tree/psp) |
 | GBA/GB/GBC/NES via RetroArch | [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) |
+| Ren'Py visual novels | [cosh03/pspurp-renpy](https://github.com/cosh03/pspurp-renpy) |
+| Godot 3 and 4 | [cosh03/pspurp-godot](https://github.com/cosh03/pspurp-godot) |
+| GameMaker | [cosh03/pspurp-gamemaker](https://github.com/cosh03/pspurp-gamemaker) |
+| USB link to the app | [cosh03/pspurp-link](https://github.com/cosh03/pspurp-link) |
+| Fixes for single games | [cosh03/pspurp-fixes](https://github.com/cosh03/pspurp-fixes) |
 | PSPLink fork (USB debugging) | [cosh03/pspurp-psplink, branch pspurp](https://github.com/cosh03/pspurp-psplink/tree/pspurp) |
-| Community backend | [cosh03/pspurp-community](https://github.com/cosh03/pspurp-community) |
 
 The shared pixel theme used by the app, the launcher and the HOME menu is documented in [docs/THEME.md](docs/THEME.md).
 

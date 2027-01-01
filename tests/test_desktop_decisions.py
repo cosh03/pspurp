@@ -1,4 +1,4 @@
-"""Owner decisions from REVIEW.md: library move vs. background work, bundled-only 7-Zip, atomic JSON writes."""
+"""Decisions: library move vs. background work, bundled-only 7-Zip, atomic JSON writes."""
 import json
 import threading
 from types import SimpleNamespace
